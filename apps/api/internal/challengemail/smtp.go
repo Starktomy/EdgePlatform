@@ -1,0 +1,171 @@
+// Package challengemail delivers identity challenges over implicit TLS SMTP.
+package challengemail
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"mime/quotedprintable"
+	"net"
+	"net/mail"
+	"net/smtp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"edge.local/platform/apps/api/internal/privatefile"
+)
+
+// Config describes a submission server (typically host:465) and a bare sender
+// address. Set both authentication fields for an AUTH PLAIN relay.
+type Config struct {
+	Address      string `json:"address"`
+	From         string `json:"from"`
+	Username     string `json:"username"`
+	PasswordFile string `json:"password_file"`
+}
+
+// New creates the concurrent callback accepted by identity.New. Passwords are
+// loaded at startup, so rotating a credential requires reloading each replica.
+func New(c Config) (func(context.Context, string, string, string) error, error) {
+	return newSender(c, nil)
+}
+
+func newSender(c Config, roots *x509.CertPool) (func(context.Context, string, string, string) error, error) {
+	host, port, err := net.SplitHostPort(c.Address)
+	p, portErr := strconv.ParseUint(port, 10, 16)
+	if err != nil || portErr != nil || p == 0 || host == "" || strings.ContainsAny(host, " \t\n\r\x00/@\\") {
+		return nil, errors.New("invalid SMTP host or port")
+	}
+	if !mailbox(c.From) {
+		return nil, errors.New("invalid SMTP sender")
+	}
+	if (c.Username == "") != (c.PasswordFile == "") || strings.ContainsAny(c.Username, "\r\n\x00") {
+		return nil, errors.New("SMTP authentication requires a username and password file")
+	}
+	var auth smtp.Auth
+	if c.Username != "" {
+		raw, err := privatefile.Read(c.PasswordFile)
+		if err != nil {
+			return nil, errors.New("cannot load private SMTP password file")
+		}
+		password := strings.TrimSuffix(string(raw), "\r\n")
+		if len(password) == len(raw) {
+			password = strings.TrimSuffix(password, "\n")
+		}
+		clear(raw)
+		if strings.TrimSpace(password) == "" || strings.ContainsAny(password, "\r\n\x00") {
+			return nil, errors.New("invalid SMTP password file contents")
+		}
+		auth = smtp.PlainAuth("", c.Username, password, host)
+	}
+	dialer := tls.Dialer{Config: &tls.Config{
+		ServerName: host, RootCAs: roots, MinVersion: tls.VersionTLS12,
+	}}
+	return func(ctx context.Context, to, purpose, code string) error {
+		var action string
+		switch purpose {
+		case "register":
+			action = "客户注册"
+		case "staff_mfa":
+			action = "员工登录"
+		default:
+			return errors.New("unknown verification purpose")
+		}
+		if !mailbox(to) || len(code) != 6 || strings.Trim(code, "0123456789") != "" {
+			return errors.New("invalid verification mail")
+		}
+
+		// The same budget covers DNS, TLS, the greeting and every SMTP command.
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		conn, err := dialer.DialContext(ctx, "tcp", c.Address)
+		if err == nil {
+			defer conn.Close()
+			stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+			defer stop()
+			err = deliver(conn, host, auth, c.From, to, action, code)
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			// Relay responses can echo either credentials or the submitted message.
+			return errors.New("verification mail delivery failed")
+		}
+		return nil
+	}, nil
+}
+
+func mailbox(value string) bool {
+	if len(value) > 254 || strings.ContainsAny(value, "\x00\r\n<>\"\\") {
+		return false
+	}
+	addr, err := mail.ParseAddress(value)
+	local, domain, _ := strings.Cut(value, "@")
+	return err == nil && addr.Address == value && len(local) <= 64 && strings.Contains(domain, ".")
+}
+
+func deliver(conn net.Conn, host string, auth smtp.Auth, from, to, action, code string) error {
+	client, err := smtp.NewClient(conn, host)
+	if err != nil {
+		return err
+	}
+	if auth != nil {
+		ok, methods := client.Extension("AUTH")
+		if !ok || !slices.Contains(strings.Fields(strings.ToUpper(methods)), "PLAIN") {
+			return errors.New("SMTP server does not support AUTH PLAIN")
+		}
+		if err := client.Auth(auth); err != nil {
+			return err
+		}
+	}
+	if strings.ContainsFunc(from+to, func(r rune) bool { return r > 127 }) {
+		if ok, _ := client.Extension("SMTPUTF8"); !ok {
+			return errors.New("SMTP server does not support international mailboxes")
+		}
+	}
+	if err := client.Mail(from); err != nil {
+		return err
+	}
+	if err := client.Rcpt(to); err != nil {
+		return err
+	}
+	data, err := client.Data()
+	if err != nil {
+		return err
+	}
+	if err := writeMessage(data, from, to, action, code); err != nil {
+		return err
+	}
+	if err := data.Close(); err != nil {
+		return err
+	}
+	// A final 250 after DATA means the relay accepted the challenge, even if
+	// the connection drops during QUIT. Invalidation here would break login.
+	_ = client.Quit()
+	return nil
+}
+
+func writeMessage(w io.Writer, from, to, action, code string) error {
+	_, domain, _ := strings.Cut(from, "@")
+	_, err := fmt.Fprintf(w, "Date: %s\r\nMessage-ID: <%s@%s>\r\nFrom: EdgePlatform <%s>\r\nTo: <%s>\r\n"+
+		"Subject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n"+
+		"Content-Transfer-Encoding: quoted-printable\r\n\r\n",
+		time.Now().UTC().Format(time.RFC1123Z), rand.Text(), domain, from, to,
+		mime.QEncoding.Encode("UTF-8", "EdgePlatform "+action+"验证码"))
+	if err != nil {
+		return err
+	}
+	body := quotedprintable.NewWriter(w)
+	if _, err = fmt.Fprintf(body, "你的 EdgePlatform %s验证码为\r\n\r\n%s\r\n\r\n验证码在 5 分钟内有效，请勿转发。如非本人操作，请忽略此邮件。\r\n", action, code); err != nil {
+		return err
+	}
+	return body.Close()
+}
