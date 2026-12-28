@@ -2,20 +2,18 @@ package subscription
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"edge.local/platform/contracts/proxyidentity"
 )
 
 type readyEndpoint struct {
@@ -52,12 +50,11 @@ type clientOptions struct {
 }
 
 var shadowsocksMethods = map[string]int{
-	"2022-blake3-aes-128-gcm":       16,
-	"2022-blake3-aes-256-gcm":       32,
-	"2022-blake3-chacha20-poly1305": 32,
-	"aes-128-gcm":                   32,
-	"aes-256-gcm":                   32,
-	"chacha20-ietf-poly1305":        32,
+	"2022-blake3-aes-128-gcm": 16,
+	"2022-blake3-aes-256-gcm": 32,
+	"aes-128-gcm":             32,
+	"aes-256-gcm":             32,
+	"chacha20-ietf-poly1305":  32,
 }
 
 var vmessSecurityModes = map[string]bool{
@@ -284,39 +281,26 @@ func validServiceName(value string) bool {
 }
 
 func deriveMaterial(secret []byte, purpose, principal, credential string, generation uint64) []byte {
-	mac := hmac.New(sha256.New, secret)
-	mac.Write([]byte("edge.subscription.v1:"))
-	mac.Write([]byte(purpose))
-	mac.Write([]byte{0})
-	principalRaw, _ := hex.DecodeString(principal)
-	credentialRaw, _ := hex.DecodeString(credential)
-	mac.Write(principalRaw)
-	mac.Write(credentialRaw)
-	var counter [8]byte
-	binary.BigEndian.PutUint64(counter[:], generation)
-	mac.Write(counter[:])
-	return mac.Sum(nil)
+	return proxyidentity.Derive(secret, purpose, principal, credential, generation)
 }
 
 func encodedIdentity(secret []byte, purpose, principal string, generation uint64, size int, rawURL bool) string {
-	raw := deriveMaterial(secret, purpose, principal, principal, generation)[:size]
 	if rawURL {
-		return base64.RawURLEncoding.EncodeToString(raw)
+		value, _ := proxyidentity.Password(secret, purpose, principal, principal, generation, size)
+		return value
 	}
+	raw := proxyidentity.Derive(secret, purpose, principal, principal, generation)[:size]
 	return base64.StdEncoding.EncodeToString(raw)
 }
 
 func uuidIdentity(secret []byte, purpose, principal string, generation uint64) string {
-	raw := append([]byte(nil), deriveMaterial(secret, purpose, principal, principal, generation)[:16]...)
-	raw[6] = raw[6]&0x0f | 0x40
-	raw[8] = raw[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", raw[0:4], raw[4:6], raw[6:8], raw[8:10], raw[10:16])
+	value, _ := proxyidentity.UUID(secret, purpose, principal, principal, generation)
+	return value
 }
 
 func shadowsocksPassword(secret []byte, principal string, generation uint64, method string) string {
-	length := shadowsocksMethods[method]
-	material := deriveMaterial(secret, "shadowsocks:"+method, principal, principal, generation)[:length]
-	return base64.StdEncoding.EncodeToString(material)
+	value, _ := proxyidentity.ShadowsocksPassword(secret, principal, principal, generation, method)
+	return value
 }
 
 func endpointTag(name string, index int, used map[string]bool) string {
@@ -533,6 +517,13 @@ func appendShadowsocks(secret []byte, outbounds []any, used map[string]bool, end
 		"type": "shadowsocks", "tag": endpointTag(endpoint.ServiceName, len(outbounds), used),
 		"server": endpoint.Host, "server_port": endpoint.Port,
 		"method": method, "password": shadowsocksPassword(secret, principal, generation, method),
+	}
+	if strings.HasPrefix(method, "2022-") {
+		serverKey, err := proxyidentity.ShadowsocksServerPassword(secret, endpoint.ServiceID, method)
+		if err != nil {
+			return outbounds, false
+		}
+		outbound["password"] = serverKey + ":" + shadowsocksPassword(secret, principal, generation, method)
 	}
 	if endpoint.Transport == "udp" {
 		outbound["network"] = "udp"

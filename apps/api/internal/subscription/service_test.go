@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -315,8 +316,16 @@ func TestRenderSelectsReadyAuthorizedEndpoints(t *testing.T) {
 		v["transport"].(map[string]any)["path"] != "/ws" || !strings.Contains(v["uuid"].(string), "-") {
 		t.Fatalf("vless outbound = %+v", v)
 	}
-	if byType["shadowsocks"]["method"] != "2022-blake3-aes-256-gcm" || byType["shadowsocks"]["password"] == "" {
+	ssPassword, _ := byType["shadowsocks"]["password"].(string)
+	ssParts := strings.Split(ssPassword, ":")
+	if byType["shadowsocks"]["method"] != "2022-blake3-aes-256-gcm" || len(ssParts) != 2 {
 		t.Fatalf("shadowsocks outbound = %+v", byType["shadowsocks"])
+	}
+	for _, part := range ssParts {
+		raw, err := base64.StdEncoding.DecodeString(part)
+		if err != nil || len(raw) != 32 {
+			t.Fatalf("shadowsocks 2022 key part = %q: %v", part, err)
+		}
 	}
 	// Determinism: exact same client config for the same token and identity.
 	cfg2, err := f.svc.RenderToken(f.ctx, issued.Value)
