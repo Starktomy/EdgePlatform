@@ -164,8 +164,10 @@ func run() error {
 	if err := staff.CreateProxyOperator(ctx, "proxy@example.test", strings.TrimSpace(string(password))); err != nil {
 		return fmt.Errorf("create proxy operator: %w", err)
 	}
-	if err := staff.CreateNetworkOperator(ctx, "network@example.test", strings.TrimSpace(string(password))); err != nil {
-		return fmt.Errorf("create network operator: %w", err)
+	for _, email := range []string{"network@example.test", "reviewer-one@example.test", "reviewer-two@example.test"} {
+		if err := staff.CreateNetworkOperator(ctx, email, strings.TrimSpace(string(password))); err != nil {
+			return fmt.Errorf("create network operator: %w", err)
+		}
 	}
 	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"))
 	if err != nil {

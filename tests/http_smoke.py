@@ -18,6 +18,7 @@ from cdn_service_smoke import exercise_cdn
 from cdn_delivery_smoke import exercise_cdn_delivery
 from subscription_smoke import exercise_subscriptions
 from proxy_smoke import exercise_proxy
+from routing_smoke import exercise_routing
 
 if not __debug__:
     raise SystemExit("Run this test with assertions enabled")
@@ -338,6 +339,7 @@ proxy_staff.request('/admin/auth/mfa', {
     'challenge_id': proxy_login['challenge_id'], 'code': code(proxy_email, 'staff_mfa')})
 assert proxy_staff.profile()['roles'] == ['proxy']
 exercise_proxy(directory, a, grants, proxy_staff, machine, public_get)
+exercise_routing(directory, console, Browser, code)
 # Exercise every newly implemented management route over the authenticated
 # boundaries. Detailed success paths are covered by the database integration
 # suites; this pass verifies routing, authorization, request parsing and the

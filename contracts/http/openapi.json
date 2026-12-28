@@ -11542,7 +11542,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/RoutingPrefixAuthorizationPage"
                 }
               }
             }
@@ -11832,12 +11832,12 @@
           }
         },
         "responses": {
-          "202": {
-            "description": "已接收异步任务",
+          "200": {
+            "description": "成功",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/RoutingRelease"
                 }
               }
             }
@@ -11907,8 +11907,8 @@
           }
         },
         "responses": {
-          "202": {
-            "description": "已接收异步任务",
+          "200": {
+            "description": "成功",
             "content": {
               "application/json": {
                 "schema": {
@@ -16899,27 +16899,68 @@
             "type": "string",
             "pattern": "^[a-f0-9]{32}$"
           },
-          "peer_ip": {
+          "machine_id": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 256
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "plan_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "change_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "plan_state": {
+            "type": "string"
           },
           "peer_asn": {
             "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
+            "minimum": 0
           },
-          "state": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
+          "family": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "local_ip": {
+            "type": "string"
+          },
+          "peer_ip": {
+            "type": "string"
+          },
+          "multihop": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "max_prefixes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "password_set": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "bfd": {
+            "type": "boolean"
           }
         },
         "required": [
           "id",
-          "peer_ip",
+          "machine_id",
+          "plan_id",
+          "change_id",
+          "plan_state",
           "peer_asn",
-          "state"
+          "family",
+          "local_ip",
+          "peer_ip",
+          "multihop",
+          "max_prefixes",
+          "password_set",
+          "enabled",
+          "bfd"
         ]
       },
       "Route": {
@@ -16955,25 +16996,14 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "nodes": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "maxLength": 2048
-            },
-            "maxItems": 512
-          },
           "links": {
             "type": "array",
             "items": {
-              "type": "string",
-              "maxLength": 2048
-            },
-            "maxItems": 512
+              "$ref": "#/components/schemas/RoutingLink"
+            }
           }
         },
         "required": [
-          "nodes",
           "links"
         ]
       },
@@ -16985,51 +17015,131 @@
             "type": "string",
             "pattern": "^[a-f0-9]{32}$"
           },
-          "state": {
+          "plan_id": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 256
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "machine_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "assignment_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "base_revision": {
+            "type": "string"
           },
           "digest": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 256
+            "pattern": "^[a-f0-9]{64}$"
           },
           "risk": {
+            "type": "string"
+          },
+          "author_id": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 256
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "state": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "approval_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "approvals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoutingApproval"
+            }
+          },
+          "config": {
+            "$ref": "#/components/schemas/RoutingPlanSummary"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
           }
         },
         "required": [
           "id",
-          "state",
+          "plan_id",
+          "machine_id",
+          "assignment_id",
+          "revision",
+          "base_revision",
           "digest",
-          "risk"
+          "risk",
+          "author_id",
+          "state",
+          "expires_at",
+          "approval_count",
+          "config",
+          "created_at"
         ]
       },
       "Health": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "resource_id": {
+          "machine_id": {
             "type": "string",
             "pattern": "^[a-f0-9]{32}$"
           },
-          "state": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
+          "lifecycle": {
+            "type": "string"
           },
-          "sampled_at": {
+          "release_state": {
+            "type": "string"
+          },
+          "release_revision": {
+            "type": "string"
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "worker_reachable": {
+            "type": "boolean"
+          },
+          "worker_ready": {
+            "type": "boolean"
+          },
+          "reason_code": {
+            "type": "string"
+          },
+          "fib_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "observed_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "peers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoutingObservation"
+            }
           }
         },
         "required": [
-          "resource_id",
-          "state",
-          "sampled_at"
+          "machine_id",
+          "lifecycle",
+          "release_state",
+          "verified",
+          "worker_reachable",
+          "worker_ready",
+          "reason_code",
+          "fib_count",
+          "peers"
         ]
       },
       "Machine": {
@@ -19963,21 +20073,25 @@
       },
       "RoutePage": {
         "type": "object",
+        "additionalProperties": false,
         "properties": {
-          "items": {
+          "authorizations": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Route"
+              "$ref": "#/components/schemas/RoutingPrefixAuthorization"
             }
           },
-          "next_cursor": {
-            "type": "string"
+          "announcements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoutingAnnouncement"
+            }
           }
         },
         "required": [
-          "items"
-        ],
-        "additionalProperties": false
+          "authorizations",
+          "announcements"
+        ]
       },
       "ChangePage": {
         "type": "object",
@@ -20125,7 +20239,8 @@
                       "maxItems": 4096,
                       "items": {
                         "type": "string"
-                      }
+                      },
+                      "description": "Only listed locally originated prefixes are exported. An empty or omitted list denies all exports."
                     },
                     "bfd": {
                       "type": "boolean"
@@ -21686,19 +21801,21 @@
         "additionalProperties": false,
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
           },
           "generation": {
             "type": "string"
           },
           "mtu": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 0
           },
           "left": {
-            "type": "object"
+            "$ref": "#/components/schemas/RoutingLinkLeg"
           },
           "right": {
-            "type": "object"
+            "$ref": "#/components/schemas/RoutingLinkLeg"
           }
         },
         "required": [
@@ -21747,6 +21864,327 @@
             "format": "date-time"
           }
         }
+      },
+      "RoutingLinkLeg": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "endpoint_ip": {
+            "type": "string"
+          },
+          "endpoint_port": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tunnel_address": {
+            "type": "string"
+          },
+          "allowed_prefixes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "public_key": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "plan_id",
+          "endpoint_ip",
+          "endpoint_port",
+          "tunnel_address",
+          "allowed_prefixes",
+          "public_key"
+        ]
+      },
+      "RoutingPrefixAuthorizationPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoutingPrefixAuthorization"
+            }
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "RoutingAnnouncement": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "machine_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "plan_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "change_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "state": {
+            "type": "string"
+          },
+          "origin_asn": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "prefixes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "machine_id",
+          "plan_id",
+          "change_id",
+          "state",
+          "origin_asn",
+          "prefixes"
+        ]
+      },
+      "RoutingObservation": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "peer_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "peer_ip": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "accepted_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "exported_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "fib_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sampled_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "peer_id",
+          "peer_ip",
+          "state",
+          "accepted_count",
+          "exported_count",
+          "fib_count",
+          "sampled_at"
+        ]
+      },
+      "RoutingPeerSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "peer_asn": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "local_ip": {
+            "type": "string"
+          },
+          "peer_ip": {
+            "type": "string"
+          },
+          "multihop": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "max_prefixes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "password_set": {
+            "type": "boolean"
+          },
+          "import_prefixes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "import_full_table": {
+            "type": "boolean"
+          },
+          "export_prefixes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "bfd": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "peer_asn",
+          "local_ip",
+          "peer_ip",
+          "multihop",
+          "max_prefixes",
+          "password_set",
+          "import_prefixes",
+          "export_prefixes",
+          "bfd"
+        ]
+      },
+      "RoutingPlanSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "bgp_enabled": {
+            "type": "boolean"
+          },
+          "local_asn": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "router_id": {
+            "type": "string"
+          },
+          "fib_mode": {
+            "type": "string"
+          },
+          "origin_prefixes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "peers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoutingPeerSummary"
+            }
+          }
+        },
+        "required": [
+          "enabled",
+          "bgp_enabled",
+          "local_asn",
+          "router_id",
+          "fib_mode",
+          "origin_prefixes",
+          "peers"
+        ]
+      },
+      "RoutingApproval": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "reviewer_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "decision": {
+            "type": "string"
+          },
+          "decided_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "reviewer_id",
+          "decision",
+          "decided_at"
+        ]
+      },
+      "RoutingRelease": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "change_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "machine_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "state": {
+            "type": "string"
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "pending": {
+            "type": "boolean"
+          },
+          "expired": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error_code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "revision",
+          "change_id",
+          "machine_id",
+          "state",
+          "verified",
+          "pending",
+          "expired",
+          "expires_at"
+        ]
       }
     },
     "securitySchemes": {
