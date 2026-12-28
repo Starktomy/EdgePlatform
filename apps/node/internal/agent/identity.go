@@ -9,10 +9,12 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"time"
 
 	"edge.local/platform/contracts/device"
@@ -31,8 +33,8 @@ func Enroll(ctx context.Context, dir string, addrs []string, caFile, tokenFile s
 	if err != nil {
 		return "", err
 	}
-	ca, err := os.ReadFile(caFile)
-	if err != nil || len(ca) > 128<<10 || !x509.NewCertPool().AppendCertsFromPEM(ca) {
+	ca, err := readTrustBundle(caFile)
+	if err != nil {
 		return "", errors.New("invalid CA file")
 	}
 	raw, err := os.ReadFile(tokenFile)
@@ -191,6 +193,71 @@ func (s *store) exchange(ctx context.Context, token []byte) error {
 		}
 	}
 	return last
+}
+
+func readTrustBundle(path string) ([]byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 || len(raw) > 128<<10 {
+		return nil, errors.New("invalid CA bundle file")
+	}
+	remaining := raw
+	seen := make(map[[32]byte]bool)
+	count := 0
+	now := time.Now()
+	for {
+		block, rest := pem.Decode(remaining)
+		if block == nil {
+			break
+		}
+		remaining = rest
+		if block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+			return nil, errors.New("CA bundle contains an unexpected PEM block")
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil || !cert.IsCA || !cert.BasicConstraintsValid || cert.KeyUsage&x509.KeyUsageCertSign == 0 ||
+			now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) {
+			return nil, errors.New("CA bundle contains an invalid certificate")
+		}
+		digest := sha256.Sum256(cert.Raw)
+		if seen[digest] {
+			return nil, errors.New("CA bundle contains a duplicate certificate")
+		}
+		seen[digest] = true
+		count++
+	}
+	if strings.TrimSpace(string(remaining)) != "" || count == 0 || count > 16 {
+		return nil, errors.New("CA bundle must contain 1 to 16 valid CA certificates")
+	}
+	return raw, nil
+}
+
+// Trust atomically replaces the persisted verification bundle while the node
+// is stopped. The new bundle must still verify the current node certificate,
+// allowing an operator to install an old+new overlap before CA activation.
+func Trust(dir, caFile string) error {
+	ca, err := readTrustBundle(caFile)
+	if err != nil {
+		return err
+	}
+	s, err := openStore(dir, false)
+	if err != nil {
+		return err
+	}
+	defer s.dir.Close()
+	if len(s.MachineID) == 0 {
+		return errors.New("finish enrollment before changing the CA bundle")
+	}
+	next := s.state
+	next.CA = ca
+	roots, err := next.roots()
+	if err != nil {
+		return err
+	}
+	if _, err = next.identity(roots); err != nil {
+		return errors.New("new CA bundle does not verify the current node certificate")
+	}
+	s.CA = ca
+	return s.save()
 }
 
 func (s *store) install(reply *pb.Certificate) error {

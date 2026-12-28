@@ -3,8 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/x509"
 	"database/sql"
 	"errors"
 	"flag"
@@ -24,11 +24,21 @@ import (
 )
 
 func runServiceCommand(ctx context.Context, command string, args []string) error {
+	if command == "keys" {
+		if len(args) == 0 || args[0] != "stage" && args[0] != "commit" && args[0] != "retire" {
+			return errors.New("usage: edge-api keys stage|commit|retire --config FILE --purpose web|control|machine_ca")
+		}
+	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	path := flags.String("config", "", "service configuration file")
 	var schema, role, email, password, output, kind, input, checksum string
+	var keyOperation, keyPurposeText, keyMaterialFile, keyMaterialKeyFile string
+	var keyRevision uint64
 	var expires time.Duration
+	if command == "keys" {
+		keyOperation, args = args[0], args[1:]
+	}
 	switch command {
 	case "migrate":
 		flags.StringVar(&schema, "schema", "", "pinned db/schema.sql")
@@ -43,16 +53,30 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		flags.StringVar(&role, "role", "", "finance, machine, cdn, proxy or network")
 		flags.StringVar(&email, "email", "", "staff login")
 		flags.StringVar(&password, "password-file", "", "private staff password file")
+	case "keys":
+		flags.StringVar(&keyPurposeText, "purpose", "", "web, control or machine_ca")
+		flags.StringVar(&keyMaterialFile, "file", "", "staged material or CA bundle file")
+		flags.StringVar(&keyMaterialKeyFile, "key-file", "", "staged machine CA private key file")
+		flags.Uint64Var(&keyRevision, "revision", 0, "version to retire")
 	}
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || *path == "" ||
+	parseErr := flags.Parse(args)
+	if parseErr != nil || flags.NArg() != 0 || *path == "" ||
 		(command == "migrate" && schema == "") || (command == "backup" && output == "") ||
-		(command == "restore" && input == "") {
+		(command == "restore" && input == "") || (command == "keys" && keyPurposeText == "") {
 		flags.SetOutput(os.Stderr)
 		flags.Usage()
-		if errors.Is(err, flag.ErrHelp) {
+		if errors.Is(parseErr, flag.ErrHelp) {
 			return nil
 		}
 		return errors.New("invalid command arguments")
+	}
+	var purpose keyPurpose
+	if command == "keys" {
+		var parsePurposeErr error
+		purpose, parsePurposeErr = parseKeyPurpose(keyPurposeText)
+		if parsePurposeErr != nil {
+			return parsePurposeErr
+		}
 	}
 	cfg, err := readConfig(*path)
 	if err != nil {
@@ -84,6 +108,12 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	if err = migrations.Check(startup, db); err != nil {
 		return err
 	}
+	if command == "keys" {
+		return runKeyOperation(startup, db, cfg, keyCommandOptions{
+			operation: keyOperation, purpose: purpose,
+			file: keyMaterialFile, keyFile: keyMaterialKeyFile, revision: keyRevision,
+		})
+	}
 	if command == "backup" {
 		return runBackup(startup, cfg, output, kind, expires)
 	}
@@ -113,18 +143,16 @@ func createStaff(ctx context.Context, db *sql.DB, role, email, path string) erro
 	return create(ctx, email, pwd)
 }
 
-func (c serviceConfig) prepare() (*replica, error) {
-	r := &replica{}
+func (c serviceConfig) prepareWithKeys(keys *loadedKeySet, roots *x509.CertPool, trust [32]byte) (*replica, error) {
+	if keys == nil || keys.CA == nil || roots == nil {
+		return nil, errors.New("machine CA and platform keys are required")
+	}
+	if err := validateSecretPair(keys.Web, keys.Control); err != nil {
+		return nil, err
+	}
+	r := &replica{controlKey: keys.Control, webKey: keys.Web, keys: keys, ca: keys.CA.Pair,
+		trustedCAs: roots, caTrustDigest: trust}
 	var err error
-	if r.controlKey, err = keyFile(c.ControlSecretFile); err != nil {
-		return nil, fmt.Errorf("control key: %w", err)
-	}
-	if r.webKey, err = keyFile(c.WebSecretFile); err != nil {
-		return nil, fmt.Errorf("web key: %w", err)
-	}
-	if bytes.Equal(r.controlKey, r.webKey) {
-		return nil, errors.New("web and control keys must be independent")
-	}
 	if r.send, err = challengemail.New(c.SMTP); err != nil {
 		return nil, err
 	}
@@ -154,7 +182,7 @@ func (c serviceConfig) prepare() (*replica, error) {
 		}
 		r.sites[i] = site{origin: cfg.Origin, dist: cfg.StaticDir, cert: cert, trustedProxyIPs: cfg.TrustedProxyIPs}
 	}
-	r.ca, r.server, err = c.Control.credentials()
+	r.server, err = c.Control.servingCertificate(roots)
 	if err != nil {
 		return nil, err
 	}
@@ -162,68 +190,201 @@ func (c serviceConfig) prepare() (*replica, error) {
 	return r, nil
 }
 
-// Bind the first deployment's persistent secrets and device trust root to
-// this database. Never replace this marker when a new replica tries to join.
-// Listener addresses and leaf certificates may differ or rotate independently.
+// The database writer binding contains only topology that must remain stable
+// across replicas. Rotating key material is tracked separately in
+// platform_key_versions so a writer identity check does not pin old secrets.
 func (r *replica) clusterDigest() []byte {
-	mac := hmac.New(sha256.New, r.controlKey)
-	mac.Write([]byte("edge-api/cluster/v1"))
-	for _, value := range [][]byte{r.webKey, r.ca.Certificate[0], []byte(r.sites[0].origin), []byte(r.sites[1].origin)} {
-		sum := sha256.Sum256(value)
-		mac.Write(sum[:])
+	h := sha256.New()
+	h.Write([]byte("edge-api/cluster/v1"))
+	for _, origin := range []string{r.sites[0].origin, r.sites[1].origin} {
+		sum := sha256.Sum256([]byte(origin))
+		h.Write(sum[:])
 	}
-	return mac.Sum(nil)
+	return h.Sum(nil)
 }
 
-func (r *replica) join(ctx context.Context, bootstrap, db *sql.DB) error {
+func (r *replica) join(ctx context.Context, bootstrap *sql.DB) error {
 	digest := r.clusterDigest()
 	_, err := bootstrap.ExecContext(ctx, `INSERT INTO settings_versions(id,category,revision,config_ref,digest)
  VALUES(?,'edge-api.cluster',1,'edge-api/cluster/v1',?) ON DUPLICATE KEY UPDATE id=id`, randomKey()[:16], digest)
 	if err != nil {
 		return fmt.Errorf("initialize cluster identity: %w", err)
 	}
+	return nil
+}
+
+func (r *replica) configureCheck(db *sql.DB) {
+	digest := r.clusterDigest()
 	r.check = func(call context.Context) error {
 		var stored []byte
 		if err := db.QueryRowContext(call, dbwriter.IdentityQuery).Scan(&stored); err != nil {
 			return err
 		}
-		if !hmac.Equal(stored, digest) {
-			return errors.New("replica web key, control key, origins or device CA differ from the initialized cluster")
+		if !bytes.Equal(stored, digest) {
+			return errors.New("replica origins differ from the initialized cluster")
+		}
+		state, err := readKeyState(call, db)
+		if err != nil {
+			return err
+		}
+		if err = stateMatchesKeySet(state, r.keys, r.caTrustDigest); err != nil {
+			return err
+		}
+		if err = r.currentKeyError(); err != nil {
+			return err
 		}
 		now := time.Now()
-		for _, leaf := range []time.Time{r.ca.Leaf.NotAfter, r.server.Leaf.NotAfter, r.sites[0].cert.Leaf.NotAfter, r.sites[1].cert.Leaf.NotAfter} {
+		effectiveCAs := make(map[[32]byte]bool)
+		for _, version := range append([]keyVersion{state.active[purposeMachineCA]}, state.retiring[purposeMachineCA]...) {
+			effectiveCAs[version.Digest] = true
+		}
+		for _, cert := range r.keys.CA.Certificates {
+			if effectiveCAs[sha256.Sum256(cert.Raw)] && !now.Before(cert.NotAfter) {
+				return errors.New("machine CA certificate expired")
+			}
+		}
+		for _, leaf := range []time.Time{r.server.Leaf.NotAfter, r.sites[0].cert.Leaf.NotAfter, r.sites[1].cert.Leaf.NotAfter} {
 			if !now.Before(leaf) {
 				return errors.New("replica certificate expired")
 			}
 		}
 		return nil
 	}
+}
+
+func (c serviceConfig) bindListeners(r *replica) error {
+	var opened []net.Listener
+	for i, addr := range []string{c.Portal.Listen, c.Console.Listen, c.Control.Listen} {
+		listener, err := net.Listen("tcp", addr)
+		if err != nil {
+			for _, existing := range opened {
+				_ = existing.Close()
+			}
+			return err
+		}
+		opened = append(opened, listener)
+		if i == 2 {
+			r.control = listener
+		} else {
+			r.sites[i].listener = listener
+		}
+	}
 	return nil
 }
 
-func (c serviceConfig) serve(ctx context.Context, bootstrap *sql.DB, options *mysql.Config) error {
-	r, err := c.prepare()
+func (c serviceConfig) prepareGeneration(ctx context.Context, db *sql.DB, files keyFiles, replicaID []byte) (*replica, error) {
+	state, err := readKeyState(ctx, db)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for i, addr := range []string{c.Portal.Listen, c.Console.Listen, c.Control.Listen} {
-		l, err := net.Listen("tcp", addr)
+	keys, roots, trust, err := localKeySet(files, state, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	r, err := c.prepareWithKeys(keys, roots, trust)
+	if err != nil {
+		keys.clearSecrets()
+		return nil, err
+	}
+	r.activeKeys = state
+	r.keyFiles = files
+	r.replicaID = replicaID
+	r.configureCheck(db)
+	r.keyRefresh = func(call context.Context, next keyState) error {
+		nextKeys, nextRoots, _, err := localKeySet(files, next, time.Now())
 		if err != nil {
 			return err
 		}
-		defer l.Close()
-		if i == 2 {
-			r.control = l
-		} else {
-			r.sites[i].listener = l
+		defer nextKeys.clearSecrets()
+		_, err = c.Control.servingCertificate(nextRoots)
+		return err
+	}
+	return r, nil
+}
+
+func (c serviceConfig) serve(ctx context.Context, bootstrap *sql.DB, options *mysql.Config) error {
+	files := c.keyFiles()
+	initialKeys, err := loadActiveKeySet(files, time.Now())
+	if err != nil {
+		return err
+	}
+	initialRoots := x509.NewCertPool()
+	for _, cert := range initialKeys.CA.Certificates {
+		initialRoots.AddCert(cert)
+	}
+	if stagedCA, stagedErr := loadCABundle(files.caCert+".next", files.caKey+".next", time.Now()); stagedErr == nil {
+		for _, cert := range stagedCA.Certificates {
+			initialRoots.AddCert(cert)
 		}
 	}
-	// Only the bootstrap connection may initialize an unbound database.
-	// The runtime pool stays lazy until all handlers and the binding exist.
-	db, err := databasePool(options, r.clusterDigest())
+	initial, err := c.prepareWithKeys(initialKeys, initialRoots, trustDigest([][32]byte{initialKeys.CA.activeDigest()}))
+	if err != nil {
+		initialKeys.clearSecrets()
+		return err
+	}
+	if err = initial.validateHandlers(bootstrap); err != nil {
+		initialKeys.clearSecrets()
+		_ = bootstrap.Close()
+		return err
+	}
+	digest := initial.clusterDigest()
+	startup, stop := context.WithTimeout(ctx, 10*time.Second)
+	err = withKeyLock(startup, bootstrap, func(conn *sql.Conn) error {
+		state, err := ensureKeyVersions(startup, conn, files, time.Now())
+		if err != nil {
+			return err
+		}
+		keys, _, _, err := localKeySet(files, state, time.Now())
+		if err != nil {
+			return err
+		}
+		keys.clearSecrets()
+		return initial.join(startup, bootstrap)
+	})
+	stop()
+	initialKeys.clearSecrets()
+	_ = bootstrap.Close()
+	if err != nil {
+		return err
+	}
+
+	// The runtime pool checks only stable origins. Active key versions are
+	// verified on startup, readiness probes and each generation's monitor.
+	db, err := databasePool(options, digest)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	return r.serve(ctx, db, bootstrap)
+	replicaID := randomKey()[:16]
+	first := true
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		r, err := c.prepareGeneration(ctx, db, files, replicaID)
+		if err != nil {
+			return err
+		}
+		if !first {
+			r.started = nil
+		}
+		check, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err = r.check(check)
+		cancel()
+		if err != nil {
+			r.keys.clearSecrets()
+			return err
+		}
+		if err = c.bindListeners(r); err != nil {
+			r.keys.clearSecrets()
+			return err
+		}
+		err = r.serve(ctx, db)
+		r.keys.clearSecrets()
+		if errors.Is(err, errKeyRotation) {
+			first = false
+			continue
+		}
+		return err
+	}
 }

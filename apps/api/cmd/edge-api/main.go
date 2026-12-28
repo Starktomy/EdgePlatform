@@ -32,13 +32,6 @@ func controlSecret() ([]byte, error) {
 	// API and stream owners must agree on the key used to open persisted
 	// plans. Only the dev stack launcher may generate a disposable value.
 	value := strings.TrimSpace(os.Getenv("EDGE_CONTROL_SECRET"))
-	legacy := strings.TrimSpace(os.Getenv("EDGE_SUBSCRIPTION_SECRET"))
-	if value != "" && legacy != "" && value != legacy {
-		return nil, errors.New("EDGE_CONTROL_SECRET conflicts with EDGE_SUBSCRIPTION_SECRET")
-	}
-	if value == "" {
-		value = legacy
-	}
 	if value == "" {
 		return nil, errors.New("EDGE_CONTROL_SECRET is required")
 	}
@@ -53,15 +46,15 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if len(os.Args) < 2 {
-		return errors.New("usage: edge-api serve | migrate | backup | restore | create-staff --config FILE")
+		return errors.New("usage: edge-api serve | migrate | backup | restore | create-staff | keys stage|commit|retire --config FILE")
 	}
 	switch os.Args[1] {
 	case "dev", "dev-ha", "replica-dev", "cdn-status-dev", "cdn-publish-dev":
 		return runDevelopment(ctx, os.Args[1:])
-	case "serve", "migrate", "backup", "restore", "create-staff":
+	case "serve", "migrate", "backup", "restore", "create-staff", "keys":
 		return runServiceCommand(ctx, os.Args[1], os.Args[2:])
 	default:
-		return errors.New("unknown command (expected serve, migrate, backup, restore or create-staff)")
+		return errors.New("unknown command (expected serve, migrate, backup, restore, create-staff or keys)")
 	}
 }
 

@@ -15,7 +15,7 @@ import (
 )
 
 func command(ctx context.Context, args []string) error {
-	const usage = "usage: edge-node enroll --endpoints host:port[,host:port] --ca FILE --token-file FILE --state DIR | edge-node run --state DIR [--proxy-state PROXY_DIR] [--cdn-state CDN_DIR] [--routing-state ROUTING_DIR] | edge-node renew --state DIR"
+	const usage = "usage: edge-node enroll --endpoints host:port[,host:port] --ca FILE --token-file FILE --state DIR | edge-node run --state DIR [--proxy-state PROXY_DIR] [--cdn-state CDN_DIR] [--routing-state ROUTING_DIR] | edge-node renew --state DIR | edge-node trust --ca FILE --state DIR"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -33,6 +33,9 @@ func command(ctx context.Context, args []string) error {
 		flags.StringVar(&ca, "ca", "", "CA certificate bundle")
 		flags.StringVar(&token, "token-file", "", "one-time token file")
 	}
+	if args[0] == "trust" {
+		flags.StringVar(&ca, "ca", "", "CA certificate bundle")
+	}
 	if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *dir == "" {
 		return errors.New(usage)
 	}
@@ -46,12 +49,17 @@ func command(ctx context.Context, args []string) error {
 		id, err = agent.Enroll(ctx, *dir, strings.Split(targets, ","), ca, token)
 	case "renew":
 		id, err = agent.Renew(ctx, *dir)
+	case "trust":
+		if ca == "" {
+			return errors.New(usage)
+		}
+		err = agent.Trust(*dir, ca)
 	case "run":
 		return agent.RunWithModules(ctx, *dir, proxy, cdn, routing)
 	default:
 		return errors.New(usage)
 	}
-	if err == nil {
+	if err == nil && id != "" {
 		fmt.Println(id)
 	}
 	return err

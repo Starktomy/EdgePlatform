@@ -185,7 +185,7 @@ func (s *controlAPI) Fetch(in *pb.ArtifactRequest, stream pb.MachineControl_Fetc
 	return nil
 }
 
-func newControlServer(db *sql.DB, authority, serving tls.Certificate, owner []byte, endpoints []string, secret []byte) (*grpc.Server, error) {
+func newControlServer(db *sql.DB, authority tls.Certificate, roots *x509.CertPool, serving tls.Certificate, owner []byte, endpoints []string, secret []byte) (*grpc.Server, error) {
 	ca, err := x509.ParseCertificate(authority.Certificate[0])
 	if err != nil {
 		return nil, err
@@ -195,14 +195,16 @@ func newControlServer(db *sql.DB, authority, serving tls.Certificate, owner []by
 		time.Now().Before(ca.NotBefore) || !time.Now().Before(ca.NotAfter) {
 		return nil, errors.New("invalid device certificate authority")
 	}
-	roots := x509.NewCertPool()
+	if roots == nil {
+		roots = x509.NewCertPool()
+	}
 	roots.AddCert(ca)
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{serving},
 		ClientCAs: roots, ClientAuth: tls.VerifyClientCertIfGiven}
 	rpc := grpc.NewServer(grpc.Creds(credentials.NewTLS(cfg)), grpc.WaitForHandlers(true), grpc.MaxRecvMsgSize(256<<10), grpc.MaxSendMsgSize(256<<10),
 		grpc.MaxConcurrentStreams(64), grpc.ConnectionTimeout(5*time.Second))
 	api := &controlAPI{
-		auth:     machineauth.New(db, ca, signer, endpoints),
+		auth:     machineauth.NewWithRoots(db, ca, roots, signer, endpoints),
 		streams:  machinestream.NewWithSecret(db, owner, endpoints, 2*time.Second, 8*time.Second, secret),
 		metering: metering.New(db),
 	}

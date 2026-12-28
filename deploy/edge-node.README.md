@@ -53,5 +53,24 @@ workers are enabled by an explicit local service configuration and use
 separate state directories. A routing-enabled node must also provide the
 approved `--routing-state` directory and the restricted `edge-router` worker.
 
+## Machine CA rotation
+
+Before EdgeAPI activates a new machine CA, stop the node and install a public
+bundle containing both the current CA and the new CA. The `trust` command
+validates the file and verifies that it still accepts the node's current
+certificate, then updates `state.json` with one synced atomic rename.
+
+~~~bash
+systemctl stop edge-node.service
+runuser -u edge-node -- /opt/edge-node/current/edge-node trust \
+  --ca /etc/edge-node/machine-ca.pem --state /var/lib/edge-node
+systemctl start edge-node.service
+~~~
+
+After EdgeAPI commits and retires the old CA, the node can renew onto the new
+CA. Once every node has renewed, a bundle containing only the active CA may be
+installed the same way. `trust` refuses a bundle that does not verify the
+node's current certificate and never prints private material.
+
 The package is built for the matching Linux architecture. Build a separate
 release for arm64 or another target and verify its checksum before install.

@@ -73,11 +73,11 @@ KEYS=/opt/edge-api/current/keys.sh
 | --- | --- |
 | `cluster/web.key` | 所有副本使用同一文件。按客户与员工分别派生身份密钥和分页游标密钥 |
 | `cluster/control.key` | 所有副本使用同一文件。用于订阅凭据、代理、路由、托管 DNS 和证书等持久数据 |
-| `cluster/machine-ca.pem`、`cluster/machine-ca.key` | 所有副本持有这套在线设备 CA，签发和续签机器凭据。仅向 EdgeNode 分发 CA 公共证书 |
+| `cluster/machine-ca.pem`、`cluster/machine-ca.key` | 所有副本持有设备 CA PEM 集合。与 `machine-ca.key` 匹配的证书用于签发和续签机器凭据，其余已登记证书只作为重叠验证材料；向 EdgeNode 只分发公共证书集合 |
 | `control-a/server.pem`、`control-a/server.key` | 只发给 A，安装到 `/etc/edge-api/control/`。B 使用 `control-b` 的证书与私钥 |
 | 门户、控制台和数据库证书 | 单独提供。两站后端证书的 SAN 分别覆盖各自对外域名，入口信任其签发链 |
 
-将两份主密钥和设备 CA 加密备份，限制恢复权限。生成的主密钥为两个独立的 48 字节随机值，以无填充 base64url 保存。自带主密钥解码后至少 32 字节。设备 CA 有效期 3650 天，控制证书有效期 365 天。提前告警，在新目录签发替换证书并逐台重启。当前不支持不停机轮换设备 CA 或主密钥。直接重新生成会导致无法加入原集群或无法读取旧凭据。
+将两份主密钥和设备 CA 加密备份，限制恢复权限。生成的主密钥为两个独立的 48 字节随机值，以无填充 base64url 保存。自带主密钥解码后至少 32 字节。设备 CA 有效期 3650 天，控制证书有效期 365 天。提前告警，并按下方 staged/commit/retire 流程轮换主密钥与设备 CA。Web 和控制密钥不保留旧兼容：提交后旧会话、游标、派生凭据及旧控制密钥加密的数据不会自动恢复，必须提前备份、重新签发或重建。设备 CA 提交后仍保留旧 CA 作为验证材料，直到显式退役。
 
 将 `cluster` 和本副本的材料经受控渠道分发至各自的主机。示例从仅 root 可读的临时目录安装。A、B 各自的源目录中只放本机的 `control` 文件。不要把私钥放进仓库、镜像、发布包、日志或命令行。
 
@@ -134,7 +134,7 @@ edge-api restore --config /etc/edge-restore/server.json \
 4. `smtp` 使用隐式 TLS 中继和有效发件地址，通常监听 465。需要认证时成对提供 `username`、`password_file`，中继需支持 AUTH PLAIN。免认证中继省略这两个字段。注册和员工 MFA 均需实际收信。启动时只校验配置，邮件可达性需要另测。
 5. 所有副本使用相同的 ACME 目录。`EDGE_ACME_DIRECTORY` 默认指向正式 Let's Encrypt。联调时在启动前通过 systemd 覆盖文件指向测试目录，使用独立 DNS 区域。恢复演练中应隔离外部 DNS、CA 和邮件出口，防止后台任务触达真实客户。
 
-首次启动的副本会在 `settings_versions` 绑定两份主密钥、设备 CA 和两个站点的 `origin`。其他副本不一致会拒绝启动。监听地址和叶证书可以不同。请在启动第一台之前核对绑定内容。长期运行的 `serve` 从文件加载密钥，开发环境变量不会覆盖这些文件。服务不会自动建表、预置员工和套餐或启用模拟支付。
+首次启动的副本会在 `settings_versions` 绑定两个站点的 `origin`，并在 `platform_key_versions` 初始化 `web`、`control`、`machine_ca` 各一个 `active` 版本。其他副本必须观察同一 active 集合，否则拒绝启动。监听地址和叶证书可以不同。运行中的副本持续把本地观察写入 `platform_key_observations`，并自动读取配置路径旁的 `.next` 暂存材料。请在启动第一台之前核对绑定内容。长期运行的 `serve` 从文件加载密钥，开发环境变量不会覆盖这些文件。服务不会自动建表、预置员工和套餐或启用模拟支付。
 
 在一台机器上为每位操作员单独创建员工账号。可选角色为 `machine`、`network`、`cdn`、`proxy`、`finance`。网络计划的提交者和两名审批人使用三个独立账号。下例先将本次员工密码通过受控方式写入 `/run/edge-staff/password`，目录归 `edge-api` 且权限为 `0700`，文件归该账号且权限为 `0400`。密码至少 12 个字符且不超过 72 个 UTF-8 字节。创建后清理该文件。
 
@@ -160,20 +160,60 @@ systemctl status edge-api.service
   /opt/edge-api https://portal.example.net/readyz
 ~~~
 
-密钥轮换必须由所有对等副本共同执行。`rotate-keys.sh` 只生成权限为 `0400` 的 staged 文件，不会覆盖活动密钥。入口摘除、停止全部副本、分发同一 staged 文件、完成数据库和凭据备份后，才可以原子替换并逐台启动。当前控制密钥和 Web 密钥参与集群摘要及派生凭据，轮换会使旧会话和由旧密钥派生的未重新发布凭据失效，必须安排维护窗口并完成客户重新登录和订阅重发。
+密钥轮换分为 `stage`、`commit`、`retire` 三个阶段。数据库只在 `platform_key_versions` 保存 purpose、revision、SHA-256 digest 和状态，不保存密钥本身；副本通过 `platform_key_observations` 报告当前观察。命令和脚本只输出 purpose、revision、state 或 digest，不输出密钥内容。
+
+1. 先备份数据库、当前主密钥和设备 CA。在受控环境执行一次 `rotate-keys.sh` 生成待提交材料；不要在每台副本分别执行，否则会生成不同密钥。脚本使用临时文件、精确权限 `0400`、同步和不覆盖发布生成 `.next` 文件。
+2. 把相同的 `.next` 文件分发到每个副本原配置路径旁，例如 `/etc/edge-api/cluster/web.key.next`。文件归 `edge-api` 所有且权限为 `0400`。机器 CA 的 `.next` bundle 包含新 CA 和现有验证 CA。
+以下 `edge-api` 命令应以 `edge-api` 账号执行（例如加 `runuser -u edge-api --`），因为服务只接受归执行账号所有的私有文件。
+
+3. 在一台可连接写库的副本上登记暂存版本。命令验证格式、密钥独立性、CA 与私钥匹配、重叠信任和依赖关系，然后记录为 `staged`：
 
 ~~~bash
-/opt/edge-api/current/rotate-keys.sh /etc/edge-api/cluster web
-/opt/edge-api/current/rotate-keys.sh /etc/edge-api/cluster control
+/opt/edge-api/current/edge-api keys stage --config /etc/edge-api/server.json --purpose web
+/opt/edge-api/current/edge-api keys stage --config /etc/edge-api/server.json --purpose control
+/opt/edge-api/current/edge-api keys stage --config /etc/edge-api/server.json --purpose machine_ca
 ~~~
+
+   `stage` 默认读取配置路径旁的 `.next`。也可通过 `--file`（`machine_ca` 同时使用 `--key-file`）指向外部私有文件；命令验证后以 `0400` 原子复制到对应 `.next`，不覆盖内容不同的已有暂存文件。
+
+4. 轮换前确保所有副本运行同一支持密钥版本观察的 EdgeAPI 版本。所有运行副本在心跳中读取 `.next` 并报告观察。`commit` 要求至少一个存活副本，且每个存活副本对三个 purpose 都报告同一 active 版本、对目标 purpose 报告相同 staged revision 与 digest；`machine_ca` 还必须报告包含旧验证 CA 的重叠 bundle。任一运行副本不一致时拒绝激活：
+
+~~~bash
+/opt/edge-api/current/edge-api keys commit --config /etc/edge-api/server.json --purpose web
+~~~
+
+   `commit` 在一个事务中把旧 `active` 置为 `retiring`、新版本置为 `active`。运行副本检测到变化后会短暂返回 `/readyz` 503、排空旧 HTTPS 连接并以新密钥重建 HTTP 与 gRPC 服务；设备控制流会重连。停机或未拿到相同材料的副本重启时会因 active 集合不一致而拒绝服务。
+5. 所有副本都在新 active 集合上就绪后，显式 retire 上一版本：
+
+~~~bash
+/opt/edge-api/current/edge-api keys retire --config /etc/edge-api/server.json --purpose web --revision 1
+~~~
+
+   Web 和控制密钥在 `commit` 后即不再被接受，`retiring` 只表示等待清理的旧版本。轮换控制密钥会使旧会话、CSRF/游标、订阅/代理/路由等派生凭据以及用旧密钥加密的 DNS、证书和路由配置失效；Web 密钥轮换会使旧会话和客户身份在不同受众间的派生密钥变化。执行前必须安排重新签发、重建和客户重新登录。
+6. 全副本就绪后，用临时文件加 `mv -T` 原子替换各主机的活动文件并移除对应 `.next`，为下一次轮换腾出暂存路径。机器 CA 的证书和私钥是两个文件，无法作为一次原子 rename 完成；应在排空窗口执行，或继续使用已提交的 `.next`，等维护窗口再安装活动路径。
+
+设备 CA 轮换时，API 和节点都需要重叠信任：
+
+1. 在 API 主机分发新的 `machine-ca.pem.next`（含新 CA 与现有验证 CA）和 `machine-ca.key.next`，执行 `keys stage --purpose machine_ca`。新 bundle 保留旧 CA，私钥匹配新证书。
+2. 在提交前把同一份公共 bundle 更新到每个节点。停止节点服务后以同一低权限账号执行 `edge-node trust --ca /etc/edge-node/machine-ca.pem --state /var/lib/edge-node`，再启动服务。`trust` 会拒绝不能验证当前节点证书的 bundle，并以 0600 状态文件原子保存。
+3. 执行 `keys commit --purpose machine_ca`。服务端仍接受旧 CA 签发的 mTLS 证书，但开始用新 CA 签发和续签设备证书；节点续签后会把客户端证书切换到新 CA。
+4. 在受控目录把已提交的 `machine-ca.pem.next` 与 `machine-ca.key.next` 安装为新的 CA bundle 和活动私钥，再用 `keys.sh issue` 为每个副本重新签发控制证书并原子安装。仍由旧 CA 签发的控制证书在 retire 旧 CA 后会令副本不就绪。
+5. 确认在线节点均已换发新证书后执行：
+
+~~~bash
+/opt/edge-api/current/edge-api keys retire --config /etc/edge-api/server.json \
+    --purpose machine_ca --revision 1
+~~~
+
+   API 立即从有效信任集合移除旧 CA；之后可把节点 bundle 精简为只含新 CA。若设备尚未全部过渡，不要执行 retire；旧设备会立即无法建立 mTLS 控制连接。
 
 ## 接入负载均衡和节点
 
 在两台入口主机上核对 `haproxy.cfg` 的地址、域名、证书和后端列表。`/etc/haproxy/edge-web.pem` 包含覆盖两站的前端证书链与私钥，`edge-web-ca.pem` 包含后端证书的受信 CA。仅允许服务账号读取私钥。模板采用 HTTPS 回源并校验主机名，对未知 Host 返回 403。禁用包含完整订阅路径、令牌、Cookie、密码和验证码的日志。用 `haproxy -c -f /etc/haproxy/haproxy.cfg` 校验配置后按所在系统方式启用。
 
-两个入口池分别检查 `GET /readyz`，连续两次失败摘除，连续两次成功重新接入。`GET /livez` 只检查进程能否响应。探测必须使用正确的 TLS 和 Host，两个路径也接受 HEAD。`/readyz` 检查集群绑定、数据库可访问性、全局只读标志和证书期限。停机排空期间或依赖检查失败时返回 503。它不验证 SMTP 交付或数据库所有写权限。
+两个入口池分别检查 `GET /readyz`，连续两次失败摘除，连续两次成功重新接入。`GET /livez` 只检查进程能否响应。探测必须使用正确的 TLS 和 Host，两个路径也接受 HEAD。`/readyz` 检查站点 origin 绑定、`platform_key_versions` 单一 active 集合、本地观察与 active 集合是否一致、数据库可访问性、全局只读标志和证书期限。停机排空、密钥提交/退役等待或依赖检查失败时返回 503。它不验证 SMTP 交付或数据库所有写权限。
 
-运行池每次建立物理连接都核对集群身份和可写状态。切换写库时必须终止通往旧库的池连接并隔离旧主。避免在同一条后端连接上透明切换不同数据库。只读或集群标记不匹配的目标会被拒绝。连接不可用时业务 API 返回可重试的 503，客户端须保留原幂等键。
+运行池每次建立物理连接都核对稳定的站点 origin 集群身份和可写状态；活动密钥集合由启动、就绪探测和副本观察循环单独核对。切换写库时必须终止通往旧库的池连接并隔离旧主。避免在同一条后端连接上透明切换不同数据库。只读或集群标记不匹配的目标会被拒绝。连接不可用时业务 API 返回可重试的 503，客户端须保留原幂等键。
 
 从允许回源的主机逐一核对。`--connect-to` 保留对外 Host 和 TLS 主机名，同时连接真实后端端口。
 
@@ -246,6 +286,7 @@ mariadb --defaults-file=/secure/restore.cnf --binary-mode --database=edge_restor
 | --- | --- |
 | `make api-bundle-smoke` | 从包内解压、校验权限与清单、运行密钥脚本、加载模板、两份独立控制证书、两站和跨副本登录 |
 | `make node-bundle-smoke` | 从包内解压、校验 EdgeNode 清单、权限、SHA256 和低权限 systemd 单元 |
+| `make key-rotation-smoke` | 两个真实副本执行 web、control 和重叠机器 CA 的 stage、观察校验、commit、热切换与 retire |
 | `make replica-smoke` | 迁移、MFA、分页、幂等、强停副本、整套重启、设备重连和跨副本注销 |
 | `make ingress-smoke` | 使用真实 HAProxy，验证前后端 TLS、Host 过滤、来源重写、轮流强停两个后端和数据库连接恢复。可设 `HAPROXY_BIN` |
 | `make database-restart-smoke` | 使用独立的临时 MariaDB 服务和 TLS 账号，验证证书、只读、停机、重启及节点新回执。`MARIADB_BASEDIR` 默认 `/usr`，需包含 `bin/mariadb-install-db`、`sbin/mariadbd` 和系统表脚本，`localhost` 须解析为回环地址 |

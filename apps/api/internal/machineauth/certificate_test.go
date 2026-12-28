@@ -108,6 +108,39 @@ func TestMachineCertificateProfile(t *testing.T) {
 	wantCode(t, err, codes.Unavailable)
 }
 
+func TestMachineCertificateOverlappingTrust(t *testing.T) {
+	oldCA, oldSigner := testCA(t, 3*time.Hour)
+	newCA, newSigner := testCA(t, 3*time.Hour)
+	id := random(16)
+	key := testKey()
+	old, err := New(nil, oldCA, oldSigner, nil).sign(id, key.Public().(ed25519.PublicKey))
+	check(t, err)
+
+	roots := x509.NewCertPool()
+	roots.AddCert(oldCA)
+	roots.AddCert(newCA)
+	s := NewWithRoots(nil, newCA, roots, newSigner, []string{"local.test:443"})
+	verified, err := s.verify(old.cert.Raw)
+	check(t, err)
+	if !bytes.Equal(verified.digest[:], old.digest[:]) {
+		t.Fatal("old verification material changed")
+	}
+	rotated, err := s.sign(id, key.Public().(ed25519.PublicKey))
+	check(t, err)
+	if _, err = rotated.cert.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		t.Fatal("new leaf does not verify against overlapping bundle", err)
+	}
+	if !bytes.Equal(rotated.cert.RawSubjectPublicKeyInfo, old.cert.RawSubjectPublicKeyInfo) {
+		t.Fatal("expected same public key in certificate profile test")
+	}
+
+	newOnly := x509.NewCertPool()
+	newOnly.AddCert(newCA)
+	if _, err = NewWithRoots(nil, newCA, newOnly, newSigner, nil).verify(old.cert.Raw); status.Code(err) != codes.Unauthenticated {
+		t.Fatal("retired verification CA remained accepted")
+	}
+}
+
 func TestMachineRequestValidation(t *testing.T) {
 	s := New(nil, nil, nil, nil)
 	ctx := t.Context()

@@ -1,4 +1,5 @@
-// Package privatefile reads secrets owned by the local service account.
+// Package privatefile reads and atomically creates secrets owned by the local
+// service account.
 package privatefile
 
 import (

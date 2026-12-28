@@ -25,7 +25,7 @@ def exercise():
         admin, app, query = database(stack, work)
         migration = write(work / "migration.json", {"database": admin})
         command(api, ["migrate", "--config", migration, "--schema", ROOT / "db/schema.sql"], env)
-        assert query("SELECT COUNT(*) FROM edge_schema_migrations") == "2"
+        assert query("SELECT COUNT(*) FROM edge_schema_migrations") == "4"
         secret = write(work / "dump.sql", "")
         Path(secret).unlink()
         result = command(api, ["backup", "--config", write(work / "app.json", {"database": app}),
@@ -41,7 +41,7 @@ def exercise():
         checksum = hashlib.sha256(raw).hexdigest()
         command(api, ["restore", "--config", write(work / "restore.json", restore_cfg),
                       "--input", secret, "--sha256", checksum], env)
-        assert second_query("SELECT COUNT(*) FROM edge_schema_migrations") == "2"
+        assert second_query("SELECT COUNT(*) FROM edge_schema_migrations") == "4"
         assert second_query("SELECT COUNT(*) FROM backup_manifests") == "0"
         print("OK  Incremental migrations, verified logical backup and empty-target restore")
 

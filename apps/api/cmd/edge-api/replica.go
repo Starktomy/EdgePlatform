@@ -5,6 +5,7 @@ import (
 	"crypto/hkdf"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -45,12 +46,39 @@ type replica struct {
 	sites              [2]site
 	control            net.Listener
 	ca, server         tls.Certificate
+	trustedCAs         *x509.CertPool
+	caTrustDigest      [32]byte
+	activeKeys         keyState
+	keyFiles           keyFiles
+	replicaID          []byte
+	keys               *loadedKeySet
+	keyRefresh         func(context.Context, keyState) error
 	endpoints          []string
 	controlKey, webKey []byte
 	send               func(context.Context, string, string, string) error
 	development        bool
 	started            func()
 	check              func(context.Context) error
+	keyMu              sync.RWMutex
+	keyStale           bool
+}
+
+var errKeyRotation = errors.New("platform key rotation requested")
+
+func (r *replica) setKeyStale(stale bool) {
+	r.keyMu.Lock()
+	r.keyStale = stale
+	r.keyMu.Unlock()
+}
+
+func (r *replica) currentKeyError() error {
+	r.keyMu.RLock()
+	stale := r.keyStale
+	r.keyMu.RUnlock()
+	if stale {
+		return errors.New("platform key state unavailable or update pending")
+	}
+	return nil
 }
 
 func databasePool(cfg *mysql.Config, digest []byte) (*sql.DB, error) {
@@ -142,47 +170,137 @@ func withHealth(ctx context.Context, origin string, check func(context.Context) 
 	})
 }
 
-func (r *replica) serve(parent context.Context, db, bootstrap *sql.DB) error {
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
-	owner := randomKey()[:16]
-	ownerID := hex.EncodeToString(owner)
-	rpc, err := newControlServer(db, r.ca, r.server, owner, r.endpoints, r.controlKey)
-	if err != nil {
-		return err
+func (r *replica) monitorKeys(ctx context.Context, db *sql.DB, rotate chan<- struct{}) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	var lastHeartbeat time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			call, cancel := context.WithTimeout(ctx, 2*time.Second)
+			state, err := readKeyState(call, db)
+			if err != nil {
+				r.setKeyStale(true)
+				cancel()
+				continue
+			}
+			if matchErr := stateMatchesKeySet(state, r.keys, r.caTrustDigest); matchErr != nil {
+				if r.keyRefresh != nil && r.keyRefresh(call, state) == nil {
+					r.setKeyStale(false)
+					select {
+					case rotate <- struct{}{}:
+					default:
+					}
+					cancel()
+					return
+				}
+				r.setKeyStale(true)
+			} else {
+				r.setKeyStale(false)
+			}
+			if lastHeartbeat.IsZero() || now.Sub(lastHeartbeat) >= time.Second {
+				observations, observationErr := buildKeyObservation(r.keyFiles, state, r.replicaID, now)
+				if observationErr == nil {
+					observationErr = writeKeyObservation(call, db, r.replicaID, observations)
+				}
+				if observationErr != nil {
+					r.setKeyStale(true)
+				}
+				lastHeartbeat = now
+			}
+			cancel()
+		}
 	}
-	cdnSites := cdnapi.NewWithSecret(db, nil, r.controlKey)
+}
+
+type replicaServices struct {
+	cdn           *cdnapi.Service
+	subscriptions *subscription.Service
+	provision     *provision.Service
+	routing       *routing.Service
+	shop          *commerce.Service
+	inventory     *fleet.Service
+}
+
+func (r *replica) buildServices(db *sql.DB) (*replicaServices, error) {
 	subscriptions, err := subscription.New(db, r.controlKey)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	provisioner, err := provision.New(db, r.controlKey)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	router, err := routing.New(db, r.controlKey)
 	if err != nil {
+		return nil, err
+	}
+	return &replicaServices{
+		cdn: cdnapi.NewWithSecret(db, nil, r.controlKey), subscriptions: subscriptions,
+		provision: provisioner, routing: router, shop: commerce.New(db), inventory: fleet.New(db),
+	}, nil
+}
+
+func (r *replica) siteHandler(db *sql.DB, audience string, ep site, services *replicaServices) (http.Handler, error) {
+	identityKey, cursorKey, err := webKeys(r.webKey, audience)
+	if err != nil {
+		return nil, err
+	}
+	return httpapi.New(httpapi.Config{
+		Audience: audience, Origin: ep.origin, Static: os.DirFS(ep.dist), TrustedProxyIPs: ep.trustedProxyIPs,
+		Identity: identity.New(db, identityKey, r.send), Commerce: services.shop, Key: cursorKey,
+		SandboxCheckout: r.development && audience == httpapi.Customer,
+		Fleet:           services.inventory, CDN: services.cdn, Subscription: services.subscriptions, Provision: services.provision,
+		Routing: services.routing, Metering: metering.New(db), ControlEndpoints: r.endpoints,
+	})
+}
+
+// Validate every handler before a first replica writes cluster identity.
+func (r *replica) validateHandlers(db *sql.DB) error {
+	services, err := r.buildServices(db)
+	if err != nil {
 		return err
 	}
-	shop := commerce.New(db)
-	inventory := fleet.New(db)
+	for i, audience := range []string{httpapi.Customer, httpapi.Staff} {
+		if _, err = r.siteHandler(db, audience, r.sites[i], services); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *replica) serve(parent context.Context, db *sql.DB) error {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	defer func() {
+		if r.control != nil {
+			_ = r.control.Close()
+		}
+		for _, site := range r.sites {
+			if site.listener != nil {
+				_ = site.listener.Close()
+			}
+		}
+	}()
+	owner := randomKey()[:16]
+	ownerID := hex.EncodeToString(owner)
+	rpc, err := newControlServer(db, r.ca, r.trustedCAs, r.server, owner, r.endpoints, r.controlKey)
+	if err != nil {
+		return err
+	}
+	services, err := r.buildServices(db)
+	if err != nil {
+		return err
+	}
 	var servers [2]*http.Server
 	for i, audience := range []string{httpapi.Customer, httpapi.Staff} {
 		ep := r.sites[i]
 		if st, err := os.Stat(filepath.Join(ep.dist, "index.html")); err != nil || !st.Mode().IsRegular() {
 			return fmt.Errorf("missing %s frontend index.html", audience)
 		}
-		identityKey, cursorKey, err := webKeys(r.webKey, audience)
-		if err != nil {
-			return err
-		}
-		h, err := httpapi.New(httpapi.Config{
-			Audience: audience, Origin: ep.origin, Static: os.DirFS(ep.dist), TrustedProxyIPs: ep.trustedProxyIPs,
-			Identity: identity.New(db, identityKey, r.send), Commerce: shop, Key: cursorKey,
-			SandboxCheckout: r.development && audience == httpapi.Customer,
-			Fleet:           inventory, CDN: cdnSites, Subscription: subscriptions, Provision: provisioner,
-			Routing: router, Metering: metering.New(db), ControlEndpoints: r.endpoints,
-		})
+		h, err := r.siteHandler(db, audience, ep, services)
 		if err != nil {
 			return err
 		}
@@ -200,44 +318,51 @@ func (r *replica) serve(parent context.Context, db, bootstrap *sql.DB) error {
 			TLSConfig: &tls.Config{Certificates: []tls.Certificate{ep.cert}, MinVersion: tls.VersionTLS12},
 		}
 	}
-	// Validate all handlers before binding the initial cluster identity. A
-	// misconfigured first replica must never pin a key in a new database.
-	startup, stopCheck := context.WithTimeout(ctx, 10*time.Second)
 	if !r.development {
-		err = r.join(startup, bootstrap, db)
-		_ = bootstrap.Close()
-	}
-	if err == nil {
-		err = r.check(startup)
-	}
-	stopCheck()
-	if err != nil {
-		return err
+		observations, observationErr := buildKeyObservation(r.keyFiles, r.activeKeys, r.replicaID, time.Now())
+		if observationErr != nil {
+			return observationErr
+		}
+		startup, stop := context.WithTimeout(ctx, 5*time.Second)
+		observationErr = writeKeyObservation(startup, db, r.replicaID, observations)
+		stop()
+		if observationErr != nil {
+			return observationErr
+		}
 	}
 	for i, s := range servers {
 		s.Handler = withHealth(ctx, r.sites[i].origin, r.check, s.Handler)
 	}
 	failures := make(chan error, 3)
 	var workers sync.WaitGroup
-	workers.Go(func() { runFulfillment(ctx, shop) })
-	workers.Go(func() { cdnSites.RunACME(ctx, 15*time.Second) })
-	workers.Go(func() { cdnSites.RunLeaseRenewals(ctx) })
+	workers.Go(func() { runFulfillment(ctx, services.shop) })
+	workers.Go(func() { services.cdn.RunACME(ctx, 15*time.Second) })
+	workers.Go(func() { services.cdn.RunLeaseRenewals(ctx) })
 	for i, s := range servers {
 		go func() { failures <- s.ServeTLS(r.sites[i].listener, "", "") }()
 	}
 	go func() { failures <- rpc.Serve(r.control) }()
+	rotate := make(chan struct{}, 1)
+	monitorCtx, stopMonitor := context.WithCancel(ctx)
+	if !r.development {
+		go r.monitorKeys(monitorCtx, db, rotate)
+	}
 	log.Printf("EdgeAPI ready, control %s owner %s", r.control.Addr(), ownerID)
 	if r.started != nil {
 		r.started()
 	}
+	var runErr error
 	select {
 	case <-ctx.Done():
-	case err = <-failures:
-		if err == nil {
-			err = errors.New("unexpected listener exit")
+	case runErr = <-failures:
+		if runErr == nil {
+			runErr = errors.New("unexpected listener exit")
 		}
+	case <-rotate:
+		runErr = errKeyRotation
 	}
 	cancel()
+	stopMonitor()
 	// Device streams are long-lived. Closing them immediately lets the peer
 	// reconnect while accepted HTTPS requests and background jobs drain.
 	drain, stop := context.WithTimeout(context.Background(), 15*time.Second)
@@ -257,5 +382,10 @@ func (r *replica) serve(parent context.Context, db, bootstrap *sql.DB) error {
 	case <-drain.Done():
 		return errors.New("replica shutdown deadline exceeded")
 	}
-	return err
+	if !r.development {
+		cleanup, stop := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = clearKeyObservation(cleanup, db, r.replicaID)
+		stop()
+	}
+	return runErr
 }

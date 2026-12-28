@@ -205,34 +205,27 @@ func originHost(origin string) (string, error) {
 	return u.Hostname(), nil
 }
 
-func (c controlConfig) credentials() (tls.Certificate, tls.Certificate, error) {
-	var ca, serving tls.Certificate
-	if !filepath.IsAbs(c.CAFile) || len(c.Endpoints) == 0 || len(c.Endpoints) > 32 {
-		return ca, serving, errors.New("provide a machine CA and 1 to 32 control endpoints")
+func (c controlConfig) servingCertificate(roots *x509.CertPool) (tls.Certificate, error) {
+	var serving tls.Certificate
+	if !filepath.IsAbs(c.CAFile) || !filepath.IsAbs(c.CAKeyFile) || len(c.Endpoints) == 0 || len(c.Endpoints) > 32 {
+		return serving, errors.New("provide a machine CA and 1 to 32 control endpoints")
 	}
-	ca, err := loadCertificate(c.CAFile, c.CAKeyFile)
+	if roots == nil {
+		return serving, errors.New("machine CA trust bundle is required")
+	}
+	serving, err := c.listenerConfig.certificate()
 	if err != nil {
-		return ca, serving, err
+		return serving, err
 	}
-	ca.Leaf, err = x509.ParseCertificate(ca.Certificate[0])
-	if err != nil || !ca.Leaf.IsCA || ca.Leaf.KeyUsage&x509.KeyUsageCertSign == 0 {
-		return ca, serving, errors.New("invalid machine CA")
-	}
-	serving, err = c.listenerConfig.certificate()
-	if err != nil {
-		return ca, serving, err
-	}
-	roots := x509.NewCertPool()
-	roots.AddCert(ca.Leaf)
 	if _, err = serving.Leaf.Verify(x509.VerifyOptions{Roots: roots}); err != nil {
-		return ca, serving, errors.New("control server certificate must be signed by the device CA")
+		return serving, errors.New("control server certificate must be signed by a trusted device CA")
 	}
 	matched := false
 	seen := map[string]bool{}
 	for _, endpoint := range c.Endpoints {
 		host, err := endpointHost(endpoint)
 		if err != nil || seen[endpoint] {
-			return ca, serving, errors.New("invalid or repeated advertised endpoint")
+			return serving, errors.New("invalid or repeated advertised endpoint")
 		}
 		seen[endpoint] = true
 		if serving.Leaf.VerifyHostname(host) == nil {
@@ -240,7 +233,7 @@ func (c controlConfig) credentials() (tls.Certificate, tls.Certificate, error) {
 		}
 	}
 	if !matched {
-		return ca, serving, errors.New("control certificate does not match any advertised endpoint")
+		return serving, errors.New("control certificate does not match any advertised endpoint")
 	}
-	return ca, serving, nil
+	return serving, nil
 }

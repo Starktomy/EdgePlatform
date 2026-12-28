@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestServiceConfig(t *testing.T) {
@@ -103,19 +104,22 @@ func TestPersistentReplicaKeys(t *testing.T) {
 	if actual, err := keyFile(file); err != nil || !bytes.Equal(actual, key) {
 		t.Fatal("failed to read key")
 	}
-	config := serviceConfig{ControlSecretFile: file, WebSecretFile: file}
-	if _, err := config.prepare(); err == nil || !strings.Contains(err.Error(), "independent") {
+	config := serviceConfig{ControlSecretFile: file, WebSecretFile: file,
+		Control: controlConfig{CAFile: filepath.Join(dir, "ca.pem"), CAKeyFile: filepath.Join(dir, "ca.key")}}
+	if _, err := loadActiveKeySet(config.keyFiles(), time.Now()); err == nil || !strings.Contains(err.Error(), "independent") {
 		t.Fatal("identical service keys accepted")
 	}
-	r := replica{ca: tls.Certificate{Certificate: [][]byte{randomKey()}}, webKey: key, controlKey: randomKey()}
+	r := replica{sites: [2]site{{origin: "https://portal.example"}, {origin: "https://console.example"}}}
 	a := r.clusterDigest()
 	r.endpoints = []string{"a.example:443"}
-	r.server.Certificate = [][]byte{randomKey()}
-	if !bytes.Equal(a, r.clusterDigest()) {
-		t.Error("changing leaf or listener broke compatibility")
-	}
 	r.webKey = randomKey()
+	r.controlKey = randomKey()
+	r.ca = tls.Certificate{Certificate: [][]byte{randomKey()}}
+	if !bytes.Equal(a, r.clusterDigest()) {
+		t.Error("changing rotated material or listener broke origin binding")
+	}
+	r.sites[0].origin = "https://other.example"
 	if bytes.Equal(a, r.clusterDigest()) {
-		t.Error("new web key accepted")
+		t.Error("changed public origin accepted")
 	}
 }

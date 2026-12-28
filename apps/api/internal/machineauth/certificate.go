@@ -29,7 +29,16 @@ type Service struct {
 }
 
 func New(db *sql.DB, ca *x509.Certificate, signer crypto.Signer, endpoints []string) *Service {
-	roots := x509.NewCertPool()
+	return NewWithRoots(db, ca, x509.NewCertPool(), signer, endpoints)
+}
+
+// NewWithRoots signs new machine credentials with ca while verifying existing
+// credentials against the complete trusted bundle. During a CA rotation the
+// bundle contains both the new signing CA and each retiring verification CA.
+func NewWithRoots(db *sql.DB, ca *x509.Certificate, roots *x509.CertPool, signer crypto.Signer, endpoints []string) *Service {
+	if roots == nil {
+		roots = x509.NewCertPool()
+	}
 	if ca != nil {
 		roots.AddCert(ca)
 	}

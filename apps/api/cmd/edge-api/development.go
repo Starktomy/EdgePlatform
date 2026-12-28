@@ -185,7 +185,7 @@ func serveDevelopment(ctx context.Context, db *sql.DB, dir string, portal, conso
 			return json.NewEncoder(mail).Encode(map[string]string{"email": email, "purpose": purpose, "code": code})
 		},
 	}
-	return r.serve(ctx, db, nil)
+	return r.serve(ctx, db)
 }
 
 // The local HA test shares two already-bound HTTPS sockets. Linux accepts

@@ -135,7 +135,7 @@ CHROME_PATH=/path/to/chromium make browser
 - 同源写操作验证 Origin。登录后写操作还要求 CSRF 和幂等键。当前只支持退出本人当前会话，要求 `If-Match: *`。会话令牌只经 Secure、HttpOnly、SameSite=Strict 的主机 Cookie 返回。
 - 组织 owner、admin 或 finance 可报价或下单。当前仅支持人民币新购，每次合计 1 至 512 份，报价有效期为 15 分钟。服务端根据价格条目计算金额，提交前再次核对上架状态、价格和快照。相同用户和组织重复提交相同键及内容会复用原订单，更换内容会返回冲突。不同键无法重复消费一份报价。
 - 客户按组织查询订单，员工须持有平台级 finance 角色。分页默认 25 条，最多 100 条，按订单 ID 递增。游标绑定受众、主体和路径。创建订单、行项目和审计记录同事务提交，订单审计关联创建请求的 `X-Request-ID`。
-- 订阅令牌只存 SHA-256 摘要，原始链接在创建或轮换时返回一次。客户端 UUID、密码等由服务主密钥确定性派生。仅在开发环境中，`tools/dev.sh` 可用 `EDGE_CONTROL_SECRET` 或兼容变量 `EDGE_SUBSCRIPTION_SECRET` 设置密钥，两者同时设置时必须相同。未设置时自动生成。持久部署用 `control_secret_file`、`web_secret_file` 两份独立的文件。公开下载入口只输出通过授权、已发布且具有在线健康副本的线路。
+- 订阅令牌只存 SHA-256 摘要，原始链接在创建或轮换时返回一次。客户端 UUID、密码等由服务主密钥确定性派生。仅在开发环境中，`tools/dev.sh` 可用 `EDGE_CONTROL_SECRET` 设置密钥；未设置时自动生成。持久部署用 `control_secret_file`、`web_secret_file` 两份独立的文件，并通过 `edge-api keys` 分阶段轮换。公开下载入口只输出通过授权、已发布且具有在线健康副本的线路。
 
 ## 模拟收款与自动履约
 
