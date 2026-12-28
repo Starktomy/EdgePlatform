@@ -139,4 +139,19 @@ def exercise_cdn(customer, other, grants, staff, finance, machine_operator):
     }, key="cdn-smoke-release")
     assert release["revision"] == "1" and release["pending"] is True and release["state"] == "pending"
     assert staff.request("/admin/cdn/machines/" + machine + "/releases") == release
+    replicas = "/admin/cdn/sites/" + site + "/replicas"
+    second_id = machine_operator.request("/admin/machines", {
+        "name": "cdn-region-" + suffix, "fault_domain": "local-cdn-2", "forward_proxy": False,
+    }, key="cdn-region-machine")["resource_id"]
+    assert re.fullmatch(r'[a-f0-9]{32}', second_id)
+    _dev_db_execute("UPDATE machines SET lifecycle='online',capabilities=JSON_ARRAY('cdn_https_v1') "
+                    f"WHERE id=UNHEX('{second_id}')")
+    replica = staff.request(replicas, dict(placement_body, machine_id=second_id,
+                           listen="127.0.0.1:18444", expires_in_seconds=300), key="cdn-replica-add")
+    assert replica["machine_id"] == second_id
+    assert len(staff.request(replicas)["items"]) == 2
+    for _ in range(2):
+        result = staff.request(replicas + "/publish", {"expires_in_seconds": 300}, key="cdn-replica-pub")
+        assert len(result["items"]) == 2 and all(r["revision"] == "2" for r in result["items"])
+    print("OK  Two regional placements, fanout and idempotent publication")
     print("OK  CDN site, domain challenge, origin revisions, deployment and role isolation")

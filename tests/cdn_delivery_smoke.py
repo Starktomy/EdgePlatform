@@ -263,6 +263,15 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
 
         site_path = base + "/" + site
         admin_site = "/admin/cdn/sites/" + site
+        policy = cdn_staff.request("/admin/cdn/waf-templates", {
+            "name": "delivery-" + suffix, "mode": "enforce",
+            "rules": [{"priority": 1, "kind": "path_prefix", "expression": "/private", "action": "block"}],
+        }, key=f"cdn-waf-policy-{suffix}")
+        binding = customer.request(site_path + "/waf", {
+            "policy_id": policy["id"], "mode": "enforce",
+        }, method="PUT", headers={"If-Match": detail["revision"]}, key=f"cdn-waf-bind-{suffix}")
+        detail = customer.request(site_path)
+        assert detail["revision"] == binding["revision"]
         placement = cdn_staff.request(admin_site + "/placement", {
             "machine_id": machine, "certificate_sha256": fingerprint,
             "public_cache_ttl_seconds": 60, "denied_paths": ["/denied"],
@@ -276,6 +285,12 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         assert _curl(cert, domain, listen_port) == (200, b"alpha/", b"miss")
         assert _curl(cert, domain, listen_port) == (200, b"alpha/", b"hit")
 
+        assert _curl(cert, domain, listen_port, path="/private")[0] == 403
+        assert _curl(cert, domain, listen_port, path="/pr%69vate")[0] == 403
+        assert _curl(cert, domain, listen_port, path="/de%6Eied")[0] == 403
+        assert _curl(cert, domain, listen_port, path="/al%6Cowed")[0] == 200
+        assert _curl(cert, domain, listen_port, path="/al%6Cowed")[2] == b"hit"
+        print("OK  WAF template and site binding block plain and encoded paths on Pingora")
         rust.restart()
         assert rust.process.poll() is None
         assert _curl(cert, domain, listen_port) == (200, b"alpha/", b"hit")
@@ -291,10 +306,11 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         print("OK  HTTPS traffic produces requests, delivered bytes and bandwidth samples")
         purge_key = f"cdn-targeted-{suffix}"
         def purge():
-            return customer.request(site_path + "/purges", {"paths": ["/"]}, key=purge_key)
+            return customer.request(site_path + "/purges", {"paths": ["/", "/allowed"]}, key=purge_key)
         job = purge()
         completed = _wait_for("all purge receipts", purge, lambda result: result["state"] == "completed")
         assert completed["id"] == job["id"]
+        assert _curl(cert, domain, listen_port, path="/al%6Cowed")[2] == b"miss"
         assert _curl(cert, domain, listen_port, path="/other") == (200, b"alpha/other", b"hit")
         assert _curl(cert, domain, listen_port) == (200, b"alpha/", b"miss")
         assert _curl(cert, domain, listen_port) == (200, b"alpha/", b"hit")

@@ -6533,12 +6533,12 @@
           }
         },
         "responses": {
-          "202": {
-            "description": "已接收异步任务",
+          "200": {
+            "description": "成功",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/ACMEOrder"
                 }
               }
             }
@@ -6969,7 +6969,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Receipt"
+                  "$ref": "#/components/schemas/WAFBinding"
                 }
               }
             }
@@ -10949,7 +10949,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Receipt"
+                  "$ref": "#/components/schemas/WAFPolicy"
                 }
               }
             }
@@ -14196,7 +14196,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/CDNReplicaPage"
                 }
               }
             }
@@ -14243,7 +14243,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/CDNReplica"
                 }
               }
             }
@@ -14264,43 +14264,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "machine_id": {
-                    "type": "string",
-                    "pattern": "^[a-f0-9]{32}$"
-                  },
-                  "certificate_sha256": {
-                    "type": "string",
-                    "pattern": "^[a-f0-9]{64}$"
-                  },
-                  "listen": {
-                    "type": "string"
-                  },
-                  "public_cache_ttl_seconds": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 3600
-                  },
-                  "denied_paths": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "expires_in_seconds": {
-                    "type": "integer",
-                    "minimum": 15,
-                    "maximum": 86400
-                  }
-                },
-                "required": [
-                  "machine_id",
-                  "certificate_sha256",
-                  "listen",
-                  "expires_in_seconds"
-                ]
+                "$ref": "#/components/schemas/CDNReplicaInput"
               }
             }
           }
@@ -14346,7 +14310,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/CDNReplicaPage"
                 }
               }
             }
@@ -14371,7 +14335,17 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CDNReplicaPublishInput"
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/admin/cdn/machines/{machine}/releases": {
@@ -15100,7 +15074,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/DNSConnectionPage"
                 }
               }
             }
@@ -15157,28 +15131,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "zone": {
-                    "type": "string"
-                  },
-                  "provider": {
-                    "type": "string",
-                    "enum": [
-                      "cloudflare",
-                      "rfc2136"
-                    ]
-                  },
-                  "credentials": {
-                    "type": "object"
-                  }
-                },
-                "required": [
-                  "zone",
-                  "provider",
-                  "credentials"
-                ]
+                "$ref": "#/components/schemas/DNSConnectionInput"
               }
             }
           }
@@ -15189,7 +15142,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/DNSConnection"
                 }
               }
             }
@@ -15248,51 +15201,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "connection_id": {
-                    "type": "string",
-                    "pattern": "^[a-f0-9]{32}$"
-                  },
-                  "claim_id": {
-                    "type": "string",
-                    "pattern": "^[a-f0-9]{32}$"
-                  },
-                  "name": {
-                    "type": "string"
-                  },
-                  "type": {
-                    "type": "string",
-                    "enum": [
-                      "A",
-                      "AAAA",
-                      "CNAME",
-                      "TXT"
-                    ]
-                  },
-                  "values": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "maxItems": 8
-                  },
-                  "ttl": {
-                    "type": "integer",
-                    "minimum": 30,
-                    "maximum": 86400
-                  }
-                },
-                "required": [
-                  "connection_id",
-                  "claim_id",
-                  "name",
-                  "type",
-                  "values",
-                  "ttl"
-                ]
+                "$ref": "#/components/schemas/DNSRecordInput"
               }
             }
           }
@@ -15303,7 +15212,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/DNSChange"
                 }
               }
             }
@@ -16593,6 +16502,9 @@
           "not_after": {
             "type": "string",
             "format": "date-time"
+          },
+          "material_available": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -17494,22 +17406,33 @@
           "priority": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 4294967295
+            "maximum": 1000000
           },
           "kind": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 256,
+            "enum": [
+              "path_prefix",
+              "query_pair",
+              "header_contains",
+              "client_cidr",
+              "body_size_gt"
+            ]
           },
           "expression": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 8192
+            "maxLength": 512
           },
           "action": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 256,
+            "enum": [
+              "block",
+              "log"
+            ]
           }
         },
         "required": [
@@ -19070,13 +18993,8 @@
           "method": {
             "type": "string",
             "enum": [
-              "acme",
-              "upload"
+              "acme"
             ]
-          },
-          "upload_id": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{32}$"
           },
           "connection_id": {
             "type": "string",
@@ -20010,7 +19928,7 @@
           "rules": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 512,
+            "maxItems": 128,
             "items": {
               "$ref": "#/components/schemas/RuleInput"
             }
@@ -22184,6 +22102,422 @@
           "pending",
           "expired",
           "expires_at"
+        ]
+      },
+      "ACMEOrder": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "claim_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "connection_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "state": {
+            "type": "string"
+          },
+          "retry_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "certificate_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "id",
+          "claim_id",
+          "connection_id",
+          "state"
+        ]
+      },
+      "WAFPolicy": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RuleInput"
+            }
+          },
+          "project_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "revision",
+          "mode",
+          "rules"
+        ]
+      },
+      "WAFBinding": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "policy_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy_id",
+          "mode",
+          "revision"
+        ]
+      },
+      "DNSConnection": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "project_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "zone": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "cloudflare",
+              "rfc2136"
+            ]
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "zone",
+          "provider",
+          "state"
+        ]
+      },
+      "DNSConnectionPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DNSConnection"
+            }
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "DNSConnectionInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "zone": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "cloudflare",
+              "rfc2136"
+            ]
+          },
+          "credentials": {
+            "writeOnly": true,
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "token": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "token"
+                ]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "server": {
+                    "type": "string",
+                    "description": "Public literal IPv4 or IPv6 address, optionally with port 53."
+                  },
+                  "key_name": {
+                    "type": "string"
+                  },
+                  "key_secret": {
+                    "type": "string",
+                    "format": "byte"
+                  },
+                  "algorithm": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "server",
+                  "key_name",
+                  "key_secret"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "zone",
+          "provider",
+          "credentials"
+        ]
+      },
+      "DNSChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "connection_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "claim_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "A",
+              "AAAA",
+              "CNAME",
+              "TXT"
+            ]
+          },
+          "before": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "after": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "connection_id",
+          "claim_id",
+          "name",
+          "type",
+          "before",
+          "after",
+          "state"
+        ]
+      },
+      "DNSRecordInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "connection_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "claim_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "A",
+              "AAAA",
+              "CNAME",
+              "TXT"
+            ]
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 8
+          },
+          "ttl": {
+            "type": "integer",
+            "minimum": 30,
+            "maximum": 86400
+          }
+        },
+        "required": [
+          "connection_id",
+          "claim_id",
+          "type",
+          "values",
+          "ttl"
+        ]
+      },
+      "CDNReplica": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "placement_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "machine_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "fault_domain": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "placement_id",
+          "machine_id",
+          "fault_domain",
+          "state",
+          "revision",
+          "verified"
+        ]
+      },
+      "CDNReplicaPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CDNReplica"
+            }
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "CDNReplicaInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "machine_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "certificate_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "listen": {
+            "type": "string"
+          },
+          "public_cache_ttl_seconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "denied_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expires_in_seconds": {
+            "type": "integer",
+            "minimum": 15,
+            "maximum": 86400
+          }
+        },
+        "required": [
+          "machine_id",
+          "certificate_sha256",
+          "listen",
+          "expires_in_seconds"
+        ]
+      },
+      "CDNReplicaPublishInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expires_in_seconds": {
+            "type": "integer",
+            "minimum": 15,
+            "maximum": 86400
+          }
+        },
+        "required": [
+          "expires_in_seconds"
         ]
       }
     },
