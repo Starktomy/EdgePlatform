@@ -1069,7 +1069,8 @@ CREATE TABLE machines (
 
 -- @model cdn CDNPlacement 站点到 CDN 机器的显式放置及发布参数
 CREATE TABLE cdn_placements (
-  site_id BINARY(16) PRIMARY KEY,
+  id BINARY(16) PRIMARY KEY,
+  site_id BINARY(16) NOT NULL,
   machine_id BINARY(16) NOT NULL,
   certificate_sha256 BINARY(32) NOT NULL,
   cache_namespace BINARY(16) NOT NULL,
@@ -1078,6 +1079,7 @@ CREATE TABLE cdn_placements (
   denied_paths JSON NOT NULL,
   created_at DATETIME(6) NOT NULL,
   updated_at DATETIME(6) NOT NULL,
+  UNIQUE(site_id,machine_id),
   KEY(machine_id,site_id),
   CHECK(revision>0),
   CHECK(public_cache_ttl_seconds<=3600),

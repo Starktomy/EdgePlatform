@@ -249,7 +249,8 @@ FOREIGN KEY(certificate_id) REFERENCES certificates(id)
 
 | 字段 | 含义 | SQL 定义 | Go 类型 |
 | --- | --- | --- | --- |
-| `site_id` | 站点 | `BINARY(16) PRIMARY KEY` | `[]byte` |
+| `id` | 主键 | `BINARY(16) PRIMARY KEY` | `[]byte` |
+| `site_id` | 站点 | `BINARY(16) NOT NULL` | `[]byte` |
 | `machine_id` | 物理或虚拟设备 | `BINARY(16) NOT NULL` | `[]byte` |
 | `certificate_sha256` | 站点证书指纹 | `BINARY(32) NOT NULL` | `[]byte` |
 | `cache_namespace` | 站点缓存命名空间 | `BINARY(16) NOT NULL` | `[]byte` |
@@ -260,6 +261,7 @@ FOREIGN KEY(certificate_id) REFERENCES certificates(id)
 | `updated_at` | 最近更新时间 | `DATETIME(6) NOT NULL` | `time.Time` |
 
 ```sql
+UNIQUE(site_id,machine_id)
 KEY(machine_id,site_id)
 CHECK(revision>0)
 CHECK(public_cache_ttl_seconds<=3600)

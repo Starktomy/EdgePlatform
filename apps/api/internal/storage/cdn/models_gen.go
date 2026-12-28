@@ -165,6 +165,7 @@ func (ACMEOrder) TableName() string { return "acme_orders" }
 
 // CDNPlacement stores cdn_placements. 站点到 CDN 机器的显式放置及发布参数
 type CDNPlacement struct {
+	ID                    []byte          `db:"id" json:"-"`                       // 主键
 	SiteID                []byte          `db:"site_id" json:"-"`                  // 站点
 	MachineID             []byte          `db:"machine_id" json:"-"`               // 物理或虚拟设备
 	CertificateSha256     []byte          `db:"certificate_sha256" json:"-"`       // 站点证书指纹

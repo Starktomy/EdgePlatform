@@ -183,7 +183,7 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, machine string, l
 		if len(site.Origins) == 0 || len(site.Origins) > 8 {
 			return nil, ruleError("invalid_origin_count", "每站点必须配置 1 至 8 个源站", ErrConflict)
 		}
-		placement, err := loadPlacementTx(ctx, tx, siteID)
+		placement, err := loadPlacementForMachineTx(ctx, tx, siteID, machine)
 		if err != nil {
 			return nil, err
 		}

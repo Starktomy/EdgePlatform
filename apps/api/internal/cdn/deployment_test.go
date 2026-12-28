@@ -562,3 +562,43 @@ func TestWAFPolicyBindingPersistsIntoCDNSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReplicateSitePublishesAllRegions(t *testing.T) {
+	f := newFixture(t)
+	firstCertificate := f.certificate("replica-first-cert")
+	secondCertificate := f.certificate("replica-second-cert")
+	firstMachine := f.machine("cdn-replica-one", "enrolled", `["cdn_https_v1"]`)
+	secondMachine := f.machine("cdn-replica-two", "enrolled", `["cdn_https_v1"]`)
+	site := f.verifiedSite("replica-site", "replica.example", origin(18092))
+	f.place("replica-primary", site.Site.ID, firstMachine, firstCertificate.SHA256, "0")
+	if _, err := f.svc.PublishRelease(WithRequestID(f.ctx, mustID(t)), f.staff, firstMachine, "replica-initial",
+		ReleaseInput{Listen: "127.0.0.1:443", ExpiresInSeconds: 300}); err != nil {
+		t.Fatal(err)
+	}
+	replica, err := f.svc.Replicate(WithRequestID(f.ctx, mustID(t)), f.staff, site.Site.ID, "replica-add", ReplicaInput{
+		MachineID: secondMachine, CertificateSHA256: secondCertificate.SHA256,
+		Listen: "127.0.0.1:444", PublicCacheTTLSeconds: 90, DeniedPaths: []string{"/private"}, ExpiresInSeconds: 300,
+	})
+	if err != nil || replica.MachineID != secondMachine || replica.State != "pending" || replica.Revision != "1" {
+		t.Fatalf("replica = %+v, %v", replica, err)
+	}
+	f.count(2, "SELECT COUNT(*) FROM cdn_placements WHERE site_id=UNHEX(?)", site.Site.ID)
+	f.count(1, "SELECT COUNT(*) FROM cdn_releases WHERE machine_id=UNHEX(?)", secondMachine)
+	replay, err := f.svc.Replicate(f.ctx, f.staff, site.Site.ID, "replica-add", ReplicaInput{
+		MachineID: secondMachine, CertificateSHA256: secondCertificate.SHA256,
+		Listen: "127.0.0.1:444", PublicCacheTTLSeconds: 90, DeniedPaths: []string{"/private"}, ExpiresInSeconds: 300,
+	})
+	if err != nil || replay.PlacementID != replica.PlacementID || replay.Revision != replica.Revision {
+		t.Fatalf("replica replay = %+v, %v", replay, err)
+	}
+	statuses, err := f.svc.ListReplicas(f.ctx, f.staff, site.Site.ID)
+	if err != nil || len(statuses) != 2 {
+		t.Fatalf("replicas = %+v, %v", statuses, err)
+	}
+	published, err := f.svc.PublishSiteReplicas(WithRequestID(f.ctx, mustID(t)), f.staff, site.Site.ID, 300)
+	if err != nil || len(published) != 2 {
+		t.Fatalf("fanout = %+v, %v", published, err)
+	}
+	f.count(2, "SELECT COUNT(*) FROM cdn_releases WHERE machine_id=UNHEX(?)", firstMachine)
+	f.count(2, "SELECT COUNT(*) FROM cdn_releases WHERE machine_id=UNHEX(?)", secondMachine)
+}

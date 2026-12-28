@@ -162,6 +162,9 @@
 员工,站点和代理,GET,/api/v1/admin/cdn/sites,staff.cdn,本地已实现
 员工,站点和代理,POST,/api/v1/admin/cdn/certificates,staff.cdn,本地已实现
 员工,站点和代理,GET,/api/v1/admin/cdn/sites/{site}/placement,staff.cdn,本地已实现
+员工,CDN,GET,/api/v1/admin/cdn/sites/{site}/replicas,staff.cdn,本地已实现
+员工,CDN,POST,/api/v1/admin/cdn/sites/{site}/replicas,staff.cdn,本地已实现
+员工,CDN,POST,/api/v1/admin/cdn/sites/{site}/replicas/publish,staff.cdn,本地已实现
 员工,站点和代理,PUT,/api/v1/admin/cdn/sites/{site}/placement,staff.cdn,本地已实现
 员工,站点和代理,GET,/api/v1/admin/cdn/machines,staff.cdn,本地已实现
 员工,站点和代理,POST,/api/v1/admin/cdn/machines/{machine}/releases,staff.cdn,本地已实现

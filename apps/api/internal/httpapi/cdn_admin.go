@@ -117,3 +117,41 @@ func (s *server) cdnLatestRelease(r *request) (any, error) {
 	status, err := s.CDN.LatestRelease(r.Context(), r.principal.ID, r.PathValue("machine"))
 	return status, cdnRuleProblem(err)
 }
+
+func (s *server) cdnListReplicas(r *request) (any, error) {
+	items, err := s.CDN.ListReplicas(r.Context(), r.principal.ID, r.PathValue("site"))
+	if err != nil {
+		return nil, err
+	}
+	return page(s, r, items)
+}
+
+func (s *server) cdnReplicate(r *request) (any, error) {
+	var body struct {
+		MachineID             string   `json:"machine_id"`
+		CertificateSHA256     string   `json:"certificate_sha256"`
+		Listen                string   `json:"listen"`
+		PublicCacheTTLSeconds uint32   `json:"public_cache_ttl_seconds"`
+		DeniedPaths           []string `json:"denied_paths"`
+		ExpiresInSeconds      uint32   `json:"expires_in_seconds"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	return s.CDN.Replicate(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID, r.PathValue("site"),
+		r.Header.Get("Idempotency-Key"), cdn.ReplicaInput{
+			MachineID: body.MachineID, CertificateSHA256: body.CertificateSHA256, Listen: body.Listen,
+			PublicCacheTTLSeconds: body.PublicCacheTTLSeconds, DeniedPaths: body.DeniedPaths, ExpiresInSeconds: body.ExpiresInSeconds,
+		})
+}
+
+func (s *server) cdnPublishReplicas(r *request) (any, error) {
+	var body struct {
+		ExpiresInSeconds uint32 `json:"expires_in_seconds"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	return s.CDN.PublishSiteReplicas(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.PathValue("site"), body.ExpiresInSeconds)
+}

@@ -23,6 +23,7 @@ type PlacementInput struct {
 }
 
 type Placement struct {
+	ID                    string   `json:"id"`
 	SiteID                string   `json:"site_id"`
 	MachineID             string   `json:"machine_id"`
 	CertificateSHA256     string   `json:"certificate_sha256"`
@@ -89,11 +90,36 @@ func loadPlacementTx(ctx context.Context, tx *sql.Tx, siteID string) (Placement,
 	var machine, fingerprint, namespace string
 	var revision uint64
 	var paths []byte
-	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(machine_id)),LOWER(HEX(certificate_sha256)),
+	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(machine_id)),LOWER(HEX(certificate_sha256)),
  LOWER(HEX(cache_namespace)),revision,public_cache_ttl_seconds,CAST(denied_paths AS CHAR),
  DATE_FORMAT(updated_at,'%Y-%m-%dT%H:%i:%s.%fZ')
- FROM cdn_placements WHERE site_id=UNHEX(?)`, siteID).
-		Scan(&machine, &fingerprint, &namespace, &revision, &placement.PublicCacheTTLSeconds, &paths, &placement.UpdatedAt)
+ FROM cdn_placements WHERE site_id=UNHEX(?) ORDER BY machine_id LIMIT 1`, siteID).
+		Scan(&placement.ID, &machine, &fingerprint, &namespace, &revision, &placement.PublicCacheTTLSeconds, &paths, &placement.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Placement{}, ErrNotFound
+	}
+	if err != nil {
+		return Placement{}, err
+	}
+	placement.SiteID, placement.MachineID = siteID, machine
+	placement.CertificateSHA256, placement.CacheNamespace = fingerprint, namespace
+	placement.Revision = strconv.FormatUint(revision, 10)
+	if err := json.Unmarshal(paths, &placement.DeniedPaths); err != nil || placement.DeniedPaths == nil {
+		return Placement{}, ErrNotFound
+	}
+	return placement, nil
+}
+
+func loadPlacementForMachineTx(ctx context.Context, tx *sql.Tx, siteID, machineID string) (Placement, error) {
+	var placement Placement
+	var machine, fingerprint, namespace string
+	var revision uint64
+	var paths []byte
+	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(machine_id)),LOWER(HEX(certificate_sha256)),
+ LOWER(HEX(cache_namespace)),revision,public_cache_ttl_seconds,CAST(denied_paths AS CHAR),
+ DATE_FORMAT(updated_at,'%Y-%m-%dT%H:%i:%s.%fZ')
+ FROM cdn_placements WHERE site_id=UNHEX(?) AND machine_id=UNHEX(?)`, siteID, machineID).
+		Scan(&placement.ID, &machine, &fingerprint, &namespace, &revision, &placement.PublicCacheTTLSeconds, &paths, &placement.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Placement{}, ErrNotFound
 	}
@@ -182,7 +208,7 @@ func (s *Service) PutPlacement(ctx context.Context, actor, siteID, key, ifMatch 
 	}
 
 	var oldMachine string
-	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(machine_id)) FROM cdn_placements WHERE site_id=UNHEX(?)`, siteID).Scan(&oldMachine)
+	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(machine_id)) FROM cdn_placements WHERE site_id=UNHEX(?) ORDER BY machine_id LIMIT 1`, siteID).Scan(&oldMachine)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return Placement{}, err
 	}
@@ -272,10 +298,14 @@ func (s *Service) PutPlacement(ctx context.Context, actor, siteID, key, ifMatch 
 		if err != nil {
 			return Placement{}, err
 		}
+		placementID, idErr := newID()
+		if idErr != nil {
+			return Placement{}, idErr
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO cdn_placements
- (site_id,machine_id,certificate_sha256,cache_namespace,revision,public_cache_ttl_seconds,denied_paths,created_at,updated_at)
- VALUES(UNHEX(?),UNHEX(?),UNHEX(?),UNHEX(?),?,?,?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`,
-			siteID, input.MachineID, input.CertificateSHA256, hex.EncodeToString(namespace), revision,
+ (id,site_id,machine_id,certificate_sha256,cache_namespace,revision,public_cache_ttl_seconds,denied_paths,created_at,updated_at)
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),UNHEX(?),UNHEX(?),?,?,?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`,
+			placementID, siteID, input.MachineID, input.CertificateSHA256, hex.EncodeToString(namespace), revision,
 			input.PublicCacheTTLSeconds, paths)
 		if err != nil {
 			return Placement{}, err
@@ -292,8 +322,8 @@ func (s *Service) PutPlacement(ctx context.Context, actor, siteID, key, ifMatch 
 		}
 		result, updateErr := tx.ExecContext(ctx, `UPDATE cdn_placements SET machine_id=UNHEX(?),certificate_sha256=UNHEX(?),
  revision=?,public_cache_ttl_seconds=?,denied_paths=?,updated_at=UTC_TIMESTAMP(6)
- WHERE site_id=UNHEX(?) AND revision=?`, input.MachineID, input.CertificateSHA256, revision,
-			input.PublicCacheTTLSeconds, paths, siteID, oldRevision)
+ WHERE id=UNHEX(?) AND revision=?`, input.MachineID, input.CertificateSHA256, revision,
+			input.PublicCacheTTLSeconds, paths, existing.ID, oldRevision)
 		if updateErr == nil {
 			var affected int64
 			affected, updateErr = result.RowsAffected()
