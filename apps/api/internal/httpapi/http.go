@@ -15,9 +15,10 @@ import (
 	"io"
 	"io/fs"
 	"mime"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,6 +45,7 @@ type Config struct {
 	Static           fs.FS
 	Fleet            *fleet.Service
 	ControlEndpoints []string
+	TrustedProxyIPs  []netip.Addr
 	Identity         *identity.Service
 	Commerce         *commerce.Service
 	CDN              *cdn.Service
@@ -90,6 +92,12 @@ func New(cfg Config) (http.Handler, error) {
 	}
 	if cfg.SandboxCheckout && (cfg.Audience != Customer || u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1") {
 		return nil, errors.New("sandbox checkout requires a local customer origin")
+	}
+	cfg.TrustedProxyIPs = slices.Clone(cfg.TrustedProxyIPs)
+	for _, ip := range cfg.TrustedProxyIPs {
+		if !validSource(ip) || ip.Is4In6() {
+			return nil, errors.New("invalid trusted proxy address")
+		}
 	}
 	cfg.Key = bytes.Clone(cfg.Key)
 	s := &server{Config: cfg, host: u.Host}
@@ -358,16 +366,45 @@ func (s *server) process(r *request, auth bool, op operation) (any, error) {
 			}
 		}
 	} else if write {
-		ip, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil || !s.throttle.allow(ip, time.Now()) {
+		ip, ok := s.source(r.Request)
+		if !ok {
+			return nil, invalid
+		}
+		if !s.throttle.allow(ip.String(), time.Now()) {
 			return nil, rateLimited
 		}
 	}
 	return op(r)
 }
 
-// Local bounded throttle for the development listener. The socket peer is trusted,
-// incoming forwarding headers are not used to identify clients.
+func validSource(ip netip.Addr) bool {
+	return ip.IsValid() && ip.Zone() == "" && !ip.IsUnspecified() && !ip.IsMulticast()
+}
+
+// Only an explicitly trusted direct peer may replace the socket address.
+// The ingress must overwrite the entire header, never append to a client list.
+func (s *server) source(r *http.Request) (netip.Addr, bool) {
+	addr, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	ip := addr.Addr().Unmap()
+	if slices.Contains(s.TrustedProxyIPs, ip) {
+		values := r.Header.Values("X-Forwarded-For")
+		if len(values) != 1 {
+			return netip.Addr{}, false
+		}
+		forwarded, err := netip.ParseAddr(values[0])
+		if err != nil {
+			return netip.Addr{}, false
+		}
+		ip = forwarded.Unmap()
+	}
+	return ip, validSource(ip)
+}
+
+// This bounded throttle is local to one listener. An ingress may impose a
+// stricter, shared request budget across the whole deployment.
 type limiter struct {
 	mu     sync.Mutex
 	window int64

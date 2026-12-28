@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -167,5 +168,33 @@ func TestPaymentsRequireFinance(t *testing.T) {
 	r := &request{principal: identity.Principal{Roles: []string{"support", "network"}}}
 	if _, err := (&server{}).adminPayments(r); err != forbidden {
 		t.Fatalf("insufficient role allowed: %v", err)
+	}
+}
+
+func TestTrustedProxySource(t *testing.T) {
+	s := server{Config: Config{TrustedProxyIPs: []netip.Addr{netip.MustParseAddr("192.0.2.1")}}}
+	for _, tc := range []struct {
+		peer   string
+		values []string
+		want   string
+	}{
+		{"192.0.2.2:443", []string{"198.51.100.1"}, "192.0.2.2"},
+		{"192.0.2.1:443", []string{"198.51.100.1"}, "198.51.100.1"},
+		{"[::ffff:192.0.2.1]:443", []string{"2001:db8::1"}, "2001:db8::1"},
+		{"192.0.2.1:443", nil, ""},
+		{"192.0.2.1:443", []string{"198.51.100.1", "198.51.100.2"}, ""},
+		{"192.0.2.1:443", []string{"198.51.100.1, 198.51.100.2"}, ""},
+		{"192.0.2.1:443", []string{"::"}, ""},
+		{"192.0.2.1:443", []string{"fe80::1%eth0"}, ""},
+	} {
+		req := httptest.NewRequest("POST", "https://customer.example", nil)
+		req.RemoteAddr = tc.peer
+		for _, v := range tc.values {
+			req.Header.Add("X-Forwarded-For", v)
+		}
+		got, ok := s.source(req)
+		if (tc.want != "") != ok || ok && got.String() != tc.want {
+			t.Errorf("%+v got %v, %v", tc, got, ok)
+		}
 	}
 }

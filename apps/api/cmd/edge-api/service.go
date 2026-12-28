@@ -127,7 +127,7 @@ func (c serviceConfig) prepare() (*replica, error) {
 		if cert.Leaf.VerifyHostname(host) != nil {
 			return nil, fmt.Errorf("web certificate does not cover %s", host)
 		}
-		r.sites[i] = site{origin: cfg.Origin, dist: cfg.StaticDir, cert: cert}
+		r.sites[i] = site{origin: cfg.Origin, dist: cfg.StaticDir, cert: cert, trustedProxyIPs: cfg.TrustedProxyIPs}
 	}
 	r.ca, r.server, err = c.Control.credentials()
 	if err != nil {

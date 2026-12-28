@@ -6,7 +6,6 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"encoding/base64"
-
 	"errors"
 	"fmt"
 	"io"
@@ -53,8 +52,9 @@ type listenerConfig struct {
 }
 type siteConfig struct {
 	listenerConfig
-	Origin    string `json:"origin"`
-	StaticDir string `json:"static_dir"`
+	Origin          string       `json:"origin"`
+	StaticDir       string       `json:"static_dir"`
+	TrustedProxyIPs []netip.Addr `json:"trusted_proxy_ips"`
 }
 type controlConfig struct {
 	listenerConfig

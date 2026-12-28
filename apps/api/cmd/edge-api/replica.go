@@ -12,6 +12,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,9 +35,10 @@ import (
 // Each process owns all three listeners and its own connection pool. Public
 // origins are stable across replicas and independent of local bind addresses.
 type site struct {
-	listener     net.Listener
-	origin, dist string
-	cert         tls.Certificate
+	listener        net.Listener
+	origin, dist    string
+	cert            tls.Certificate
+	trustedProxyIPs []netip.Addr
 }
 type replica struct {
 	sites              [2]site
@@ -163,7 +165,7 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 			return err
 		}
 		h, err := httpapi.New(httpapi.Config{
-			Audience: audience, Origin: ep.origin, Static: os.DirFS(ep.dist),
+			Audience: audience, Origin: ep.origin, Static: os.DirFS(ep.dist), TrustedProxyIPs: ep.trustedProxyIPs,
 			Identity: identity.New(db, identityKey, r.send), Commerce: shop, Key: cursorKey,
 			SandboxCheckout: r.development && audience == httpapi.Customer,
 			Fleet:           inventory, CDN: cdnSites, Subscription: subscriptions, Provision: provisioner,
