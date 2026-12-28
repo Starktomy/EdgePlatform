@@ -35,7 +35,9 @@ type account struct {
 	principalBytes  [16]byte
 	credential      []byte
 	entitlement     [16]byte
+	grant           [16]byte
 	generation      uint64
+	quota           *quotaLimit
 	verifier        []byte
 	from, until     time.Time
 }
@@ -104,7 +106,8 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 	}
 	a := p.Access
 	if a == nil || !a.FullSnapshot || a.Revision != v.Revision || !bytes.Equal(a.AssignmentId, t.AssignmentId) ||
-		a.BaseRevision != 0 || len(a.Grants) != 0 || len(a.Revoke) != 0 || len(a.Upsert) > policy.MaxForwardAccounts {
+		a.BaseRevision != 0 || len(a.Revoke) != 0 || len(a.Grants) > policy.MaxForwardAccounts ||
+		len(a.Upsert) > policy.MaxForwardAccounts {
 		return nil, errInvalid
 	}
 	cfg := &configuration{ports: make(map[string]string), users: make(map[string]*account), byPrincipal: make(map[string]*account),
@@ -134,6 +137,33 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		endpoints[string(in.EndpointId)] = true
 		protocols[in.Protocol] = true
 	}
+	wildcard := make(map[string]*quotaLimit)
+	specific := make(map[string]*quotaLimit)
+	wildcardGrant := make(map[string][]byte)
+	specificGrant := make(map[string][]byte)
+	for _, grant := range a.Grants {
+		if grant == nil || len(grant.Id) != 16 || len(grant.EntitlementId) != 16 ||
+			len(grant.PeriodId) != 16 || grant.ReservedUnits == 0 ||
+			grant.ValidUntilMs <= time.Now().UnixMilli() || grant.PolicyRevision == 0 ||
+			len(grant.PrincipalId) != 0 && len(grant.PrincipalId) != 16 {
+			return nil, errInvalid
+		}
+		limit := w.quotaFor(grant.Id, grant.ReservedUnits)
+		if len(grant.PrincipalId) == 0 {
+			if wildcard[string(grant.EntitlementId)] != nil {
+				return nil, errInvalid
+			}
+			wildcard[string(grant.EntitlementId)] = limit
+			wildcardGrant[string(grant.EntitlementId)] = grant.Id
+		} else {
+			key := string(grant.EntitlementId) + string(grant.PrincipalId)
+			if specific[key] != nil {
+				return nil, errInvalid
+			}
+			specific[key] = limit
+			specificGrant[key] = grant.Id
+		}
+	}
 	used := make(map[string]bool)
 	for _, b := range a.Upsert {
 		login := b.GetLogin()
@@ -155,6 +185,16 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 			from: time.UnixMilli(b.ValidFromMs), until: time.UnixMilli(b.ValidUntilMs)}
 		copy(u.principalBytes[:], b.PrincipalId)
 		copy(u.entitlement[:], b.EntitlementId)
+		key := string(b.EntitlementId) + string(b.PrincipalId)
+		u.quota = specific[key]
+		copy(u.grant[:], specificGrant[key])
+		if u.quota == nil {
+			u.quota = wildcard[string(b.EntitlementId)]
+			copy(u.grant[:], wildcardGrant[string(b.EntitlementId)])
+		}
+		if u.quota == nil {
+			continue
+		}
 		if cfg.until.Before(u.until) {
 			u.until = cfg.until
 		}

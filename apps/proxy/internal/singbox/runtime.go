@@ -154,6 +154,7 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time) (*Runtime, error
 	}
 	tracker := NewTracker()
 	tracker.SetAliases(userAliases(cfg))
+	tracker.SetQuotaLimits(quotaLimits(cfg))
 	instance.Router().AppendTracker(tracker)
 	r := &Runtime{
 		box: instance, ctx: ctx, cancel: cancel, tracker: tracker, cfg: cfg,
@@ -271,6 +272,7 @@ func (r *Runtime) Active(now time.Time) bool {
 
 type UsageRecord struct {
 	Principal   [16]byte
+	Grant       [16]byte
 	Credential  [16]byte
 	Entitlement [16]byte
 	Generation  uint64
@@ -294,7 +296,7 @@ func (r *Runtime) TakeUsage() []UsageRecord {
 			continue
 		}
 		out = append(out, UsageRecord{
-			Principal: user.Principal, Credential: user.Credential, Entitlement: user.Entitlement,
+			Principal: user.Principal, Grant: user.Grant, Credential: user.Credential, Entitlement: user.Entitlement,
 			Generation: user.Generation, Upload: delta[0], Download: delta[1],
 		})
 	}
@@ -360,6 +362,7 @@ func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Ch
 		desired := activeUsers(cfg, now)
 		if r.tracker != nil {
 			r.tracker.SetAliases(userAliases(cfg))
+			r.tracker.SetQuotaLimits(quotaLimits(cfg))
 		}
 		if err := r.updateUsersLocked(desired); err != nil {
 			return nil, err
@@ -453,6 +456,30 @@ func (r *Runtime) diffChanges(desired map[string]activeUser) []Change {
 			closed = int(r.tracker.Stats(key).Active)
 		}
 		out = append(out, Change{Credential: old.user.Credential, Generation: old.user.Generation, Closed: closed})
+	}
+	return out
+}
+
+func quotaLimits(cfg *Config) map[string]*quotaLimit {
+	wildcard := make(map[[16]byte]*quotaLimit)
+	specific := make(map[string]*quotaLimit)
+	for _, quota := range cfg.Quotas {
+		limit := newQuotaLimit(quota.Units)
+		if quota.Principal == ([16]byte{}) {
+			wildcard[quota.Entitlement] = limit
+		} else {
+			specific[string(quota.Entitlement[:])+string(quota.Principal[:])] = limit
+		}
+	}
+	out := make(map[string]*quotaLimit, len(cfg.Users))
+	for _, user := range cfg.Users {
+		limit := specific[string(user.Entitlement[:])+string(user.Principal[:])]
+		if limit == nil {
+			limit = wildcard[user.Entitlement]
+		}
+		if limit != nil {
+			out[user.Key] = limit
+		}
 	}
 	return out
 }

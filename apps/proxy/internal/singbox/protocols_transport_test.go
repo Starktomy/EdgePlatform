@@ -284,6 +284,7 @@ func TestParseConfigCopiesProtocolOptions(t *testing.T) {
 		Inbounds: []*artifact.Inbound{in},
 		Access: &access.AccessBundle{
 			AssignmentId: machine, Revision: 1, FullSnapshot: true, ExpiresAtMs: now.Add(time.Hour).UnixMilli(),
+			Grants: []*access.Grant{testGrant([]byte("entitlement-1234"))},
 			Upsert: []*access.Binding{{
 				PrincipalId: []byte("principal-123456"), CredentialId: []byte("credential-12345"),
 				EntitlementId: []byte("entitlement-1234"), RealmId: in.RealmId, Generation: 1,
@@ -323,6 +324,7 @@ func TestParseConfigAllowsSamePrincipalAcrossProtocols(t *testing.T) {
 		Inbounds: []*artifact.Inbound{vless, ss},
 		Access: &access.AccessBundle{
 			AssignmentId: machine, Revision: 1, FullSnapshot: true, ExpiresAtMs: now.Add(time.Hour).UnixMilli(),
+			Grants: []*access.Grant{testGrant(entitlement)},
 			Upsert: []*access.Binding{
 				{PrincipalId: principal, CredentialId: credential, EntitlementId: entitlement, RealmId: realm, Generation: 1,
 					EndpointIds: [][]byte{vless.EndpointId}, ValidFromMs: now.Add(-time.Minute).UnixMilli(), ValidUntilMs: now.Add(time.Hour).UnixMilli(),

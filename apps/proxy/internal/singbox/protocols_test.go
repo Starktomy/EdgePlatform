@@ -2,10 +2,15 @@ package singbox
 
 import (
 	"context"
+	"errors"
+	"net"
 	"reflect"
 	"testing"
+	"time"
 
+	access "edge.local/platform/contracts/gen/access/v1"
 	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/certificate"
 	"github.com/sagernet/sing-box/adapter/endpoint"
 	"github.com/sagernet/sing-box/adapter/inbound"
@@ -42,5 +47,51 @@ func TestProtocolCapabilitiesAreExplicit(t *testing.T) {
 		if !found {
 			t.Fatalf("missing planned protocol %q in %v", want, planned)
 		}
+	}
+}
+
+func testGrant(entitlement []byte) *access.Grant {
+	id := make([]byte, 16)
+	period := make([]byte, 16)
+	id[0], period[0] = 1, 1
+	copy(id[1:], entitlement[:15])
+	copy(period[1:], entitlement[1:16])
+	return &access.Grant{
+		Id: id, EntitlementId: entitlement, PeriodId: period,
+		ReservedUnits: 1 << 30, ValidUntilMs: time.Now().Add(2 * time.Hour).UnixMilli(), PolicyRevision: 1,
+	}
+}
+
+func TestTrackerEnforcesSharedQuotaBeforeWriting(t *testing.T) {
+	tracker := NewTracker()
+	limit := newQuotaLimit(4)
+	tracker.SetQuotaLimits(map[string]*quotaLimit{"alice": limit})
+	client, peer := net.Pipe()
+	defer peer.Close()
+	defer client.Close()
+	checked := tracker.RoutedConnection(context.Background(), client, adapter.InboundContext{User: "alice"}, nil, nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buffer := make([]byte, 8)
+		_, _ = peer.Read(buffer)
+	}()
+	n, err := checked.Write([]byte("abcd"))
+	mustError(t, err)
+	if n != 4 {
+		t.Fatalf("first write = %d", n)
+	}
+	n, err = checked.Write([]byte("e"))
+	if !errors.Is(err, ErrQuotaExceeded) || n != 0 {
+		t.Fatalf("second write = %d, %v", n, err)
+	}
+	_ = checked.Close()
+	<-done
+}
+
+func mustError(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

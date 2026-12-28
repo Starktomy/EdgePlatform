@@ -101,7 +101,7 @@ func TestSingboxPublishDispatchReceiptAndSubscriptionReadiness(t *testing.T) {
 	})
 	must(t, err)
 	endpoint, err := prov.CreateEndpoint(f.ctx, data.staff, "ep-create", provision.CreateEndpointInput{
-		ServiceID: service.ID, Host: "edge.example.test", Port: 443, MachineID: hex.EncodeToString(f.machine),
+		ServiceID: service.ID, Host: "127.0.0.1", Port: 443, MachineID: hex.EncodeToString(f.machine),
 		ListenAddress: "127.0.0.1", ListenPort: 18443, Weight: 2,
 	})
 	must(t, err)

@@ -110,6 +110,7 @@ func inboundOptionsFromProto(raw *artifact.SingBoxOptions) InboundOptions {
 
 type User struct {
 	Key         string
+	Grant       [16]byte
 	Principal   [16]byte
 	Credential  [16]byte
 	Entitlement [16]byte
@@ -121,9 +122,17 @@ type User struct {
 	Until       time.Time
 }
 
+type Quota struct {
+	ID          [16]byte
+	Entitlement [16]byte
+	Principal   [16]byte
+	Units       uint64
+}
+
 type Config struct {
 	Inbounds []Inbound
 	Users    []User
+	Quotas   []Quota
 	Revoked  map[string]uint64
 	Until    time.Time
 }
@@ -162,8 +171,8 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 	}
 	bundle := plan.Access
 	if bundle == nil || !bundle.FullSnapshot || bundle.Revision != revision || bundle.BaseRevision != 0 ||
-		!bytes.Equal(bundle.AssignmentId, machine) || bundle.ExpiresAtMs <= 0 || len(bundle.Grants) != 0 ||
-		len(bundle.Upsert) > MaxUsers {
+		!bytes.Equal(bundle.AssignmentId, machine) || bundle.ExpiresAtMs <= 0 ||
+		len(bundle.Upsert) > MaxUsers || len(bundle.Grants) > MaxUsers {
 		return nil, ErrInvalid
 	}
 	until := time.UnixMilli(min(manifestExpiresAt, bundle.ExpiresAtMs))
@@ -243,6 +252,33 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 	if len(cfg.Inbounds) == 0 {
 		return nil, ErrInvalid
 	}
+	type quotaGrant struct {
+		id          [16]byte
+		principal   [16]byte
+		entitlement [16]byte
+		units       uint64
+	}
+	grants := make([]quotaGrant, 0, len(bundle.Grants))
+	seenGrant := make(map[string]bool)
+	for _, grant := range bundle.Grants {
+		if grant == nil || len(grant.Id) != 16 || len(grant.EntitlementId) != 16 ||
+			len(grant.PeriodId) != 16 || grant.ReservedUnits == 0 ||
+			grant.ValidUntilMs <= now.UnixMilli() || grant.PolicyRevision == 0 ||
+			len(grant.PrincipalId) != 0 && len(grant.PrincipalId) != 16 {
+			return nil, ErrInvalid
+		}
+		key := string(grant.PrincipalId) + "|" + string(grant.EntitlementId)
+		if seenGrant[key] {
+			return nil, ErrInvalid
+		}
+		seenGrant[key] = true
+		item := quotaGrant{units: grant.ReservedUnits}
+		copy(item.id[:], grant.Id)
+		copy(item.entitlement[:], grant.EntitlementId)
+		copy(item.principal[:], grant.PrincipalId)
+		grants = append(grants, item)
+		cfg.Quotas = append(cfg.Quotas, Quota{ID: item.id, Entitlement: item.entitlement, Principal: item.principal, Units: item.units})
+	}
 	seenBinding := make(map[string]struct{})
 	seenCredential := make(map[string]struct{})
 	for _, b := range bundle.Upsert {
@@ -254,6 +290,19 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 		identity := b.GetProtocol()
 		if identity == nil {
 			return nil, ErrInvalid
+		}
+		var quotaGrantID [16]byte
+		for _, grant := range grants {
+			if !bytes.Equal(grant.entitlement[:], b.EntitlementId) {
+				continue
+			}
+			if grant.principal == ([16]byte{}) || bytes.Equal(grant.principal[:], b.PrincipalId) {
+				quotaGrantID = grant.id
+				break
+			}
+		}
+		if quotaGrantID == ([16]byte{}) {
+			continue
 		}
 		handler, ok := ProtocolHandlerFor(identity.Protocol)
 		if !ok {
@@ -305,6 +354,7 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 		}
 		cfg.Users = append(cfg.Users, User{
 			Key:       identity.Protocol + ":" + hex.EncodeToString(principal[:]) + ":" + strconv.FormatUint(b.Generation, 10),
+			Grant:     quotaGrantID,
 			Principal: principal, Credential: credential, Entitlement: entitlement, Generation: b.Generation,
 			Protocol: identity.Protocol, Material: material, Endpoints: endpoints,
 			From: time.UnixMilli(b.ValidFromMs), Until: time.UnixMilli(b.ValidUntilMs),

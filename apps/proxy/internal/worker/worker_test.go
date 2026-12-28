@@ -60,12 +60,23 @@ func newFixture(t *testing.T, target string) *fixture {
 		machine: id(), principal: id(), entitlement: id(), ep1: id(), ep2: id()}
 }
 
+func testQuotaGrant(entitlement []byte) *access.Grant {
+	id := make([]byte, 16)
+	period := make([]byte, 16)
+	id[0], period[0] = 1, 1
+	copy(id[1:], entitlement[:15])
+	copy(period[1:], entitlement[1:16])
+	return &access.Grant{Id: id, EntitlementId: entitlement, PeriodId: period,
+		ReservedUnits: 1 << 30, ValidUntilMs: time.Now().Add(2 * time.Hour).UnixMilli(), PolicyRevision: 1}
+}
+
 func (f *fixture) plan(revision, generation uint64, hash []byte) *artifact.ProxyPlan {
 	in := func(protocol string, endpoint []byte, port uint16) *artifact.Inbound {
 		return &artifact.Inbound{Protocol: protocol, RealmId: f.machine, EndpointId: endpoint, LinkTransport: "tcp", SecurityMode: "none", RequireDisconnect: true,
 			Listener: &artifact.Listener{Address: loopback.AsSlice(), Transport: artifact.Listener_TCP, Port: uint32(port)}}
 	}
-	a := &access.AccessBundle{FullSnapshot: true, AssignmentId: f.machine, Revision: revision, ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}
+	a := &access.AccessBundle{FullSnapshot: true, AssignmentId: f.machine, Revision: revision,
+		ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli(), Grants: []*access.Grant{testQuotaGrant(f.entitlement)}}
 	if hash != nil {
 		login := &access.ForwardLogin{Username: "test", AllowedProtocols: []string{"http", "socks5"}, Material: &access.ForwardLogin_SealedVerifier{SealedVerifier: hash}}
 		a.Upsert = []*access.Binding{{PrincipalId: f.principal, CredentialId: f.principal, Generation: generation, EntitlementId: f.entitlement,

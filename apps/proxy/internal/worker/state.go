@@ -217,7 +217,7 @@ func Open(dir, target string) (*Worker, error) {
 	}
 	w := &Worker{dir: dir, lock: lock, target: addr, listeners: make(map[string]net.Listener), hashing: make(chan struct{}, 4), changed: make(chan struct{}, 1),
 		connections: make(map[*connection]struct{}), generations: make(map[string]uint64), sbGenerations: make(map[string]uint64),
-		sbRevocations: make(map[string]uint64), usage: usage}
+		sbRevocations: make(map[string]uint64), usage: usage, quotas: make(map[string]*quotaLimit)}
 	w.mu.Lock()
 	err = w.restore()
 	w.mu.Unlock()

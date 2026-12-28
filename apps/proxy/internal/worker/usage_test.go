@@ -2,8 +2,10 @@ package worker
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -65,5 +67,20 @@ func TestForwardTrafficPersistsImmutableUsageBatch(t *testing.T) {
 	must(t, err)
 	if len(pending) != 0 {
 		t.Fatalf("pending after ack = %v", pending)
+	}
+}
+
+func TestCountingWriterStopsAtQuotaLimit(t *testing.T) {
+	var output bytes.Buffer
+	limit := newQuotaLimit(5)
+	writer := countingWriter{writer: &output, quota: limit, upload: true}
+	n, err := writer.Write([]byte("abc"))
+	must(t, err)
+	if n != 3 || output.String() != "abc" {
+		t.Fatalf("first write = %d %q", n, output.String())
+	}
+	n, err = writer.Write([]byte("def"))
+	if n != 0 || !errors.Is(err, errQuotaExceeded) || output.String() != "abc" {
+		t.Fatalf("second write = %d %q %v", n, output.String(), err)
 	}
 }

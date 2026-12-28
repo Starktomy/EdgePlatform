@@ -1,6 +1,7 @@
 package metering
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -249,5 +250,28 @@ func TestProjectUsageRequiresReadableProjectAndPagesImmutableTotals(t *testing.T
 	}
 	if _, err = service.ProjectUsage(f.ctx, hex.EncodeToString(random(16)), hex.EncodeToString(f.project), "", 0, 10); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown actor error = %v", err)
+	}
+}
+
+func TestAllocateGrantReservesOnceAndSharesPeriod(t *testing.T) {
+	f := newFixture(t)
+	tx, err := f.db.BeginTx(f.ctx, nil)
+	must(t, err)
+	grant, err := AllocateGrantTx(f.ctx, tx, f.assignment, f.entitlement, time.Now(), time.Now().Add(time.Hour))
+	must(t, err)
+	if grant == nil || grant.ReservedUnits != 200 || len(grant.Id) != 16 {
+		t.Fatalf("grant = %+v", grant)
+	}
+	again, err := AllocateGrantTx(f.ctx, tx, f.assignment, f.entitlement, time.Now(), time.Now().Add(time.Hour))
+	must(t, err)
+	if again == nil || !bytes.Equal(again.Id, grant.Id) || again.ReservedUnits != 200 {
+		t.Fatalf("second grant = %+v", again)
+	}
+	must(t, tx.Commit())
+	var count, outstanding uint64
+	must(t, f.db.QueryRowContext(f.ctx, "SELECT COUNT(*) FROM quota_grants").Scan(&count))
+	must(t, f.db.QueryRowContext(f.ctx, "SELECT outstanding FROM quota_periods").Scan(&outstanding))
+	if count != 1 || outstanding != 200 {
+		t.Fatalf("grants=%d outstanding=%d", count, outstanding)
 	}
 }

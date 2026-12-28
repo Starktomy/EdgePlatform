@@ -45,7 +45,7 @@ func (s *Service) ProjectUsage(ctx context.Context, actor, project, prefix strin
 		return nil, ErrNotFound
 	}
 	if !readable {
-		return nil, ErrDenied
+		return nil, ErrNotFound
 	}
 	return s.queryUsage(ctx, `ul.project_id=UNHEX(?)`, []any{project}, prefix, offset, limit)
 }

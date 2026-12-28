@@ -75,7 +75,8 @@ func sbPlan(f *fixture, revision, generation uint64, port uint16, uuid string) *
 	return &artifact.ProxyPlan{
 		Inbounds: []*artifact.Inbound{in},
 		Access: &access.AccessBundle{AssignmentId: f.machine, Revision: revision, FullSnapshot: true,
-			ExpiresAtMs: now.Add(time.Hour).UnixMilli(), Upsert: []*access.Binding{binding}},
+			ExpiresAtMs: now.Add(time.Hour).UnixMilli(), Grants: []*access.Grant{testQuotaGrant(f.entitlement)},
+			Upsert: []*access.Binding{binding}},
 	}
 }
 

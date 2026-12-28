@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"edge.local/platform/apps/api/internal/commerce"
+	"edge.local/platform/apps/api/internal/metering"
 	"edge.local/platform/contracts/device"
 	access "edge.local/platform/contracts/gen/access/v1"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
@@ -96,6 +97,29 @@ func selectProxyRelease(ctx context.Context, tx *sql.Tx, c *session, revision ui
 	return compileProxyRelease(ctx, tx, c, revision, httpPort, socksPort)
 }
 
+func prepareForwardAssignmentTx(ctx context.Context, tx *sql.Tx, machine, org []byte, revision uint64) error {
+	var state string
+	var active uint64
+	err := tx.QueryRowContext(ctx, `SELECT state,active_rev FROM assignments
+ WHERE id=? AND org_id=? AND machine_id=? AND module=4 AND resource_id=? AND retired_at IS NULL FOR UPDATE`,
+		machine, org, machine, machine).Scan(&state, &active)
+	if errors.Is(err, sql.ErrNoRows) {
+		_, err = tx.ExecContext(ctx, `INSERT INTO assignments
+ (id,org_id,machine_id,module,resource_id,desired_rev,active_rev,state)
+ VALUES(?,?,?,4,?,?,0,'preparing')`, machine, org, machine, machine, revision)
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	nextState := state
+	if active == 0 || state == "failed" {
+		nextState = "preparing"
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE assignments SET desired_rev=?,state=? WHERE id=?`, revision, nextState, machine)
+	return err
+}
+
 func compileProxyRelease(ctx context.Context, tx *sql.Tx, c *session, revision uint64, httpPort, socksPort uint32) (*pb.Instruction, error) {
 	var der []byte
 	if err := tx.QueryRowContext(ctx, "SELECT leaf_der FROM machine_credentials WHERE cert_digest=? AND machine_id=?", c.cert, c.machine).Scan(&der); err != nil {
@@ -111,6 +135,9 @@ func compileProxyRelease(ctx context.Context, tx *sql.Tx, c *session, revision u
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	expires := now.Add(proxyValidity)
+	if err = prepareForwardAssignmentTx(ctx, tx, c.machine, c.org, revision); err != nil {
+		return nil, err
+	}
 	plan, err := forwardPlan(ctx, tx, c.machine, revision, httpPort, socksPort, now, expires)
 	if err != nil {
 		return nil, err
@@ -176,6 +203,7 @@ func forwardPlan(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 		}
 	}
 	bundle := &access.AccessBundle{AssignmentId: machine, Revision: revision, FullSnapshot: true, ExpiresAtMs: expires.UnixMilli()}
+	grants := make(map[string]*access.Grant)
 	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.entitlement_id,p.login_key,v.generation,v.material_ref,
  TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',LEAST(v.valid_until,c.valid_until)) DIV 1000
  FROM proxy_principals p JOIN credential_versions v ON v.principal_id=p.id AND v.credential_id=p.id
@@ -187,24 +215,50 @@ func forwardPlan(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	type forwardAccount struct {
+		id, entitlement, verifier []byte
+		username                  string
+		generation                uint64
+		until                     int64
+	}
+	accounts := make([]forwardAccount, 0)
 	for rows.Next() {
+		var account forwardAccount
+		if err := rows.Scan(&account.id, &account.entitlement, &account.username,
+			&account.generation, &account.verifier, &account.until); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		accounts = append(accounts, account)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for _, account := range accounts {
 		if len(bundle.Upsert) == policy.MaxForwardAccounts {
 			return nil, errors.New("forward account snapshot exceeds worker capacity")
 		}
-		var id, right, verifier []byte
-		var username string
-		var generation uint64
-		var until int64
-		if err := rows.Scan(&id, &right, &username, &generation, &verifier, &until); err != nil {
-			return nil, err
+		right := account.entitlement
+		grant := grants[string(right)]
+		if grant == nil {
+			var grantErr error
+			grant, grantErr = metering.AllocateGrantTx(ctx, tx, machine, right, now, expires)
+			if grantErr != nil {
+				return nil, grantErr
+			}
+			if grant == nil {
+				continue
+			}
+			grants[string(right)] = grant
+			bundle.Grants = append(bundle.Grants, grant)
 		}
 		bundle.Upsert = append(bundle.Upsert, &access.Binding{
-			PrincipalId: id, CredentialId: id, EntitlementId: right, Generation: generation, RealmId: machine,
-			EndpointIds: [][]byte{httpID, socksID}, ValidFromMs: now.Add(-5 * time.Second).UnixMilli(), ValidUntilMs: until,
+			PrincipalId: account.id, CredentialId: account.id, EntitlementId: right,
+			Generation: account.generation, RealmId: machine,
+			EndpointIds: [][]byte{httpID, socksID}, ValidFromMs: now.Add(-5 * time.Second).UnixMilli(), ValidUntilMs: account.until,
 			Identity: &access.Binding_Login{Login: &access.ForwardLogin{
-				Username: username, AllowedProtocols: []string{"http", "socks5"},
-				Material: &access.ForwardLogin_SealedVerifier{SealedVerifier: verifier},
+				Username: account.username, AllowedProtocols: []string{"http", "socks5"},
+				Material: &access.ForwardLogin_SealedVerifier{SealedVerifier: account.verifier},
 			}},
 		})
 	}

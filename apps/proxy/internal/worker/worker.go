@@ -41,6 +41,7 @@ type Worker struct {
 	sbGenerations map[string]uint64
 	sbRevocations map[string]uint64
 	usage         *usageStore
+	quotas        map[string]*quotaLimit
 }
 
 func (w *Worker) stopLocked() {
@@ -63,6 +64,17 @@ func (w *Worker) Close() {
 	_ = w.captureUsageLocked(time.Now())
 	w.stopLocked()
 	w.lock.Close()
+}
+
+func (w *Worker) quotaFor(id []byte, remaining uint64) *quotaLimit {
+	key := string(id)
+	if limit := w.quotas[key]; limit != nil {
+		limit.constrain(remaining)
+		return limit
+	}
+	limit := newQuotaLimit(remaining)
+	w.quotas[key] = limit
+	return limit
 }
 
 func (w *Worker) protocol(l net.Listener) string {

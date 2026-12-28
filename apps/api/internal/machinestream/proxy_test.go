@@ -6,10 +6,14 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"math/big"
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
+	"edge.local/platform/apps/api/internal/commerce"
 	"edge.local/platform/contracts/device"
 	access "edge.local/platform/contracts/gen/access/v1"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
@@ -149,4 +153,41 @@ func verifiedProxyTestResult(i *pb.Instruction, epoch uint64) *pb.Result {
 			AccessRevision: i.Desired.Revision, ActiveDigest: i.Desired.ContentSha256,
 		},
 	}
+}
+
+func TestForwardPlanReservesQuotaAndIncludesActiveBinding(t *testing.T) {
+	f := newFixture(t)
+	project, entitlement, principal := random(16), random(16), random(16)
+	product, version, order, item, contract := random(16), random(16), random(16), random(16), random(16)
+	f.exec("INSERT INTO projects(id,org_id,name) VALUES(?,?,'forward')", project, f.org)
+	f.exec("INSERT INTO products(id,name,state,sort_order,created_at) VALUES(?, 'forward', 'published', 0, UTC_TIMESTAMP(6))", product)
+	f.exec("INSERT INTO plan_versions(id,product_id,revision,terms) VALUES(?,?,1,'{}')", version, product)
+	f.exec("INSERT INTO plan_items(plan_version,line_no,kind,policy) VALUES(?,1,'forward','{\"quota_bytes\":4096}')", version)
+	f.exec("INSERT INTO orders(id,org_id,project_id,request_key,request_digest,state,amount_minor,currency,quote) VALUES(?,?,?,?,?,'paid',100,'CNY','{}')", order, f.org, project, random(16), random(32))
+	f.exec("INSERT INTO order_items(id,order_id,project_id,plan_version,amount_minor,action_key) VALUES(?,?,?,?,100,'new')", item, order, project, version)
+	f.exec("INSERT INTO contracts(id,project_id,original_item,plan_version,valid_until,state) VALUES(?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 MONTH,'active')", contract, project, item, version)
+	f.exec("INSERT INTO entitlements(id,project_id,contract_id,plan_version,line_no,kind,revision,state) VALUES(?,?,?,?,1,'forward',1,'active')", entitlement, project, contract, version)
+	f.exec("INSERT INTO proxy_realms(id,name,allowed_protocols,revision) VALUES(UNHEX(?), 'edge-local-forward', '[\"http\",\"socks5\"]', 1)", commerce.ForwardRealmID)
+	verifier, err := bcrypt.GenerateFromPassword([]byte("forward-test-password"), bcrypt.DefaultCost)
+	must(t, err)
+	f.exec("INSERT INTO proxy_principals(id,project_id,entitlement_id,kind,realm_id,login_key,policy) VALUES(?,?,?,'forward',?,?,'{}')", principal, project, entitlement, mustHexID(t, commerce.ForwardRealmID), "forward_test")
+	f.exec("INSERT INTO credential_versions(credential_id,generation,principal_id,material_ref,valid_until) VALUES(?,1,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 DAY)", principal, principal, verifier)
+	now := time.Now().UTC().Truncate(time.Second)
+	tx, err := f.db.BeginTx(f.ctx, nil)
+	must(t, err)
+	must(t, prepareForwardAssignmentTx(f.ctx, tx, f.machine, f.org, 1))
+	plan, err := forwardPlan(f.ctx, tx, f.machine, 1, 18080, 18081, now, now.Add(time.Minute))
+	must(t, err)
+	must(t, tx.Commit())
+	if len(plan.Access.Grants) != 1 || plan.Access.Grants[0].ReservedUnits != 4096 ||
+		len(plan.Access.Upsert) != 1 || !bytes.Equal(plan.Access.Upsert[0].EntitlementId, entitlement) {
+		t.Fatalf("forward plan access = %+v", plan.Access)
+	}
+}
+
+func mustHexID(t *testing.T, value string) []byte {
+	t.Helper()
+	raw, err := hex.DecodeString(value)
+	must(t, err)
+	return raw
 }

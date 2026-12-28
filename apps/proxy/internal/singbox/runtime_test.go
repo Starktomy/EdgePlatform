@@ -332,7 +332,8 @@ func buildPlanForTest(t *testing.T, cfg *Config, fingerprint []byte) *artifact.P
 		Identity: &access.Binding_Protocol{Protocol: &access.ProtocolIdentity{Protocol: "vless", SealedMaterial: cfg.Users[0].Material}},
 	}
 	return &artifact.ProxyPlan{Inbounds: []*artifact.Inbound{in}, Access: &access.AccessBundle{
-		AssignmentId: []byte("0123456789abcdef"), Revision: 1, FullSnapshot: true, ExpiresAtMs: cfg.Until.UnixMilli(), Upsert: []*access.Binding{binding},
+		AssignmentId: []byte("0123456789abcdef"), Revision: 1, FullSnapshot: true, ExpiresAtMs: cfg.Until.UnixMilli(),
+		Grants: []*access.Grant{testGrant(binding.EntitlementId)}, Upsert: []*access.Binding{binding},
 	}}
 }
 

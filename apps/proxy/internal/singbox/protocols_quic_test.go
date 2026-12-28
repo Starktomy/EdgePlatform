@@ -164,7 +164,7 @@ func quicPlan(protocol string, port uint16, fingerprint, material []byte) *artif
 	}
 	return &artifact.ProxyPlan{Inbounds: []*artifact.Inbound{in}, Access: &access.AccessBundle{
 		AssignmentId: machine, Revision: 1, FullSnapshot: true, ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli(),
-		Upsert: []*access.Binding{binding},
+		Grants: []*access.Grant{testGrant(entitlement)}, Upsert: []*access.Binding{binding},
 	}}
 }
 

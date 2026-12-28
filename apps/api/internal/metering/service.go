@@ -304,8 +304,8 @@ func resolveLine(ctx context.Context, tx *sql.Tx, assignment []byte, line *contr
 }
 
 func applyQuota(ctx context.Context, tx *sql.Tx, periodID []byte, billed uint64, grantID, assignmentID []byte) error {
-	var consumed, ceiling uint64
-	err := tx.QueryRowContext(ctx, `SELECT consumed,ceiling FROM quota_periods WHERE id=? FOR UPDATE`, periodID).Scan(&consumed, &ceiling)
+	var consumed, ceiling, outstanding uint64
+	err := tx.QueryRowContext(ctx, `SELECT consumed,ceiling,outstanding FROM quota_periods WHERE id=? FOR UPDATE`, periodID).Scan(&consumed, &ceiling, &outstanding)
 	if err != nil {
 		return err
 	}
@@ -319,7 +319,12 @@ func applyQuota(ctx context.Context, tx *sql.Tx, periodID []byte, billed uint64,
 		// point and never relies on this post-delivery value alone.
 		ceiling = total
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE quota_periods SET consumed=?,ceiling=? WHERE id=?`, total, ceiling, periodID); err != nil {
+	if billed >= outstanding {
+		outstanding = 0
+	} else {
+		outstanding -= billed
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE quota_periods SET consumed=?,ceiling=?,outstanding=? WHERE id=?`, total, ceiling, outstanding, periodID); err != nil {
 		return err
 	}
 	if len(grantID) == 16 {

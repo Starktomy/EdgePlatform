@@ -33,7 +33,51 @@ type usageKey struct {
 	principal   [16]byte
 	credential  [16]byte
 	entitlement [16]byte
+	grant       [16]byte
 	generation  uint64
+}
+
+var errQuotaExceeded = errors.New("proxy quota exceeded")
+
+type quotaLimit struct {
+	remaining atomic.Uint64
+}
+
+func newQuotaLimit(units uint64) *quotaLimit {
+	limit := &quotaLimit{}
+	limit.remaining.Store(units)
+	return limit
+}
+
+func (q *quotaLimit) take(n int) bool {
+	if n < 0 {
+		return false
+	}
+	amount := uint64(n)
+	for {
+		remaining := q.remaining.Load()
+		if amount > remaining {
+			return false
+		}
+		if q.remaining.CompareAndSwap(remaining, remaining-amount) {
+			return true
+		}
+	}
+}
+
+func (q *quotaLimit) refund(n int) {
+	if n > 0 {
+		q.remaining.Add(uint64(n))
+	}
+}
+
+func (q *quotaLimit) constrain(units uint64) {
+	for {
+		remaining := q.remaining.Load()
+		if remaining <= units || q.remaining.CompareAndSwap(remaining, units) {
+			return
+		}
+	}
 }
 
 type usageCounter struct {
@@ -255,7 +299,7 @@ func bytes16Equal(left, right []byte) bool {
 func usageKeyForAccount(account *account) usageKey {
 	return usageKey{
 		principal: account.principalBytes, credential: copy16(account.credential),
-		entitlement: account.entitlement, generation: account.generation,
+		entitlement: account.entitlement, grant: account.grant, generation: account.generation,
 	}
 }
 
@@ -291,7 +335,7 @@ func (w *Worker) captureUsageLocked(now time.Time) error {
 		for _, record := range singboxValues {
 			key := usageKey{
 				principal: record.Principal, credential: record.Credential,
-				entitlement: record.Entitlement, generation: record.Generation,
+				entitlement: record.Entitlement, grant: record.Grant, generation: record.Generation,
 			}
 			value := values[key]
 			value[0] += record.Upload
@@ -325,7 +369,7 @@ func (w *Worker) captureUsageLocked(now time.Time) error {
 		lines = append(lines, &control.UsageLine{
 			PrincipalId: key.principal[:], CredentialId: key.credential[:],
 			CredentialGeneration: key.generation, EntitlementId: key.entitlement[:],
-			ResourceId: target.GetAssignmentId(), Metric: "proxy_transfer",
+			QuotaGrantId: key.grant[:], ResourceId: target.GetAssignmentId(), Metric: "proxy_transfer",
 			UploadBytes: value[0], DownloadBytes: value[1], Quantity: quantity,
 		})
 	}
@@ -439,15 +483,24 @@ func (w *Worker) usageLoop(ctx context.Context) {
 type countingWriter struct {
 	writer  io.Writer
 	counter *usageCounter
+	quota   *quotaLimit
 	upload  bool
 }
 
 func (w countingWriter) Write(p []byte) (int, error) {
+	if w.quota != nil && !w.quota.take(len(p)) {
+		return 0, errQuotaExceeded
+	}
 	n, err := w.writer.Write(p)
-	if w.upload {
-		w.counter.addUpload(n)
-	} else {
-		w.counter.addDownload(n)
+	if w.quota != nil && n < len(p) {
+		w.quota.refund(len(p) - n)
+	}
+	if w.counter != nil {
+		if w.upload {
+			w.counter.addUpload(n)
+		} else {
+			w.counter.addDownload(n)
+		}
 	}
 	return n, err
 }

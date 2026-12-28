@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"edge.local/platform/apps/api/internal/metering"
 	"edge.local/platform/apps/api/internal/subscription"
 	access "edge.local/platform/contracts/gen/access/v1"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
@@ -490,9 +491,33 @@ func BuildPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 			CloseExisting: item.forceClose, DeadlineMs: item.deadline,
 		})
 	}
+	grants := make([]*access.Grant, 0)
+	allowed := make(map[string]bool)
+	seenEntitlement := make(map[string]bool)
+	for _, binding := range bindings {
+		key := string(binding.EntitlementId)
+		if seenEntitlement[key] {
+			continue
+		}
+		seenEntitlement[key] = true
+		grant, grantErr := metering.AllocateGrantTx(ctx, tx, machine, binding.EntitlementId, now, expires)
+		if grantErr != nil {
+			return nil, grantErr
+		}
+		if grant != nil {
+			grants = append(grants, grant)
+			allowed[key] = true
+		}
+	}
+	filtered := bindings[:0]
+	for _, binding := range bindings {
+		if allowed[string(binding.EntitlementId)] {
+			filtered = append(filtered, binding)
+		}
+	}
 	plan.Access = &access.AccessBundle{
 		AssignmentId: bytes.Clone(machine), BaseRevision: 0, Revision: revision, FullSnapshot: true,
-		ExpiresAtMs: expires.UnixMilli(), Upsert: bindings, Revoke: revoke,
+		ExpiresAtMs: expires.UnixMilli(), Upsert: filtered, Grants: grants, Revoke: revoke,
 	}
 	if len(plan.Inbounds) == 0 || len(plan.Inbounds) > maxPlanInbounds {
 		return nil, ErrInvalid
