@@ -33,13 +33,13 @@ integration: schema smoke
 	EDGE_COMMERCE_TEST_SOCKET="$${TEST_DB_SOCKET}" EDGE_CDN_TEST_SOCKET="$${TEST_DB_SOCKET}" \
 	go test -count=1 -race ./apps/api/...
 
-.PHONY: replica-smoke
-replica-smoke: web
+.PHONY: replica-smoke restore-smoke
+replica-smoke restore-smoke: web
 	@set -eu; dir="$$(mktemp -d)"; \
 	trap 'rm -f "$$dir/edge-api" "$$dir/edge-node"; rmdir "$$dir"' EXIT; \
 	go build -o "$$dir/edge-api" ./apps/api/cmd/edge-api; \
 	go build -o "$$dir/edge-node" ./apps/node/cmd/edge-node; \
-	EDGE_API_BIN="$$dir/edge-api" EDGE_NODE_BIN="$$dir/edge-node" python3 -u tests/replica_smoke.py
+	EDGE_API_BIN="$$dir/edge-api" EDGE_NODE_BIN="$$dir/edge-node" python3 -u tests/$(subst -,_,$@).py
 
 routing-integration:
 	@for tool in bird birdc ip unshare nsenter; do command -v "$$tool" >/dev/null || { echo "Missing $$tool" >&2; exit 1; }; done
