@@ -642,6 +642,7 @@ CREATE TABLE proxy_services (
   link_transport VARCHAR(16) NOT NULL,
   security_mode VARCHAR(16) NOT NULL,
   flow_key VARCHAR(32) NOT NULL DEFAULT '',
+  client_options JSON NOT NULL DEFAULT '{}',
   CHECK(min_ready>0),
   CHECK((protocol IN ('http','socks5') AND link_transport='tcp' AND security_mode IN ('tls','none')) OR (protocol IN ('vless','vmess','trojan') AND link_transport IN ('tcp','ws','grpc','http','httpupgrade') AND security_mode IN ('tls','none')) OR (protocol='vless' AND link_transport='tcp' AND security_mode='reality') OR (protocol IN ('hysteria','hysteria2','tuic') AND link_transport='quic' AND security_mode='tls') OR (protocol IN ('anytls','naive') AND link_transport='tcp' AND security_mode='tls') OR (protocol IN ('shadowsocks','mieru') AND link_transport IN ('tcp','udp') AND security_mode='native')),
   CHECK(flow_key='' OR (protocol='vless' AND link_transport='tcp' AND security_mode IN ('tls','reality') AND flow_key='xtls-rprx-vision'))
@@ -712,17 +713,6 @@ CREATE TABLE proxy_group_rights (
   FOREIGN KEY(group_id) REFERENCES proxy_groups(id)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
--- @model proxy SubscriptionToken 订阅下载令牌的摘要与时限
-CREATE TABLE subscription_tokens (
-  digest BINARY(32) PRIMARY KEY,
-  project_id BINARY(16) NOT NULL,
-  entitlement_id BINARY(16) NOT NULL,
-  kind VARCHAR(24) NOT NULL DEFAULT 'subscription' CHECK(kind='subscription'),
-  expires_at DATETIME(6) NOT NULL,
-  revoked_at DATETIME(6),
-  FOREIGN KEY(project_id,entitlement_id,kind) REFERENCES entitlements(project_id,id,kind)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
 -- @model proxy SubscriptionTemplate 客户端格式及渲染模板版本
 CREATE TABLE subscription_templates (
   id BINARY(16) PRIMARY KEY,
@@ -742,12 +732,30 @@ CREATE TABLE proxy_principals (
   realm_id BINARY(16) NOT NULL,
   login_key VARBINARY(96),
   policy JSON NOT NULL,
+  label VARCHAR(256) NOT NULL DEFAULT '',
+  format_key VARCHAR(32) NOT NULL DEFAULT 'sing-box',
   UNIQUE(realm_id,login_key),
   UNIQUE(project_id,entitlement_id,id),
   CHECK((kind='forward' AND login_key IS NOT NULL AND LENGTH(login_key)>0) OR
         (kind='subscription' AND login_key IS NULL)),
+  CHECK(format_key='sing-box'),
   FOREIGN KEY(project_id,entitlement_id,kind) REFERENCES entitlements(project_id,id,kind),
   FOREIGN KEY(realm_id) REFERENCES proxy_realms(id)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- @model proxy SubscriptionToken 订阅下载令牌的摘要与时限
+CREATE TABLE subscription_tokens (
+  digest BINARY(32) PRIMARY KEY,
+  principal_id BINARY(16) NOT NULL,
+  project_id BINARY(16) NOT NULL,
+  entitlement_id BINARY(16) NOT NULL,
+  kind VARCHAR(24) NOT NULL DEFAULT 'subscription' CHECK(kind='subscription'),
+  expires_at DATETIME(6) NOT NULL,
+  revoked_at DATETIME(6),
+  active_slot TINYINT AS (IF(revoked_at IS NULL,1,NULL)) STORED,
+  UNIQUE(principal_id,active_slot),
+  FOREIGN KEY(principal_id) REFERENCES proxy_principals(id),
+  FOREIGN KEY(project_id,entitlement_id,kind) REFERENCES entitlements(project_id,id,kind)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- @model proxy CredentialVersion 认证材料版本及撤销状态

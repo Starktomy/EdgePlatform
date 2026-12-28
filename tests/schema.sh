@@ -31,7 +31,7 @@ run_query "INSERT INTO organizations VALUES ('a','a'),('b','b');
  INSERT INTO order_items VALUES('i','o','p','v',100,'new');
  INSERT INTO contracts VALUES('c','p','i','v',NULL,'active');
  INSERT INTO entitlements VALUES('en','p','c','v',1,'forward',1,'active'),('ec','p','c','v',2,'cdn',1,'active');
- INSERT INTO proxy_principals VALUES ('u','p','en','forward','realm','sub','{}');
+ INSERT INTO proxy_principals(id,project_id,entitlement_id,kind,realm_id,login_key,policy) VALUES ('u','p','en','forward','realm','sub','{}');
  INSERT INTO cdn_sites(id,project_id,entitlement_id,kind,revision,config_ref) VALUES ('site','p','ec','cdn',1,'config');
  INSERT INTO machine_worker_health VALUES ('m',3,1,1,'build','[]',NULL,NULL,NULL,NULL,'',100,NOW());"
 reject_query 'duplicate payment' "INSERT INTO payments VALUES('other','o','merchant','tx',100,'USD','verified')" 1062
@@ -43,7 +43,7 @@ reject_query 'invalid worker module' "INSERT INTO machine_worker_health VALUES (
 reject_query 'partial worker version' "INSERT INTO machine_worker_health VALUES ('m2',4,1,1,'build','[]',UNHEX('11111111111111111111111111111111'),NULL,NULL,NULL,'',100,NOW())" 4025
 reject_query 'zero worker probe' "INSERT INTO machine_worker_health VALUES ('m',4,1,1,'build','[]',NULL,NULL,NULL,NULL,'',0,NOW())" 4025
 reject_query 'orphan worker health' "INSERT INTO machine_worker_health VALUES ('missing',3,1,1,'build','[]',NULL,NULL,NULL,NULL,'',100,NOW())" 1452
-reject_query 'same login' "INSERT INTO proxy_principals VALUES ('u2','p','en','forward','realm','sub','{}')" 1062
+reject_query 'same login' "INSERT INTO proxy_principals(id,project_id,entitlement_id,kind,realm_id,login_key,policy) VALUES ('u2','p','en','forward','realm','sub','{}')" 1062
 reject_query 'BGP catalog' "INSERT INTO plan_items VALUES('v',3,'bgp','{}')" 4025
 reject_query 'quota overgrant' "INSERT INTO quota_periods VALUES ('qp','pool','p','transfer','2026-01-01','2026-02-01',100,70,40)" 4025
 run_query "INSERT INTO identities(id,audience,email_key,auth_epoch) VALUES('u','customer','user@example.test',0),('s','staff','staff@example.test',0);
@@ -68,7 +68,7 @@ reject_query 'wrong WG endpoint' "INSERT INTO wireguard_ends VALUES('we','l','b'
 reject_query 'second domain owner' "INSERT INTO domain_claims VALUES('dup','site','example.test','other',NOW(),NULL,NULL,DEFAULT)" 1062
 run_query "UPDATE domain_claims SET released_at=NOW() WHERE id=CAST('domain' AS BINARY(16));
 INSERT INTO domain_claims VALUES('new','site','example.test','other',NOW(),NULL,NULL,DEFAULT);"
-run_query "INSERT INTO proxy_services VALUES ('ps','ops','normal','vless','ref',1,'tcp','tls','');"
-reject_query 'unsupported transport' "INSERT INTO proxy_services VALUES ('px','ops','reject','vless','ref',1,'xhttp','tls','')" 4025
-reject_query 'unsupported transport alias' "INSERT INTO proxy_services VALUES ('py','ops','reject','vmess','ref',1,'splithttp','tls','')" 4025
-reject_query 'unknown flow' "INSERT INTO proxy_services VALUES ('pz','ops','reject','vless','ref',1,'tcp','tls','unsupported')" 4025
+run_query "INSERT INTO proxy_services(id,org_id,name,protocol,template_ref,min_ready,link_transport,security_mode,flow_key) VALUES ('ps','ops','normal','vless','ref',1,'tcp','tls','');"
+reject_query 'unsupported transport' "INSERT INTO proxy_services(id,org_id,name,protocol,template_ref,min_ready,link_transport,security_mode,flow_key) VALUES ('px','ops','reject','vless','ref',1,'xhttp','tls','')" 4025
+reject_query 'unsupported transport alias' "INSERT INTO proxy_services(id,org_id,name,protocol,template_ref,min_ready,link_transport,security_mode,flow_key) VALUES ('py','ops','reject','vmess','ref',1,'splithttp','tls','')" 4025
+reject_query 'unknown flow' "INSERT INTO proxy_services(id,org_id,name,protocol,template_ref,min_ready,link_transport,security_mode,flow_key) VALUES ('pz','ops','reject','vless','ref',1,'tcp','tls','unsupported')" 4025

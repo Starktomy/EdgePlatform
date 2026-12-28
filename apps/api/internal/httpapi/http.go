@@ -28,6 +28,7 @@ import (
 	"edge.local/platform/apps/api/internal/commerce"
 	"edge.local/platform/apps/api/internal/fleet"
 	"edge.local/platform/apps/api/internal/identity"
+	"edge.local/platform/apps/api/internal/subscription"
 )
 
 const (
@@ -43,6 +44,7 @@ type Config struct {
 	Identity         *identity.Service
 	Commerce         *commerce.Service
 	CDN              *cdn.Service
+	Subscription     *subscription.Service
 	Key              []byte
 	SandboxCheckout  bool
 }
@@ -137,6 +139,13 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "POST /api/v1/projects/{project}/proxy/logins", true, s.createForwardLogin)
 		s.route(routes, "POST /api/v1/projects/{project}/proxy/logins/{id}/rotations", true, s.rotateForwardLogin)
 		s.route(routes, "DELETE /api/v1/projects/{project}/proxy/logins/{id}", true, s.revokeForwardLogin)
+		if s.Subscription != nil {
+			s.route(routes, "GET /api/v1/projects/{project}/proxy/subscriptions", true, s.proxySubscriptions)
+			s.route(routes, "POST /api/v1/projects/{project}/proxy/subscriptions", true, s.createProxySubscription)
+			s.route(routes, "POST /api/v1/projects/{project}/proxy/subscriptions/{id}/rotations", true, s.rotateProxySubscription)
+			s.route(routes, "DELETE /api/v1/projects/{project}/proxy/subscriptions/{id}", true, s.revokeProxySubscription)
+			s.route(routes, "GET /s/{token}", false, s.subscriptionToken)
+		}
 		if s.CDN != nil {
 			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites", true, s.cdnSites)
 			s.route(routes, "POST /api/v1/projects/{project}/cdn/sites", true, s.cdnCreateSite)
@@ -165,7 +174,7 @@ func New(cfg Config) (http.Handler, error) {
 			http.Error(w, "misdirected request", 421)
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/s/") {
 			routes.ServeHTTP(w, r)
 			return
 		}
@@ -224,14 +233,28 @@ func classify(err error) problem {
 		return invalid
 	case errors.Is(err, cdn.ErrInvalid):
 		return invalid
+	case errors.Is(err, subscription.ErrInvalid):
+		return invalid
 	case errors.Is(err, commerce.ErrDenied), errors.Is(err, fleet.ErrDenied), errors.Is(err, cdn.ErrDenied):
+		return forbidden
+	case errors.Is(err, subscription.ErrDenied):
 		return forbidden
 	case errors.Is(err, commerce.ErrNotFound), errors.Is(err, fleet.ErrNotFound), errors.Is(err, cdn.ErrNotFound):
 		return problem{404, "not_found", "资源不存在"}
+	case errors.Is(err, subscription.ErrNotFound):
+		return problem{404, "subscription_unavailable", "订阅不存在或链接已失效"}
 	case errors.Is(err, cdn.ErrPrecondition):
 		return problem{412, "precondition_failed", "站点版本条件不匹配"}
 	case errors.Is(err, cdn.ErrConflict):
 		return problem{409, "conflict", "记录已存在或请求冲突"}
+	case errors.Is(err, subscription.ErrConflict):
+		return problem{409, "conflict", "记录已存在或请求冲突"}
+	case errors.Is(err, subscription.ErrExpired):
+		return problem{410, "subscription_expired", "订阅已过期"}
+	case errors.Is(err, subscription.ErrUnavailable):
+		return problem{409, "subscription_unavailable", "订阅当前不可用"}
+	case errors.Is(err, subscription.ErrNoReadyEndpoints):
+		return problem{409, "no_ready_endpoints", "当前没有可用的订阅线路"}
 	case errors.Is(err, commerce.ErrExpired):
 		return problem{409, "quote_expired", "报价已过期，请重新报价"}
 	case errors.Is(err, identity.ErrConflict), errors.Is(err, commerce.ErrConflict), errors.Is(err, fleet.ErrConflict):

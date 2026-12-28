@@ -4890,7 +4890,8 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       },
       "post": {
         "operationId": "post_api_v1_projects_project_proxy_subscriptions",
@@ -4975,7 +4976,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/projects/{project}/proxy/logins": {
@@ -5367,7 +5369,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/projects/{project}/proxy/subscriptions/{id}": {
@@ -5450,7 +5453,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/projects/{project}/proxy/identities/{id}/rotations": {
@@ -13673,10 +13677,9 @@
           "200": {
             "description": "成功",
             "content": {
-              "application/octet-stream": {
+              "application/json": {
                 "schema": {
-                  "type": "string",
-                  "format": "binary"
+                  "$ref": "#/components/schemas/SubscriptionConfig"
                 }
               }
             },
@@ -13735,7 +13738,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/admin/machines/{id}/probes": {
@@ -15289,6 +15293,24 @@
           "expires_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "pending",
+              "expired",
+              "revoked"
+            ]
+          },
+          "credential_generation": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "ready_endpoints": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
           }
         },
         "required": [
@@ -20021,6 +20043,11 @@
           "features",
           "last_probe_unix_ms"
         ]
+      },
+      "SubscriptionConfig": {
+        "type": "object",
+        "description": "由服务端生成、供订阅客户端使用的 sing-box JSON 配置",
+        "additionalProperties": true
       }
     },
     "securitySchemes": {

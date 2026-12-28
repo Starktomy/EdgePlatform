@@ -69,13 +69,13 @@
 客户,自助服务,POST,/api/v1/projects/{project}/usage-exports,project.manage,正式设计
 客户,自助服务,PATCH,/api/v1/projects/{project}/alerts/{id},project.manage,正式设计
 客户,用户代理,GET,/api/v1/projects/{project}/proxy/endpoints,proxy.read,正式设计
-客户,用户代理,GET,/api/v1/projects/{project}/proxy/subscriptions,proxy.read,正式设计
+客户,用户代理,GET,/api/v1/projects/{project}/proxy/subscriptions,proxy.read,本地已实现
 客户,用户代理,GET,/api/v1/projects/{project}/proxy/logins,proxy.read,本地已实现
 客户,用户代理,GET,/api/v1/projects/{project}/proxy/sessions,proxy.read,正式设计
 客户,用户代理,GET,/api/v1/projects/{project}/proxy/usage,proxy.read,正式设计
-客户,用户代理,POST,/api/v1/projects/{project}/proxy/subscriptions,proxy.credentials,正式设计
-客户,用户代理,POST,/api/v1/projects/{project}/proxy/subscriptions/{id}/rotations,proxy.credentials,正式设计
-客户,用户代理,DELETE,/api/v1/projects/{project}/proxy/subscriptions/{id},proxy.credentials,正式设计
+客户,用户代理,POST,/api/v1/projects/{project}/proxy/subscriptions,proxy.credentials,本地已实现
+客户,用户代理,POST,/api/v1/projects/{project}/proxy/subscriptions/{id}/rotations,proxy.credentials,本地已实现
+客户,用户代理,DELETE,/api/v1/projects/{project}/proxy/subscriptions/{id},proxy.credentials,本地已实现
 客户,用户代理,POST,/api/v1/projects/{project}/proxy/identities/{id}/rotations,proxy.credentials,正式设计
 客户,用户代理,POST,/api/v1/projects/{project}/proxy/logins,proxy.credentials,本地已实现
 客户,用户代理,PATCH,/api/v1/projects/{project}/proxy/logins/{id},proxy.credentials,正式设计
@@ -205,4 +205,4 @@
 员工,运营助手,GET,/api/v1/admin/assistant/proposals/{id},staff.assistant,预留，需开启并逐工具授权
 签名回调,集成,POST,/api/v1/hooks/payments/{channel},merchant.signature,正式设计
 签名回调,集成,POST,/api/v1/hooks/telegram/{bot},bot.signature,正式设计
-订阅客户端,交付,GET,/s/{token},subscription.download,独立文件下载
+订阅客户端,交付,GET,/s/{token},subscription.download,本地已实现

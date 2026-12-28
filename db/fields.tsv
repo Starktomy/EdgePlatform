@@ -71,6 +71,7 @@ claim_id	域名认领
 claim_until	任务占有期限
 claimed_by	领取实例
 client_key	请求幂等键
+client_options	客户端公开协议选项
 closed_count	已断开数
 code_digest	兑换或邀请代码摘要
 code_id	发行码

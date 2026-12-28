@@ -16,6 +16,7 @@ from fleet_smoke import test_fleet
 from forward_smoke import exercise_forward
 from cdn_service_smoke import exercise_cdn
 from cdn_delivery_smoke import exercise_cdn_delivery
+from subscription_smoke import exercise_subscriptions
 
 if not __debug__:
     raise SystemExit("Run this test with assertions enabled")
@@ -32,13 +33,17 @@ visited = set()
 
 
 def verify_contract(method, path, reply, status):
-    route = re.sub(r'/[0-9a-f]{32}(?=/|$)', '/{id}', path.split('?')[0])
-    route = route.replace('/organizations/{id}', '/organizations/{org}')
-    route = route.replace('/projects/{id}', '/projects/{project}')
-    route = route.replace('/probes/{id}', '/probes/{job}')
-    route = route.replace('/cdn/sites/{id}', '/cdn/sites/{site}')
-    route = route.replace('/cdn/machines/{id}/releases', '/cdn/machines/{machine}/releases')
-    key = (method.lower(), '/api/v1' + route)
+    if path.startswith('/s/'):
+        route = '/s/{token}'
+        key = (method.lower(), route)
+    else:
+        route = re.sub(r'/[0-9a-f]{32}(?=/|$)', '/{id}', path.split('?')[0])
+        route = route.replace('/organizations/{id}', '/organizations/{org}')
+        route = route.replace('/projects/{id}', '/projects/{project}')
+        route = route.replace('/probes/{id}', '/probes/{job}')
+        route = route.replace('/cdn/sites/{id}', '/cdn/sites/{site}')
+        route = route.replace('/cdn/machines/{id}/releases', '/cdn/machines/{machine}/releases')
+        key = (method.lower(), '/api/v1' + route)
     op = operations[key]
     response = op['responses']['200' if status == 200 else 'default']
     kind, = response['content'].keys()
@@ -115,6 +120,26 @@ class Browser:
         self.request(path, method='DELETE', want=428)
         self.request(path, method='DELETE', headers={'If-Match': '*'})
         self.request(self.me, want=401)  # Re-send the revoked cookie.
+
+
+def public_get(path, want=200):
+    url = urlsplit(portal)
+    conn = HTTPSConnection(url.hostname, url.port, context=tls, timeout=10)
+    try:
+        conn.request("GET", path, headers={"Accept": "application/json"})
+        res = conn.getresponse()
+        raw = res.read()
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            raise AssertionError((path, res.status, want, raw[:512]))
+        assert res.status == want, (path, res.status, want, data)
+        kind = verify_contract("GET", path, data, res.status)
+        assert res.getheader("Content-Type") == kind
+        assert "no-store" in res.getheader("Cache-Control")
+        return data
+    finally:
+        conn.close()
 
 
 def register(email):
@@ -300,6 +325,7 @@ cdn_staff.request('/admin/auth/mfa', {
 assert cdn_staff.profile()['roles'] == ['cdn']
 exercise_cdn(a, b, grants, cdn_staff, staff, machine)
 exercise_cdn_delivery(directory, a, grants, cdn_staff, machine)
+exercise_subscriptions(portal, a, b, grants, public_get)
 for browser in (a, b, staff, machine, cdn_staff):
     browser.logout()
 assert visited == set(operations), set(operations) - visited

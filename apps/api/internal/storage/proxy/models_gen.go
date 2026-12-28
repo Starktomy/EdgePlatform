@@ -9,15 +9,16 @@ import (
 
 // ProxyService stores proxy_services. 平台协议线路和最少副本数
 type ProxyService struct {
-	ID            []byte `db:"id" json:"-"`             // 主键
-	OrgID         []byte `db:"org_id" json:"-"`         // 运营方标识
-	Name          string `db:"name" json:"-"`           // 名称
-	Protocol      string `db:"protocol" json:"-"`       // 线路协议
-	TemplateRef   []byte `db:"template_ref" json:"-"`   // 模板引用
-	MinReady      uint32 `db:"min_ready" json:"-"`      // 最少就绪副本
-	LinkTransport string `db:"link_transport" json:"-"` // 线路传输方式
-	SecurityMode  string `db:"security_mode" json:"-"`  // 安全层配置
-	FlowKey       string `db:"flow_key" json:"-"`       // 可选的VLESS流控模式
+	ID            []byte          `db:"id" json:"-"`             // 主键
+	OrgID         []byte          `db:"org_id" json:"-"`         // 运营方标识
+	Name          string          `db:"name" json:"-"`           // 名称
+	Protocol      string          `db:"protocol" json:"-"`       // 线路协议
+	TemplateRef   []byte          `db:"template_ref" json:"-"`   // 模板引用
+	MinReady      uint32          `db:"min_ready" json:"-"`      // 最少就绪副本
+	LinkTransport string          `db:"link_transport" json:"-"` // 线路传输方式
+	SecurityMode  string          `db:"security_mode" json:"-"`  // 安全层配置
+	FlowKey       string          `db:"flow_key" json:"-"`       // 可选的VLESS流控模式
+	ClientOptions json.RawMessage `db:"client_options" json:"-"` // 客户端公开协议选项
 }
 
 func (ProxyService) TableName() string { return "proxy_services" }
@@ -84,18 +85,6 @@ type ProxyGroupRight struct {
 
 func (ProxyGroupRight) TableName() string { return "proxy_group_rights" }
 
-// SubscriptionToken stores subscription_tokens. 订阅下载令牌的摘要与时限
-type SubscriptionToken struct {
-	Digest        []byte     `db:"digest" json:"-"`         // 完整性摘要
-	ProjectID     []byte     `db:"project_id" json:"-"`     // 项目
-	EntitlementID []byte     `db:"entitlement_id" json:"-"` // 服务权益
-	Kind          string     `db:"kind" json:"-"`           // 业务类型
-	ExpiresAt     time.Time  `db:"expires_at" json:"-"`     // 到期时间
-	RevokedAt     *time.Time `db:"revoked_at" json:"-"`     // 撤销时间
-}
-
-func (SubscriptionToken) TableName() string { return "subscription_tokens" }
-
 // SubscriptionTemplate stores subscription_templates. 客户端格式及渲染模板版本
 type SubscriptionTemplate struct {
 	ID          []byte `db:"id" json:"-"`           // 主键
@@ -116,9 +105,25 @@ type ProxyPrincipal struct {
 	RealmID       []byte          `db:"realm_id" json:"-"`       // 认证域
 	LoginKey      []byte          `db:"login_key" json:"-"`      // 规范化子账号名
 	Policy        json.RawMessage `db:"policy" json:"-"`         // 权益或授权策略
+	Label         string          `db:"label" json:"-"`          // 显示名称
+	FormatKey     string          `db:"format_key" json:"-"`     // 客户端格式
 }
 
 func (ProxyPrincipal) TableName() string { return "proxy_principals" }
+
+// SubscriptionToken stores subscription_tokens. 订阅下载令牌的摘要与时限
+type SubscriptionToken struct {
+	Digest        []byte     `db:"digest" json:"-"`                      // 完整性摘要
+	PrincipalID   []byte     `db:"principal_id" json:"-"`                // 代理计量主体
+	ProjectID     []byte     `db:"project_id" json:"-"`                  // 项目
+	EntitlementID []byte     `db:"entitlement_id" json:"-"`              // 服务权益
+	Kind          string     `db:"kind" json:"-"`                        // 业务类型
+	ExpiresAt     time.Time  `db:"expires_at" json:"-"`                  // 到期时间
+	RevokedAt     *time.Time `db:"revoked_at" json:"-"`                  // 撤销时间
+	ActiveSlot    *int8      `db:"active_slot" json:"-" readonly:"true"` // 在用占位
+}
+
+func (SubscriptionToken) TableName() string { return "subscription_tokens" }
 
 // CredentialVersion stores credential_versions. 认证材料版本及撤销状态
 type CredentialVersion struct {

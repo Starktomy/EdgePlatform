@@ -19,6 +19,7 @@
 | `link_transport` | 线路传输方式 | `VARCHAR(16) NOT NULL` | `string` |
 | `security_mode` | 安全层配置 | `VARCHAR(16) NOT NULL` | `string` |
 | `flow_key` | 可选的VLESS流控模式 | `VARCHAR(32) NOT NULL DEFAULT ''` | `string` |
+| `client_options` | 客户端公开协议选项 | `JSON NOT NULL DEFAULT '{}'` | `json.RawMessage` |
 
 ```sql
 UNIQUE (org_id,name)
@@ -128,23 +129,6 @@ FOREIGN KEY(entitlement_id) REFERENCES entitlements(id)
 FOREIGN KEY(group_id) REFERENCES proxy_groups(id)
 ```
 
-## SubscriptionToken · 订阅下载令牌的摘要与时限
-
-表 `subscription_tokens`
-
-| 字段 | 含义 | SQL 定义 | Go 类型 |
-| --- | --- | --- | --- |
-| `digest` | 完整性摘要 | `BINARY(32) PRIMARY KEY` | `[]byte` |
-| `project_id` | 项目 | `BINARY(16) NOT NULL` | `[]byte` |
-| `entitlement_id` | 服务权益 | `BINARY(16) NOT NULL` | `[]byte` |
-| `kind` | 业务类型 | `VARCHAR(24) NOT NULL DEFAULT 'subscription' CHECK(kind='subscription')` | `string` |
-| `expires_at` | 到期时间 | `DATETIME(6) NOT NULL` | `time.Time` |
-| `revoked_at` | 撤销时间 | `DATETIME(6)` | `*time.Time` |
-
-```sql
-FOREIGN KEY(project_id,entitlement_id,kind) REFERENCES entitlements(project_id,id,kind)
-```
-
 ## SubscriptionTemplate · 客户端格式及渲染模板版本
 
 表 `subscription_templates`
@@ -174,14 +158,38 @@ UNIQUE(format_key,revision)
 | `realm_id` | 认证域 | `BINARY(16) NOT NULL` | `[]byte` |
 | `login_key` | 规范化子账号名 | `VARBINARY(96)` | `[]byte` |
 | `policy` | 权益或授权策略 | `JSON NOT NULL` | `json.RawMessage` |
+| `label` | 显示名称 | `VARCHAR(256) NOT NULL DEFAULT ''` | `string` |
+| `format_key` | 客户端格式 | `VARCHAR(32) NOT NULL DEFAULT 'sing-box'` | `string` |
 
 ```sql
 UNIQUE(realm_id,login_key)
 UNIQUE(project_id,entitlement_id,id)
 CHECK((kind='forward' AND login_key IS NOT NULL AND LENGTH(login_key)>0) OR
 (kind='subscription' AND login_key IS NULL))
+CHECK(format_key='sing-box')
 FOREIGN KEY(project_id,entitlement_id,kind) REFERENCES entitlements(project_id,id,kind)
 FOREIGN KEY(realm_id) REFERENCES proxy_realms(id)
+```
+
+## SubscriptionToken · 订阅下载令牌的摘要与时限
+
+表 `subscription_tokens`
+
+| 字段 | 含义 | SQL 定义 | Go 类型 |
+| --- | --- | --- | --- |
+| `digest` | 完整性摘要 | `BINARY(32) PRIMARY KEY` | `[]byte` |
+| `principal_id` | 代理计量主体 | `BINARY(16) NOT NULL` | `[]byte` |
+| `project_id` | 项目 | `BINARY(16) NOT NULL` | `[]byte` |
+| `entitlement_id` | 服务权益 | `BINARY(16) NOT NULL` | `[]byte` |
+| `kind` | 业务类型 | `VARCHAR(24) NOT NULL DEFAULT 'subscription' CHECK(kind='subscription')` | `string` |
+| `expires_at` | 到期时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+| `revoked_at` | 撤销时间 | `DATETIME(6)` | `*time.Time` |
+| `active_slot` | 在用占位 | `TINYINT AS (IF(revoked_at IS NULL,1,NULL)) STORED` | `*int8` |
+
+```sql
+UNIQUE(principal_id,active_slot)
+FOREIGN KEY(principal_id) REFERENCES proxy_principals(id)
+FOREIGN KEY(project_id,entitlement_id,kind) REFERENCES entitlements(project_id,id,kind)
 ```
 
 ## CredentialVersion · 认证材料版本及撤销状态
