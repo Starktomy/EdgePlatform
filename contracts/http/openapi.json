@@ -14200,6 +14200,66 @@
         },
         "x-implementation": "local"
       }
+    },
+    "/api/v1/projects/{project}/cdn/sites/{site}/deployment": {
+      "get": {
+        "operationId": "get_api_v1_projects_project_cdn_sites_site_deployment",
+        "tags": [
+          "自助 CDN"
+        ],
+        "security": [
+          {
+            "customer": []
+          },
+          {
+            "apiToken": []
+          }
+        ],
+        "x-audience": "客户",
+        "x-permission": "cdn.read",
+        "x-reserved": false,
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteDeploymentStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-implementation": "local"
+      }
     }
   },
   "components": {
@@ -19854,6 +19914,48 @@
         },
         "required": [
           "items"
+        ]
+      },
+      "SiteDeploymentStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "site_revision": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "not_placed",
+              "pending",
+              "verified",
+              "disabled",
+              "failed",
+              "expired"
+            ]
+          },
+          "placement_revision": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "release_revision": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "error_code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "site_revision",
+          "state"
         ]
       }
     },

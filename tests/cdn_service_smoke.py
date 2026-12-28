@@ -44,6 +44,8 @@ def exercise_cdn(customer, other, grants, staff, finance, machine_operator):
     detail = customer.request(base + "/" + site)
     assert detail["origins"] == [origin]
     assert detail["enabled"] is True and detail["state"] == "pending_domain"
+    deployment = customer.request(base + "/" + site + "/deployment")
+    assert deployment["state"] == "not_placed" and deployment["site_revision"] == detail["revision"]
 
     patched = customer.request(base + "/" + site, {
         "label": "Primary site", "enabled": False,
@@ -128,6 +130,7 @@ def exercise_cdn(customer, other, grants, staff, finance, machine_operator):
                               method="PUT", headers={"If-Match": "0"}, key="cdn-smoke-placement")
     assert placement["machine_id"] == machine and placement["revision"] == "1"
     assert staff.request("/admin/cdn/sites/" + site + "/placement") == placement
+    assert customer.request(base + "/" + site + "/deployment")["state"] == "pending"
     staff.request("/admin/cdn/sites/" + site + "/placement", placement_body, method="PUT",
                   headers={"If-Match": "0"}, key="cdn-smoke-stale", want=412)
 

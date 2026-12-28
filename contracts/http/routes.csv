@@ -88,6 +88,7 @@
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/access-logs,cdn.read,正式设计
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/certificates,cdn.read,正式设计
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/versions,cdn.read,本地已实现
+客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/deployment,cdn.read,本地已实现
 客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites,cdn.manage,本地已实现
 客户,自助 CDN,PATCH,/api/v1/projects/{project}/cdn/sites/{site},cdn.manage,本地已实现
 客户,自助 CDN,DELETE,/api/v1/projects/{project}/cdn/sites/{site},cdn.manage,正式设计

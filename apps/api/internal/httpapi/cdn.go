@@ -135,6 +135,11 @@ func (s *server) cdnVersions(r *request) (any, error) {
 	}, func(v cdn.Version) string { return v.Revision })
 }
 
+func (s *server) cdnSiteDeployment(r *request) (any, error) {
+	return s.CDN.SiteDeploymentStatus(r.Context(), r.principal.ID,
+		r.PathValue("project"), r.PathValue("site"))
+}
+
 func cdnStaff(fn operation) operation {
 	return func(r *request) (any, error) {
 		if !slices.Contains(r.principal.Roles, "cdn") {
