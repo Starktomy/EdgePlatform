@@ -212,3 +212,56 @@ func (s *server) cdnPutWAF(r *request) (any, error) {
 	return s.CDN.PutSiteWAF(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
 		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), ifMatch, body.PolicyID, body.Mode)
 }
+
+func (s *server) cdnDNSConnections(r *request) (any, error) {
+	items, err := s.CDN.ListDNSConnections(r.Context(), r.principal.ID, r.PathValue("project"))
+	if err != nil {
+		return nil, err
+	}
+	return page(s, r, items)
+}
+
+func (s *server) cdnCreateDNSConnection(r *request) (any, error) {
+	var body cdn.DNSConnectionInput
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	return s.CDN.CreateDNSConnection(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.PathValue("project"), r.Header.Get("Idempotency-Key"), body)
+}
+
+func (s *server) cdnApplyDNSRecord(r *request) (any, error) {
+	var body struct {
+		ConnectionID string `json:"connection_id"`
+		cdn.DNSRecordInput
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	return s.CDN.ApplyDNSRecord(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.PathValue("project"), body.ConnectionID, r.Header.Get("Idempotency-Key"), body.DNSRecordInput)
+}
+
+func (s *server) cdnSiteCertificates(r *request) (any, error) {
+	items, err := s.CDN.SiteCertificates(r.Context(), r.principal.ID, r.PathValue("project"), r.PathValue("site"))
+	if err != nil {
+		return nil, err
+	}
+	return page(s, r, items)
+}
+
+func (s *server) cdnIssueCertificate(r *request) (any, error) {
+	var body struct {
+		ClaimID      string `json:"claim_id"`
+		Method       string `json:"method"`
+		ConnectionID string `json:"connection_id"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	if body.Method != "acme" {
+		return nil, problem{409, "unsupported_certificate_method", "当前仅支持 DNS-01 ACME 自动签发"}
+	}
+	return s.CDN.CreateACMEOrder(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.PathValue("project"), r.PathValue("site"), body.ClaimID, body.ConnectionID, r.Header.Get("Idempotency-Key"))
+}

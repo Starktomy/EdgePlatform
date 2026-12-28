@@ -137,6 +137,16 @@ type Certificate struct {
 
 func (Certificate) TableName() string { return "certificates" }
 
+// CertificateMaterial stores certificate_materials. 平台签发证书的加密链与私钥
+type CertificateMaterial struct {
+	CertificateID []byte    `db:"certificate_id" json:"-"`  // 服务证书
+	ChainRef      []byte    `db:"chain_ref" json:"-"`       // 证书链引用
+	PrivateKeyRef []byte    `db:"private_key_ref" json:"-"` // 证书私钥引用
+	CreatedAt     time.Time `db:"created_at" json:"-"`      // 创建时间
+}
+
+func (CertificateMaterial) TableName() string { return "certificate_materials" }
+
 // CertificateBinding stores certificate_bindings. 站点域名的有效证书
 type CertificateBinding struct {
 	ID            []byte     `db:"id" json:"-"`                        // 主键
@@ -154,6 +164,7 @@ type ACMEOrder struct {
 	ID            []byte     `db:"id" json:"-"`             // 主键
 	ClaimID       []byte     `db:"claim_id" json:"-"`       // 域名认领
 	AccountRef    []byte     `db:"account_ref" json:"-"`    // 账户材料引用
+	ConnectionID  []byte     `db:"connection_id" json:"-"`  // DNS授权
 	ChallengeType string     `db:"challenge_type" json:"-"` // 挑战类型
 	RequestKey    []byte     `db:"request_key" json:"-"`    // 请求幂等键
 	State         string     `db:"state" json:"-"`          // 业务状态

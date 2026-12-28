@@ -1,0 +1,732 @@
+package cdn
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/miekg/dns"
+	"golang.org/x/crypto/chacha20poly1305"
+)
+
+const maxDNSValues = 8
+
+type DNSConnectionInput struct {
+	Zone        string          `json:"zone"`
+	Provider    string          `json:"provider"`
+	Credentials json.RawMessage `json:"credentials"`
+}
+
+type DNSConnection struct {
+	ID        string `json:"id"`
+	ProjectID string `json:"project_id"`
+	Zone      string `json:"zone"`
+	Provider  string `json:"provider"`
+	State     string `json:"state"`
+}
+
+type DNSRecordInput struct {
+	ClaimID string   `json:"claim_id"`
+	Name    string   `json:"name"`
+	Type    string   `json:"type"`
+	Values  []string `json:"values"`
+	TTL     uint32   `json:"ttl"`
+}
+
+type DNSChange struct {
+	ID           string   `json:"id"`
+	ConnectionID string   `json:"connection_id"`
+	ClaimID      string   `json:"claim_id"`
+	Name         string   `json:"name"`
+	Type         string   `json:"type"`
+	Before       []string `json:"before"`
+	After        []string `json:"after"`
+	State        string   `json:"state"`
+}
+
+type dnsCredentials struct {
+	Token     string `json:"token,omitempty"`
+	Server    string `json:"server,omitempty"`
+	KeyName   string `json:"key_name,omitempty"`
+	KeySecret string `json:"key_secret,omitempty"`
+	Algorithm string `json:"algorithm,omitempty"`
+}
+
+type storedDNSRecord struct {
+	Name string
+	Type string
+	TTL  uint32
+	Data []string
+}
+
+type dnsProvider interface {
+	Lookup(context.Context, string) ([]storedDNSRecord, error)
+	Replace(context.Context, string, string, []string, uint32) error
+}
+
+func normalizeZone(value string) (string, error) {
+	value = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(value)), ".")
+	if _, err := normalizeHostname(value, true); err != nil {
+		return "", ErrInvalid
+	}
+	return value, nil
+}
+
+func dnsKey(secret []byte) [32]byte {
+	hash := sha256.New()
+	hash.Write([]byte("edge-cdn-dns-credentials-v1\x00"))
+	hash.Write(secret)
+	var key [32]byte
+	copy(key[:], hash.Sum(nil))
+	return key
+}
+
+func (s *Service) sealDNS(connection []byte, credentials dnsCredentials) ([]byte, error) {
+	if len(s.secret) < 32 || len(connection) != 16 {
+		return nil, ruleError("service_key_unavailable", "DNS 凭据加密密钥未配置", ErrConflict)
+	}
+	key := dnsKey(s.secret)
+	aead, err := chacha20poly1305.NewX(key[:])
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	plain, err := json.Marshal(credentials)
+	if err != nil || len(plain) > 2048 {
+		return nil, ErrInvalid
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err = rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	out := make([]byte, 1+len(nonce))
+	out[0] = 1
+	copy(out[1:], nonce)
+	return aead.Seal(out, nonce, plain, connection), nil
+}
+
+func (s *Service) openDNS(connection, sealed []byte) (dnsCredentials, error) {
+	var credentials dnsCredentials
+	if len(s.secret) < 32 || len(connection) != 16 || len(sealed) < 1+chacha20poly1305.NonceSizeX+chacha20poly1305.Overhead || sealed[0] != 1 {
+		return credentials, ErrInvalid
+	}
+	key := dnsKey(s.secret)
+	aead, err := chacha20poly1305.NewX(key[:])
+	if err != nil {
+		return credentials, ErrInvalid
+	}
+	nonce := sealed[1 : 1+aead.NonceSize()]
+	plain, err := aead.Open(nil, nonce, sealed[1+aead.NonceSize():], connection)
+	if err != nil || json.Unmarshal(plain, &credentials) != nil {
+		return dnsCredentials{}, ErrInvalid
+	}
+	return credentials, nil
+}
+
+func validateDNSCredentials(provider string, input json.RawMessage) (dnsCredentials, error) {
+	var credentials dnsCredentials
+	decoder := json.NewDecoder(bytes.NewReader(input))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&credentials) != nil || decoder.Decode(new(any)) != io.EOF {
+		return credentials, ErrInvalid
+	}
+	switch provider {
+	case "cloudflare":
+		if credentials.Token == "" || len(credentials.Token) > 512 || strings.ContainsAny(credentials.Token, "\r\n") {
+			return dnsCredentials{}, ErrInvalid
+		}
+	case "rfc2136":
+		if credentials.Server == "" || credentials.KeyName == "" || credentials.KeySecret == "" || len(credentials.KeySecret) > 512 {
+			return dnsCredentials{}, ErrInvalid
+		}
+		if host, port, err := net.SplitHostPort(credentials.Server); err == nil {
+			if host == "" || strings.ContainsAny(host, " /") {
+				return dnsCredentials{}, ErrInvalid
+			}
+			number, parseErr := strconv.Atoi(port)
+			if parseErr != nil || number < 1 || number > 65535 {
+				return dnsCredentials{}, ErrInvalid
+			}
+		} else if net.ParseIP(credentials.Server) == nil || strings.ContainsAny(credentials.Server, " /") {
+			return dnsCredentials{}, ErrInvalid
+		}
+		if credentials.Algorithm == "" {
+			credentials.Algorithm = "hmac-sha256"
+		}
+		switch credentials.Algorithm {
+		case "hmac-sha1", "hmac-sha224", "hmac-sha256", "hmac-sha384", "hmac-sha512":
+		default:
+			return dnsCredentials{}, ErrInvalid
+		}
+	default:
+		return dnsCredentials{}, ErrInvalid
+	}
+	return credentials, nil
+}
+
+func makeDNSProvider(provider, zone string, credentials dnsCredentials) (dnsProvider, error) {
+	switch provider {
+	case "cloudflare":
+		return &cloudflareZoneDNS{client: &cloudflareDNS{token: credentials.Token}, zone: zone}, nil
+	case "rfc2136":
+		return &rfc2136DNS{credentials: credentials, zone: zone}, nil
+	default:
+		return nil, ErrInvalid
+	}
+}
+
+func (s *Service) CreateDNSConnection(ctx context.Context, actor, project, key string, input DNSConnectionInput) (DNSConnection, error) {
+	if !validID(actor) || !validID(project) || !validKey(key) {
+		return DNSConnection{}, ErrInvalid
+	}
+	zone, err := normalizeZone(input.Zone)
+	if err != nil {
+		return DNSConnection{}, err
+	}
+	credentials, err := validateDNSCredentials(input.Provider, input.Credentials)
+	if err != nil {
+		return DNSConnection{}, err
+	}
+	provider, err := s.providers(input.Provider, zone, credentials)
+	if err != nil {
+		return DNSConnection{}, err
+	}
+	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+	_, err = provider.Lookup(probe, zone)
+	cancel()
+	if err != nil {
+		return DNSConnection{}, ruleError("dns_probe_failed", "DNS 授权或服务商连接验证失败", ErrConflict)
+	}
+	tx, err := s.begin(ctx, true)
+	if err != nil {
+		return DNSConnection{}, err
+	}
+	defer tx.Rollback()
+	access, err := authorizeProject(ctx, tx, actor, project, true)
+	if err != nil {
+		return DNSConnection{}, err
+	}
+	if err = lockActor(ctx, tx, actor); err != nil {
+		return DNSConnection{}, err
+	}
+	digestInput := append([]byte("cdn.dns.connection|"+project+"|"+zone+"|"+input.Provider+"|"), input.Credentials...)
+	digest := sha256.Sum256(digestInput)
+	if found, result, lookupErr := idempotency(ctx, tx, actor, project, "cdn.dns.connection", key, digest, true); lookupErr != nil {
+		return DNSConnection{}, lookupErr
+	} else if found {
+		if len(result) != 16 {
+			return DNSConnection{}, ErrConflict
+		}
+		connection, loadErr := loadDNSConnectionTx(ctx, tx, project, hex.EncodeToString(result))
+		if loadErr == nil {
+			_ = tx.Commit()
+		}
+		return connection, loadErr
+	}
+	id, err := newID()
+	if err != nil {
+		return DNSConnection{}, err
+	}
+	idRaw := mustBytes16(id)
+	sealed, err := s.sealDNS(idRaw, credentials)
+	if err != nil {
+		return DNSConnection{}, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO dns_connections
+ (id,project_id,zone,provider,credential_ref,state) VALUES(UNHEX(?),UNHEX(?),?,?,?,'valid')`,
+		id, project, zone, input.Provider, sealed)
+	if err != nil {
+		if isDuplicate(err) {
+			return DNSConnection{}, ErrConflict
+		}
+		return DNSConnection{}, err
+	}
+	if err = saveIdempotency(ctx, tx, actor, project, "cdn.dns.connection", key, digest, idRaw); err != nil {
+		return DNSConnection{}, err
+	}
+	if err = recordAudit(ctx, tx, access.orgID, actor, "cdn.dns.connection", id, digest[:]); err != nil {
+		return DNSConnection{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return DNSConnection{}, err
+	}
+	return DNSConnection{ID: id, ProjectID: project, Zone: zone, Provider: input.Provider, State: "valid"}, nil
+}
+
+func loadDNSConnectionTx(ctx context.Context, tx *sql.Tx, project, id string) (DNSConnection, error) {
+	var connection DNSConnection
+	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(project_id)),zone,provider,state
+ FROM dns_connections WHERE id=UNHEX(?) AND project_id=UNHEX(?)`, id, project).
+		Scan(&connection.ID, &connection.ProjectID, &connection.Zone, &connection.Provider, &connection.State)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DNSConnection{}, ErrNotFound
+	}
+	return connection, err
+}
+
+func (s *Service) ListDNSConnections(ctx context.Context, actor, project string) ([]DNSConnection, error) {
+	if !validID(actor) || !validID(project) {
+		return nil, ErrInvalid
+	}
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err = authorizeProject(ctx, tx, actor, project, false); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(project_id)),zone,provider,state
+ FROM dns_connections WHERE project_id=UNHEX(?) ORDER BY zone,id`, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DNSConnection
+	for rows.Next() {
+		var item DNSConnection
+		if err := rows.Scan(&item.ID, &item.ProjectID, &item.Zone, &item.Provider, &item.State); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) loadDNSCredentialTx(ctx context.Context, tx *sql.Tx, project, id string) (DNSConnection, dnsCredentials, error) {
+	var connection DNSConnection
+	var sealed []byte
+	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(project_id)),zone,provider,state,credential_ref
+ FROM dns_connections WHERE id=UNHEX(?) AND project_id=UNHEX(?)`, id, project).
+		Scan(&connection.ID, &connection.ProjectID, &connection.Zone, &connection.Provider, &connection.State, &sealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DNSConnection{}, dnsCredentials{}, ErrNotFound
+	}
+	if err != nil {
+		return DNSConnection{}, dnsCredentials{}, err
+	}
+	credentials, err := s.openDNS(mustBytes16(connection.ID), sealed)
+	return connection, credentials, err
+}
+
+func (s *Service) ApplyDNSRecord(ctx context.Context, actor, project, connectionID, key string, input DNSRecordInput) (DNSChange, error) {
+	if !validID(actor) || !validID(project) || !validID(connectionID) || !validID(input.ClaimID) || !validKey(key) {
+		return DNSChange{}, ErrInvalid
+	}
+	recordType := strings.ToUpper(input.Type)
+	if (recordType != "A" && recordType != "AAAA" && recordType != "CNAME" && recordType != "TXT") ||
+		len(input.Values) == 0 || len(input.Values) > maxDNSValues || input.TTL < 30 || input.TTL > 86400 {
+		return DNSChange{}, ErrInvalid
+	}
+	requestDigest := sha256.Sum256([]byte("cdn.dns.record|" + project + "|" + connectionID + "|" +
+		input.ClaimID + "|" + input.Name + "|" + recordType + "|" + strings.Join(input.Values, "\n")))
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return DNSChange{}, err
+	}
+	defer tx.Rollback()
+	if _, err = authorizeProject(ctx, tx, actor, project, true); err != nil {
+		return DNSChange{}, err
+	}
+	var domain string
+	err = tx.QueryRowContext(ctx, `SELECT CAST(d.canonical_name AS CHAR) FROM domain_claims d
+ JOIN cdn_sites s ON s.id=d.site_id WHERE d.id=UNHEX(?) AND d.verified_at IS NOT NULL
+ AND d.released_at IS NULL AND s.project_id=UNHEX(?)`, input.ClaimID, project).Scan(&domain)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DNSChange{}, ErrNotFound
+	}
+	if err != nil {
+		return DNSChange{}, err
+	}
+	connection, credentials, err := s.loadDNSCredentialTx(ctx, tx, project, connectionID)
+	if err != nil {
+		return DNSChange{}, err
+	}
+	var priorBefore, priorAfter []byte
+	var priorID, priorState string
+	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),state,CAST(before_value AS CHAR),CAST(after_value AS CHAR)
+ FROM dns_changes WHERE connection_id=UNHEX(?) AND request_key=?`, connectionID, []byte(hex.EncodeToString(requestDigest[:]))).
+		Scan(&priorID, &priorState, &priorBefore, &priorAfter)
+	if err == nil {
+		var oldValues, newValues []string
+		if json.Unmarshal(priorAfter, &newValues) != nil || strings.Join(newValues, "\n") != strings.Join(input.Values, "\n") {
+			return DNSChange{}, ErrConflict
+		}
+		_ = json.Unmarshal(priorBefore, &oldValues)
+		return DNSChange{ID: priorID, ConnectionID: connectionID, ClaimID: input.ClaimID, Name: input.Name, Type: recordType,
+			Before: oldValues, After: newValues, State: priorState}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return DNSChange{}, err
+	}
+	name, err := normalizeManagedRecordName(input.Name, domain, recordType, connection.Zone)
+	if err != nil {
+		return DNSChange{}, err
+	}
+	values, err := normalizeDNSValues(recordType, input.Values, connection.Zone)
+	if err != nil {
+		return DNSChange{}, err
+	}
+	provider, err := s.providers(connection.Provider, connection.Zone, credentials)
+	if err != nil {
+		return DNSChange{}, err
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	records, err := provider.Lookup(lookupCtx, name)
+	cancel()
+	if err != nil {
+		return DNSChange{}, ruleError("dns_lookup_failed", "读取现有 DNS 记录失败", ErrConflict)
+	}
+	var before []string
+	for _, record := range records {
+		if strings.EqualFold(record.Type, recordType) && strings.EqualFold(record.Name, name) {
+			before = append(before, record.Data...)
+		}
+	}
+	sort.Strings(before)
+	beforeRaw, _ := json.Marshal(before)
+	afterRaw, _ := json.Marshal(values)
+	changeID, err := newID()
+	if err != nil {
+		return DNSChange{}, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO dns_changes
+ (id,connection_id,claim_id,request_key,before_value,after_value,state)
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),?,?,?,'pending')`, changeID, connectionID, input.ClaimID, []byte(hex.EncodeToString(requestDigest[:])), beforeRaw, afterRaw)
+	if err != nil {
+		return DNSChange{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return DNSChange{}, err
+	}
+	replaceCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	err = provider.Replace(replaceCtx, name, recordType, values, input.TTL)
+	cancel()
+	state := "applied"
+	if err != nil {
+		state = "failed"
+	}
+	_, _ = s.db.ExecContext(context.Background(), "UPDATE dns_changes SET state=? WHERE id=UNHEX(?)", state, changeID)
+	if err != nil {
+		return DNSChange{}, ruleError("dns_apply_failed", "更新 DNS 记录失败；已保留原值用于回滚", ErrConflict)
+	}
+	return DNSChange{ID: changeID, ConnectionID: connectionID, ClaimID: input.ClaimID, Name: name,
+		Type: recordType, Before: before, After: values, State: state}, nil
+}
+
+func normalizeManagedRecordName(input, domain, recordType, zone string) (string, error) {
+	input = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(input)), ".")
+	if input == "" || input == "@" {
+		input = domain
+	}
+	if input == domain || input == domain+"."+zone {
+		return input, nil
+	}
+	if recordType == "TXT" && input == "_acme-challenge."+domain {
+		return input, nil
+	}
+	return "", ErrConflict
+}
+
+func normalizeDNSValues(recordType string, values []string, zone string) ([]string, error) {
+	seen := make(map[string]bool, len(values))
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if len(value) == 0 || len(value) > 2048 {
+			return nil, ErrInvalid
+		}
+		normalized := value
+		switch recordType {
+		case "A", "AAAA":
+			address, err := netip.ParseAddr(value)
+			if err != nil || address.IsUnspecified() || address.IsMulticast() || address.IsPrivate() || address.IsLoopback() || address.Zone() != "" ||
+				(recordType == "A" && !address.Is4()) || (recordType == "AAAA" && !address.Is6()) {
+				return nil, ErrInvalid
+			}
+			normalized = address.String()
+		case "CNAME":
+			target, err := normalizeHostname(value, true)
+			if err != nil || !strings.HasSuffix(target, "."+zone) {
+				return nil, ErrConflict
+			}
+			normalized = target
+		case "TXT":
+			if strings.ContainsAny(value, "\r\n\x00") {
+				return nil, ErrInvalid
+			}
+		}
+		if !seen[normalized] {
+			seen[normalized] = true
+			out = append(out, normalized)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+type cloudflareDNS struct {
+	token string
+}
+
+type cloudflareEnvelope struct {
+	Success bool            `json:"success"`
+	Result  json.RawMessage `json:"result"`
+}
+
+func (c *cloudflareDNS) client() *http.Client {
+	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}}
+}
+
+func (c *cloudflareDNS) api(ctx context.Context, method, path string, body, out any) error {
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, "https://api.cloudflare.com/client/v4"+path, reader)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Authorization", "Bearer "+c.token)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := c.client().Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(response.Body, 2<<20))
+	if err != nil {
+		return err
+	}
+	var envelope cloudflareEnvelope
+	if json.Unmarshal(raw, &envelope) != nil || !envelope.Success || response.StatusCode < 200 || response.StatusCode >= 300 {
+		return errors.New("cloudflare API rejected request")
+	}
+	if out != nil {
+		return json.Unmarshal(envelope.Result, out)
+	}
+	return nil
+}
+
+func (c *cloudflareDNS) zoneID(ctx context.Context, zone string) (string, error) {
+	var zones []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := c.api(ctx, http.MethodGet, "/zones?name="+zone+"&status=active", nil, &zones); err != nil || len(zones) == 0 || !strings.EqualFold(zones[0].Name, zone) {
+		return "", errors.New("zone unavailable")
+	}
+	return zones[0].ID, nil
+}
+
+type cloudflareZoneDNS struct {
+	client *cloudflareDNS
+	zone   string
+}
+
+func (c *cloudflareZoneDNS) zoneID(ctx context.Context) (string, error) {
+	var zones []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := c.client.api(ctx, http.MethodGet, "/zones?name="+c.zone+"&status=active", nil, &zones); err != nil || len(zones) == 0 || !strings.EqualFold(zones[0].Name, c.zone) {
+		return "", errors.New("zone unavailable")
+	}
+	return zones[0].ID, nil
+}
+
+func (c *cloudflareZoneDNS) Lookup(ctx context.Context, name string) ([]storedDNSRecord, error) {
+	zoneID, err := c.zoneID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var rows []struct {
+		Type    string `json:"type"`
+		Name    string `json:"name"`
+		Content string `json:"content"`
+		TTL     uint32 `json:"ttl"`
+	}
+	if err := c.client.api(ctx, http.MethodGet, "/zones/"+zoneID+"/dns_records?name="+name, nil, &rows); err != nil {
+		return nil, err
+	}
+	out := make([]storedDNSRecord, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, storedDNSRecord{Name: row.Name, Type: row.Type, TTL: row.TTL, Data: []string{row.Content}})
+	}
+	return out, nil
+}
+
+func (c *cloudflareZoneDNS) Replace(ctx context.Context, name, kind string, values []string, ttl uint32) error {
+	zoneID, err := c.zoneID(ctx)
+	if err != nil {
+		return err
+	}
+	var records []struct {
+		ID      string `json:"id"`
+		Name    string `json:"name"`
+		Type    string `json:"type"`
+		Content string `json:"content"`
+	}
+	if err := c.client.api(ctx, http.MethodGet, "/zones/"+zoneID+"/dns_records?type="+kind+"&name="+name, nil, &records); err != nil {
+		return err
+	}
+	used := 0
+	for _, value := range values {
+		payload := map[string]any{"type": kind, "name": name, "content": value, "ttl": ttl}
+		if used < len(records) {
+			err = c.client.api(ctx, http.MethodPatch, "/zones/"+zoneID+"/dns_records/"+records[used].ID, payload, nil)
+			used++
+		} else {
+			err = c.client.api(ctx, http.MethodPost, "/zones/"+zoneID+"/dns_records", payload, nil)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	for _, old := range records[used:] {
+		if err := c.client.api(ctx, http.MethodDelete, "/zones/"+zoneID+"/dns_records/"+old.ID, nil, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type rfc2136DNS struct {
+	credentials dnsCredentials
+	zone        string
+}
+
+func (r *rfc2136DNS) endpoint() (string, string, string) {
+	server := r.credentials.Server
+	if _, _, err := net.SplitHostPort(server); err != nil {
+		server = net.JoinHostPort(server, "53")
+	}
+	key := dns.Fqdn(r.credentials.KeyName)
+	algorithm := map[string]string{"hmac-sha1": dns.HmacSHA1, "hmac-sha224": dns.HmacSHA224, "hmac-sha256": dns.HmacSHA256,
+		"hmac-sha384": dns.HmacSHA384, "hmac-sha512": dns.HmacSHA512}[r.credentials.Algorithm]
+	return server, key, algorithm
+}
+
+func (r *rfc2136DNS) exchange(ctx context.Context, message *dns.Msg) (*dns.Msg, error) {
+	server, key, algorithm := r.endpoint()
+	message.SetTsig(key, algorithm, 300, time.Now().Unix())
+	client := &dns.Client{Timeout: 10 * time.Second, TsigSecret: map[string]string{key: r.credentials.KeySecret}}
+	answer, _, err := client.ExchangeContext(ctx, message, server)
+	if err != nil {
+		return nil, err
+	}
+	if answer.Truncated {
+		client.Net = "tcp"
+		answer, _, err = client.ExchangeContext(ctx, message, server)
+	}
+	return answer, err
+}
+
+func (r *rfc2136DNS) Lookup(ctx context.Context, name string) ([]storedDNSRecord, error) {
+	query := new(dns.Msg)
+	query.SetQuestion(dns.Fqdn(name), dns.TypeANY)
+	answer, err := r.exchange(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	group := make(map[string]*storedDNSRecord)
+	for _, rr := range answer.Answer {
+		header := rr.Header()
+		key := header.Name + "|" + dns.TypeToString[header.Rrtype]
+		item := group[key]
+		if item == nil {
+			item = &storedDNSRecord{Name: strings.TrimSuffix(strings.ToLower(header.Name), "."), Type: dns.TypeToString[header.Rrtype], TTL: header.Ttl}
+			group[key] = item
+		}
+		switch value := rr.(type) {
+		case *dns.A:
+			item.Data = append(item.Data, value.A.String())
+		case *dns.AAAA:
+			item.Data = append(item.Data, value.AAAA.String())
+		case *dns.CNAME:
+			item.Data = append(item.Data, value.Target)
+		case *dns.TXT:
+			item.Data = append(item.Data, strings.Join(value.Txt, ""))
+		}
+	}
+	out := make([]storedDNSRecord, 0, len(group))
+	for _, item := range group {
+		out = append(out, *item)
+	}
+	return out, nil
+}
+
+func (r *rfc2136DNS) Replace(ctx context.Context, name, kind string, values []string, ttl uint32) error {
+	existing, err := r.Lookup(ctx, name)
+	if err != nil {
+		return err
+	}
+	update := new(dns.Msg)
+	update.SetUpdate(dns.Fqdn(r.zone))
+	for _, record := range existing {
+		if record.Type != kind {
+			continue
+		}
+		for _, value := range record.Data {
+			rr, err := makeDNSRR(name, kind, value, record.TTL)
+			if err != nil {
+				return err
+			}
+			rr.Header().Class = dns.ClassNONE
+			rr.Header().Ttl = 0
+			update.Remove([]dns.RR{rr})
+		}
+	}
+	for _, value := range values {
+		rr, err := makeDNSRR(name, kind, value, ttl)
+		if err != nil {
+			return err
+		}
+		update.Insert([]dns.RR{rr})
+	}
+	if len(update.Ns) == 0 {
+		return nil
+	}
+	answer, err := r.exchange(ctx, update)
+	if err != nil {
+		return err
+	}
+	if answer.Rcode != dns.RcodeSuccess {
+		return fmt.Errorf("DNS update rejected: %s", dns.RcodeToString[answer.Rcode])
+	}
+	return nil
+}
+
+func makeDNSRR(name, kind, value string, ttl uint32) (dns.RR, error) {
+	prefix := dns.Fqdn(name) + " " + strconv.Itoa(int(ttl)) + " IN "
+	switch kind {
+	case "A":
+		return dns.NewRR(prefix + "A " + value)
+	case "AAAA":
+		return dns.NewRR(prefix + "AAAA " + value)
+	case "CNAME":
+		return dns.NewRR(prefix + "CNAME " + dns.Fqdn(value))
+	case "TXT":
+		escaped := strings.ReplaceAll(strings.ReplaceAll(value, "\\", "\\\\"), "\"", "\\\"")
+		return dns.NewRR(prefix + "TXT \"" + escaped + "\"")
+	default:
+		return nil, ErrInvalid
+	}
+}

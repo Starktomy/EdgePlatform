@@ -127,11 +127,11 @@ func run() error {
 	if err := shop.SeedSandbox(ctx); err != nil {
 		return fmt.Errorf("seed development payment method: %w", err)
 	}
-	cdnSites := cdnapi.New(db, nil)
 	secret, err := subscriptionSecret()
 	if err != nil {
 		return err
 	}
+	cdnSites := cdnapi.NewWithSecret(db, nil, secret)
 	subscriptionService, err := subscription.New(db, secret)
 	if err != nil {
 		return fmt.Errorf("create subscription service: %w", err)
@@ -217,6 +217,7 @@ func run() error {
 		servers = append(servers, srv)
 		go func() { failures <- srv.ServeTLS(listener, "", "") }()
 	}
+	go cdnSites.RunACME(ctx, 15*time.Second)
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)

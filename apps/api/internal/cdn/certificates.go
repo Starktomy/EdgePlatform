@@ -2,7 +2,9 @@ package cdn
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -11,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"edge.local/platform/contracts/device"
 	"github.com/go-sql-driver/mysql"
 )
 
@@ -25,6 +28,7 @@ type Certificate struct {
 	NotBefore string   `json:"not_before"`
 	NotAfter  string   `json:"not_after"`
 	ExpiresAt string   `json:"expires_at"`
+	Material  bool     `json:"material_available,omitempty"`
 }
 
 type CertificateInput struct {
@@ -205,4 +209,83 @@ func (s *Service) CreateCertificate(ctx context.Context, actor, key string, inpu
 		return Certificate{}, err
 	}
 	return certificate, nil
+}
+
+func (s *Service) sealedCertificateForMachineTx(ctx context.Context, tx *sql.Tx, machineID, fingerprint string) ([]byte, error) {
+	var certificateID, chainSealed, keySealed []byte
+	err := tx.QueryRowContext(ctx, `SELECT m.certificate_id,m.chain_ref,m.private_key_ref
+ FROM certificate_materials m JOIN certificates c ON c.id=m.certificate_id WHERE c.fingerprint=UNHEX(?)`, fingerprint).
+		Scan(&certificateID, &chainSealed, &keySealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	chain, err := openMaterial(s.secret, "cdn-certificate-chain", certificateID, chainSealed)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	privateKey, err := openMaterial(s.secret, "cdn-certificate-key", certificateID, keySealed)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	packageRaw, err := certificatePackageJSON(fingerprint, chain, privateKey)
+	if err != nil || len(packageRaw) > 256<<10 {
+		return nil, ErrInvalid
+	}
+	var leafDER []byte
+	err = tx.QueryRowContext(ctx, `SELECT k.leaf_der FROM machine_credentials k JOIN machines m
+ ON m.id=k.machine_id AND k.auth_epoch=m.auth_epoch WHERE k.machine_id=UNHEX(?) AND k.revoked_at IS NULL
+ AND k.expires_at>UTC_TIMESTAMP(6) ORDER BY k.expires_at DESC LIMIT 1`, machineID).Scan(&leafDER)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ruleError("machine_key_unavailable", "节点没有可用的机器证书，不能封装 CDN 证书材料", ErrConflict)
+	}
+	if err != nil {
+		return nil, err
+	}
+	certificate, err := x509.ParseCertificate(leafDER)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	publicKey, ok := certificate.PublicKey.(ed25519.PublicKey)
+	if !ok {
+		return nil, ErrInvalid
+	}
+	return device.SealProxy(packageRaw, publicKey, mustBytes16(machineID))
+}
+
+func (s *Service) SiteCertificates(ctx context.Context, actor, project, siteID string) ([]Certificate, error) {
+	if !validID(actor) || !validID(project) || !validID(siteID) {
+		return nil, ErrInvalid
+	}
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err = authorizeProject(ctx, tx, actor, project, false); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(c.id)),LOWER(HEX(c.fingerprint)),c.label,
+ DATE_FORMAT(c.not_before,'%Y-%m-%dT%H:%i:%s.%fZ'),
+ DATE_FORMAT(c.not_after,'%Y-%m-%dT%H:%i:%s.%fZ'),m.certificate_id IS NOT NULL
+ FROM certificate_bindings b JOIN domain_claims d ON d.id=b.claim_id JOIN cdn_sites s ON s.id=d.site_id
+ JOIN certificates c ON c.id=b.certificate_id LEFT JOIN certificate_materials m ON m.certificate_id=c.id
+ WHERE b.retired_at IS NULL AND s.id=UNHEX(?) AND s.project_id=UNHEX(?) ORDER BY b.activated_at DESC`, siteID, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Certificate
+	for rows.Next() {
+		var item Certificate
+		if err := rows.Scan(&item.ID, &item.SHA256, &item.Label, &item.NotBefore, &item.NotAfter, &item.Material); err != nil {
+			return nil, err
+		}
+		item.ExpiresAt = item.NotAfter
+		item.Hosts = []string{}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }

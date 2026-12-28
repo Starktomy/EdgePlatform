@@ -955,6 +955,15 @@ CREATE TABLE certificates (
   FOREIGN KEY(project_id) REFERENCES projects(id)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
+-- @model cdn CertificateMaterial 平台签发证书的加密链与私钥
+CREATE TABLE certificate_materials (
+  certificate_id BINARY(16) PRIMARY KEY,
+  chain_ref MEDIUMBLOB NOT NULL,
+  private_key_ref MEDIUMBLOB NOT NULL,
+  created_at DATETIME(6) NOT NULL,
+  FOREIGN KEY(certificate_id) REFERENCES certificates(id)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
 -- @model cdn CertificateBinding 站点域名的有效证书
 CREATE TABLE certificate_bindings (
   id BINARY(16) PRIMARY KEY,
@@ -973,6 +982,7 @@ CREATE TABLE acme_orders (
   id BINARY(16) PRIMARY KEY,
   claim_id BINARY(16) NOT NULL,
   account_ref VARBINARY(512) NOT NULL,
+  connection_id BINARY(16) NOT NULL,
   challenge_type VARCHAR(96) NOT NULL,
   request_key VARBINARY(128) NOT NULL,
   state VARCHAR(96) NOT NULL,
@@ -980,7 +990,8 @@ CREATE TABLE acme_orders (
   certificate_id BINARY(16),
   UNIQUE(claim_id,request_key),
   FOREIGN KEY(claim_id) REFERENCES domain_claims(id),
-  FOREIGN KEY(certificate_id) REFERENCES certificates(id)
+  FOREIGN KEY(certificate_id) REFERENCES certificates(id),
+  FOREIGN KEY(connection_id) REFERENCES dns_connections(id)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- @model metering QuotaPool 项目内同单位额度共享边界

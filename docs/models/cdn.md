@@ -203,6 +203,21 @@ CHECK(not_before<not_after)
 FOREIGN KEY(project_id) REFERENCES projects(id)
 ```
 
+## CertificateMaterial · 平台签发证书的加密链与私钥
+
+表 `certificate_materials`
+
+| 字段 | 含义 | SQL 定义 | Go 类型 |
+| --- | --- | --- | --- |
+| `certificate_id` | 服务证书 | `BINARY(16) PRIMARY KEY` | `[]byte` |
+| `chain_ref` | 证书链引用 | `MEDIUMBLOB NOT NULL` | `[]byte` |
+| `private_key_ref` | 证书私钥引用 | `MEDIUMBLOB NOT NULL` | `[]byte` |
+| `created_at` | 创建时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+
+```sql
+FOREIGN KEY(certificate_id) REFERENCES certificates(id)
+```
+
 ## CertificateBinding · 站点域名的有效证书
 
 表 `certificate_bindings`
@@ -231,6 +246,7 @@ FOREIGN KEY(certificate_id) REFERENCES certificates(id)
 | `id` | 主键 | `BINARY(16) PRIMARY KEY` | `[]byte` |
 | `claim_id` | 域名认领 | `BINARY(16) NOT NULL` | `[]byte` |
 | `account_ref` | 账户材料引用 | `VARBINARY(512) NOT NULL` | `[]byte` |
+| `connection_id` | DNS授权 | `BINARY(16) NOT NULL` | `[]byte` |
 | `challenge_type` | 挑战类型 | `VARCHAR(96) NOT NULL` | `string` |
 | `request_key` | 请求幂等键 | `VARBINARY(128) NOT NULL` | `[]byte` |
 | `state` | 业务状态 | `VARCHAR(96) NOT NULL` | `string` |
@@ -241,6 +257,7 @@ FOREIGN KEY(certificate_id) REFERENCES certificates(id)
 UNIQUE(claim_id,request_key)
 FOREIGN KEY(claim_id) REFERENCES domain_claims(id)
 FOREIGN KEY(certificate_id) REFERENCES certificates(id)
+FOREIGN KEY(connection_id) REFERENCES dns_connections(id)
 ```
 
 ## CDNPlacement · 站点到 CDN 机器的显式放置及发布参数

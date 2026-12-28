@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -52,11 +53,61 @@ func prepareWorker(dir string) error {
 	if err := privatePath(dir, os.ModeDir|0700); err != nil {
 		return err
 	}
-	sub := filepath.Join(dir, "artifacts")
-	if err := os.Mkdir(sub, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return errWorkerPath
+	for _, name := range []string{"artifacts", "certs"} {
+		sub := filepath.Join(dir, name)
+		if err := os.Mkdir(sub, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return errWorkerPath
+		}
+		if err := privatePath(sub, os.ModeDir|0700); err != nil {
+			return err
+		}
 	}
-	return privatePath(sub, os.ModeDir|0700)
+	return nil
+}
+
+type certificatePackage struct {
+	Fingerprint string `json:"fingerprint"`
+	ChainPEM    []byte `json:"chain_pem"`
+	PrivatePEM  []byte `json:"private_key_pem"`
+}
+
+func installCDNCertificates(job workerJob, plain []byte) error {
+	var manifest artifact.Manifest
+	if proto.Unmarshal(plain, &manifest) != nil || manifest.GetCdn() == nil {
+		return errArtifact
+	}
+	for _, site := range manifest.GetCdn().Sites {
+		if len(site.SealedCertificateRef) == 0 {
+			continue
+		}
+		packageRaw, err := device.OpenProxy(site.SealedCertificateRef, ed25519.NewKeyFromSeed(job.seed), job.machine)
+		if err != nil {
+			return errArtifact
+		}
+		var material certificatePackage
+		if len(packageRaw) > 512<<10 || json.Unmarshal(packageRaw, &material) != nil ||
+			len(material.ChainPEM) == 0 || len(material.ChainPEM) > 256<<10 ||
+			len(material.PrivatePEM) == 0 || len(material.PrivatePEM) > 64<<10 ||
+			len(material.Fingerprint) != sha256.Size*2 || material.Fingerprint != hex.EncodeToString(site.CertificateSha256) {
+			return errArtifact
+		}
+		if err = prepareWorker(job.dir); err != nil {
+			return err
+		}
+		directory, err := os.OpenFile(filepath.Join(job.dir, "certs"), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+		if err != nil {
+			return errWorkerPath
+		}
+		err = atomicWrite(directory, material.Fingerprint+".crt", material.ChainPEM)
+		if err == nil {
+			err = atomicWrite(directory, material.Fingerprint+".key", material.PrivatePEM)
+		}
+		_ = directory.Close()
+		if err != nil {
+			return errWorkerPath
+		}
+	}
+	return nil
 }
 
 func storeArtifact(dir string, handle, data []byte) error {
@@ -226,6 +277,11 @@ func applyWorker(ctx context.Context, client pb.MachineControlClient, job worker
 	}
 	if deadline.Err() != nil {
 		return nil, errDisconnected
+	}
+	if i.Desired.Target.Module == pb.Module_CDN {
+		if err := installCDNCertificates(job, plain); err != nil {
+			return nil, err
+		}
 	}
 	if err := storeArtifact(job.dir, i.ArtifactSha256, plain); err != nil {
 		return nil, err

@@ -54,15 +54,24 @@ type TXTResolver interface {
 }
 
 type Service struct {
-	db       *sql.DB
-	resolver TXTResolver
+	db        *sql.DB
+	resolver  TXTResolver
+	secret    []byte
+	providers func(string, string, dnsCredentials) (dnsProvider, error)
+	issuer    acmeIssuer
 }
 
 func New(db *sql.DB, resolver TXTResolver) *Service {
+	return NewWithSecret(db, resolver, nil)
+}
+
+// NewWithSecret enables encrypted managed-DNS credentials and ACME material.
+// The key must be shared by all API replicas; domain separation is internal.
+func NewWithSecret(db *sql.DB, resolver TXTResolver, secret []byte) *Service {
 	if resolver == nil {
 		resolver = net.DefaultResolver
 	}
-	return &Service{db: db, resolver: resolver}
+	return &Service{db: db, resolver: resolver, secret: bytes.Clone(secret), providers: makeDNSProvider, issuer: newACMEIssuer(secret)}
 }
 
 type requestIDKey struct{}

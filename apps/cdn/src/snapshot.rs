@@ -566,10 +566,14 @@ fn load_route(
         "bad site identity"
     );
     ensure!(
-        s.origins_ref.is_empty() && s.rules_ref.is_empty() && s.sealed_certificate_ref.is_empty(),
+        s.origins_ref.is_empty() && s.rules_ref.is_empty(),
         "unsupported resource"
     );
     ensure!(s.waf_ref.len() <= 256 << 10, "WAF policy too large");
+    ensure!(
+        s.sealed_certificate_ref.len() <= 512 << 10,
+        "certificate material too large"
+    );
     let waf = if s.waf_ref.is_empty() {
         None
     } else {

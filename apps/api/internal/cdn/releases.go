@@ -262,6 +262,11 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, machine string, l
 			}
 			artifactSite.WafRef = rawPolicy
 		}
+		sealedCertificate, certificateErr := s.sealedCertificateForMachineTx(ctx, tx, machine, placement.CertificateSHA256)
+		if certificateErr != nil {
+			return nil, certificateErr
+		}
+		artifactSite.SealedCertificateRef = sealedCertificate
 		origins := make([]*artifact.CDNOrigin, 0, len(site.Origins))
 		for _, origin := range site.Origins {
 			if origin.Scheme != "http" && origin.Scheme != "https" {

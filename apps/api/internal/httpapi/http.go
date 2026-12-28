@@ -190,6 +190,9 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "GET /s/{token}", false, s.subscriptionToken)
 		}
 		if s.CDN != nil {
+			s.route(routes, "GET /api/v1/projects/{project}/cdn/dns/connections", true, s.cdnDNSConnections)
+			s.route(routes, "POST /api/v1/projects/{project}/cdn/dns/connections", true, s.cdnCreateDNSConnection)
+			s.route(routes, "POST /api/v1/projects/{project}/cdn/dns/records", true, s.cdnApplyDNSRecord)
 			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites", true, s.cdnSites)
 			s.route(routes, "POST /api/v1/projects/{project}/cdn/sites", true, s.cdnCreateSite)
 			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites/{site}", true, s.cdnSite)
@@ -201,6 +204,8 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites/{site}/deployment", true, s.cdnSiteDeployment)
 			s.route(routes, "PUT /api/v1/projects/{project}/cdn/sites/{site}/waf", true, s.cdnPutWAF)
 			s.route(routes, "POST /api/v1/projects/{project}/cdn/sites/{site}/purges", true, s.cdnPurge)
+			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites/{site}/certificates", true, s.cdnSiteCertificates)
+			s.route(routes, "POST /api/v1/projects/{project}/cdn/sites/{site}/certificates", true, s.cdnIssueCertificate)
 		}
 		if cfg.SandboxCheckout {
 			s.route(routes, "GET /api/v1/organizations/{org}/payment-methods", true, s.paymentMethods)
