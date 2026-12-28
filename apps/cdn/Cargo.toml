@@ -21,8 +21,10 @@ rustix = { version = "1", features = ["fs", "process"] }
 sha2 = "0.11"
 tokio = { version = "1", features = ["macros","net","rt-multi-thread","sync","time"] }
 tokio-stream = { version = "0.1", features = ["net"] }
-tonic = { version = "0.14", default-features = false, features = ["router","server","codegen"] }
+tonic = { version = "0.14", default-features = false, features = ["router","server","channel","codegen"] }
 tonic-prost = "0.14"
+tower = { version = "0.5", features = ["util"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 
 [build-dependencies]
 tonic-prost-build = "0.14"

@@ -79,12 +79,22 @@ impl TlsAccept for Certificates {
 pub struct Cdn {
     state: Arc<Runtime>,
     cache: Cache,
+    metering: Arc<crate::metering::Metering>,
 }
 impl Cdn {
-    pub fn new(state: Arc<Runtime>, cache: Cache) -> Self {
-        Self { state, cache }
+    pub fn new(
+        state: Arc<Runtime>,
+        cache: Cache,
+        metering: Arc<crate::metering::Metering>,
+    ) -> Self {
+        Self {
+            state,
+            cache,
+            metering,
+        }
     }
 }
+
 #[derive(Default)]
 pub struct Request {
     route: Option<Arc<Route>>,
@@ -92,6 +102,7 @@ pub struct Request {
     origin_index: Option<usize>,
     excluded_origins: Vec<usize>,
     origin_attempts: usize,
+    meter: Option<crate::metering::MeterContext>,
     key: Option<Key>,
     fill: Option<Fill>,
     hit: bool,
@@ -218,6 +229,7 @@ impl ProxyHttp for Cdn {
         if route.ttl > 0 && s.is_body_empty() {
             c.key = cache::key(s.req_header(), cache_namespace, &name);
         }
+        c.meter = snap.meter_context();
         c.route = Some(route);
         let hit = match c.key {
             Some(key) => self.cache.lookup_async(&key).await,
@@ -367,6 +379,15 @@ impl ProxyHttp for Cdn {
             && let Some(fill) = c.fill.take()
         {
             self.cache.finish_async(fill).await;
+        }
+        if let (Some(route), Some(context)) = (c.route.as_ref(), c.meter) {
+            self.metering.record(
+                context,
+                route.binding.entitlement,
+                route.binding.site,
+                true,
+                s.body_bytes_sent() as u64,
+            );
         }
         if self.state.cfg.access_log
             && let Some(r) = &c.route

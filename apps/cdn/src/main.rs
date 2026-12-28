@@ -4,6 +4,7 @@ mod cache;
 mod control;
 mod disk;
 mod health;
+mod metering;
 mod proxy;
 mod snapshot;
 mod waf;
@@ -153,6 +154,7 @@ fn main() -> Result<()> {
         },
         None => cache::Cache::new(),
     };
+    let meter = metering::Metering::open(&cfg.dir)?;
     let state = Arc::new(snapshot::Runtime::open(cfg)?);
     let mut srv = Server::new_with_opt_and_conf(
         None,
@@ -173,7 +175,7 @@ fn main() -> Result<()> {
     tls.enable_h2();
     let mut http = pingora::proxy::http_proxy_service(
         &srv.configuration,
-        proxy::Cdn::new(state.clone(), cache),
+        proxy::Cdn::new(state.clone(), cache, meter.clone()),
     );
     http.add_tls_with_settings(&listen, None, tls);
     srv.add_service(http);
@@ -186,7 +188,13 @@ fn main() -> Result<()> {
     ));
     srv.add_service(background_service(
         "edge-cdn-origin-health",
-        health::OriginProbes { state },
+        health::OriginProbes {
+            state: state.clone(),
+        },
+    ));
+    srv.add_service(background_service(
+        "edge-cdn-metering",
+        metering::MeteringService { meter },
     ));
     srv.run_forever()
 }

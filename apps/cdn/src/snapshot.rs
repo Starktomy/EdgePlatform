@@ -360,6 +360,16 @@ pub struct Snapshot {
     pub deadline: Instant,
 }
 impl Snapshot {
+    pub fn meter_context(&self) -> Option<crate::metering::MeterContext> {
+        let target = self.version.target.as_ref()?;
+        let assignment: [u8; 16] = target.assignment_id.as_slice().try_into().ok()?;
+        Some(crate::metering::MeterContext {
+            assignment,
+            meter_epoch: assignment,
+            policy_revision: self.version.revision,
+        })
+    }
+
     pub fn live(&self) -> bool {
         now_ms() < self.expiry && Instant::now() < self.deadline
     }

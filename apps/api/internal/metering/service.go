@@ -8,6 +8,7 @@ import (
 	"errors"
 	"math"
 	"math/big"
+	"strings"
 	"time"
 
 	control "edge.local/platform/contracts/gen/control/v1"
@@ -249,6 +250,17 @@ func resolveLine(ctx context.Context, tx *sql.Tx, assignment []byte, line *contr
 	}
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasPrefix(line.Metric, "cdn_") {
+		var owned int
+		err = tx.QueryRowContext(ctx, `SELECT 1 FROM cdn_sites
+ WHERE id=? AND project_id=? AND entitlement_id=?`, line.ResourceId, mustHex(project), line.EntitlementId).Scan(&owned)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrInvalid
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(line.PrincipalId) == 16 {
 		var exists int
