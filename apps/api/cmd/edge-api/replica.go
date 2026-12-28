@@ -32,6 +32,7 @@ import (
 	"edge.local/platform/apps/api/internal/routing"
 	"edge.local/platform/apps/api/internal/subscription"
 	"edge.local/platform/apps/api/internal/support"
+	"edge.local/platform/apps/api/internal/tenancy"
 	"github.com/go-sql-driver/mysql"
 )
 
@@ -224,6 +225,7 @@ type replicaServices struct {
 	shop          *commerce.Service
 	inventory     *fleet.Service
 	support       *support.Service
+	tenancy       *tenancy.Service
 }
 
 func (r *replica) buildServices(db *sql.DB) (*replicaServices, error) {
@@ -241,7 +243,8 @@ func (r *replica) buildServices(db *sql.DB) (*replicaServices, error) {
 	}
 	return &replicaServices{
 		cdn: cdnapi.NewWithSecret(db, nil, r.controlKey), subscriptions: subscriptions,
-		provision: provisioner, routing: router, shop: commerce.New(db), inventory: fleet.New(db), support: support.New(db),
+		provision: provisioner, routing: router, shop: commerce.New(db), inventory: fleet.New(db),
+		support: support.New(db), tenancy: tenancy.New(db),
 	}, nil
 }
 
@@ -256,7 +259,7 @@ func (r *replica) siteHandler(db *sql.DB, audience string, ep site, services *re
 		SandboxCheckout: r.development && audience == httpapi.Customer,
 		Fleet:           services.inventory, CDN: services.cdn, Subscription: services.subscriptions, Provision: services.provision,
 		Routing: services.routing, Metering: metering.New(db), ControlEndpoints: r.endpoints,
-		Support: services.support,
+		Support: services.support, Tenancy: services.tenancy,
 	})
 }
 

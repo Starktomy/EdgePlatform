@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import OrganizationLedger from './OrganizationLedger.vue'
+import OrganizationManagement from './OrganizationManagement.vue'
 import SupportTickets from './SupportTickets.vue'
 import { request, pages, message, RequestError } from '../../../packages/ui/http'
 import { money } from '../../../packages/ui/format'
@@ -75,6 +76,13 @@ watch(org, async (id, _, cleanup) => {
   } catch (err) { if (!scoped.signal.aborted) error.value = handle(err) }
 })
 
+async function projectCreated(id: string) {
+  try {
+    projects.value = await pages<Scope>(prefix.value + '/projects', signal)
+    project.value = id
+  } catch (err) { error.value = handle(err) }
+}
+
 watch([org, project, priceID, quantity], () => {
   quote.value = undefined
   created.value = error.value = ''
@@ -133,6 +141,7 @@ async function submit() {
     </div>
     <p v-else-if="!org" class="empty">当前没有可用组织。</p>
     <template v-else>
+      <OrganizationManagement :org :projects :csrf @expired="emit('expired')" @projects-changed="projectCreated"/>
       <p v-if="!offers.length" class="empty">暂无在售套餐。</p>
       <form v-else @submit.prevent="submit">
         <div class="offers" role="radiogroup" aria-label="服务套餐">

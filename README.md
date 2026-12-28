@@ -93,6 +93,10 @@ flowchart TB
 
 [接口清单](contracts/http/routes.csv)按受众、权限和实现状态列出各项操作。标为“本地已实现”的接口可以在开发环境调用，部分功能还需通过 API 操作。AI、Pages、SmartDNS、Wasm 和 Tunnel 仍为预留能力。
 
+### 组织与权限
+
+客户门户可以管理组织成员、创建项目并分别设置组织角色与项目角色。只有已注册的客户账户可以按邮箱加入组织；组织写操作要求所有者或管理员权限，最后一个组织所有者和项目的最后一名所有者不能被移除或降级。成员移除只撤销组织及项目授权，不删除账户、订单或合同。成员邀请邮件、员工侧的全局账户管理、通知偏好和完整运营后台仍待实现。
+
 ### 代理
 
 - **订阅代理**使用 [EdgeProxy 锁定的 sing-box 版本](apps/proxy/go.mod)作为内嵌核心，支持 VLESS、VMess、Trojan、Shadowsocks、Hysteria、Hysteria2、TUIC、Naive、AnyTLS 和 Mieru。客户可分别轮换下载链接和连接身份。下载只返回已授权、已发布且有健康副本的线路。
