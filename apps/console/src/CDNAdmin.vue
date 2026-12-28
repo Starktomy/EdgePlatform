@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { onScopeDispose, ref } from 'vue'
+import { computed, onScopeDispose, ref } from 'vue'
 import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
 import { localTime } from '../../../packages/ui/format'
 import { message, request, RequestError } from '../../../packages/ui/http'
 import { collection } from '../../../packages/ui/pager'
+import CDNDeployment from './CDNDeployment.vue'
 
 type Domain = { id: string; domain: string; verified: boolean; expires_at: string; verified_at?: string }
-type Origin = { scheme: 'http' | 'https'; host: string; port: number; weight: number; tls_name?: string }
+type Origin = { scheme: 'http' | 'https'; host: string; port: number; weight: number; tls_name?: string; host_header?: string }
 type Site = {
   id: string; domain: string; label?: string; state: string; revision: string
   entitlement_id?: string; project_id?: string; enabled: boolean; domains?: Domain[]; origins?: Origin[]
@@ -19,6 +20,8 @@ const base = '/api/v1/admin/cdn'
 const sites = collection<Site>(() => base + '/sites', () => emit('expired'))
 const pools = collection<Pool>(() => base + '/pools', () => emit('expired'))
 const selected = ref('')
+const selectedSite = computed(() => sites.items.find(site => site.id === selected.value))
+const selectedSiteLabel = computed(() => selectedSite.value?.label || selectedSite.value?.domain || selected.value)
 const poolName = ref('')
 const poolRegion = ref('')
 const busy = ref(false)
@@ -67,7 +70,7 @@ async function createPool() {
   <div class="cdn-admin">
     <div class="eyebrow">CDN 管理</div>
     <h1>站点与节点池</h1>
-    <p class="muted">查看客户站点版本、域名验证状态和可承接 CDN 平台的候选区域。证书签发、站点发布、清理和删除尚未开放。</p>
+    <p class="muted">查看客户站点版本、域名验证状态和候选区域。可登记节点预置证书的指纹、显式放置站点并发布完整快照；自动证书签发、清理和删除尚未接入。</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
@@ -103,11 +106,14 @@ async function createPool() {
           <p v-if="!site.origins?.length" class="muted">尚未配置源站。</p>
           <div v-for="(origin, index) in site.origins" :key="index" class="origin-line">
             <code>{{ originLabel(origin) }}</code>
-            <span class="muted">权重 {{ origin.weight }}<template v-if="origin.tls_name"> · TLS {{ origin.tls_name }}</template></span>
+            <span class="muted">权重 {{ origin.weight }}<template v-if="origin.host_header"> · Host {{ origin.host_header }}</template><template v-if="origin.tls_name"> · TLS {{ origin.tls_name }}</template></span>
           </div>
         </div>
       </template>
     </RecordsPanel>
+
+    <CDNDeployment v-if="selected" :key="selected" :site-id="selected" :site-label="selectedSiteLabel"
+      :csrf="csrf" @expired="emit('expired')"/>
 
     <section class="records panel pool-create" aria-label="创建 CDN 资源池">
       <div class="row between">

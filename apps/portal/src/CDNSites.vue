@@ -5,8 +5,8 @@ import { message, pages, request, RequestError } from '../../../packages/ui/http
 
 type Entitlement = { id: string; kind: string; state: string; valid_until?: string }
 type Domain = { id: string; domain: string; verified: boolean; expires_at: string; verified_at?: string }
-type Origin = { scheme: 'http' | 'https'; host: string; port: number; weight: number; tls_name?: string }
-type OriginRow = { scheme: 'http' | 'https'; host: string; port: number; weight: number; tls_name: string }
+type Origin = { scheme: 'http' | 'https'; host: string; port: number; weight: number; tls_name?: string; host_header?: string }
+type OriginRow = { scheme: 'http' | 'https'; host: string; port: number; weight: number; tls_name: string; host_header: string }
 type Site = {
   id: string
   project_id?: string
@@ -32,6 +32,14 @@ type Verification = { claim_id: string; domain: string; verified: boolean; state
 type Version = { revision: string; state: string; digest: string }
 type SiteCreated = { site: Site; challenge?: Challenge }
 type Receipt = { revision: string; resource_id: string }
+type Deployment = {
+  site_revision: string
+  state: string
+  placement_revision?: string
+  release_revision?: string
+  error_code?: string
+  expires_at?: string
+}
 
 const props = defineProps<{ project: string; csrf: string; entitlements: Entitlement[] }>()
 const emit = defineEmits<{ expired: [] }>()
@@ -40,6 +48,7 @@ const sites = ref<Site[]>([])
 const selectedId = ref('')
 const detail = ref<Site>()
 const versions = ref<Version[]>([])
+const deployment = ref<Deployment>()
 const challenge = ref<Challenge>()
 const loading = ref(true)
 const detailLoading = ref(false)
@@ -53,7 +62,7 @@ const newDomain = ref('')
 const originRows = ref<OriginRow[]>([blankOrigin()])
 const createForm = ref({
   entitlement_id: '', domain: '', scheme: 'http' as 'http' | 'https', host: '',
-  port: 80, weight: 1, tls_name: ''
+  port: 80, weight: 1, tls_name: '', host_header: ''
 })
 let listRequest: AbortController | undefined
 let detailRequest: AbortController | undefined
@@ -64,21 +73,36 @@ const states: Record<string, string> = {
 }
 const domainStates: Record<string, string> = { verified: '已验证', pending: '待验证', expired: '已过期' }
 const versionStates: Record<string, string> = { draft: '草稿', active: '已生效', published: '已发布' }
+const deploymentStates: Record<string, string> = {
+  not_placed: '尚未分配节点', pending: '等待节点回执', verified: '已部署并验证',
+  disabled: '已停用', failed: '部署失败', expired: '部署已过期'
+}
+const deploymentErrors: Record<string, string> = {
+  invalid_cdn_snapshot: '节点拒绝了配置快照，请检查证书和源站配置。',
+  tls_probe_failed: '节点 HTTPS 探测失败，请检查站点证书与域名。',
+  expired_snapshot: '发布快照已过期，请重新发布。',
+  invalid_cdn_artifact: '发布制品校验失败。',
+  cdn_worker_unavailable: 'CDN 工作进程暂时不可用，请稍后重试。',
+  checkpoint_failed: '节点无法保存配置，请检查磁盘权限与空间。'
+}
 const cdnRights = computed(() => props.entitlements.filter(right =>
   right.kind === 'cdn' && right.state === 'active' && !!right.valid_until && Date.parse(right.valid_until) > Date.now()))
 
 function blankOrigin(): OriginRow {
-  return { scheme: 'http', host: '', port: 80, weight: 1, tls_name: '' }
+  return { scheme: 'http', host: '', port: 80, weight: 1, tls_name: '', host_header: '' }
 }
 function originRow(origin: Origin): OriginRow {
-  return { scheme: origin.scheme, host: origin.host, port: origin.port, weight: origin.weight, tls_name: origin.tls_name ?? '' }
+  return { scheme: origin.scheme, host: origin.host, port: origin.port, weight: origin.weight,
+    tls_name: origin.tls_name ?? '', host_header: origin.host_header ?? '' }
 }
 function originBody(row: OriginRow) {
-  const value: { scheme: 'http' | 'https'; host: string; port: number; weight: number; tls_name?: string } = {
+  const value: { scheme: 'http' | 'https'; host: string; port: number; weight: number; tls_name?: string; host_header?: string } = {
     scheme: row.scheme, host: row.host.trim(), port: Number(row.port), weight: Number(row.weight)
   }
   const tlsName = row.tls_name.trim()
   if (tlsName) value.tls_name = tlsName
+  const hostHeader = row.host_header.trim()
+  if (hostHeader) value.host_header = hostHeader
   return value
 }
 function handle(err: unknown) {
@@ -86,12 +110,26 @@ function handle(err: unknown) {
   return message(err)
 }
 function stateName(value: string) { return states[value] ?? value }
+function deploymentStateName(value: string) { return deploymentStates[value] ?? value }
+function deploymentError(value?: string) {
+  return value ? deploymentErrors[value] ?? value : ''
+}
 function domainState(domain: Domain) {
   if (domain.verified) return 'verified'
   return Date.parse(domain.expires_at) <= Date.now() ? 'expired' : 'pending'
 }
 function short(value: string, size = 14) { return value.length > size ? value.slice(0, size) + '…' : value }
 function clearMessages() { error.value = notice.value = '' }
+
+async function loadDeployment(id: string, signal: AbortSignal) {
+  try {
+    return await request<Deployment>(base + '/' + id + '/deployment', { signal })
+  } catch (err) {
+    // Keep site editing usable with an older control server during rollout.
+    if (err instanceof RequestError && err.status === 404) return undefined
+    throw err
+  }
+}
 
 watch(cdnRights, rights => {
   if (!rights.some(right => right.id === createForm.value.entitlement_id)) {
@@ -106,14 +144,16 @@ async function loadSite(id: string, resetEditors = false) {
   selectedId.value = id
   detailLoading.value = true
   try {
-    const [site, history] = await Promise.all([
+    const [site, history, deployed] = await Promise.all([
       request<Site>(base + '/' + id, { signal: read.signal }),
-      pages<Version>(base + '/' + id + '/versions', read.signal)
+      pages<Version>(base + '/' + id + '/versions', read.signal),
+      loadDeployment(id, read.signal)
     ])
     if (read.signal.aborted || disposed) return
     const changed = detail.value?.id !== site.id
     detail.value = site
     versions.value = history
+    deployment.value = deployed
     if (resetEditors || changed) {
       label.value = site.label ?? ''
       enabled.value = site.enabled
@@ -142,6 +182,7 @@ async function refresh(showLoading = true) {
       selectedId.value = ''
       detail.value = undefined
       versions.value = []
+      deployment.value = undefined
       originRows.value = [blankOrigin()]
     }
   } catch (err) {
@@ -161,12 +202,12 @@ async function createSite() {
       method: 'POST', csrf: props.csrf, key: crypto.randomUUID(),
       body: {
         entitlement_id: form.entitlement_id, domain: form.domain.trim(),
-        origins: [originBody({ ...form, tls_name: form.tls_name })]
+        origins: [originBody({ ...form, tls_name: form.tls_name, host_header: form.host_header })]
       }
     })
     if (created.challenge) challenge.value = created.challenge
     notice.value = '站点草稿已保存。请按页面显示的 TXT 记录验证域名。'
-    createForm.value = { ...createForm.value, domain: '', host: '', tls_name: '' }
+    createForm.value = { ...createForm.value, domain: '', host: '', tls_name: '', host_header: '' }
     await refresh(false)
     await loadSite(created.site.id, true)
   } catch (err) {
@@ -298,7 +339,7 @@ defineExpose({ refresh: () => refresh(false) })
       <h2>CDN 站点</h2>
       <button class="quiet" type="button" :disabled="loading || busy" @click="refresh()">刷新站点</button>
     </div>
-    <p class="muted">编辑站点域名与源站。域名通过 TXT 验证后才会进入就绪状态；证书签发和节点发布尚未开放。</p>
+    <p class="muted">编辑站点域名与源站。域名通过 TXT 验证后才会进入就绪状态；预置证书登记、节点放置与发布由运营通过控制台显式操作，自动证书签发尚未接入。</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
@@ -340,7 +381,10 @@ defineExpose({ refresh: () => refresh(false) })
           </select>
         </label>
         <label>回源主机
-          <input v-model.trim="createForm.host" name="cdn_origin_host" required maxlength="253" placeholder="origin.example.com" :disabled="busy"/>
+          <input v-model.trim="createForm.host" name="cdn_origin_host" required maxlength="253" placeholder="203.0.113.10 或 origin.example.com" :disabled="busy"/>
+        </label>
+        <label>回源 Host
+          <input v-model.trim="createForm.host_header" name="cdn_origin_host_header" maxlength="253" placeholder="部署到节点时必填，例如 origin.example.com" :disabled="busy"/>
         </label>
         <label>回源端口
           <input v-model.number="createForm.port" name="cdn_origin_port" type="number" min="1" max="65535" required :disabled="busy"/>
@@ -374,6 +418,17 @@ defineExpose({ refresh: () => refresh(false) })
         <span class="tag" :class="detail.state">{{ stateName(detail.state) }}</span>
       </div>
       <p v-if="detailLoading" class="muted" role="status">正在刷新站点配置…</p>
+
+      <div v-if="deployment" class="deployment-summary" role="status">
+        <div class="row between">
+          <b>节点部署状态</b>
+          <span class="tag" :class="deployment.state">{{ deploymentStateName(deployment.state) }}</span>
+        </div>
+        <p class="muted">站点版本 v{{ deployment.site_revision }}<template v-if="deployment.placement_revision"> · 放置版本 v{{ deployment.placement_revision }}</template><template v-if="deployment.release_revision"> · 最新发布 v{{ deployment.release_revision }}</template></p>
+        <p v-if="deployment.expires_at" class="muted">发布有效期至 {{ localTime(deployment.expires_at) }}</p>
+        <p v-if="deployment.state === 'not_placed'" class="muted">等待运营人员在控制台选择节点、登记证书指纹并发布。</p>
+        <p v-if="deployment.error_code" class="error">失败原因：{{ deploymentError(deployment.error_code) }}（{{ deployment.error_code }}）</p>
+      </div>
 
       <form class="inline-form" @submit.prevent="saveSite">
         <h4>基本设置</h4>
@@ -411,7 +466,8 @@ defineExpose({ refresh: () => refresh(false) })
         <h4>源站</h4>
         <div v-for="(origin, index) in originRows" :key="index" class="origin-row">
           <label>协议<select v-model="origin.scheme" :disabled="busy"><option value="http">HTTP</option><option value="https">HTTPS</option></select></label>
-          <label>主机<input v-model.trim="origin.host" required maxlength="253" placeholder="origin.example.com" :disabled="busy"/></label>
+          <label>回源主机<input v-model.trim="origin.host" required maxlength="253" placeholder="203.0.113.10" :disabled="busy"/></label>
+          <label>回源 Host<input v-model.trim="origin.host_header" maxlength="253" placeholder="origin.example.com" :disabled="busy"/></label>
           <label>端口<input v-model.number="origin.port" type="number" min="1" max="65535" required :disabled="busy"/></label>
           <label>权重<input v-model.number="origin.weight" type="number" min="0" required :disabled="busy"/></label>
           <label v-if="origin.scheme === 'https'">证书主机名<input v-model.trim="origin.tls_name" maxlength="253" placeholder="留空使用主机" :disabled="busy"/></label>
@@ -436,7 +492,7 @@ defineExpose({ refresh: () => refresh(false) })
             </tr>
           </tbody>
         </table>
-        <p class="muted">证书签发、自动选择节点与删除站点尚未接入。这里的草稿不会自动下发到 Edge 节点。</p>
+        <p class="muted">管理员把站点放置到节点并发布完整快照后，状态会在上方显示；自动证书签发、自动选择节点和删除站点尚未接入。</p>
       </div>
     </div>
   </section>
@@ -458,9 +514,14 @@ defineExpose({ refresh: () => refresh(false) })
 .selected { background: var(--wash); }
 .site-detail { border-top: 1px solid var(--rule); margin-top: 22px; padding-top: 22px; }
 .site-detail > .row h3 { overflow-wrap: anywhere; }
+.deployment-summary { border: 1px solid var(--rule); border-radius: 8px; padding: 14px; margin: 18px 0; background: #f8fafc; overflow-wrap: anywhere; }
+.deployment-summary p { margin: 8px 0 0; }
+.tag.not_placed, .tag.pending { color: #874808; background: #fff2d7; }
+.tag.verified { color: #016152; background: #e5f7f1; }
+.tag.failed, .tag.expired { color: #a52938; background: #fff0f1; }
 .subtitle { color: var(--muted); }
 .subsection { border-top: 1px solid var(--rule); padding-top: 20px; }
-.origin-row { display: grid; grid-template-columns: 100px minmax(160px, 1.4fr) 105px 105px minmax(150px, 1fr) auto; gap: 10px; align-items: end; margin: 12px 0; }
+.origin-row { display: grid; grid-template-columns: 100px minmax(150px, 1.2fr) minmax(150px, 1fr) 105px 105px minmax(145px, 1fr) auto; gap: 10px; align-items: end; margin: 12px 0; }
 .origin-row button { justify-self: start; }
 .danger { color: #a52938; }
 .form-grid button, .origin-row button, .inline-form > button { flex-shrink: 0; }

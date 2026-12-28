@@ -1,0 +1,480 @@
+<script setup lang="ts">
+import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
+import { localTime } from '../../../packages/ui/format'
+import { message, pages, request, RequestError } from '../../../packages/ui/http'
+
+type Inventory = {
+  hostname: string
+  os: string
+  arch: string
+  agent_version: string
+  logical_cpus: number
+  cpu_model: string
+  memory_total_bytes: number
+  disk_total_bytes: number
+  sampled_at: string
+  received_at: string
+}
+type Capacity = {
+  sampled_at: string
+  cpu_millis: number
+  memory_used_bytes: number
+  disk_used_bytes: number
+  open_fds: number
+}
+type Machine = {
+  id: string
+  name: string
+  fault_domain: string
+  lifecycle: string
+  inventory?: Inventory
+  capacity?: Capacity
+}
+type Certificate = {
+  id: string
+  sha256: string
+  label?: string
+  not_before: string
+  not_after: string
+  expires_at: string
+  hosts: string[]
+}
+type Placement = {
+  site_id: string
+  machine_id: string
+  certificate_sha256: string
+  cache_namespace: string
+  revision: string
+  public_cache_ttl_seconds: number
+  denied_paths: string[]
+  updated_at: string
+}
+type Release = {
+  revision: string
+  assignment_id: string
+  state: 'pending' | 'verified' | 'failed' | 'expired' | string
+  verified: boolean
+  pending: boolean
+  expired: boolean
+  expires_at: string
+  received_at?: string
+  error_code?: string
+}
+
+const props = defineProps<{ csrf: string; siteId: string; siteLabel: string }>()
+const emit = defineEmits<{ expired: []; refreshed: [] }>()
+const base = '/api/v1/admin/cdn'
+const controller = new AbortController()
+const { signal } = controller
+
+const machines = ref<Machine[]>([])
+const certificates = ref<Certificate[]>([])
+const placement = ref<Placement>()
+const release = ref<Release>()
+const loading = ref(true)
+const busy = ref(false)
+const releaseBusy = ref(false)
+const releasePolling = ref(false)
+const error = ref('')
+const notice = ref('')
+const pollNote = ref('')
+let releaseTimer: number | undefined
+let pollGeneration = 0
+
+const machineID = ref('')
+const certificateID = ref('')
+const ttl = ref(0)
+const deniedPaths = ref('')
+const certificateLabel = ref('')
+const certificateSHA = ref('')
+const certificateNotBefore = ref(localInput(new Date()))
+const certificateNotAfter = ref(localInput(new Date(Date.now() + 365 * 24 * 60 * 60 * 1000)))
+const releaseMachineID = ref('')
+const listen = ref('127.0.0.1:18443')
+const expiresInSeconds = ref(86400)
+
+const placementForSite = computed(() => placement.value?.site_id === props.siteId ? placement.value : undefined)
+const selectedMachine = computed(() => machines.value.find(m => m.id === machineID.value))
+const releaseMachine = computed(() => machines.value.find(m => m.id === releaseMachineID.value))
+const states: Record<string, string> = {
+  created: '待注册', enrolled: '已注册', online: '在线', unknown: '离线', revoked: '已撤销'
+}
+const releaseStates: Record<string, string> = {
+  pending: '等待节点回执', verified: '已验证', failed: '失败', expired: '已过期'
+}
+
+function localInput(date: Date) {
+  const shifted = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+  return shifted.toISOString().slice(0, 16)
+}
+function bytes(value?: number) {
+  if (value === undefined) return '—'
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
+  let amount = value
+  let index = 0
+  while (amount >= 1024 && index < units.length - 1) {
+    amount /= 1024
+    index++
+  }
+  return (amount >= 10 || index === 0 ? amount.toFixed(0) : amount.toFixed(1)) + ' ' + units[index]
+}
+function percent(used?: number, total?: number) {
+  if (used === undefined || total === undefined || total <= 0) return 0
+  return Math.max(0, Math.min(100, Math.round(used * 100 / total)))
+}
+function machineSummary(machine: Machine) {
+  const parts = [states[machine.lifecycle] ?? machine.lifecycle]
+  if (machine.inventory) parts.push(machine.inventory.hostname, `${machine.inventory.os}/${machine.inventory.arch}`)
+  return parts.join(' · ')
+}
+function short(value: string, size = 16) {
+  return value.length > size ? value.slice(0, size) + '…' : value
+}
+function certificateLabelOf(cert: Certificate) {
+  return (cert.label ? cert.label + ' · ' : '') + `${short(cert.sha256, 12)} · 至 ${localTime(cert.not_after)}`
+}
+function handle(err: unknown) {
+  if (signal.aborted) return ''
+  if (err instanceof RequestError && err.status === 401) {
+    emit('expired')
+    return ''
+  }
+  if (err instanceof RequestError && err.status === 403) return '当前账户没有 CDN 部署权限。'
+  return message(err)
+}
+function clearMessages() { error.value = notice.value = pollNote.value = '' }
+function stopPolling() {
+  if (releaseTimer !== undefined) window.clearTimeout(releaseTimer)
+  releaseTimer = undefined
+  pollGeneration++
+  releasePolling.value = false
+}
+
+async function loadPlacement() {
+  try {
+    const current = await request<Placement>(base + '/sites/' + props.siteId + '/placement', { signal })
+    if (signal.aborted) return
+    placement.value = current
+    machineID.value = current.machine_id
+    certificateID.value = current.certificate_sha256
+    ttl.value = current.public_cache_ttl_seconds
+    deniedPaths.value = current.denied_paths.join('\n')
+  } catch (err) {
+    if (signal.aborted) return
+    if (err instanceof RequestError && err.status === 404) {
+      placement.value = undefined
+      machineID.value = machines.value[0]?.id ?? ''
+      certificateID.value = certificates.value[0]?.sha256 ?? ''
+      ttl.value = 0
+      deniedPaths.value = ''
+      return
+    }
+    if (err instanceof RequestError && err.status === 401) emit('expired')
+    else error.value = handle(err)
+  }
+}
+
+async function loadLatestRelease(id: string, silentNotFound = true) {
+  if (!id) return
+  try {
+    const latest = await request<Release>(base + '/machines/' + id + '/releases', { signal })
+    if (!signal.aborted) release.value = latest
+  } catch (err) {
+    if (signal.aborted) return
+    if (err instanceof RequestError && err.status === 404 && silentNotFound) {
+      release.value = undefined
+      return
+    }
+    if (err instanceof RequestError && err.status === 401) emit('expired')
+    else error.value = handle(err)
+  }
+}
+
+async function loadCatalog() {
+  loading.value = true
+  clearMessages()
+  try {
+    const [machineList, certificateList] = await Promise.all([
+      pages<Machine>(base + '/machines', signal),
+      pages<Certificate>(base + '/certificates', signal)
+    ])
+    if (signal.aborted) return
+    machines.value = machineList
+    certificates.value = certificateList
+    if (!machineID.value || !machineList.some(m => m.id === machineID.value)) {
+      machineID.value = machineList[0]?.id ?? ''
+    }
+    if (!certificateID.value || !certificateList.some(c => c.sha256 === certificateID.value)) {
+      certificateID.value = certificateList[0]?.sha256 ?? ''
+    }
+    if (!releaseMachineID.value || !machineList.some(m => m.id === releaseMachineID.value)) {
+      releaseMachineID.value = machineList[0]?.id ?? ''
+    }
+    await loadPlacement()
+  } catch (err) {
+    error.value = handle(err)
+  } finally {
+    if (!signal.aborted) loading.value = false
+  }
+}
+
+async function refresh() {
+  await loadCatalog()
+  if (releaseMachineID.value) await loadLatestRelease(releaseMachineID.value)
+}
+
+async function createCertificate() {
+  if (busy.value) return
+  clearMessages()
+  const sha = certificateSHA.value.trim().toLowerCase()
+  const before = new Date(certificateNotBefore.value)
+  const after = new Date(certificateNotAfter.value)
+  if (!/^[a-f0-9]{64}$/.test(sha)) {
+    error.value = '证书指纹必须是 64 位小写十六进制 SHA-256。'
+    return
+  }
+  if (!Number.isFinite(before.getTime()) || !Number.isFinite(after.getTime()) || before >= after || after <= new Date()) {
+    error.value = '请填写正确的证书生效时间和晚于当前时间的失效时间。'
+    return
+  }
+  busy.value = true
+  try {
+    const created = await request<Certificate>(base + '/certificates', {
+      method: 'POST', csrf: props.csrf, signal, key: crypto.randomUUID(),
+      body: { sha256: sha, label: certificateLabel.value.trim(), not_before: before.toISOString(), not_after: after.toISOString() }
+    })
+    if (!signal.aborted) {
+      certificateSHA.value = certificateLabel.value = ''
+      notice.value = '已登记证书元数据，站点放置时可以选择该指纹。'
+      certificates.value = await pages<Certificate>(base + '/certificates', signal)
+      certificateID.value = created.sha256
+    }
+  } catch (err) {
+    error.value = handle(err)
+  } finally {
+    if (!signal.aborted) busy.value = false
+  }
+}
+
+async function savePlacement() {
+  if (busy.value || !machineID.value || !certificateID.value) return
+  clearMessages()
+  busy.value = true
+  const paths = deniedPaths.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean)
+  try {
+    const saved = await request<Placement>(base + '/sites/' + props.siteId + '/placement', {
+      method: 'PUT', csrf: props.csrf, signal, key: crypto.randomUUID(),
+      ifMatch: placementForSite.value?.revision ?? '0',
+      body: {
+        machine_id: machineID.value, certificate_sha256: certificateID.value,
+        public_cache_ttl_seconds: Number(ttl.value), denied_paths: paths
+      }
+    })
+    if (signal.aborted) return
+    placement.value = saved
+    notice.value = '站点放置已保存，下一步可发布完整快照。'
+    emit('refreshed')
+  } catch (err) {
+    if (err instanceof RequestError && (err.status === 409 || err.status === 412)) {
+      error.value = err.status === 412 ? '放置版本已变化，已刷新最新放置信息，请确认后重试。' : handle(err)
+      if (err.status === 412) await loadPlacement()
+    } else {
+      error.value = handle(err)
+    }
+  } finally {
+    if (!signal.aborted) busy.value = false
+  }
+}
+
+async function pollRelease(id: string, remaining = 30) {
+  const generation = ++pollGeneration
+  try {
+    const latest = await request<Release>(base + '/machines/' + id + '/releases', { signal })
+    if (signal.aborted || generation !== pollGeneration) return
+    release.value = latest
+    if (latest.pending && remaining > 0) {
+      releasePolling.value = true
+      releaseTimer = window.setTimeout(() => void pollRelease(id, remaining - 1), 1500)
+      return
+    }
+    releasePolling.value = false
+    releaseTimer = undefined
+    if (latest.pending) pollNote.value = '已等待较长时间，节点尚未返回回执，可稍后手动查询。'
+    else pollNote.value = ''
+  } catch (err) {
+    if (signal.aborted || generation !== pollGeneration) return
+    releasePolling.value = false
+    releaseTimer = undefined
+    if (err instanceof RequestError && err.status === 401) emit('expired')
+    else error.value = handle(err)
+  }
+}
+
+async function publish() {
+  if (releaseBusy.value || !releaseMachineID.value) return
+  clearMessages()
+  const seconds = Number(expiresInSeconds.value)
+  if (!listen.value.trim() || !Number.isInteger(seconds) || seconds < 15 || seconds > 86400) {
+    error.value = '请填写固定 IP:端口，并把有效期设置为 15 至 86400 秒。'
+    return
+  }
+  stopPolling()
+  releaseBusy.value = true
+  try {
+    const created = await request<Release>(base + '/machines/' + releaseMachineID.value + '/releases', {
+      method: 'POST', csrf: props.csrf, signal, key: crypto.randomUUID(),
+      body: { listen: listen.value.trim(), expires_in_seconds: seconds }
+    })
+    if (signal.aborted) return
+    release.value = created
+    notice.value = `已提交完整快照版本 v${created.revision}，正在等待节点回执。`
+    if (created.pending) {
+      releasePolling.value = true
+      void pollRelease(releaseMachineID.value)
+    }
+  } catch (err) {
+    error.value = handle(err)
+  } finally {
+    if (!signal.aborted) releaseBusy.value = false
+  }
+}
+
+watch(releaseMachineID, id => {
+  stopPolling()
+  if (id) void loadLatestRelease(id)
+})
+onMounted(() => void loadCatalog())
+onScopeDispose(() => {
+  stopPolling()
+  controller.abort()
+})
+</script>
+
+<template>
+  <section class="records panel deployment" aria-label="CDN 节点部署">
+    <div class="row between">
+      <div><div class="eyebrow">节点部署</div><h2>{{ siteLabel }}</h2></div>
+      <button class="quiet" type="button" :disabled="loading || busy" @click="refresh">刷新部署数据</button>
+    </div>
+    <p class="muted">证书私钥和证书链由节点私有目录预置，控制面只登记证书指纹与有效期。自动证书签发尚未接入。</p>
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+    <p v-if="pollNote" class="notice" role="status">{{ pollNote }}</p>
+    <p v-if="loading" class="empty" role="status">正在读取 CDN 部署信息…</p>
+
+    <div v-else class="deployment-grid">
+      <section class="deployment-section" aria-label="预置证书元数据">
+        <div class="row between">
+          <h3>证书指纹</h3>
+          <span class="muted">仅公开元数据</span>
+        </div>
+        <p class="muted">请先把 .crt 和 .key 放到目标节点私有证书目录，再在这里登记同一张证书的 SHA-256 指纹和有效期。</p>
+        <form class="form-grid" @submit.prevent="createCertificate">
+          <label>SHA-256 指纹<input v-model.trim="certificateSHA" name="certificate_sha256" required maxlength="64" pattern="[a-f0-9]{64}" placeholder="64 位小写十六进制" :disabled="busy"/></label>
+          <label>标签<input v-model.trim="certificateLabel" name="certificate_label" maxlength="256" placeholder="例如 主站证书" :disabled="busy"/></label>
+          <label>生效时间<input v-model="certificateNotBefore" name="certificate_not_before" type="datetime-local" required :disabled="busy"/></label>
+          <label>失效时间<input v-model="certificateNotAfter" name="certificate_not_after" type="datetime-local" required :disabled="busy"/></label>
+          <button type="submit" :disabled="busy || !certificateSHA">登记证书指纹</button>
+        </form>
+        <p v-if="!certificates.length" class="muted">尚未登记证书元数据。</p>
+        <table v-else>
+          <thead><tr><th>证书</th><th>有效期</th><th>已关联域名</th></tr></thead>
+          <tbody><tr v-for="cert in certificates" :key="cert.id">
+            <td data-label="证书"><code :title="cert.sha256">{{ short(cert.sha256, 20) }}</code><span v-if="cert.label" class="subline">{{ cert.label }}</span></td>
+            <td data-label="有效期">{{ localTime(cert.not_before) }} 至 {{ localTime(cert.not_after) }}</td>
+            <td data-label="域名">{{ cert.hosts.length ? cert.hosts.join('、') : '—' }}</td>
+          </tr></tbody>
+        </table>
+      </section>
+
+      <section class="deployment-section" aria-label="站点放置">
+        <div class="row between">
+          <h3>站点放置</h3>
+          <span class="muted">一台站点对应一台节点</span>
+        </div>
+        <p class="muted">站点需处于启用状态、至少有一个已验证域名，且当前只有一个固定 IP 源站和合法回源 Host。多个源站暂不能发布到 Rust/Pingora。</p>
+        <form class="form-grid" @submit.prevent="savePlacement">
+          <label>目标节点
+            <select v-model="machineID" name="cdn_placement_machine" required :disabled="busy || !machines.length">
+              <option value="" disabled>选择 CDN 节点</option>
+              <option v-for="machine in machines" :key="machine.id" :value="machine.id">{{ machine.name }} · {{ machineSummary(machine) }}</option>
+            </select>
+          </label>
+          <label>证书指纹
+            <select v-model="certificateID" name="cdn_placement_certificate" required :disabled="busy || !certificates.length">
+              <option value="" disabled>选择已登记证书</option>
+              <option v-for="cert in certificates" :key="cert.id" :value="cert.sha256">{{ certificateLabelOf(cert) }}</option>
+            </select>
+          </label>
+          <label>公共缓存 TTL（秒）<input v-model.number="ttl" name="cdn_placement_ttl" type="number" min="0" max="3600" required :disabled="busy"/></label>
+          <label class="paths-label">拒绝路径（每行一个）<textarea v-model="deniedPaths" name="cdn_placement_denied_paths" rows="3" maxlength="16384" placeholder="/private" :disabled="busy"/></label>
+          <button type="submit" :disabled="busy || !machineID || !certificateID">保存放置</button>
+        </form>
+        <p v-if="selectedMachine" class="muted small">目标节点 {{ selectedMachine.name }} · {{ selectedMachine.id }}</p>
+        <p v-if="placementForSite" class="muted small">当前放置 v{{ placementForSite.revision }} · 缓存命名空间 <code>{{ short(placementForSite.cache_namespace, 16) }}</code> · 更新于 {{ localTime(placementForSite.updated_at) }}</p>
+        <p v-else class="muted small">该站点尚未放置到节点。</p>
+      </section>
+
+      <section class="deployment-section release-section" aria-label="完整快照发布">
+        <div class="row between">
+          <h3>发布完整快照</h3>
+          <button class="quiet" type="button" :disabled="!releaseMachineID || releasePolling" @click="loadLatestRelease(releaseMachineID)">查询最新回执</button>
+        </div>
+        <p class="muted">每次发布都会把该节点的全部站点配置合成一个完整快照；空快照可以下线该节点的所有站点。</p>
+        <form class="form-grid" @submit.prevent="publish">
+          <label>发布节点
+            <select v-model="releaseMachineID" name="cdn_release_machine" required :disabled="releaseBusy || !machines.length">
+              <option value="" disabled>选择 CDN 节点</option>
+              <option v-for="machine in machines" :key="machine.id" :value="machine.id">{{ machine.name }} · {{ machineSummary(machine) }}</option>
+            </select>
+          </label>
+          <label>监听地址<input v-model.trim="listen" name="cdn_release_listen" required maxlength="64" placeholder="127.0.0.1:18443" :disabled="releaseBusy"/></label>
+          <label>有效期（秒）<input v-model.number="expiresInSeconds" name="cdn_release_expires" type="number" min="15" max="86400" step="1" required :disabled="releaseBusy"/></label>
+          <button type="submit" :disabled="releaseBusy || releasePolling || !releaseMachineID">{{ releaseBusy ? '提交中…' : '发布完整快照' }}</button>
+        </form>
+        <p v-if="releaseMachine" class="muted small">发布目标 {{ releaseMachine.name }} · {{ releaseMachine.id }}</p>
+        <div v-if="release" class="release-result" role="status">
+          <div class="row between">
+            <b>最近回执 v{{ release.revision }}</b>
+            <span class="tag" :class="release.state">{{ releaseStates[release.state] ?? release.state }}</span>
+          </div>
+          <p class="small">分配 <code>{{ release.assignment_id }}</code> · 到期 {{ localTime(release.expires_at) }}<template v-if="release.received_at"> · 接收 {{ localTime(release.received_at) }}</template></p>
+          <p v-if="release.verified" class="muted small">节点已加载并验证本机 HTTPS 探测，未改变公网 DNS 或业务配置。</p>
+          <p v-if="release.error_code" class="error small">失败原因 <code>{{ release.error_code }}</code></p>
+          <p v-if="releasePolling" class="muted small">等待节点回执…</p>
+        </div>
+        <p v-else class="muted small">该节点尚无发布回执。</p>
+      </section>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.deployment { margin-top: 28px; }
+.deployment > .notice, .deployment > .error { margin-top: 14px; }
+.deployment .eyebrow { color: var(--accent); }
+.deployment h2, .deployment h3 { margin: 0; }
+.deployment h2 { font-size: 20px; }
+.deployment h3 { font-size: 16px; }
+.deployment-grid { display: grid; gap: 0; margin-top: 18px; }
+.deployment-section { border-top: 1px solid var(--rule); padding: 20px 0; min-width: 0; }
+.deployment-section:first-child { border-top: 0; padding-top: 4px; }
+.deployment-section:last-child { padding-bottom: 4px; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); gap: 14px; align-items: end; margin-top: 14px; }
+.form-grid button { justify-self: start; }
+.paths-label { grid-column: 1 / -1; }
+textarea { min-height: 88px; resize: vertical; }
+.small { font-size: 13px; }
+.subline { display: block; color: var(--muted); margin-top: 3px; }
+.release-result { border: 1px solid var(--rule); background: #f8fafc; padding: 14px; margin-top: 16px; border-radius: 8px; overflow-wrap: anywhere; }
+.release-result .error { margin-top: 8px; }
+.release-result p { margin: 8px 0 0; }
+.tag.pending { color: #874808; background: #fff2d7; }
+.tag.verified { color: #016152; background: #e5f7f1; }
+.tag.failed, .tag.expired { color: #a52938; background: #fff0f1; }
+td, td div, td code { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+td code { display: block; }
+@media (max-width: 560px) {
+  .form-grid button { justify-self: stretch; width: 100%; }
+}
+</style>
