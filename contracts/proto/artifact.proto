@@ -104,6 +104,29 @@ message CDNOrigin {
   string tls_name = 4;
   uint32 weight = 5;
 }
+message WAFPolicy {
+  string mode = 1;
+  repeated WAFRule rules = 2;
+}
+message WAFRule {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    PATH_PREFIX = 1;
+    QUERY_PAIR = 2;
+    HEADER_CONTAINS = 3;
+    CLIENT_CIDR = 4;
+    BODY_SIZE_GT = 5;
+  }
+  enum Action {
+    ACTION_UNSPECIFIED = 0;
+    BLOCK = 1;
+    LOG = 2;
+  }
+  uint32 priority = 1;
+  Kind kind = 2;
+  Action action = 3;
+  string expression = 4;
+}
 message ProxyPlan {
   repeated Inbound inbounds = 1;
   edge.access.v1.AccessBundle access = 2;

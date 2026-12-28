@@ -15,6 +15,7 @@ import (
 
 	"edge.local/platform/apps/api/internal/machinestream"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -249,6 +250,17 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, machine string, l
 		}
 		if err := purgeRows.Close(); err != nil {
 			return nil, err
+		}
+		wafPolicy, err := compileWAFTx(ctx, tx, site.ID)
+		if err != nil {
+			return nil, err
+		}
+		if wafPolicy != nil {
+			rawPolicy, marshalErr := proto.MarshalOptions{Deterministic: true}.Marshal(wafPolicy)
+			if marshalErr != nil || len(rawPolicy) > 256<<10 {
+				return nil, ErrInvalid
+			}
+			artifactSite.WafRef = rawPolicy
 		}
 		origins := make([]*artifact.CDNOrigin, 0, len(site.Origins))
 		for _, origin := range site.Origins {

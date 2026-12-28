@@ -6,6 +6,7 @@ mod disk;
 mod health;
 mod proxy;
 mod snapshot;
+mod waf;
 
 #[allow(dead_code, clippy::all)]
 mod wire {

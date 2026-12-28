@@ -932,6 +932,8 @@ CREATE TABLE waf_bindings (
   version_id BINARY(16) NOT NULL,
   policy_id BINARY(16) NOT NULL,
   priority INT UNSIGNED NOT NULL,
+  mode_key VARCHAR(16) NOT NULL DEFAULT 'enforce',
+  CHECK(mode_key IN ('enforce','observe')),
   UNIQUE(version_id,priority),
   FOREIGN KEY(version_id) REFERENCES site_versions(id),
   FOREIGN KEY(policy_id) REFERENCES waf_policies(id)

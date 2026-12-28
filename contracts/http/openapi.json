@@ -7024,7 +7024,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/projects/{project}/cdn/sites/{site}/cache-rules": {
@@ -10979,7 +10980,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/admin/cdn/certificates": {
@@ -19442,6 +19444,14 @@
             "items": {
               "$ref": "#/components/schemas/RuleInput"
             }
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "enforce",
+              "observe"
+            ],
+            "default": "enforce"
           }
         },
         "required": [

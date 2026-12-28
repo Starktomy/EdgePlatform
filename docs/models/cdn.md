@@ -172,8 +172,10 @@ FOREIGN KEY(project_id) REFERENCES projects(id)
 | `version_id` | 站点版本 | `BINARY(16) NOT NULL` | `[]byte` |
 | `policy_id` | 策略 | `BINARY(16) NOT NULL` | `[]byte` |
 | `priority` | 优先级 | `INT UNSIGNED NOT NULL` | `uint32` |
+| `mode_key` | 工作模式 | `VARCHAR(16) NOT NULL DEFAULT 'enforce'` | `string` |
 
 ```sql
+CHECK(mode_key IN ('enforce','observe'))
 UNIQUE(version_id,priority)
 FOREIGN KEY(version_id) REFERENCES site_versions(id)
 FOREIGN KEY(policy_id) REFERENCES waf_policies(id)

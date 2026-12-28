@@ -201,6 +201,48 @@ func advanceSite(ctx context.Context, tx *sql.Tx, siteID string, old Site, label
 	if err != nil {
 		return Change{}, err
 	}
+	var oldVersionID string
+	if err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)) FROM site_versions
+ WHERE site_id=UNHEX(?) AND revision=?`, siteID, oldRevision).Scan(&oldVersionID); err == nil {
+		rows, queryErr := tx.QueryContext(ctx, `SELECT policy_id,priority,mode_key FROM waf_bindings
+ WHERE version_id=UNHEX(?) ORDER BY priority`, oldVersionID)
+		if queryErr != nil {
+			return Change{}, queryErr
+		}
+		type copiedBinding struct {
+			policy   []byte
+			priority uint32
+			mode     string
+		}
+		var copied []copiedBinding
+		for rows.Next() {
+			var item copiedBinding
+			if scanErr := rows.Scan(&item.policy, &item.priority, &item.mode); scanErr != nil {
+				rows.Close()
+				return Change{}, scanErr
+			}
+			copied = append(copied, item)
+		}
+		if scanErr := rows.Err(); scanErr != nil {
+			rows.Close()
+			return Change{}, scanErr
+		}
+		if err = rows.Close(); err != nil {
+			return Change{}, err
+		}
+		for _, item := range copied {
+			bindingID, idErr := newID()
+			if idErr != nil {
+				return Change{}, idErr
+			}
+			if _, execErr := tx.ExecContext(ctx, `INSERT INTO waf_bindings(id,version_id,policy_id,priority,mode_key)
+ VALUES(UNHEX(?),UNHEX(?),?,?,?)`, bindingID, versionID, item.policy, item.priority, item.mode); execErr != nil {
+				return Change{}, execErr
+			}
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return Change{}, err
+	}
 	rawVersion, err := hexBytes(versionID)
 	if err != nil {
 		return Change{}, err

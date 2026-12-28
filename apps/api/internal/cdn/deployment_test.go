@@ -488,3 +488,77 @@ func TestPurgeRepublishesTargetedRulesForPlacedMachines(t *testing.T) {
 	}
 	f.count(2, "SELECT COUNT(*) FROM cdn_releases WHERE machine_id=UNHEX(?)", machine)
 }
+
+func TestWAFPolicyBindingPersistsIntoCDNSnapshot(t *testing.T) {
+	f := newFixture(t)
+	policy, err := f.svc.CreateWAFPolicy(WithRequestID(f.ctx, mustID(t)), f.staff, "waf-policy",
+		"edge baseline", "enforce", []RuleInput{
+			{Priority: 20, Kind: "body_size_gt", Expression: "1048576", Action: "block"},
+			{Priority: 10, Kind: "path_prefix", Expression: "/private", Action: "block"},
+			{Priority: 30, Kind: "client_cidr", Expression: "203.0.113.9/24", Action: "log"},
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.ID == "" || policy.Mode != "enforce" || len(policy.Rules) != 3 || policy.Rules[0].Priority != 10 ||
+		policy.Rules[2].Expression != "203.0.113.0/24" {
+		t.Fatalf("policy = %+v", policy)
+	}
+	if _, err := f.svc.CreateWAFPolicy(f.ctx, f.staff, "bad-waf", "bad", "enforce", []RuleInput{
+		{Priority: 1, Kind: "regex", Expression: ".*", Action: "block"},
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unsafe regex rule accepted: %v", err)
+	}
+	certificate := f.certificate("waf-certificate")
+	machine := f.machine("cdn-waf", "enrolled", `["cdn_https_v1"]`)
+	site := f.verifiedSite("waf-site", "waf.example", origin(18092))
+	f.place("waf-place", site.Site.ID, machine, certificate.SHA256, "0")
+	current, err := f.svc.GetSite(f.ctx, f.actor, f.project, site.Site.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := f.svc.PutSiteWAF(WithRequestID(f.ctx, mustID(t)), f.actor, f.project, site.Site.ID,
+		"bind-waf", current.Revision, policy.ID, "enforce")
+	if err != nil || binding.PolicyID != policy.ID || binding.Mode != "enforce" {
+		t.Fatalf("binding = %+v, %v", binding, err)
+	}
+	replay, err := f.svc.PutSiteWAF(f.ctx, f.actor, f.project, site.Site.ID,
+		"bind-waf", current.Revision, policy.ID, "enforce")
+	if err != nil || replay.Revision != binding.Revision {
+		t.Fatalf("binding replay = %+v, %v", replay, err)
+	}
+	if _, err = f.svc.PutSiteWAF(f.ctx, f.actor, f.project, site.Site.ID,
+		"stale-bind", "0", policy.ID, "enforce"); !errors.Is(err, ErrPrecondition) {
+		t.Fatalf("stale WAF binding = %v", err)
+	}
+	if _, err = f.svc.PublishRelease(WithRequestID(f.ctx, mustID(t)), f.staff, machine, "waf-release", ReleaseInput{
+		Listen: "127.0.0.1:443", ExpiresInSeconds: 300,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var manifestRaw []byte
+	if err = f.db.QueryRowContext(f.ctx, `SELECT cdn_manifest FROM cdn_releases WHERE machine_id=UNHEX(?)
+ ORDER BY revision DESC LIMIT 1`, machine).Scan(&manifestRaw); err != nil {
+		t.Fatal(err)
+	}
+	var manifest artifact.Manifest
+	if err = proto.Unmarshal(manifestRaw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	waf := &artifact.WAFPolicy{}
+	if len(manifest.GetCdn().Sites) != 1 || proto.Unmarshal(manifest.GetCdn().Sites[0].WafRef, waf) != nil ||
+		waf.Mode != "enforce" || len(waf.Rules) != 3 || waf.Rules[0].Kind != artifact.WAFRule_PATH_PREFIX ||
+		waf.Rules[2].Kind != artifact.WAFRule_CLIENT_CIDR {
+		t.Fatalf("compiled WAF = %+v", waf)
+	}
+	// A subsequent origin change must copy the binding into its new immutable
+	// site version instead of silently dropping protection.
+	current, _ = f.svc.GetSite(f.ctx, f.actor, f.project, site.Site.ID)
+	if _, err = f.svc.UpdateOrigins(f.ctx, f.actor, f.project, site.Site.ID, "waf-origins", current.Revision, origin(18093)); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.db.QueryRowContext(f.ctx, `SELECT v.id FROM site_versions v JOIN cdn_sites s ON s.config_ref=v.id
+ JOIN waf_bindings w ON w.version_id=v.id WHERE s.id=UNHEX(?) AND w.policy_id=UNHEX(?)`, site.Site.ID, policy.ID).Scan(new([]byte)); err != nil {
+		t.Fatal(err)
+	}
+}

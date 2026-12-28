@@ -198,6 +198,18 @@ impl ProxyHttp for Cdn {
         if route.denied.iter().any(|prefix| path.starts_with(prefix)) {
             return reject(s, 403).await;
         }
+        let client_ip = s
+            .client_addr()
+            .and_then(|addr| addr.as_inet())
+            .map(|addr| addr.ip());
+        if route
+            .waf
+            .as_ref()
+            .and_then(|policy| policy.evaluate(req, client_ip))
+            == Some(crate::waf::Decision::Block)
+        {
+            return reject(s, 403).await;
+        }
         let cache_namespace = route.namespace_for_path(path);
         self.state.inflight.fetch_add(1, Ordering::Relaxed);
         c.counted = Some(self.state.clone());

@@ -183,3 +183,32 @@ func (s *server) cdnPurge(r *request) (any, error) {
 	return s.CDN.Purge(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
 		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.Paths)
 }
+
+func (s *server) cdnCreateWAFPolicy(r *request) (any, error) {
+	var body struct {
+		Name  string          `json:"name"`
+		Mode  string          `json:"mode"`
+		Rules []cdn.RuleInput `json:"rules"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	return s.CDN.CreateWAFPolicy(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.Header.Get("Idempotency-Key"), body.Name, body.Mode, body.Rules)
+}
+
+func (s *server) cdnPutWAF(r *request) (any, error) {
+	ifMatch, err := cdnIfMatch(r)
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		PolicyID string `json:"policy_id"`
+		Mode     string `json:"mode"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	return s.CDN.PutSiteWAF(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), ifMatch, body.PolicyID, body.Mode)
+}

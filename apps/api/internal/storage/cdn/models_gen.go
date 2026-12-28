@@ -118,6 +118,7 @@ type WAFBinding struct {
 	VersionID []byte `db:"version_id" json:"-"` // 站点版本
 	PolicyID  []byte `db:"policy_id" json:"-"`  // 策略
 	Priority  uint32 `db:"priority" json:"-"`   // 优先级
+	ModeKey   string `db:"mode_key" json:"-"`   // 工作模式
 }
 
 func (WAFBinding) TableName() string { return "waf_bindings" }

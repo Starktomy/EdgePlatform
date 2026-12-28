@@ -239,6 +239,7 @@ pub struct Route {
     pub namespace: [u8; 32],
     pub denied: Vec<String>,
     pub purges: Vec<PurgeRule>,
+    pub waf: Option<crate::waf::Policy>,
     pub fingerprint: Vec<u8>,
     pub expires: i64,
 }
@@ -555,12 +556,15 @@ fn load_route(
         "bad site identity"
     );
     ensure!(
-        s.origins_ref.is_empty()
-            && s.rules_ref.is_empty()
-            && s.waf_ref.is_empty()
-            && s.sealed_certificate_ref.is_empty(),
+        s.origins_ref.is_empty() && s.rules_ref.is_empty() && s.sealed_certificate_ref.is_empty(),
         "unsupported resource"
     );
+    ensure!(s.waf_ref.len() <= 256 << 10, "WAF policy too large");
+    let waf = if s.waf_ref.is_empty() {
+        None
+    } else {
+        Some(crate::waf::Policy::decode(&s.waf_ref)?)
+    };
     ensure!(
         !s.verified_hosts.is_empty()
             && s.verified_hosts.len() <= 16
@@ -684,6 +688,8 @@ fn load_route(
         hash.update((rule.path.len() as u64).to_be_bytes());
         hash.update(rule.path.as_bytes());
     }
+    hash.update((s.waf_ref.len() as u64).to_be_bytes());
+    hash.update(&s.waf_ref);
     for host in &s.verified_hosts {
         hash.update((host.len() as u64).to_be_bytes());
         hash.update(host);
@@ -719,6 +725,7 @@ fn load_route(
         namespace,
         denied: s.denied_paths.clone(),
         purges,
+        waf,
         fingerprint: s.certificate_sha256.clone(),
         expires,
     })

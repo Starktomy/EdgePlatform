@@ -149,6 +149,7 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "PUT /api/v1/admin/cdn/sites/{site}/placement", true, cdnStaff(s.cdnPutPlacement))
 			s.route(routes, "GET /api/v1/admin/cdn/pools", true, cdnStaff(s.cdnAdminPools))
 			s.route(routes, "POST /api/v1/admin/cdn/pools", true, cdnStaff(s.cdnCreatePool))
+			s.route(routes, "POST /api/v1/admin/cdn/waf-templates", true, cdnStaff(s.cdnCreateWAFPolicy))
 			s.route(routes, "GET /api/v1/admin/cdn/machines", true, cdnStaff(s.cdnMachines))
 			s.route(routes, "POST /api/v1/admin/cdn/machines/{machine}/releases", true, cdnStaff(s.cdnCreateRelease))
 			s.route(routes, "GET /api/v1/admin/cdn/machines/{machine}/releases", true, cdnStaff(s.cdnLatestRelease))
@@ -195,6 +196,7 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "PUT /api/v1/projects/{project}/cdn/sites/{site}/origins", true, s.cdnPutOrigins)
 			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites/{site}/versions", true, s.cdnVersions)
 			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites/{site}/deployment", true, s.cdnSiteDeployment)
+			s.route(routes, "PUT /api/v1/projects/{project}/cdn/sites/{site}/waf", true, s.cdnPutWAF)
 			s.route(routes, "POST /api/v1/projects/{project}/cdn/sites/{site}/purges", true, s.cdnPurge)
 		}
 		if cfg.SandboxCheckout {
