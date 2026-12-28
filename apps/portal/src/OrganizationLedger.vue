@@ -3,6 +3,7 @@ import { computed, onScopeDispose, ref } from 'vue'
 import ProxyLogins from './ProxyLogins.vue'
 import Subscriptions from './Subscriptions.vue'
 import CDNSites from './CDNSites.vue'
+import UsagePanel from './UsagePanel.vue'
 import OrderTable from '../../../packages/ui/OrderTable.vue'
 import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
 import SettlementTable, { type Settlement } from '../../../packages/ui/SettlementTable.vue'
@@ -45,6 +46,7 @@ const rights = collection<Entitlement>(() =>
 const proxy = ref<InstanceType<typeof ProxyLogins>>()
 const subscriptions = ref<InstanceType<typeof Subscriptions>>()
 const cdn = ref<InstanceType<typeof CDNSites>>()
+const usage = ref<InstanceType<typeof UsagePanel>>()
 const sandbox = computed(() => methods.items.find(v => v.id && v.name === '本地模拟支付'))
 // A dropped response can be retried with the original key. Rotate it only
 // after the API explicitly rejects an expired payment attempt.
@@ -147,6 +149,7 @@ async function checkout() {
         void proxy.value?.refresh()
         void subscriptions.value?.refresh()
         void cdn.value?.refresh()
+        void usage.value?.refresh()
       }
     }
   }
@@ -206,6 +209,7 @@ async function checkout() {
     @expired="expired"/>
   <CDNSites v-if="project" :key="'cdn-' + project" ref="cdn" :project :csrf
     :entitlements="rights.items" @expired="expired"/>
+  <UsagePanel v-if="project" :key="'usage-' + project" ref="usage" :project @expired="expired"/>
   <RecordsPanel :list="contracts" title="组织合同" name="合同">
     <table>
       <thead>
