@@ -29,9 +29,9 @@ type Worker struct {
 	speaker   BIRDSpeaker
 	kernel    Kernel
 	active    []*WireGuardLink
-	manifest  []byte
 	peers     []*artifact.Peer
 	result    *control.Result
+	degraded  bool
 	draining  bool
 	accepting bool
 }
@@ -106,7 +106,6 @@ func (w *Worker) restore() error {
 			State: control.ResultState_VERIFIED, EvidenceSha256: manifest.Desired.ContentSha256}
 	}
 	w.peers = manifest.GetRouting().Peers
-	w.manifest = bytes.Clone(raw)
 	w.active = make([]*WireGuardLink, len(links))
 	for i := range links {
 		w.active[i] = &links[i]
@@ -161,6 +160,11 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 		result.ErrorCode = "invalid_artifact"
 		return result, nil
 	}
+	if active := w.result.GetActive(); active != nil && (!proto.Equal(active.Target, i.Desired.Target) ||
+		i.Desired.Revision < active.Revision || (i.Desired.Revision == active.Revision && !proto.Equal(active, i.Desired))) {
+		result.ErrorCode = "stale_revision"
+		return result, nil
+	}
 	cfg, links, err := Compile(plan)
 	if err != nil {
 		result.ErrorCode = "invalid_plan"
@@ -172,22 +176,67 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 		return result, nil
 	}
 	applied := make([]*WireGuardLink, 0, len(links))
-	for i := range links {
-		if err = w.kernel.Apply(links[i]); err != nil {
-			for _, item := range applied {
-				_ = w.kernel.Remove(item.Name)
-			}
-			result.ErrorCode = "wireguard_apply_failed"
-			return result, nil
+	// Reconcile only interfaces owned by the previously committed snapshot.
+	// Retire obsolete devices before binding their ports on new links.
+	wanted := map[string]bool{}
+	for _, link := range links {
+		wanted[link.Name] = true
+	}
+	previous, readErr := os.ReadFile(w.speaker.ConfigPath)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		result.ErrorCode = "bird_read_failed"
+		return result, nil
+	}
+	fail := func(code string, restoreBird bool) (*control.Result, error) {
+		result.ErrorCode = code
+		old := map[string]bool{}
+		for _, link := range w.active {
+			old[link.Name] = true
 		}
+		var rollbackErr error
+		for _, link := range applied {
+			if !old[link.Name] {
+				rollbackErr = errors.Join(rollbackErr, w.kernel.Remove(link.Name))
+			}
+		}
+		for _, link := range w.active {
+			rollbackErr = errors.Join(rollbackErr, w.kernel.Apply(*link))
+		}
+		if restoreBird {
+			recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if len(previous) == 0 {
+				previous, _ = Render(Config{RouterID: cfg.RouterID, LocalASN: cfg.LocalASN, FibMode: "none"})
+			}
+			rollbackErr = errors.Join(rollbackErr, w.speaker.Activate(recovery, previous))
+		}
+		if rollbackErr != nil {
+			result.ErrorCode = "router_rollback_failed"
+			w.degraded = true
+		}
+		return result, nil
+	}
+	for _, old := range w.active {
+		if !wanted[old.Name] && w.kernel.Remove(old.Name) != nil {
+			return fail("wireguard_remove_failed", false)
+		}
+	}
+	for i := range links {
 		applied = append(applied, &links[i])
+		if err = w.kernel.Apply(links[i]); err != nil {
+			return fail("wireguard_apply_failed", false)
+		}
 	}
 	if err = w.speaker.Activate(ctx, render); err != nil {
-		for _, item := range applied {
-			_ = w.kernel.Remove(item.Name)
+		return fail("bird_reload_failed", true)
+	}
+	if w.speaker.Status(ctx) != nil {
+		return fail("bird_status_failed", true)
+	}
+	if len(plan.Peers) > 0 {
+		if _, err = w.speaker.observe(ctx, plan.Peers); err != nil {
+			return fail("bird_protocols_failed", true)
 		}
-		result.ErrorCode = "bird_reload_failed"
-		return result, nil
 	}
 	committed := proto.Clone(result).(*control.Result)
 	committed.State = control.ResultState_VERIFIED
@@ -196,9 +245,7 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	if err := writePrivate(filepath.Join(w.dir, "active.bin"), raw); err != nil {
 		// Keep the process state aligned with the system if the durable commit
 		// point did not advance after BIRD accepted the candidate.
-		_ = w.restoreApplied(ctx)
-		result.ErrorCode = "persist_failed"
-		return result, nil
+		return fail("persist_failed", true)
 	}
 	encodedResult, err := proto.MarshalOptions{Deterministic: true}.Marshal(committed)
 	if err == nil {
@@ -206,52 +253,17 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 		// cannot invalidate it; restore will reconstruct an equivalent state.
 		_ = writePrivate(filepath.Join(w.dir, "result.bin"), encodedResult)
 	}
+	w.degraded = false
 	w.active = applied
 	w.peers = manifest.GetRouting().Peers
-	w.manifest = bytes.Clone(raw)
 	w.result = committed
 	return w.result, nil
-}
-
-// restoreApplied attempts to put the prior committed plan back after a local
-// durability failure. The caller has not published the new result, so a
-// successful restore keeps its prior receipt intact.
-func (w *Worker) restoreApplied(ctx context.Context) error {
-	if len(w.manifest) == 0 {
-		return nil
-	}
-	manifest := new(artifact.Manifest)
-	if proto.Unmarshal(w.manifest, manifest) != nil || manifest.GetRouting() == nil {
-		return errors.New("invalid previous router state")
-	}
-	cfg, links, err := Compile(manifest.GetRouting())
-	if err != nil {
-		return err
-	}
-	render, err := w.speaker.Prepare(ctx, cfg)
-	if err != nil || w.speaker.Activate(ctx, render) != nil {
-		return errors.New("router rollback failed")
-	}
-	for _, old := range w.active {
-		_ = w.kernel.Remove(old.Name)
-	}
-	for i := range links {
-		if w.kernel.Apply(links[i]) != nil {
-			return errors.New("router rollback failed")
-		}
-	}
-	restored := make([]*WireGuardLink, len(links))
-	for i := range links {
-		restored[i] = &links[i]
-	}
-	w.active = restored
-	return nil
 }
 
 func (w *Worker) Status(ctx context.Context) *control.Health {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	ready := w.result != nil && w.result.State == control.ResultState_VERIFIED && !w.draining
+	ready := w.result != nil && w.result.State == control.ResultState_VERIFIED && !w.draining && !w.degraded
 	h := &control.Health{Active: w.result.GetActive(), Ready: ready}
 	if ready {
 		if w.speaker.Status(ctx) != nil {

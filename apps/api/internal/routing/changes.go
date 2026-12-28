@@ -241,6 +241,10 @@ func (s *Service) CreateChange(ctx context.Context, actor, key, machineID string
 	if err != nil {
 		return Change{}, err
 	}
+	approvalDigest, err := s.refreshReviewTx(ctx, tx, planID)
+	if err != nil {
+		return Change{}, err
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO idempotency_keys(id,actor_id,scope_id,action_key,client_key,request_digest,result_ref,expires_at)
  VALUES(?,UNHEX(?),?,'routing.change.create',?,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 DAY)`,
 		mustRandomID(), actor, machine, []byte(key), requestDigest[:], changeID)
@@ -252,7 +256,7 @@ func (s *Service) CreateChange(ctx context.Context, actor, key, machineID string
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO platform_audit(id,org_id,principal,action,resource_id,request_id,after_digest,recorded_at)
  VALUES(?, ?, ?, 'routing.change.create', ?, ?, ?, UTC_TIMESTAMP(6))`,
-		mustRandomID(), org, actor, changeID, requestID(ctx), configDigest[:])
+		mustRandomID(), org, actor, changeID, requestID(ctx), approvalDigest)
 	if err != nil {
 		return Change{}, err
 	}

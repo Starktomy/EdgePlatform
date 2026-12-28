@@ -14,6 +14,12 @@ import (
 
 type KernelWireGuard struct{}
 
+const wireGuardOwner = "EdgePlatform/edge-router"
+
+func ownedLink(link netlink.Link) bool {
+	return link.Type() == "wireguard" && link.Attrs().Alias == wireGuardOwner
+}
+
 func (KernelWireGuard) Apply(link WireGuardLink) error {
 	private, err := wgtypes.ParseKey(link.PrivateKey)
 	if err != nil {
@@ -28,10 +34,17 @@ func (KernelWireGuard) Apply(link WireGuardLink) error {
 		if _, ok := err.(netlink.LinkNotFoundError); !ok {
 			return err
 		}
-		netlinkLink = &netlink.Wireguard{LinkAttrs: netlink.LinkAttrs{Name: link.Name}}
+		netlinkLink = &netlink.Wireguard{LinkAttrs: netlink.LinkAttrs{Name: link.Name, Alias: wireGuardOwner}}
 		if err = netlink.LinkAdd(netlinkLink); err != nil {
 			return err
 		}
+		if err = netlink.LinkSetAlias(netlinkLink, wireGuardOwner); err != nil {
+			_ = netlink.LinkDel(netlinkLink)
+			return err
+		}
+	}
+	if !ownedLink(netlinkLink) {
+		return fmt.Errorf("interface is not managed by edge-router")
 	}
 	if err = netlink.LinkSetMTU(netlinkLink, link.MTU); err != nil {
 		return err
@@ -40,9 +53,8 @@ func (KernelWireGuard) Apply(link WireGuardLink) error {
 	if err != nil {
 		return err
 	}
-	if err = netlink.AddrReplace(netlinkLink, address); err != nil {
-		return err
-	}
+	// A host address alone creates no route to the other tunnel end.
+	address.Peer = &net.IPNet{IP: net.IP(link.PeerTunnel.AsSlice()), Mask: net.CIDRMask(link.PeerTunnel.BitLen(), link.PeerTunnel.BitLen())}
 	allowed := make([]net.IPNet, 0, len(link.AllowedPrefixes))
 	for _, prefix := range link.AllowedPrefixes {
 		mask := net.CIDRMask(prefix.Bits(), prefix.Addr().BitLen())
@@ -55,7 +67,7 @@ func (KernelWireGuard) Apply(link WireGuardLink) error {
 	defer client.Close()
 	keepalive := 25 * time.Second
 	err = client.ConfigureDevice(link.Name, wgtypes.Config{
-		PrivateKey: &private, ReplacePeers: true,
+		PrivateKey: &private, ListenPort: &link.ListenPort, ReplacePeers: true,
 		Peers: []wgtypes.PeerConfig{{
 			PublicKey: public, ReplaceAllowedIPs: true, AllowedIPs: allowed,
 			Endpoint:                    &net.UDPAddr{IP: net.IP(link.Endpoint.Addr().AsSlice()), Port: int(link.Endpoint.Port())},
@@ -63,6 +75,9 @@ func (KernelWireGuard) Apply(link WireGuardLink) error {
 		}},
 	})
 	if err != nil {
+		return err
+	}
+	if err = netlink.AddrReplace(netlinkLink, address); err != nil {
 		return err
 	}
 	return netlink.LinkSetUp(netlinkLink)
@@ -75,6 +90,9 @@ func (KernelWireGuard) Remove(name string) error {
 			return nil
 		}
 		return err
+	}
+	if !ownedLink(link) {
+		return fmt.Errorf("refusing to remove unmanaged interface")
 	}
 	return netlink.LinkDel(link)
 }

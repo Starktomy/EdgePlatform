@@ -229,9 +229,15 @@ func TestRoutingWireGuardLinkCompilesIntoBothPlans(t *testing.T) {
 	rightConfig := routingConfig()
 	rightConfig.Peers[0].LocalIP, rightConfig.Peers[0].PeerIP = "2001:db8:3::1", "2001:db8:3::2"
 	rightConfig.OriginPrefixes = []string{"2001:db8:200::/48"}
-	left := f.approvedChange(f.machine, leftConfig, "left")
-	right := f.approvedChange(second, rightConfig, "right")
-	link, err := f.svc.CreateLink(f.ctx, f.reviewer1, LinkInput{LeftPlan: left.PlanID, RightPlan: right.PlanID,
+	left, err := f.svc.CreateChange(f.ctx, f.author, "left", hex.EncodeToString(f.machine), leftConfig, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := f.svc.CreateChange(f.ctx, f.author, "right", hex.EncodeToString(second), rightConfig, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := f.svc.CreateLink(f.ctx, f.author, LinkInput{LeftPlan: left.PlanID, RightPlan: right.PlanID,
 		LeftEndpointIP: "198.51.100.1", RightEndpointIP: "198.51.100.2", LeftPort: 51820, RightPort: 51821,
 		LeftTunnel: "10.20.0.1/32", RightTunnel: "10.20.0.2/32",
 		LeftAllowed: []string{"2001:db8:200::/48"}, RightAllowed: []string{"2001:db8:100::/48"}, MTU: 1400})
@@ -241,11 +247,36 @@ func TestRoutingWireGuardLinkCompilesIntoBothPlans(t *testing.T) {
 	if link.ID == "" || link.Left.PublicKey == link.Right.PublicKey || len(link.Left.PublicKey) != 64 {
 		t.Fatalf("link = %+v", link)
 	}
-	if _, err = f.svc.CreateLink(f.ctx, f.reviewer1, LinkInput{LeftPlan: left.PlanID, RightPlan: right.PlanID,
+	if _, err = f.svc.CreateLink(f.ctx, f.author, LinkInput{LeftPlan: left.PlanID, RightPlan: right.PlanID,
 		LeftEndpointIP: "198.51.100.1", RightEndpointIP: "198.51.100.2", LeftPort: 51820, RightPort: 51821,
 		LeftTunnel: "10.20.0.1/32", RightTunnel: "10.20.0.2/32", LeftAllowed: []string{"2001:db8:200::/48"},
 		RightAllowed: []string{"2001:db8:100::/48"}, MTU: 1400}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("duplicate link = %v", err)
+	}
+	list, err := f.svc.ListTopology(f.ctx, f.author)
+	if err != nil || len(list) != 1 || list[0].ID != link.ID || list[0].Left.TunnelAddress != link.Left.TunnelAddress {
+		t.Fatalf("topology = %+v, %v", list, err)
+	}
+	for _, original := range []Change{left, right} {
+		current, err := f.svc.GetChange(f.ctx, f.author, original.ID)
+		if err != nil || current.Digest == original.Digest {
+			t.Fatalf("link did not change approval digest: %v", err)
+		}
+		if _, err = f.svc.ApproveChange(f.ctx, f.reviewer1, original.ID, original.Digest, "approve", "old"); !errors.Is(err, ErrConflict) {
+			t.Fatalf("stale approval: %v", err)
+		}
+		for _, reviewer := range []string{f.reviewer1, f.reviewer2} {
+			if _, err = f.svc.ApproveChange(f.ctx, reviewer, current.ID, current.Digest, "approve", "approved"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	current, err := f.svc.GetChange(f.ctx, f.author, left.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.svc.PublishRelease(f.ctx, f.reviewer1, "linked-release", left.ID, ReleaseInput{Digest: current.Digest}); err != nil {
+		t.Fatal(err)
 	}
 	tx, err := f.svc.begin(f.ctx, true)
 	if err != nil {
@@ -258,8 +289,8 @@ func TestRoutingWireGuardLinkCompilesIntoBothPlans(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(plan.Links) != 1 || len(plan.Links[0].PrivateKey) != 32 || plan.Links[0].Mtu != 1400 ||
-		plan.Links[0].EndpointPort != link.Right.EndpointPort || len(plan.Links[0].AllowedPrefixes) != len(link.Right.AllowedPrefixes) ||
-		plan.Links[0].AllowedPrefixes[0] != link.Right.AllowedPrefixes[0] || len(plan.Intent.EnabledWireguardLinks) != 1 ||
+		plan.Links[0].EndpointPort != link.Right.EndpointPort || plan.Links[0].ListenPort != link.Left.EndpointPort || len(plan.Links[0].PeerTunnelIp) != 4 || len(plan.Links[0].AllowedPrefixes) != len(link.Left.AllowedPrefixes) ||
+		plan.Links[0].AllowedPrefixes[0] != link.Left.AllowedPrefixes[0] || len(plan.Intent.EnabledWireguardLinks) != 1 ||
 		!bytes.Equal(plan.Links[0].PeerPublicKey, mustHex(link.Right.PublicKey)) {
 		t.Fatalf("compiled link = %+v", plan.Links)
 	}

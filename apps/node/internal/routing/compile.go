@@ -4,15 +4,19 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"google.golang.org/protobuf/proto"
 	"net/netip"
 
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
+	control "edge.local/platform/contracts/gen/control/v1"
 )
 
 type WireGuardLink struct {
 	Name            string
 	PrivateKey      string
 	PeerPublicKey   string
+	ListenPort      int
+	PeerTunnel      netip.Addr
 	LocalAddress    netip.Prefix
 	Endpoint        netip.AddrPort
 	MTU             int
@@ -20,7 +24,9 @@ type WireGuardLink struct {
 }
 
 func Compile(plan *artifact.RouterPlan) (Config, []WireGuardLink, error) {
-	if plan == nil || plan.Intent == nil || !plan.Intent.Enabled || plan.LocalAsn == 0 ||
+	if plan == nil || plan.Intent == nil || plan.Intent.Engine != control.RoutingIntent_BIRD || plan.LocalAsn == 0 ||
+		(!plan.Intent.Enabled && (plan.Intent.BgpEnabled || len(plan.OriginPrefixes) != 0)) ||
+		(!plan.Intent.BgpEnabled && (len(plan.Peers) != 0 || len(plan.Links) != 0)) || len(plan.Links) != len(plan.Intent.EnabledWireguardLinks) ||
 		len(plan.RouterIdV4) != 4 || (plan.FibMode != "full" && plan.FibMode != "filtered" && plan.FibMode != "default" && plan.FibMode != "none") {
 		return Config{}, nil, fmt.Errorf("invalid routing plan envelope")
 	}
@@ -29,6 +35,9 @@ func Compile(plan *artifact.RouterPlan) (Config, []WireGuardLink, error) {
 		return Config{}, nil, fmt.Errorf("invalid router identifier")
 	}
 	cfg := Config{RouterID: routerID, LocalASN: plan.LocalAsn, FibMode: plan.FibMode}
+	if !plan.Intent.Enabled {
+		cfg.FibMode = "none"
+	}
 	for _, raw := range plan.OriginPrefixes {
 		prefix, err := netip.ParsePrefix(raw)
 		if err != nil || prefix.Bits() == 0 {
@@ -80,8 +89,12 @@ func CompileWireGuard(plan *artifact.RouterPlan) ([]WireGuardLink, error) {
 	}
 	links := make([]WireGuardLink, 0, len(plan.Links))
 	names := make(map[string]bool)
-	for _, link := range plan.Links {
-		if link == nil || link.Intent == nil || len(link.PrivateKey) != 32 || len(link.PeerPublicKey) != 32 ||
+	ports := make(map[uint32]bool)
+	for i, link := range plan.Links {
+		if link == nil || link.Intent == nil || len(link.Intent.LinkId) != 16 || link.Intent.KeyGeneration == 0 ||
+			len(link.Intent.PeerRoutingAssignmentId) != 16 || i >= len(plan.Intent.EnabledWireguardLinks) ||
+			!proto.Equal(link.Intent, plan.Intent.EnabledWireguardLinks[i]) || link.ListenPort == 0 || link.ListenPort > 65535 ||
+			ports[link.ListenPort] || link.Mtu > 9000 || len(link.PrivateKey) != 32 || len(link.PeerPublicKey) != 32 ||
 			len(link.EndpointIp) == 0 || link.EndpointPort == 0 || link.Mtu < 1280 ||
 			len(link.AllowedPrefixes) == 0 || link.LocalAddress == "" {
 			return nil, fmt.Errorf("invalid WireGuard link")
@@ -92,24 +105,33 @@ func CompileWireGuard(plan *artifact.RouterPlan) ([]WireGuardLink, error) {
 			return nil, fmt.Errorf("duplicate WireGuard interface")
 		}
 		names[name] = true
+		ports[link.ListenPort] = true
 		local, err := netip.ParsePrefix(link.LocalAddress)
-		if err != nil {
+		tunnel, ok := netip.AddrFromSlice(link.PeerTunnelIp)
+		if err != nil || !ok || tunnel.Is4In6() || tunnel.IsUnspecified() || tunnel.IsMulticast() || tunnel == local.Addr() ||
+			local.Addr().IsUnspecified() || local.Addr().IsMulticast() || local.Addr().Is4In6() ||
+			tunnel.BitLen() != local.Addr().BitLen() || local.Bits() != tunnel.BitLen() {
 			return nil, fmt.Errorf("invalid WireGuard local address")
 		}
 		endpointIP, ok := netip.AddrFromSlice(link.EndpointIp)
-		if !ok || link.EndpointPort > 65535 {
+		if !ok || endpointIP.Is4In6() || endpointIP.IsUnspecified() || endpointIP.IsMulticast() || endpointIP == tunnel || link.EndpointPort > 65535 {
 			return nil, fmt.Errorf("invalid WireGuard endpoint")
 		}
 		allowed := make([]netip.Prefix, 0, len(link.AllowedPrefixes))
+		covered := false
 		for _, raw := range link.AllowedPrefixes {
 			prefix, err := netip.ParsePrefix(raw)
-			if err != nil {
+			if err != nil || prefix.Bits() == 0 || prefix != prefix.Masked() || prefix.Addr().Is4In6() {
 				return nil, fmt.Errorf("invalid WireGuard allowed prefix")
 			}
 			allowed = append(allowed, prefix)
+			covered = covered || prefix.Contains(tunnel)
+		}
+		if !covered {
+			allowed = append(allowed, netip.PrefixFrom(tunnel, tunnel.BitLen()))
 		}
 		links = append(links, WireGuardLink{
-			Name: name, PrivateKey: base64.StdEncoding.EncodeToString(link.PrivateKey),
+			Name: name, ListenPort: int(link.ListenPort), PeerTunnel: tunnel, PrivateKey: base64.StdEncoding.EncodeToString(link.PrivateKey),
 			PeerPublicKey: base64.StdEncoding.EncodeToString(link.PeerPublicKey),
 			LocalAddress:  local, Endpoint: netip.AddrPortFrom(endpointIP, uint16(link.EndpointPort)),
 			MTU: int(link.Mtu), AllowedPrefixes: allowed,

@@ -62,6 +62,8 @@ message Link {
   repeated string allowed_prefixes = 6;
   string local_address = 7;
   bytes private_key = 8;
+  uint32 listen_port = 9;
+  bytes peer_tunnel_ip = 10;
 }
 message CDNPlan {
   repeated Listener listeners = 1;

@@ -131,12 +131,24 @@ func (s *Service) PublishRelease(ctx context.Context, actor, key, changeID strin
 	if err != nil {
 		return ReleaseStatus{}, err
 	}
+	// Avoid activating half of a link while its peer is still awaiting review.
+	var blocked int
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM wireguard_ends l
+ JOIN wireguard_ends r ON r.link_id=l.link_id AND r.plan_id<>l.plan_id
+ JOIN routing_plan_specs ps ON ps.plan_id=r.plan_id JOIN change_sets c ON c.id=ps.change_id
+ WHERE l.plan_id=? AND NOT (c.state IN ('released','committed') OR (c.state='approved' AND c.expires_at>UTC_TIMESTAMP(6)))`, planID).Scan(&blocked); err != nil {
+		return ReleaseStatus{}, err
+	}
+	if blocked != 0 {
+		return ReleaseStatus{}, ErrConflict
+	}
 	contentRaw, err := proto.MarshalOptions{Deterministic: true}.Marshal(plan)
 	if err != nil {
 		return ReleaseStatus{}, ErrInvalid
 	}
 	contentDigest := sha256.Sum256(contentRaw)
-	if !bytes.Equal(plan.ApprovedPlanDigest, digest) {
+	approved, err := reviewDigest(planID, plan)
+	if err != nil || !bytes.Equal(approved, digest) {
 		return ReleaseStatus{}, ErrConflict
 	}
 	now := time.Now().UTC().Truncate(time.Second)
@@ -196,6 +208,39 @@ func (s *Service) PublishRelease(ctx context.Context, actor, key, changeID strin
 		ExpiresAt: releaseExpires.Format(time.RFC3339Nano)}, nil
 }
 
+// The review covers the exact compiled BGP and WireGuard content, including
+// generated peer identities. Exclude the digest itself from its preimage.
+func reviewDigest(planID []byte, plan *artifact.RouterPlan) ([]byte, error) {
+	copyPlan := proto.Clone(plan).(*artifact.RouterPlan)
+	copyPlan.ApprovedPlanDigest = nil
+	content, err := proto.MarshalOptions{Deterministic: true}.Marshal(copyPlan)
+	if err != nil {
+		return nil, err
+	}
+	h := sha256.New()
+	h.Write([]byte("edge-router-review-v1\x00"))
+	h.Write(planID)
+	h.Write(content)
+	return h.Sum(nil), nil
+}
+
+func (s *Service) refreshReviewTx(ctx context.Context, tx *sql.Tx, planID []byte) ([]byte, error) {
+	plan, err := s.buildPlanTx(ctx, tx, planID)
+	if err != nil {
+		return nil, err
+	}
+	digest, err := reviewDigest(planID, plan)
+	if err != nil {
+		return nil, err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE change_sets SET plan_digest=? WHERE target_id=? AND kind='routing' AND state='planned'
+ AND expires_at>UTC_TIMESTAMP(6) AND NOT EXISTS (SELECT 1 FROM change_approvals WHERE change_id=change_sets.id)`, digest, planID)
+	if err != nil {
+		return nil, err
+	}
+	return digest, requireOne(result)
+}
+
 func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, planID []byte) (*artifact.RouterPlan, error) {
 	var changeID, machine, assignment, configRaw, approvedDigest []byte
 	var revision uint64
@@ -233,8 +278,8 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, planID []byte) (*
 			ImportPrefixes: cloneStrings(peer.ImportPrefixes), ExportPrefixes: cloneStrings(peer.ExportPrefixes), Bfd: peer.BFD, ImportFullTable: peer.ImportFullTable})
 	}
 	if enabled && bgp {
-		rows, err := tx.QueryContext(ctx, `SELECT b.id,b.key_generation,b.mtu,l.public_key,l.tunnel_ip,
- r.public_key,r.endpoint_ip,r.port,r.allowed_prefixes,COALESCE(pa.id,UNHEX(''))
+		rows, err := tx.QueryContext(ctx, `SELECT b.id,b.key_generation,b.mtu,l.public_key,l.tunnel_ip,l.port,l.allowed_prefixes,
+ r.public_key,r.endpoint_ip,r.port,r.tunnel_ip,COALESCE(pa.id,UNHEX(''))
  FROM backbone_links b JOIN wireguard_ends l ON l.link_id=b.id AND l.plan_id=?
  JOIN wireguard_ends r ON r.link_id=b.id AND r.plan_id<>?
  LEFT JOIN routing_plan_specs ps2 ON ps2.plan_id=r.plan_id
@@ -248,13 +293,14 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, planID []byte) (*
 			var linkID, localPublic, tunnelRaw, peerPublic, endpointRaw, prefixRaw, peerAssignment []byte
 			var generation uint64
 			var mtu uint32
-			var peerPort uint16
-			if err := rows.Scan(&linkID, &generation, &mtu, &localPublic, &tunnelRaw,
-				&peerPublic, &endpointRaw, &peerPort, &prefixRaw, &peerAssignment); err != nil {
+			var localPort, peerPort uint16
+			var peerTunnel []byte
+			if err := rows.Scan(&linkID, &generation, &mtu, &localPublic, &tunnelRaw, &localPort, &prefixRaw,
+				&peerPublic, &endpointRaw, &peerPort, &peerTunnel, &peerAssignment); err != nil {
 				return nil, err
 			}
 			if generation == 0 || len(localPublic) != 32 || len(peerPublic) != 32 || len(endpointRaw) == 0 ||
-				len(peerAssignment) != 16 || mtu < 1280 || peerPort == 0 {
+				len(peerAssignment) != 16 || mtu < 1280 || peerPort == 0 || localPort == 0 || len(peerTunnel) != len(tunnelRaw) {
 				return nil, ErrInvalid
 			}
 			private, public, err := s.wireGuardPrivate(linkID, planID, generation)
@@ -276,6 +322,7 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, planID []byte) (*
 			peer := &control.BackboneLink{LinkId: linkID, PeerRoutingAssignmentId: peerAssignment, KeyGeneration: generation}
 			plan.Links = append(plan.Links, &artifact.Link{Intent: peer, PeerPublicKey: peerPublic,
 				EndpointIp: endpointRaw, EndpointPort: uint32(peerPort), Mtu: mtu,
+				ListenPort: uint32(localPort), PeerTunnelIp: peerTunnel,
 				AllowedPrefixes: peerAllowed, LocalAddress: netip.PrefixFrom(tunnel, bits).String(), PrivateKey: private})
 			plan.Intent.EnabledWireguardLinks = append(plan.Intent.EnabledWireguardLinks, proto.Clone(peer).(*control.BackboneLink))
 		}

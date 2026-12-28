@@ -150,6 +150,9 @@ func (s *Service) CreateLink(ctx context.Context, actor string, input LinkInput)
 	if err != nil {
 		return Link{}, err
 	}
+	if leftEndpoint.Is4() != rightEndpoint.Is4() {
+		return Link{}, ErrInvalid
+	}
 	leftTunnel, err := netip.ParsePrefix(input.LeftTunnel)
 	if err != nil || !leftTunnel.IsValid() || leftTunnel.Addr().IsUnspecified() || leftTunnel.Addr().IsMulticast() ||
 		leftTunnel.Addr().Is4() && leftTunnel.Bits() != 32 || leftTunnel.Addr().Is6() && leftTunnel.Bits() != 128 {
@@ -159,6 +162,9 @@ func (s *Service) CreateLink(ctx context.Context, actor string, input LinkInput)
 	if err != nil || !rightTunnel.IsValid() || rightTunnel.Addr().IsUnspecified() || rightTunnel.Addr().IsMulticast() ||
 		rightTunnel.Addr().Is4() && rightTunnel.Bits() != 32 || rightTunnel.Addr().Is6() && rightTunnel.Bits() != 128 ||
 		leftTunnel.Addr().Is4() != rightTunnel.Addr().Is4() || leftTunnel.Addr() == rightTunnel.Addr() {
+		return Link{}, ErrInvalid
+	}
+	if leftTunnel.Addr().Is4In6() || rightTunnel.Addr().Is4In6() || leftTunnel.Addr() == rightEndpoint || rightTunnel.Addr() == leftEndpoint {
 		return Link{}, ErrInvalid
 	}
 	leftAllowed, err := normalizePrefixes(input.LeftAllowed, 0, true)
@@ -191,11 +197,11 @@ func (s *Service) CreateLink(ctx context.Context, actor string, input LinkInput)
 	if err = authorizeNetwork(ctx, tx, actor); err != nil {
 		return Link{}, err
 	}
-	leftMachine, err := approvedLinkPlan(ctx, tx, leftPlan)
+	leftMachine, err := draftLinkPlan(ctx, tx, leftPlan, actor)
 	if err != nil {
 		return Link{}, err
 	}
-	rightMachine, err := approvedLinkPlan(ctx, tx, rightPlan)
+	rightMachine, err := draftLinkPlan(ctx, tx, rightPlan, actor)
 	if err != nil {
 		return Link{}, err
 	}
@@ -210,6 +216,22 @@ func (s *Service) CreateLink(ctx context.Context, actor string, input LinkInput)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Link{}, err
 	}
+	for _, end := range []struct {
+		plan          []byte
+		port          uint32
+		local, remote netip.Addr
+	}{
+		{leftPlan, input.LeftPort, leftTunnel.Addr(), rightTunnel.Addr()}, {rightPlan, input.RightPort, rightTunnel.Addr(), leftTunnel.Addr()},
+	} {
+		var count, conflicts int
+		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(l.port=? OR l.tunnel_ip=? OR r.tunnel_ip=?),0)
+ FROM wireguard_ends l JOIN wireguard_ends r ON r.link_id=l.link_id AND r.plan_id<>l.plan_id WHERE l.plan_id=?`, end.port, end.local.AsSlice(), end.remote.AsSlice(), end.plan).Scan(&count, &conflicts); err != nil {
+			return Link{}, err
+		}
+		if count >= 16 || conflicts != 0 {
+			return Link{}, ErrConflict
+		}
+	}
 	linkID, err := randomID()
 	if err != nil {
 		return Link{}, err
@@ -220,33 +242,42 @@ func (s *Service) CreateLink(ctx context.Context, actor string, input LinkInput)
 	if err != nil {
 		return Link{}, err
 	}
-	leftPrivate, leftPublic, err := s.wireGuardPrivate(linkID, leftPlan, generation)
-	_ = leftPrivate
+	_, leftPublic, err := s.wireGuardPrivate(linkID, leftPlan, generation)
 	if err != nil {
 		return Link{}, err
 	}
-	rightPrivate, rightPublic, err := s.wireGuardPrivate(linkID, rightPlan, generation)
-	_ = rightPrivate
+	_, rightPublic, err := s.wireGuardPrivate(linkID, rightPlan, generation)
 	if err != nil {
 		return Link{}, err
 	}
 	leftAllowedRaw, _ := json.Marshal(input.LeftAllowed)
 	rightAllowedRaw, _ := json.Marshal(input.RightAllowed)
 	for _, end := range []struct {
-		id, plan, public []byte
-		ip               string
-		port             uint32
-		tunnel           string
-		allowed          []byte
+		plan, public []byte
+		ip           string
+		port         uint32
+		tunnel       string
+		allowed      []byte
 	}{
-		{linkID, leftPlan, leftPublic, input.LeftEndpointIP, input.LeftPort, input.LeftTunnel, leftAllowedRaw},
-		{linkID, rightPlan, rightPublic, input.RightEndpointIP, input.RightPort, input.RightTunnel, rightAllowedRaw},
+		{leftPlan, leftPublic, input.LeftEndpointIP, input.LeftPort, input.LeftTunnel, leftAllowedRaw},
+		{rightPlan, rightPublic, input.RightEndpointIP, input.RightPort, input.RightTunnel, rightAllowedRaw},
 	} {
 		endpoint := netip.MustParseAddr(end.ip)
 		tunnel := netip.MustParsePrefix(end.tunnel).Addr().AsSlice()
 		_, err = tx.ExecContext(ctx, `INSERT INTO wireguard_ends(id,link_id,plan_id,public_key,endpoint_ip,port,tunnel_ip,allowed_prefixes,left_plan,right_plan)
  VALUES(?,?,?,?,?,?,?,?,?,?)`, mustRandomID(), linkID, end.plan, end.public, endpoint.AsSlice(), end.port, tunnel, end.allowed, leftPlan, rightPlan)
 		if err != nil {
+			return Link{}, err
+		}
+	}
+	for _, planID := range [][]byte{leftPlan, rightPlan} {
+		digest, err := s.refreshReviewTx(ctx, tx, planID)
+		if err != nil {
+			return Link{}, err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO platform_audit(id,org_id,principal,action,resource_id,request_id,after_digest,recorded_at)
+ SELECT ?,m.org_id,?,'routing.link.create',?,?,?,UTC_TIMESTAMP(6) FROM routing_plan_specs ps JOIN machines m ON m.id=ps.machine_id WHERE ps.plan_id=?`,
+			mustRandomID(), actor, linkID, requestID(ctx), digest, planID); err != nil {
 			return Link{}, err
 		}
 	}
@@ -269,7 +300,7 @@ func parseLinkAddr(raw string) (netip.Addr, error) {
 	return addr, nil
 }
 
-func approvedLinkPlan(ctx context.Context, tx *sql.Tx, plan []byte) ([]byte, error) {
+func draftLinkPlan(ctx context.Context, tx *sql.Tx, plan []byte, actor string) ([]byte, error) {
 	var machine []byte
 	var enabled, bgp bool
 	var state string
@@ -277,14 +308,14 @@ func approvedLinkPlan(ctx context.Context, tx *sql.Tx, plan []byte) ([]byte, err
 	err := tx.QueryRowContext(ctx, `SELECT ps.machine_id,p.enabled,p.bgp_enabled,c.state,
  (SELECT COUNT(DISTINCT a.reviewer_id) FROM change_approvals a WHERE a.change_id=c.id AND a.decision='approve' AND a.reviewer_id<>c.author_id)
  FROM router_plans p JOIN routing_plan_specs ps ON ps.plan_id=p.id JOIN change_sets c ON c.id=ps.change_id
- WHERE p.id=? FOR UPDATE`, plan).Scan(&machine, &enabled, &bgp, &state, &approvals)
+ WHERE p.id=? AND c.author_id=UNHEX(?) AND c.expires_at>UTC_TIMESTAMP(6) FOR UPDATE`, plan, actor).Scan(&machine, &enabled, &bgp, &state, &approvals)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	if !enabled || !bgp || state != "approved" || approvals < 2 {
+	if !enabled || !bgp || state != "planned" || approvals != 0 {
 		return nil, ErrConflict
 	}
 	return machine, nil
@@ -314,18 +345,17 @@ func (s *Service) ListTopology(ctx context.Context, actor string) ([]Link, error
 	var links []Link
 	for rows.Next() {
 		var link Link
-		var id []byte
 		var generation uint64
 		var legs [2]struct {
 			plan, ip, tunnel, prefixRaw, public []byte
 			port                                uint32
 		}
-		if err := rows.Scan(&id, &generation, &link.MTU,
+		if err := rows.Scan(&link.ID, &generation, &link.MTU,
 			&legs[0].plan, &legs[0].ip, &legs[0].port, &legs[0].tunnel, &legs[0].prefixRaw, &legs[0].public,
 			&legs[1].plan, &legs[1].ip, &legs[1].port, &legs[1].tunnel, &legs[1].prefixRaw, &legs[1].public); err != nil {
 			return nil, err
 		}
-		link.ID, link.Generation = hex.EncodeToString(id), strconv.FormatUint(generation, 10)
+		link.Generation = strconv.FormatUint(generation, 10)
 		parse := func(raw struct {
 			plan, ip, tunnel, prefixRaw, public []byte
 			port                                uint32
@@ -341,7 +371,7 @@ func (s *Service) ListTopology(ctx context.Context, actor string) ([]Link, error
 			}
 			sort.Strings(prefixes)
 			return LinkLeg{PlanID: hex.EncodeToString(raw.plan), EndpointIP: ip.String(), EndpointPort: raw.port,
-				TunnelAddress: tunnel.String(), AllowedPrefixes: prefixes, PublicKey: hex.EncodeToString(raw.public)}, nil
+				TunnelAddress: netip.PrefixFrom(tunnel, tunnel.BitLen()).String(), AllowedPrefixes: prefixes, PublicKey: hex.EncodeToString(raw.public)}, nil
 		}
 		link.Left, err = parse(legs[0])
 		if err != nil {

@@ -167,7 +167,7 @@ func (s *server) bgpCreateLink(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	return s.Routing.CreateLink(r.Context(), r.principal.ID, routing.LinkInput{
+	return s.Routing.CreateLink(routing.WithRequestID(r.Context(), r.requestID), r.principal.ID, routing.LinkInput{
 		LeftPlan: body.LeftPlan, RightPlan: body.RightPlan,
 		LeftEndpointIP: body.LeftEndpointIP, RightEndpointIP: body.RightEndpointIP,
 		LeftPort: body.LeftPort, RightPort: body.RightPort, LeftTunnel: body.LeftTunnel,

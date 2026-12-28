@@ -661,6 +661,8 @@ type Link struct {
 	AllowedPrefixes []string               `protobuf:"bytes,6,rep,name=allowed_prefixes,json=allowedPrefixes,proto3" json:"allowed_prefixes,omitempty"`
 	LocalAddress    string                 `protobuf:"bytes,7,opt,name=local_address,json=localAddress,proto3" json:"local_address,omitempty"`
 	PrivateKey      []byte                 `protobuf:"bytes,8,opt,name=private_key,json=privateKey,proto3" json:"private_key,omitempty"`
+	ListenPort      uint32                 `protobuf:"varint,9,opt,name=listen_port,json=listenPort,proto3" json:"listen_port,omitempty"`
+	PeerTunnelIp    []byte                 `protobuf:"bytes,10,opt,name=peer_tunnel_ip,json=peerTunnelIp,proto3" json:"peer_tunnel_ip,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -747,6 +749,20 @@ func (x *Link) GetLocalAddress() string {
 func (x *Link) GetPrivateKey() []byte {
 	if x != nil {
 		return x.PrivateKey
+	}
+	return nil
+}
+
+func (x *Link) GetListenPort() uint32 {
+	if x != nil {
+		return x.ListenPort
+	}
+	return 0
+}
+
+func (x *Link) GetPeerTunnelIp() []byte {
+	if x != nil {
+		return x.PeerTunnelIp
 	}
 	return nil
 }
@@ -1720,7 +1736,7 @@ const file_artifact_proto_rawDesc = "" +
 	"\x0fimport_prefixes\x18\v \x03(\tR\x0eimportPrefixes\x12'\n" +
 	"\x0fexport_prefixes\x18\f \x03(\tR\x0eexportPrefixes\x12\x10\n" +
 	"\x03bfd\x18\r \x01(\bR\x03bfd\x12*\n" +
-	"\x11import_full_table\x18\x0e \x01(\bR\x0fimportFullTable\"\xae\x02\n" +
+	"\x11import_full_table\x18\x0e \x01(\bR\x0fimportFullTable\"\xf5\x02\n" +
 	"\x04Link\x125\n" +
 	"\x06intent\x18\x01 \x01(\v2\x1d.edge.control.v1.BackboneLinkR\x06intent\x12&\n" +
 	"\x0fpeer_public_key\x18\x02 \x01(\fR\rpeerPublicKey\x12\x1f\n" +
@@ -1731,7 +1747,11 @@ const file_artifact_proto_rawDesc = "" +
 	"\x10allowed_prefixes\x18\x06 \x03(\tR\x0fallowedPrefixes\x12#\n" +
 	"\rlocal_address\x18\a \x01(\tR\flocalAddress\x12\x1f\n" +
 	"\vprivate_key\x18\b \x01(\fR\n" +
-	"privateKey\"\xcf\x01\n" +
+	"privateKey\x12\x1f\n" +
+	"\vlisten_port\x18\t \x01(\rR\n" +
+	"listenPort\x12$\n" +
+	"\x0epeer_tunnel_ip\x18\n" +
+	" \x01(\fR\fpeerTunnelIp\"\xcf\x01\n" +
 	"\aCDNPlan\x128\n" +
 	"\tlisteners\x18\x01 \x03(\v2\x1a.edge.artifact.v1.ListenerR\tlisteners\x12,\n" +
 	"\x05sites\x18\x02 \x03(\v2\x16.edge.artifact.v1.SiteR\x05sites\x12(\n" +

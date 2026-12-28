@@ -124,9 +124,8 @@ func normalizeConfig(input Config) (Config, PlanSummary, [32]byte, error) {
 	seenIP := make(map[string]bool)
 	for index := range input.Peers {
 		peer := &input.Peers[index]
-		// Peer rows use a global primary key. The caller-visible identifier is
-		// deliberately not part of the approval digest; each revision receives
-		// new row identifiers after the immutable intent is created.
+		// Ignore caller-provided peer IDs when computing request idempotency.
+		// The approval digest includes the generated IDs in the final plan.
 		peer.ID = ""
 		if peer.PeerASN == 0 || peer.Multihop < 1 || peer.Multihop > 255 ||
 			peer.MaxPrefixes == 0 || peer.MaxPrefixes > 10_000_000 {

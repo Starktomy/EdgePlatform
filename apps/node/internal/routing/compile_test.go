@@ -26,7 +26,7 @@ func TestCompileRouterPlanBuildsBGPAndKernelWireGuard(t *testing.T) {
 		Links: []*artifact.Link{{
 			Intent:        &control.BackboneLink{LinkId: bytes.Repeat([]byte{1}, 16), PeerRoutingAssignmentId: bytes.Repeat([]byte{2}, 16), KeyGeneration: 1},
 			PeerPublicKey: bytes.Repeat([]byte{4}, 32), EndpointIp: netip.MustParseAddr("198.51.100.1").AsSlice(),
-			EndpointPort: 51820, Mtu: 1380, AllowedPrefixes: []string{"10.0.0.0/24"},
+			EndpointPort: 51820, ListenPort: 51821, PeerTunnelIp: []byte{10, 0, 0, 1}, Mtu: 1380, AllowedPrefixes: []string{"10.0.0.0/24"},
 			LocalAddress: "10.0.0.2/32", PrivateKey: bytes.Repeat([]byte{5}, 32),
 		}},
 	}
@@ -36,7 +36,7 @@ func TestCompileRouterPlanBuildsBGPAndKernelWireGuard(t *testing.T) {
 	}
 	if cfg.RouterID != netip.MustParseAddr("192.0.2.1") || len(cfg.Peers) != 1 || !cfg.Peers[0].BFD ||
 		len(cfg.Peers[0].Import) != 1 || len(links) != 1 || links[0].MTU != 1380 ||
-		links[0].Endpoint.Port() != 51820 || links[0].LocalAddress.String() != "10.0.0.2/32" {
+		links[0].ListenPort != 51821 || links[0].Endpoint.Port() != 51820 || links[0].LocalAddress.String() != "10.0.0.2/32" {
 		t.Fatalf("compiled plan = %+v %+v", cfg, links)
 	}
 	if !bytes.HasPrefix([]byte(links[0].Name), []byte("edgewg")) {

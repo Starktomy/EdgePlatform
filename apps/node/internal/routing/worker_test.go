@@ -128,3 +128,70 @@ func TestWorkerRejectsExpiredInstructionAndManifest(t *testing.T) {
 		t.Fatalf("expired manifest result = %+v, %v", result, err)
 	}
 }
+
+func TestWorkerRestoresPreviousTunnelAndRetiresItOnDisable(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	reject := false
+	kernel := new(fakeKernel)
+	w, err := Open(dir, BIRDSpeaker{Binary: "bird", Client: "birdc", Socket: dir + "/bird.ctl", ConfigPath: dir + "/bird.conf",
+		Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if reject && name == "birdc" {
+				reject = false
+				return nil, os.ErrInvalid
+			}
+			return []byte("Daemon is up and running\nReconfigured"), nil
+		}}, kernel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := randomBytes(16)
+	target := &control.Target{ResourceId: machine, AssignmentId: randomBytes(16), Module: control.Module_ROUTING}
+	apply := func(rev uint64, enabled bool) *control.Result {
+		t.Helper()
+		intent := &control.RoutingIntent{Engine: control.RoutingIntent_BIRD, Enabled: enabled, BgpEnabled: enabled}
+		plan := &artifact.RouterPlan{Intent: intent, RouterIdV4: []byte{192, 0, 2, 1}, LocalAsn: 64512, FibMode: "filtered"}
+		if enabled {
+			link := &control.BackboneLink{LinkId: randomBytes(16), KeyGeneration: 1, PeerRoutingAssignmentId: randomBytes(16)}
+			intent.EnabledWireguardLinks = []*control.BackboneLink{link}
+			plan.Links = []*artifact.Link{{Intent: link, ListenPort: 51820, PeerTunnelIp: []byte{10, 0, 0, 2}, LocalAddress: "10.0.0.1/32", EndpointIp: []byte{192, 0, 2, 2}, EndpointPort: 51821,
+				Mtu: 1380, PeerPublicKey: randomBytes(32), PrivateKey: randomBytes(32), AllowedPrefixes: []string{"192.0.2.0/24"}}}
+		}
+		content, err := proto.MarshalOptions{Deterministic: true}.Marshal(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(content)
+		desired := &control.Version{Target: target, Revision: rev, ContentSha256: sum[:]}
+		manifest, err := proto.Marshal(&artifact.Manifest{SchemaVersion: 1, Desired: desired, MachineId: machine, ExpiresAtMs: 4000000000000, Payload: &artifact.Manifest_Routing{Routing: plan}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256(manifest)
+		if err = os.WriteFile(filepath.Join(dir, "artifacts", hex.EncodeToString(digest[:])), manifest, 0600); err != nil {
+			t.Fatal(err)
+		}
+		res, err := w.Execute(t.Context(), &local.ExecuteRequest{SchemaVersion: 1, LocalHandle: digest[:], SessionEpoch: 1, Instruction: &control.Instruction{Desired: desired,
+			OperationId: randomBytes(16), ArtifactSha256: digest[:], Routing: intent, ExecuteBeforeUnix: 4000000000, FullSnapshot: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if got := apply(1, true); got.State != control.ResultState_VERIFIED || len(kernel.links) != 1 {
+		t.Fatal(got)
+	}
+	before := kernel.links[0]
+	reject = true
+	if got := apply(2, true); got.ErrorCode != "bird_reload_failed" || len(kernel.links) != 1 || kernel.links[0] != before || got.Active.Revision != 1 {
+		t.Fatal(got, kernel.links)
+	}
+	if got := apply(3, false); got.State != control.ResultState_VERIFIED || len(kernel.links) != 0 {
+		t.Fatal(got, kernel.links)
+	}
+	if got := apply(1, true); got.ErrorCode != "stale_revision" || len(kernel.links) != 0 {
+		t.Fatal(got, kernel.links)
+	}
+}
