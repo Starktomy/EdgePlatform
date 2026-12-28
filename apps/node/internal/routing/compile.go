@@ -49,7 +49,7 @@ func Compile(plan *artifact.RouterPlan) (Config, []WireGuardLink, error) {
 		item := Peer{
 			Name: fmt.Sprintf("peer-%x", peer.Id), LocalIP: local, RemoteIP: remote,
 			RemoteASN: peer.PeerAsn, MaxPrefixes: uint64(peer.MaxPrefixes), Multihop: uint32(peer.Multihop),
-			MD5: peer.Password, BFD: peer.Bfd,
+			MD5: peer.Password, BFD: peer.Bfd, ImportFullTable: peer.ImportFullTable,
 		}
 		for _, raw := range peer.ImportPrefixes {
 			prefix, err := netip.ParsePrefix(raw)

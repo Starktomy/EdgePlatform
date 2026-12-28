@@ -51,6 +51,7 @@ message Peer {
   repeated string import_prefixes = 11;
   repeated string export_prefixes = 12;
   bool bfd = 13;
+  bool import_full_table = 14;
 }
 message Link {
   edge.control.v1.BackboneLink intent = 1;

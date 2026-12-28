@@ -60,7 +60,9 @@ func TestRoutingCommandRequiresMatchingIntentAndManifest(t *testing.T) {
 	}
 	worker, err := routing.Open(dir, routing.BIRDSpeaker{
 		ConfigPath: filepath.Join(dir, "bird.conf"), Binary: "bird", Client: "birdc", Socket: filepath.Join(dir, "bird.ctl"),
-		Run: func(context.Context, string, ...string) ([]byte, error) { return []byte("BIRD ready"), nil },
+		Run: func(context.Context, string, ...string) ([]byte, error) {
+			return []byte("Daemon is up and running\nReconfigured"), nil
+		},
 	}, routing.KernelWireGuard{})
 	if err != nil {
 		t.Fatal(err)

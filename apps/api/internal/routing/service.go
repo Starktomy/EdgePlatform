@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -47,16 +48,17 @@ func New(db *sql.DB, secret []byte) (*Service, error) {
 }
 
 type PeerConfig struct {
-	ID             string   `json:"id"`
-	PeerASN        uint32   `json:"peer_asn"`
-	LocalIP        string   `json:"local_ip"`
-	PeerIP         string   `json:"peer_ip"`
-	Multihop       uint32   `json:"multihop"`
-	MaxPrefixes    uint32   `json:"max_prefixes"`
-	Password       string   `json:"password,omitempty"`
-	ImportPrefixes []string `json:"import_prefixes"`
-	ExportPrefixes []string `json:"export_prefixes,omitempty"`
-	BFD            bool     `json:"bfd"`
+	ID              string   `json:"id"`
+	PeerASN         uint32   `json:"peer_asn"`
+	LocalIP         string   `json:"local_ip"`
+	PeerIP          string   `json:"peer_ip"`
+	Multihop        uint32   `json:"multihop"`
+	MaxPrefixes     uint32   `json:"max_prefixes"`
+	Password        string   `json:"password,omitempty"`
+	ImportPrefixes  []string `json:"import_prefixes"`
+	ImportFullTable bool     `json:"import_full_table,omitempty"`
+	ExportPrefixes  []string `json:"export_prefixes,omitempty"`
+	BFD             bool     `json:"bfd"`
 }
 
 type Config struct {
@@ -70,16 +72,17 @@ type Config struct {
 }
 
 type peerSummary struct {
-	ID             string   `json:"id"`
-	PeerASN        uint32   `json:"peer_asn"`
-	LocalIP        string   `json:"local_ip"`
-	PeerIP         string   `json:"peer_ip"`
-	Multihop       uint32   `json:"multihop"`
-	MaxPrefixes    uint32   `json:"max_prefixes"`
-	PasswordSet    bool     `json:"password_set"`
-	ImportPrefixes []string `json:"import_prefixes"`
-	ExportPrefixes []string `json:"export_prefixes"`
-	BFD            bool     `json:"bfd"`
+	ID              string   `json:"id"`
+	PeerASN         uint32   `json:"peer_asn"`
+	LocalIP         string   `json:"local_ip"`
+	PeerIP          string   `json:"peer_ip"`
+	Multihop        uint32   `json:"multihop"`
+	MaxPrefixes     uint32   `json:"max_prefixes"`
+	PasswordSet     bool     `json:"password_set"`
+	ImportPrefixes  []string `json:"import_prefixes"`
+	ImportFullTable bool     `json:"import_full_table,omitempty"`
+	ExportPrefixes  []string `json:"export_prefixes"`
+	BFD             bool     `json:"bfd"`
 }
 
 type PlanSummary struct {
@@ -107,7 +110,7 @@ func normalizeConfig(input Config) (Config, PlanSummary, [32]byte, error) {
 		input.BGPEnabled && !input.Enabled {
 		return empty, emptySummary, zero, ErrInvalid
 	}
-	input.OriginPrefixes, err = normalizePrefixes(input.OriginPrefixes, 0, false)
+	input.OriginPrefixes, err = normalizePrefixes(input.OriginPrefixes, 0, true)
 	if err != nil || !input.Enabled && (len(input.OriginPrefixes) != 0 || len(input.Peers) != 0 || input.BGPEnabled) ||
 		!input.BGPEnabled && len(input.Peers) != 0 || len(input.Peers) > maxPlanPeers {
 		return empty, emptySummary, zero, ErrInvalid
@@ -140,7 +143,7 @@ func normalizeConfig(input Config) (Config, PlanSummary, [32]byte, error) {
 			return empty, emptySummary, zero, ErrInvalid
 		}
 		seenIP[peer.PeerIP] = true
-		if len(peer.Password) > 128 || !printableASCII(peer.Password) {
+		if len(peer.Password) > 80 || strings.Contains(peer.Password, "\\") || !printableASCII(peer.Password) {
 			return empty, emptySummary, zero, ErrInvalid
 		}
 		familyBits := 32
@@ -148,7 +151,7 @@ func normalizeConfig(input Config) (Config, PlanSummary, [32]byte, error) {
 			familyBits = 128
 		}
 		peer.ImportPrefixes, err = normalizePrefixes(peer.ImportPrefixes, familyBits, true)
-		if err != nil || len(peer.ImportPrefixes) > maxPeerPrefixes {
+		if err != nil || len(peer.ImportPrefixes) > maxPeerPrefixes || peer.ImportFullTable && len(peer.ImportPrefixes) > 0 {
 			return empty, emptySummary, zero, ErrInvalid
 		}
 		peer.ExportPrefixes, err = normalizePrefixes(peer.ExportPrefixes, familyBits, true)
@@ -164,13 +167,13 @@ func normalizeConfig(input Config) (Config, PlanSummary, [32]byte, error) {
 			sort.Strings(peer.ExportPrefixes)
 		}
 		for _, exported := range peer.ExportPrefixes {
-			if !withinOrigins(netip.MustParsePrefix(exported), origins) {
+			if !slices.Contains(input.OriginPrefixes, exported) {
 				return empty, emptySummary, zero, ErrInvalid
 			}
 		}
 		summary.Peers = append(summary.Peers, peerSummary{ID: peer.ID, PeerASN: peer.PeerASN,
 			LocalIP: peer.LocalIP, PeerIP: peer.PeerIP, Multihop: peer.Multihop, MaxPrefixes: peer.MaxPrefixes,
-			PasswordSet: peer.Password != "", ImportPrefixes: append([]string(nil), peer.ImportPrefixes...),
+			PasswordSet: peer.Password != "", ImportFullTable: peer.ImportFullTable, ImportPrefixes: append([]string(nil), peer.ImportPrefixes...),
 			ExportPrefixes: append([]string(nil), peer.ExportPrefixes...), BFD: peer.BFD})
 	}
 	sort.Slice(input.Peers, func(i, j int) bool {
@@ -194,7 +197,7 @@ func normalizeConfig(input Config) (Config, PlanSummary, [32]byte, error) {
 }
 
 func validPeerAddr(addr netip.Addr) bool {
-	return addr.IsValid() && !addr.IsUnspecified() && !addr.IsMulticast() && addr.Zone() == ""
+	return addr.IsValid() && !addr.Is4In6() && !addr.IsUnspecified() && !addr.IsMulticast() && addr.Zone() == ""
 }
 
 func printableASCII(value string) bool {
@@ -212,7 +215,7 @@ func normalizePrefixes(values []string, familyBits int, rejectDefault bool) ([]s
 	for _, raw := range values {
 		prefix, err := netip.ParsePrefix(raw)
 		if err != nil || !prefix.IsValid() || prefix.Addr().IsUnspecified() || prefix.Addr().IsMulticast() ||
-			prefix.Addr().Zone() != "" || rejectDefault && prefix.Bits() == 0 ||
+			prefix != prefix.Masked() || prefix.Addr().Is4In6() || prefix.Addr().Zone() != "" || rejectDefault && prefix.Bits() == 0 ||
 			familyBits != 0 && (prefix.Addr().Is6() && familyBits != 128 || prefix.Addr().Is4() && familyBits != 32) {
 			return nil, ErrInvalid
 		}
@@ -228,15 +231,6 @@ func normalizePrefixes(values []string, familyBits int, rejectDefault bool) ([]s
 		return nil, ErrConflict
 	}
 	return out, nil
-}
-
-func withinOrigins(candidate netip.Prefix, origins []netip.Prefix) bool {
-	for _, origin := range origins {
-		if candidate.Addr().Is4() == origin.Addr().Is4() && origin.Bits() <= candidate.Bits() && origin.Contains(candidate.Addr()) {
-			return true
-		}
-	}
-	return false
 }
 
 func randomID() ([]byte, error) {

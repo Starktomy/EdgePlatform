@@ -28,7 +28,9 @@ func TestWorkerAppliesValidatedRouterPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := Open(dir, BIRDSpeaker{Binary: "bird", Client: "birdc", ConfigPath: config, Socket: dir + "/bird.ctl",
-		Run: func(context.Context, string, ...string) ([]byte, error) { return []byte("BIRD ok"), nil }}, &fakeKernel{})
+		Run: func(context.Context, string, ...string) ([]byte, error) {
+			return []byte("Daemon is up and running\nReconfigured"), nil
+		}}, &fakeKernel{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +66,9 @@ func TestWorkerAppliesValidatedRouterPlan(t *testing.T) {
 
 	restartedKernel := new(fakeKernel)
 	restarted, err := Open(dir, BIRDSpeaker{Binary: "bird", Client: "birdc", ConfigPath: config, Socket: dir + "/bird.ctl",
-		Run: func(context.Context, string, ...string) ([]byte, error) { return []byte("BIRD ok"), nil }}, restartedKernel)
+		Run: func(context.Context, string, ...string) ([]byte, error) {
+			return []byte("Daemon is up and running\nReconfigured"), nil
+		}}, restartedKernel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +84,9 @@ func TestWorkerRejectsExpiredInstructionAndManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := Open(dir, BIRDSpeaker{Binary: "bird", Client: "birdc", ConfigPath: config, Socket: dir + "/bird.ctl",
-		Run: func(context.Context, string, ...string) ([]byte, error) { return []byte("BIRD ok"), nil }}, new(fakeKernel))
+		Run: func(context.Context, string, ...string) ([]byte, error) {
+			return []byte("Daemon is up and running\nReconfigured"), nil
+		}}, new(fakeKernel))
 	if err != nil {
 		t.Fatal(err)
 	}

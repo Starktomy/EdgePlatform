@@ -518,6 +518,7 @@ type Peer struct {
 	ImportPrefixes  []string               `protobuf:"bytes,11,rep,name=import_prefixes,json=importPrefixes,proto3" json:"import_prefixes,omitempty"`
 	ExportPrefixes  []string               `protobuf:"bytes,12,rep,name=export_prefixes,json=exportPrefixes,proto3" json:"export_prefixes,omitempty"`
 	Bfd             bool                   `protobuf:"varint,13,opt,name=bfd,proto3" json:"bfd,omitempty"`
+	ImportFullTable bool                   `protobuf:"varint,14,opt,name=import_full_table,json=importFullTable,proto3" json:"import_full_table,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -639,6 +640,13 @@ func (x *Peer) GetExportPrefixes() []string {
 func (x *Peer) GetBfd() bool {
 	if x != nil {
 		return x.Bfd
+	}
+	return false
+}
+
+func (x *Peer) GetImportFullTable() bool {
+	if x != nil {
+		return x.ImportFullTable
 	}
 	return false
 }
@@ -1695,7 +1703,7 @@ const file_artifact_proto_rawDesc = "" +
 	"\x11origin_policy_ref\x18\n" +
 	" \x01(\fR\x0foriginPolicyRef\x12\x19\n" +
 	"\bfib_mode\x18\v \x01(\tR\afibMode\x12'\n" +
-	"\x0forigin_prefixes\x18\f \x03(\tR\x0eoriginPrefixes\"\xa1\x03\n" +
+	"\x0forigin_prefixes\x18\f \x03(\tR\x0eoriginPrefixes\"\xcd\x03\n" +
 	"\x04Peer\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\fR\x02id\x12\x19\n" +
 	"\blocal_ip\x18\x02 \x01(\fR\alocalIp\x12\x1b\n" +
@@ -1711,7 +1719,8 @@ const file_artifact_proto_rawDesc = "" +
 	" \x01(\tR\bpassword\x12'\n" +
 	"\x0fimport_prefixes\x18\v \x03(\tR\x0eimportPrefixes\x12'\n" +
 	"\x0fexport_prefixes\x18\f \x03(\tR\x0eexportPrefixes\x12\x10\n" +
-	"\x03bfd\x18\r \x01(\bR\x03bfd\"\xae\x02\n" +
+	"\x03bfd\x18\r \x01(\bR\x03bfd\x12*\n" +
+	"\x11import_full_table\x18\x0e \x01(\bR\x0fimportFullTable\"\xae\x02\n" +
 	"\x04Link\x125\n" +
 	"\x06intent\x18\x01 \x01(\v2\x1d.edge.control.v1.BackboneLinkR\x06intent\x12&\n" +
 	"\x0fpeer_public_key\x18\x02 \x01(\fR\rpeerPublicKey\x12\x1f\n" +

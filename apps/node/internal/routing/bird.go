@@ -9,16 +9,17 @@ import (
 )
 
 type Peer struct {
-	Name        string
-	LocalIP     netip.Addr
-	RemoteIP    netip.Addr
-	RemoteASN   uint32
-	MaxPrefixes uint64
-	Multihop    uint32
-	MD5         string
-	Import      []netip.Prefix
-	Export      []netip.Prefix
-	BFD         bool
+	Name            string
+	LocalIP         netip.Addr
+	RemoteIP        netip.Addr
+	RemoteASN       uint32
+	MaxPrefixes     uint64
+	ImportFullTable bool
+	Multihop        uint32
+	MD5             string
+	Import          []netip.Prefix
+	Export          []netip.Prefix
+	BFD             bool
 }
 
 type Config struct {
@@ -52,6 +53,12 @@ func Render(cfg Config) ([]byte, error) {
 	writeKernel(&out, "edge_kernel6", "ipv6", cfg.FibMode)
 	writeOrigin(&out, "edge_origin4", "ipv4", origin, false)
 	writeOrigin(&out, "edge_origin6", "ipv6", origin, true)
+	if slices.ContainsFunc(cfg.Peers, func(p Peer) bool { return p.BFD }) {
+		fmt.Fprintln(&out, `protocol bfd edge_bfd {
+  interface "*" { min rx interval 300 ms; min tx interval 300 ms; multiplier 5; };
+  multihop { min rx interval 300 ms; min tx interval 300 ms; multiplier 5; };
+}`)
+	}
 	seen := make(map[string]bool)
 	for i, peer := range cfg.Peers {
 		if err := validatePeer(peer); err != nil {
@@ -61,14 +68,19 @@ func Render(cfg Config) ([]byte, error) {
 			return nil, fmt.Errorf("duplicate BGP peer %s", peer.RemoteIP)
 		}
 		seen[peer.RemoteIP.String()] = true
-		name := fmt.Sprintf("edge_peer_%s", strings.ReplaceAll(peer.RemoteIP.String(), ":", "_"))
+		name := birdPeerName(peer.RemoteIP)
 		family := "ipv4"
 		if peer.RemoteIP.Is6() {
 			family = "ipv6"
 		}
 		importName, exportName := "edge_import_"+name, "edge_export_"+name
-		writeFilter(&out, importName, family, peer.Import)
-		writeFilter(&out, exportName, family, peer.Export)
+		if peer.ImportFullTable {
+			// Full-table import is explicit and never authorizes a default route.
+			fmt.Fprintf(&out, "filter %s { if net.len > 0 then accept; reject; }\n", importName)
+		} else {
+			writeFilter(&out, importName, "", peer.Import)
+		}
+		writeFilter(&out, exportName, "source = RTS_STATIC && ", peer.Export)
 		fmt.Fprintf(&out, "protocol bgp %s {\n", name)
 		fmt.Fprintf(&out, "  local %s as %d;\n", peer.LocalIP, cfg.LocalASN)
 		fmt.Fprintf(&out, "  neighbor %s as %d;\n", peer.RemoteIP, peer.RemoteASN)
@@ -95,6 +107,8 @@ func Render(cfg Config) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+func birdPeerName(ip netip.Addr) string { return fmt.Sprintf("edge_peer_%x", ip.AsSlice()) }
+
 func validFibMode(mode string) bool {
 	switch mode {
 	case "full", "filtered", "default", "none":
@@ -111,7 +125,10 @@ func validatePeer(peer Peer) error {
 		peer.Multihop < 1 || peer.Multihop > 255 {
 		return fmt.Errorf("invalid endpoints, ASN, multihop, or prefix limit")
 	}
-	if strings.ContainsAny(peer.MD5, "\"\x00\r\n") || !isPrintableASCII(peer.MD5) {
+	if peer.ImportFullTable && len(peer.Import) != 0 {
+		return fmt.Errorf("conflicting import policies")
+	}
+	if len(peer.MD5) > 80 || strings.ContainsAny(peer.MD5, "\\\"\x00\r\n") || !isPrintableASCII(peer.MD5) {
 		return fmt.Errorf("invalid BGP MD5 password")
 	}
 	if err := validatePrefixes(peer.Import, peer.RemoteIP.Is6()); err != nil {
@@ -146,17 +163,19 @@ func writeKernel(out *bytes.Buffer, name, family, mode string) {
 		return
 	}
 	fmt.Fprintf(out, "protocol kernel %s {\n  %s {\n", name, family)
-	if mode == "full" || mode == "filtered" {
+	switch mode {
+	case "full":
 		fmt.Fprintln(out, "    export all;")
-	} else {
-		fmt.Fprintln(out, "    export filter { if proto = edge_origin4 || proto = edge_origin6 then accept; reject; };")
+	case "filtered":
+		// Keep imported BGP routes in the RIB. Only locally originated
+		// prefixes go to Linux, preserving the existing host default route.
+		fmt.Fprintln(out, "    export filter { if source = RTS_STATIC then accept; reject; };")
+	case "default":
+		fmt.Fprintln(out, "    export filter { if source = RTS_STATIC || net.len = 0 then accept; reject; };")
 	}
 	fmt.Fprintln(out, "    import none;")
 	fmt.Fprintln(out, "  };")
 	fmt.Fprintln(out, "  scan time 10;")
-	if mode == "full" || mode == "filtered" {
-		fmt.Fprintln(out, "  learn;")
-	}
 	fmt.Fprintln(out, "}")
 }
 
@@ -170,8 +189,12 @@ func writeOrigin(out *bytes.Buffer, name, family string, prefixes []netip.Prefix
 	fmt.Fprintln(out, "}")
 }
 
-func writeFilter(out *bytes.Buffer, name, family string, prefixes []netip.Prefix) {
-	fmt.Fprintf(out, "filter %s {\n  if %s net ~ [", name, family)
+func writeFilter(out *bytes.Buffer, name, condition string, prefixes []netip.Prefix) {
+	if len(prefixes) == 0 {
+		fmt.Fprintf(out, "filter %s { reject; }\n", name)
+		return
+	}
+	fmt.Fprintf(out, "filter %s {\n  if %snet ~ [", name, condition)
 	for i, prefix := range prefixes {
 		if i > 0 {
 			fmt.Fprint(out, ", ")

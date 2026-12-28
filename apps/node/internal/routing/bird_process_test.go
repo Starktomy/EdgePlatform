@@ -21,16 +21,22 @@ func TestBIRDSpeakerValidatesActivatesAndRestores(t *testing.T) {
 		Binary: "bird", Client: "birdc", ConfigPath: path, Socket: dir + "/bird.sock",
 		Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
 			calls++
+			if name == "birdc" && args[2] != "show status" && args[2] != `configure "`+path+`"` {
+				t.Fatalf("unexpected control command: %q", args)
+			}
 			if name == "birdc" && failReload {
 				return nil, os.ErrInvalid
 			}
-			return []byte("BIRD status"), nil
+			return []byte("Daemon is up and running\nReconfigured"), nil
 		},
 	}
 	cfg := Config{RouterID: netip.MustParseAddr("192.0.2.1"), LocalASN: 64512, FibMode: "none"}
 	candidate, err := speaker.Prepare(context.Background(), cfg)
 	if err != nil || !bytes.Contains(candidate, []byte("router id 192.0.2.1")) {
 		t.Fatalf("prepare = %v, %q", err, candidate)
+	}
+	if _, err := os.Stat(path + ".candidate"); !os.IsNotExist(err) {
+		t.Fatal("validation left a private candidate behind")
 	}
 	if err = speaker.Activate(context.Background(), candidate); err == nil {
 		t.Fatal("failed reload was reported as successful")

@@ -3,6 +3,10 @@ package routing
 import (
 	"bytes"
 	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -24,7 +28,7 @@ func TestRenderProducesDefaultDenyBIRDConfig(t *testing.T) {
 	for _, want := range []string{
 		"router id 192.0.2.1;", "local 2001:db8:2::1 as 64512;",
 		"neighbor 2001:db8:2::2 as 53667;", "multihop 2;", "password \"test-only-password\";",
-		"import limit 1000000 action block;", "ipv6 net ~ [2001:db8::/32] then accept; reject;",
+		"import limit 1000000 action block;", "net ~ [2001:db8::/32] then accept; reject;",
 		"route 2001:db8:100::/48 reject;", "bfd on;",
 	} {
 		if !bytes.Contains(rendered, []byte(want)) {
@@ -47,5 +51,40 @@ func TestRenderRejectsInjectionAndImplicitAccept(t *testing.T) {
 	base.Peers[0].MD5 = "bad\"injection"
 	if _, err := Render(base); err == nil {
 		t.Fatal("quote injection was accepted")
+	}
+}
+
+func TestBIRDParser(t *testing.T) {
+	for _, mode := range []string{"none", "default", "filtered", "full"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := Config{RouterID: netip.MustParseAddr("192.0.2.1"), LocalASN: 64512, FibMode: mode,
+				Origin: []netip.Prefix{netip.MustParsePrefix("2001:db8:100::/48")},
+				Peers: []Peer{
+					{LocalIP: netip.MustParseAddr("192.0.2.1"), RemoteIP: netip.MustParseAddr("192.0.2.2"), RemoteASN: 64513, Multihop: 1, MaxPrefixes: 1000000, ImportFullTable: true, BFD: true},
+					{LocalIP: netip.MustParseAddr("2001:db8::1"), RemoteIP: netip.MustParseAddr("2001:db8::2"), RemoteASN: 64514, Multihop: 2, MaxPrefixes: 100000,
+						Export: []netip.Prefix{netip.MustParsePrefix("2001:db8:100::/48")}, BFD: true, MD5: "test-pass"},
+				}}
+			data, err := Render(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			content := string(data)
+			if strings.Contains(content, "export all;") != (mode == "full") || strings.Count(content, "protocol bfd ") != 1 ||
+				!strings.Contains(content, "filter edge_export_edge_peer_c0000202 { reject; }") ||
+				!strings.Contains(content, "source = RTS_STATIC && net ~") || !strings.Contains(content, "if net.len > 0") {
+				t.Fatalf("unexpected policy: %s", content)
+			}
+			binary, err := exec.LookPath("bird")
+			if err != nil {
+				t.Skip("install BIRD 2 to run the parser")
+			}
+			path := filepath.Join(t.TempDir(), "bird.conf")
+			if err = os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if output, err := exec.CommandContext(t.Context(), binary, "-p", "-c", path).CombinedOutput(); err != nil {
+				t.Fatalf("BIRD parser: %v: %s", err, output)
+			}
+		})
 	}
 }

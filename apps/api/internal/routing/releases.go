@@ -230,7 +230,7 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, planID []byte) (*
 		remote, _ := netip.ParseAddr(peer.PeerIP)
 		plan.Peers = append(plan.Peers, &artifact.Peer{Id: id, LocalIp: local.AsSlice(), RemoteIp: remote.AsSlice(),
 			PeerAsn: peer.PeerASN, MaxPrefixes: peer.MaxPrefixes, Multihop: peer.Multihop, Password: peer.Password,
-			ImportPrefixes: cloneStrings(peer.ImportPrefixes), ExportPrefixes: cloneStrings(peer.ExportPrefixes), Bfd: peer.BFD})
+			ImportPrefixes: cloneStrings(peer.ImportPrefixes), ExportPrefixes: cloneStrings(peer.ExportPrefixes), Bfd: peer.BFD, ImportFullTable: peer.ImportFullTable})
 	}
 	if enabled && bgp {
 		rows, err := tx.QueryContext(ctx, `SELECT b.id,b.key_generation,b.mtu,l.public_key,l.tunnel_ip,

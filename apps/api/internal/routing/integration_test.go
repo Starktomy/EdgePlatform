@@ -291,3 +291,19 @@ func TestExpiredChangesAndUndeliveredReleasesUnblockNextRevision(t *testing.T) {
 		t.Fatalf("next revision: %v", next.Revision)
 	}
 }
+
+func TestImportAndExportPolicy(t *testing.T) {
+	cfg := routingConfig()
+	cfg.Peers[0].ImportFullTable = true
+	if _, _, _, err := normalizeConfig(cfg); !errors.Is(err, ErrInvalid) {
+		t.Fatal("accepted conflicting import policies")
+	}
+	cfg.Peers[0].ImportPrefixes = nil
+	if _, summary, _, err := normalizeConfig(cfg); err != nil || !summary.Peers[0].ImportFullTable {
+		t.Fatalf("full table preview: %+v, %v", summary, err)
+	}
+	cfg.Peers[0].ExportPrefixes = []string{"2001:db8:100:1::/64"}
+	if _, _, _, err := normalizeConfig(cfg); !errors.Is(err, ErrInvalid) {
+		t.Fatal("export of a non-origin subnet was allowed")
+	}
+}

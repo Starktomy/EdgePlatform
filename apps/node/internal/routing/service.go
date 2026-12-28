@@ -31,13 +31,8 @@ func (s *workService) Execute(ctx context.Context, req *local.ExecuteRequest) (*
 func (s *workService) Status(ctx context.Context, req *local.StatusRequest) (*local.StatusResponse, error) {
 	health := s.worker.Status(ctx)
 	if req.GetTarget() != nil && health.Active != nil && !proto.Equal(req.Target, health.Active.Target) {
-		return &local.StatusResponse{Health: health}, nil
-	}
-	if health.Ready {
-		if err := s.worker.speaker.Status(ctx); err != nil {
-			health.Ready = false
-			health.ReasonCode = "bird_unavailable"
-		}
+		health.Ready = false
+		health.ReasonCode = "target_mismatch"
 	}
 	return &local.StatusResponse{Health: health}, nil
 }

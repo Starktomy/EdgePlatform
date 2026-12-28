@@ -2,7 +2,6 @@ package routing
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
@@ -43,15 +42,15 @@ func (s BIRDSpeaker) Prepare(ctx context.Context, cfg Config) ([]byte, error) {
 	if err = writePrivate(candidate, rendered); err != nil {
 		return nil, err
 	}
+	defer os.Remove(candidate)
 	if _, err = s.command(ctx, s.Binary, "-p", "-c", candidate); err != nil {
-		_ = os.Remove(candidate)
 		return nil, fmt.Errorf("BIRD rejected candidate configuration")
 	}
 	return rendered, nil
 }
 
 func (s BIRDSpeaker) Activate(ctx context.Context, candidate []byte) error {
-	if s.ConfigPath == "" || s.Socket == "" || len(candidate) == 0 {
+	if !filepath.IsAbs(s.ConfigPath) || strings.ContainsAny(s.ConfigPath, "\\\"\x00\r\n") || s.Socket == "" || len(candidate) == 0 {
 		return fmt.Errorf("invalid BIRD activation request")
 	}
 	previous, previousErr := os.ReadFile(s.ConfigPath)
@@ -61,11 +60,19 @@ func (s BIRDSpeaker) Activate(ctx context.Context, candidate []byte) error {
 	if err := writePrivate(s.ConfigPath, candidate); err != nil {
 		return err
 	}
-	if _, err := s.command(ctx, s.Client, "-s", s.Socket, "configure"); err != nil {
-		if len(previous) > 0 {
-			_ = writePrivate(s.ConfigPath, previous)
+	// The daemon can have a different default file. Require a completed
+	// reload of this exact managed file before returning a verified result.
+	output, err := s.command(ctx, s.Client, "-s", s.Socket, fmt.Sprintf("configure %q", s.ConfigPath))
+	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(output)), "Reconfigured") {
+		if previousErr == nil {
+			err = writePrivate(s.ConfigPath, previous)
+		} else {
+			err = os.Remove(s.ConfigPath)
 		}
-		return fmt.Errorf("BIRD reload failed; previous configuration restored")
+		if err != nil {
+			return fmt.Errorf("BIRD reload and file restoration failed: %w", err)
+		}
+		return fmt.Errorf("BIRD did not confirm the managed configuration")
 	}
 	return nil
 }
@@ -75,7 +82,7 @@ func (s BIRDSpeaker) Status(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(string(output), "BIRD") {
+	if !strings.Contains(string(output), "Daemon is up and running") {
 		return fmt.Errorf("unexpected BIRD status")
 	}
 	return nil
@@ -86,13 +93,11 @@ func writePrivate(path string, content []byte) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	digest := sha256.Sum256(content)
-	name := fmt.Sprintf(".%s-%x.tmp", filepath.Base(path), digest[:8])
-	tmp := filepath.Join(dir, name)
-	file, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	file, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*.tmp")
 	if err != nil {
 		return err
 	}
+	tmp := file.Name()
 	if _, err = file.Write(content); err == nil {
 		err = file.Sync()
 	}

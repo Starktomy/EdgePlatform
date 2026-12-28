@@ -20024,7 +20024,116 @@
             "pattern": "^[a-f0-9]{32}$"
           },
           "config": {
-            "type": "object"
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "enabled",
+              "bgp_enabled",
+              "local_asn",
+              "router_id",
+              "fib_mode"
+            ],
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "bgp_enabled": {
+                "type": "boolean"
+              },
+              "local_asn": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4294967295
+              },
+              "router_id": {
+                "type": "string",
+                "format": "ipv4"
+              },
+              "fib_mode": {
+                "type": "string",
+                "enum": [
+                  "full",
+                  "filtered",
+                  "default",
+                  "none"
+                ]
+              },
+              "origin_prefixes": {
+                "type": "array",
+                "maxItems": 4096,
+                "items": {
+                  "type": "string"
+                }
+              },
+              "peers": {
+                "type": "array",
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "peer_asn",
+                    "local_ip",
+                    "peer_ip",
+                    "multihop",
+                    "max_prefixes"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "peer_asn": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 4294967295
+                    },
+                    "local_ip": {
+                      "type": "string"
+                    },
+                    "peer_ip": {
+                      "type": "string"
+                    },
+                    "multihop": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 255
+                    },
+                    "max_prefixes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 10000000
+                    },
+                    "password": {
+                      "type": "string",
+                      "writeOnly": true,
+                      "maxLength": 80
+                    },
+                    "import_full_table": {
+                      "type": "boolean",
+                      "default": false,
+                      "description": "Explicit full-table import excludes the default route and requires an empty import_prefixes list."
+                    },
+                    "import_prefixes": {
+                      "type": "array",
+                      "maxItems": 4096,
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "export_prefixes": {
+                      "type": "array",
+                      "maxItems": 4096,
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "bfd": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
           },
           "expires_in_seconds": {
             "type": "integer",
