@@ -13,11 +13,11 @@ EdgeAPI → MachineControl.Connect / Fetch → edge-node
                             订阅型线路          HTTP / SOCKS5
 ~~~
 
-默认全部代理入口共享一个工作进程。需要按租户或故障域隔离时可以增加同构实例。满配节点常驻 edge-node、bird、edge-cdn、edge-proxy 共四个用户态进程。客户数据直接进监听，管理进程不在逐连接路径。
+当前单个代理分配选择订阅或正向代理一种工作模式。路由、CDN 和一个代理进程都运行时，节点常驻 edge-node、edge-router、bird、edge-cdn、edge-proxy 共五个用户态进程。客户数据直接进入业务监听。
 
 ### Go 调用契约
 
-[Adapter 和 Select](../../apps/proxy/internal/engine/engine.go) 定义本仓库的接口和选择规则。[共享准入策略](../../contracts/policy/proxy.go) 供控制面、发布和代理验证。订阅只允许 sing-box。参考固定版本的 [Go 适配器](https://github.com/cedar2025/Xboard-Node/blob/0a29338e1f102a462363ce3527417029f89bab28/internal/kernel/singbox/singbox.go#L93-L164)，将配置解析为 Options，直接调用 box.New 和 Start，挂载流量及连接跟踪。生产依赖尚未链接。发行前需要复核目标版本的许可、构建特性和真实热更新行为。
+[Adapter 和 Select](../../apps/proxy/internal/engine/engine.go) 定义本仓库的接口和选择规则。[共享准入策略](../../contracts/policy/proxy.go) 供控制面、发布和代理验证。订阅只允许 sing-box。参考固定版本的 [Go 适配器](https://github.com/cedar2025/Xboard-Node/blob/0a29338e1f102a462363ce3527417029f89bab28/internal/kernel/singbox/singbox.go#L93-L164)，将配置解析为 Options，直接调用 box.New 和 Start，挂载流量及连接跟踪。开发版已链接 Starktomy/sing-box。发行前需要复核目标版本的许可、构建特性和真实热更新行为。
 
 | 调用 | 输入与执行 | 失败时的行为 |
 | --- | --- | --- |

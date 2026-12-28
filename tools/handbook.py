@@ -24,6 +24,7 @@ add('home', '架构总览', '''# EdgePlatform 技术手册
 
 ## 从哪里开始
 
+- [查看本轮审查和验收](#review)，区分已验证功能、模拟环节与上线前缺口。
 - [查看代理调用与性能对照](#proxy)。订阅只使用 sing-box，HTTP 与 SOCKS5 使用 Go 正向代理处理器。
 - [看 OpenFlare 全链路对照](#cdn-openflare)，核对现有差距、站点发布、计量和故障恢复。
 - [构建和验证 CDN 开发版](#cdn-dev)，查看证书目录、命令和完整快照示例。
@@ -36,6 +37,7 @@ for section in re.split(r'(?m)^## (?=\d\d )', arch)[1:]:
     heading, content = section.split('\n', 1)
     add('ch'+heading[:2], heading, '# '+heading+'\n'+content, '业务与架构', 'docs/architecture.md')
 for key,title,path in [
+        ('review','2026-12-28 全流程审查','docs/review-2026-12-28.md'),
         ('development','本地运行与验收','docs/development.md'),
         ('proxy','代理调用与性能','docs/spec/proxy.md'),
         ('cdn-dev','CDN 开发版运行手册','apps/cdn/README.md'),

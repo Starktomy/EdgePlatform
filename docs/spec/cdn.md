@@ -1,6 +1,6 @@
 # Edge CDN 引擎设计 · Rust 与 Pingora
 
-**独立的 Rust `edge-cdn` 已由 Go EdgeNode 接入开发环境。** 已实现 TLS、HTTP/1.1 和 HTTP/2、路径拒绝、内存缓存及 HTTP/HTTPS 回源。见[运行手册](../../apps/cdn/README.md)。下文包含后续目标，完整 WAF、持久缓存、计量及跨区域发布仍待开发。客户从建站到结算的流程见 [OpenFlare 全链路对照](cdn-openflare.md)。
+**Go EdgeNode 已接入独立的 Rust / Pingora 工作进程。** 开发版支持 TLS、HTTP/1.1 和 HTTP/2、内存和磁盘缓存、加权多源站、结构化 WAF、定向清理、用量上报与多区域配置发布。见[运行手册](../../apps/cdn/README.md)和[全流程审查](../review-2026-12-28.md)。下文也包含后续目标。
 
 ## 1. 选型依据
 
@@ -168,7 +168,7 @@ WAF 优先独立评估 [zentinel-modsec](https://github.com/zentinelproxy/zentin
 
 ## 7. 代码复用与缺口
 
-当前仓库已有 [14 个 CDN 模型](../models/cdn.md)，其中 `cdn_releases` 持久化实例版本与回执。EdgeNode 接受代理和 CDN 的全量 APPLY。操作员通过开发命令发布目标机器的完整快照。20 个客户和 6 个员工 CDN HTTP 接口仍为设计，尚未连接自助交付。以下是对旧 EdgeNode 社区版 `006add4` 的复用建议。
+当前仓库已有 [18 个 CDN 模型](../models/cdn.md)，`cdn_releases` 持久化实例版本、续期策略与回执。客户 16 个、员工 14 个 CDN HTTP 操作已在本地接入。员工可显式放置并发布完整快照。以下是对旧 EdgeNode 社区版 `006add4` 的复用建议。
 
 | 旧仓库位置 | 复用结论 |
 | --- | --- |
