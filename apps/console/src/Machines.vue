@@ -39,7 +39,7 @@ type Capacity = {
   open_fds: number
 }
 type WorkerHealth = {
-  module: 'cdn' | 'proxy'
+  module: 'cdn' | 'proxy' | 'routing'
   reachable: boolean
   ready: boolean
   build_id?: string
@@ -57,7 +57,7 @@ const states: Record<string, string> = {
   queued: '等待连接', running: '等待回执', completed: '探测成功', failed: '探测失败', cancelled: '已取消'
 }
 const capabilityLabels: Record<string, string> = {
-  cdn_https_v1: 'CDN', proxy_forward_v1: '代理', telemetry_v1: '遥测', link_probe: '探测'
+  cdn_https_v1: 'CDN', proxy_forward_v1: '代理', routing_bird_v1: '路由', singbox_v1: '订阅', telemetry_v1: '遥测', link_probe: '探测'
 }
 function capabilityLabel(value: string) { return capabilityLabels[value] ?? value.slice(0, 16) }
 function bytes(value?: number) {
@@ -80,7 +80,7 @@ function cpuPercent(m: Machine) {
   return Math.min(100, Math.round(m.capacity.cpu_millis * 100 / (m.inventory.logical_cpus * 1000)))
 }
 function visibleCapabilities(m: Machine) { return m.capabilities ?? [] }
-const moduleLabels: Record<string, string> = { cdn: 'CDN', proxy: '代理' }
+const moduleLabels: Record<string, string> = { cdn: 'CDN', proxy: '代理', routing: '路由' }
 const workerStates: Record<string, string> = { ready: '正常', degraded: '未就绪', down: '不可达' }
 const workerReasons: Record<string, string> = {
   worker_unavailable: '工作进程不可达', module_mismatch: '工作进程模块不匹配',

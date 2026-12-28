@@ -154,7 +154,7 @@ type RouteObservation struct {
 	State         string    `db:"state" json:"-"`          // 业务状态
 	AcceptedCount uint64    `db:"accepted_count" json:"-"` // 接受前缀数
 	ExportedCount uint64    `db:"exported_count" json:"-"` // 已宣告前缀数
-	FIBCount      uint64    `db:"fib_count" json:"-"`      // 内核路由数
+	FIBCount      uint64    `db:"fib_count" json:"-"`      // BIRD 内核通道导出路由数
 }
 
 func (RouteObservation) TableName() string { return "route_observations" }

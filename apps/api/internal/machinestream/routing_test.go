@@ -132,6 +132,22 @@ func TestRoutingReleaseSealsDispatchesAndCommits(t *testing.T) {
 	f.count(1, `SELECT active_rev FROM assignments WHERE machine_id=? AND module=2 AND state='active'`, f.machine)
 	var state string
 	must(t, f.db.QueryRowContext(f.ctx, `SELECT state FROM change_sets WHERE id=UNHEX(?)`, change.ID).Scan(&state))
+	sample := telemetrySample(random(16), 1)
+	sample.Health = append(sample.Health, &pb.Health{Module: pb.Module_ROUTING, Reachable: true, Ready: true, BuildId: "router", Active: instruction.Desired,
+		LastProbeUnixMs: sample.SampledAtUnixMs, RoutingPeers: []*pb.RoutingPeerSample{
+			{PeerId: manifest.GetRouting().Peers[0].Id, State: "established", AcceptedCount: 120, ExportedCount: 1, KernelExportedCount: 51},
+			{PeerId: random(16), State: "active"},
+		}})
+	_, err = stream.ReportTelemetry(f.ctx, f.machine, f.cert, sample)
+	must(t, err)
+	f.count(1, "SELECT COUNT(*) FROM route_observations")
+	f.count(3, "SELECT COUNT(*) FROM machine_worker_health")
+	health, err := svc.Health(f.ctx, reviewer1)
+	must(t, err)
+	if len(health) != 1 || !health[0].WorkerReady || health[0].ReleaseState != "verified" || health[0].FIBCount != 51 ||
+		len(health[0].Peers) != 1 || health[0].Peers[0].AcceptedCount != 120 {
+		t.Fatalf("routing health: %+v", health)
+	}
 	if state != "committed" {
 		t.Fatalf("change state = %q", state)
 	}

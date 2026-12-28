@@ -2,7 +2,6 @@ package routing
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -197,67 +196,53 @@ func (s *Service) Health(ctx context.Context, actor string) ([]MachineHealth, er
 	if err = authorizeNetwork(ctx, tx, actor); err != nil {
 		return nil, err
 	}
+	// Read releases and observations on one cursor. A second query while
+	// iterating rows on this transaction would reuse a busy MySQL connection.
 	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(m.id)),m.lifecycle,
- COALESCE((SELECT state FROM routing_releases rr WHERE rr.machine_id=m.id ORDER BY revision DESC LIMIT 1),''),
- COALESCE((SELECT CAST(revision AS CHAR) FROM routing_releases rr WHERE rr.machine_id=m.id ORDER BY revision DESC LIMIT 1),''),
- COALESCE((SELECT verified FROM routing_releases rr WHERE rr.machine_id=m.id ORDER BY revision DESC LIMIT 1),0),
- COALESCE(w.reachable,0),COALESCE(w.ready,0),COALESCE(w.reason_code,''),COALESCE(DATE_FORMAT(w.updated_at,'%Y-%m-%dT%H:%i:%s.%fZ'),'')
+ CASE WHEN rr.operation_id IS NULL THEN '' WHEN rr.verified=1 THEN 'verified'
+ WHEN rr.verified=0 THEN 'failed' WHEN rr.expires_at<=UTC_TIMESTAMP(6) THEN 'expired' ELSE 'pending' END,
+ COALESCE(CAST(rr.revision AS CHAR),''),COALESCE(rr.verified,0),
+ COALESCE(w.reachable AND m.lifecycle='online' AND w.updated_at>UTC_TIMESTAMP(6)-INTERVAL 2 MINUTE,0),
+ COALESCE(w.ready AND m.lifecycle='online' AND w.updated_at>UTC_TIMESTAMP(6)-INTERVAL 2 MINUTE
+ AND w.active_resource_id=m.id AND w.active_assignment_id=a.id AND w.active_revision=a.active_rev AND w.active_digest=a.active_digest,0),
+ COALESCE(w.reason_code,''),COALESCE(DATE_FORMAT(w.updated_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
+ COALESCE(LOWER(HEX(p.id)),''),p.peer_ip,COALESCE(o.state,'unknown'),COALESCE(o.accepted_count,0),
+ COALESCE(o.exported_count,0),COALESCE(o.fib_count,0),COALESCE(DATE_FORMAT(o.sampled_at,'%Y-%m-%dT%H:%i:%s.%fZ'),'')
  FROM machines m JOIN assignments a ON a.machine_id=m.id AND a.module=2 AND a.retired_at IS NULL
- LEFT JOIN machine_worker_health w ON w.machine_id=m.id AND w.module=2 ORDER BY m.id`)
+ LEFT JOIN routing_releases rr ON rr.machine_id=m.id AND rr.assignment_id=a.id AND rr.revision=a.desired_rev
+ LEFT JOIN machine_worker_health w ON w.machine_id=m.id AND w.module=2
+ LEFT JOIN router_plans r ON r.assignment_id=a.id AND r.revision=a.active_rev
+ LEFT JOIN bgp_peers p ON p.plan_id=r.id AND p.enabled=1
+ LEFT JOIN route_observations o ON o.peer_id=p.id AND o.sampled_at=(SELECT MAX(x.sampled_at) FROM route_observations x WHERE x.peer_id=p.id)
+ ORDER BY m.id,p.peer_ip`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []MachineHealth
+	out := []MachineHealth{}
 	for rows.Next() {
 		var item MachineHealth
-		var observedAt string
-		if err := rows.Scan(&item.MachineID, &item.Lifecycle, &item.ReleaseState, &item.ReleaseRevision,
-			&item.Verified, &item.WorkerReachable, &item.WorkerReady, &item.ReasonCode, &observedAt); err != nil {
-			return nil, err
-		}
-		item.Peers = []PeerObservation{}
-		item.ObservedAt = observedAt
-		observations, err := latestObservations(ctx, tx, item.MachineID)
-		if err != nil {
-			return nil, err
-		}
-		item.Peers = observations
-		for _, observation := range item.Peers {
-			if observation.FIBCount > item.FIBCount {
-				item.FIBCount = observation.FIBCount
-			}
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
-}
-
-func latestObservations(ctx context.Context, tx *sql.Tx, machineID string) ([]PeerObservation, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(p.id)),p.peer_ip,o.state,o.accepted_count,o.exported_count,
- o.fib_count,DATE_FORMAT(o.sampled_at,'%Y-%m-%dT%H:%i:%s.%fZ')
- FROM bgp_peers p JOIN router_plans r ON r.id=p.plan_id JOIN routing_plan_specs ps ON ps.plan_id=r.id
- JOIN route_observations o ON o.peer_id=p.id
- WHERE ps.machine_id=UNHEX(?) AND o.sampled_at=(SELECT MAX(x.sampled_at) FROM route_observations x WHERE x.peer_id=p.id)
- ORDER BY p.peer_ip`, machineID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []PeerObservation{}
-	for rows.Next() {
-		var item PeerObservation
+		var obs PeerObservation
 		var peerRaw []byte
-		if err := rows.Scan(&item.PeerID, &peerRaw, &item.State, &item.AcceptedCount, &item.ExportedCount,
-			&item.FIBCount, &item.SampledAt); err != nil {
+		if err := rows.Scan(&item.MachineID, &item.Lifecycle, &item.ReleaseState, &item.ReleaseRevision, &item.Verified,
+			&item.WorkerReachable, &item.WorkerReady, &item.ReasonCode, &item.ObservedAt,
+			&obs.PeerID, &peerRaw, &obs.State, &obs.AcceptedCount, &obs.ExportedCount, &obs.FIBCount, &obs.SampledAt); err != nil {
 			return nil, err
 		}
-		peer, ok := netip.AddrFromSlice(peerRaw)
-		if !ok {
-			return nil, ErrInvalid
+		if len(out) == 0 || out[len(out)-1].MachineID != item.MachineID {
+			item.Peers = []PeerObservation{}
+			out = append(out, item)
 		}
-		item.PeerIP = peer.String()
-		out = append(out, item)
+		if obs.PeerID != "" {
+			addr, ok := netip.AddrFromSlice(peerRaw)
+			if !ok {
+				return nil, ErrInvalid
+			}
+			obs.PeerIP = addr.String()
+			h := &out[len(out)-1]
+			h.Peers = append(h.Peers, obs)
+			h.FIBCount = max(h.FIBCount, obs.FIBCount)
+		}
 	}
 	return out, rows.Err()
 }

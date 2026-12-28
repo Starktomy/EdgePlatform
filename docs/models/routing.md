@@ -236,7 +236,7 @@ FOREIGN KEY(plan_id) REFERENCES router_plans(id)
 | `state` | 业务状态 | `VARCHAR(96) NOT NULL` | `string` |
 | `accepted_count` | 接受前缀数 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
 | `exported_count` | 已宣告前缀数 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
-| `fib_count` | 内核路由数 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
+| `fib_count` | BIRD 内核通道导出路由数 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
 
 ```sql
 UNIQUE(peer_id,sampled_at)

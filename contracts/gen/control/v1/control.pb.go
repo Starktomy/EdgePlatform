@@ -2637,6 +2637,7 @@ type Health struct {
 	BuildId         string                 `protobuf:"bytes,6,opt,name=build_id,json=buildId,proto3" json:"build_id,omitempty"`
 	Features        []string               `protobuf:"bytes,7,rep,name=features,proto3" json:"features,omitempty"`
 	Reachable       bool                   `protobuf:"varint,8,opt,name=reachable,proto3" json:"reachable,omitempty"`
+	RoutingPeers    []*RoutingPeerSample   `protobuf:"bytes,9,rep,name=routing_peers,json=routingPeers,proto3" json:"routing_peers,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -2727,6 +2728,89 @@ func (x *Health) GetReachable() bool {
 	return false
 }
 
+func (x *Health) GetRoutingPeers() []*RoutingPeerSample {
+	if x != nil {
+		return x.RoutingPeers
+	}
+	return nil
+}
+
+type RoutingPeerSample struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	PeerId              []byte                 `protobuf:"bytes,1,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
+	State               string                 `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
+	AcceptedCount       uint64                 `protobuf:"varint,3,opt,name=accepted_count,json=acceptedCount,proto3" json:"accepted_count,omitempty"`
+	ExportedCount       uint64                 `protobuf:"varint,4,opt,name=exported_count,json=exportedCount,proto3" json:"exported_count,omitempty"`
+	KernelExportedCount uint64                 `protobuf:"varint,5,opt,name=kernel_exported_count,json=kernelExportedCount,proto3" json:"kernel_exported_count,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *RoutingPeerSample) Reset() {
+	*x = RoutingPeerSample{}
+	mi := &file_control_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RoutingPeerSample) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RoutingPeerSample) ProtoMessage() {}
+
+func (x *RoutingPeerSample) ProtoReflect() protoreflect.Message {
+	mi := &file_control_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RoutingPeerSample.ProtoReflect.Descriptor instead.
+func (*RoutingPeerSample) Descriptor() ([]byte, []int) {
+	return file_control_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *RoutingPeerSample) GetPeerId() []byte {
+	if x != nil {
+		return x.PeerId
+	}
+	return nil
+}
+
+func (x *RoutingPeerSample) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *RoutingPeerSample) GetAcceptedCount() uint64 {
+	if x != nil {
+		return x.AcceptedCount
+	}
+	return 0
+}
+
+func (x *RoutingPeerSample) GetExportedCount() uint64 {
+	if x != nil {
+		return x.ExportedCount
+	}
+	return 0
+}
+
+func (x *RoutingPeerSample) GetKernelExportedCount() uint64 {
+	if x != nil {
+		return x.KernelExportedCount
+	}
+	return 0
+}
+
 type TelemetryAck struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	LastSeenSequence uint64                 `protobuf:"varint,1,opt,name=last_seen_sequence,json=lastSeenSequence,proto3" json:"last_seen_sequence,omitempty"`
@@ -2736,7 +2820,7 @@ type TelemetryAck struct {
 
 func (x *TelemetryAck) Reset() {
 	*x = TelemetryAck{}
-	mi := &file_control_proto_msgTypes[31]
+	mi := &file_control_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2748,7 +2832,7 @@ func (x *TelemetryAck) String() string {
 func (*TelemetryAck) ProtoMessage() {}
 
 func (x *TelemetryAck) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[31]
+	mi := &file_control_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2761,7 +2845,7 @@ func (x *TelemetryAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TelemetryAck.ProtoReflect.Descriptor instead.
 func (*TelemetryAck) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{31}
+	return file_control_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *TelemetryAck) GetLastSeenSequence() uint64 {
@@ -2980,7 +3064,7 @@ const file_control_proto_rawDesc = "" +
 	"load1Milli\x12\x1f\n" +
 	"\vload5_milli\x18\b \x01(\rR\n" +
 	"load5Milli\x12!\n" +
-	"\fload15_milli\x18\t \x01(\rR\vload15Milli\"\xa4\x02\n" +
+	"\fload15_milli\x18\t \x01(\rR\vload15Milli\"\xed\x02\n" +
 	"\x06Health\x120\n" +
 	"\x06active\x18\x01 \x01(\v2\x18.edge.control.v1.VersionR\x06active\x12\x14\n" +
 	"\x05ready\x18\x02 \x01(\bR\x05ready\x12\x1f\n" +
@@ -2990,7 +3074,14 @@ const file_control_proto_rawDesc = "" +
 	"\x06module\x18\x05 \x01(\x0e2\x17.edge.control.v1.ModuleR\x06module\x12\x19\n" +
 	"\bbuild_id\x18\x06 \x01(\tR\abuildId\x12\x1a\n" +
 	"\bfeatures\x18\a \x03(\tR\bfeatures\x12\x1c\n" +
-	"\treachable\x18\b \x01(\bR\treachable\"<\n" +
+	"\treachable\x18\b \x01(\bR\treachable\x12G\n" +
+	"\rrouting_peers\x18\t \x03(\v2\".edge.control.v1.RoutingPeerSampleR\froutingPeers\"\xc4\x01\n" +
+	"\x11RoutingPeerSample\x12\x17\n" +
+	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x14\n" +
+	"\x05state\x18\x02 \x01(\tR\x05state\x12%\n" +
+	"\x0eaccepted_count\x18\x03 \x01(\x04R\racceptedCount\x12%\n" +
+	"\x0eexported_count\x18\x04 \x01(\x04R\rexportedCount\x122\n" +
+	"\x15kernel_exported_count\x18\x05 \x01(\x04R\x13kernelExportedCount\"<\n" +
 	"\fTelemetryAck\x12,\n" +
 	"\x12last_seen_sequence\x18\x01 \x01(\x04R\x10lastSeenSequence*P\n" +
 	"\x06Module\x12\x16\n" +
@@ -3054,7 +3145,7 @@ func file_control_proto_rawDescGZIP() []byte {
 }
 
 var file_control_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_control_proto_msgTypes = make([]protoimpl.MessageInfo, 32)
+var file_control_proto_msgTypes = make([]protoimpl.MessageInfo, 33)
 var file_control_proto_goTypes = []any{
 	(Module)(0),               // 0: edge.control.v1.Module
 	(Phase)(0),                // 1: edge.control.v1.Phase
@@ -3092,8 +3183,9 @@ var file_control_proto_goTypes = []any{
 	(*Inventory)(nil),         // 33: edge.control.v1.Inventory
 	(*ResourceUsage)(nil),     // 34: edge.control.v1.ResourceUsage
 	(*Health)(nil),            // 35: edge.control.v1.Health
-	(*TelemetryAck)(nil),      // 36: edge.control.v1.TelemetryAck
-	(*v1.AccessEvidence)(nil), // 37: edge.access.v1.AccessEvidence
+	(*RoutingPeerSample)(nil), // 36: edge.control.v1.RoutingPeerSample
+	(*TelemetryAck)(nil),      // 37: edge.control.v1.TelemetryAck
+	(*v1.AccessEvidence)(nil), // 38: edge.access.v1.AccessEvidence
 }
 var file_control_proto_depIdxs = []int32{
 	0,  // 0: edge.control.v1.Target.module:type_name -> edge.control.v1.Module
@@ -3124,7 +3216,7 @@ var file_control_proto_depIdxs = []int32{
 	9,  // 25: edge.control.v1.Result.active:type_name -> edge.control.v1.Version
 	2,  // 26: edge.control.v1.Result.state:type_name -> edge.control.v1.ResultState
 	22, // 27: edge.control.v1.Result.backbone_keys:type_name -> edge.control.v1.BackboneKey
-	37, // 28: edge.control.v1.Result.access:type_name -> edge.access.v1.AccessEvidence
+	38, // 28: edge.control.v1.Result.access:type_name -> edge.access.v1.AccessEvidence
 	3,  // 29: edge.control.v1.ReceiptAck.disposition:type_name -> edge.control.v1.Disposition
 	8,  // 30: edge.control.v1.ArtifactRequest.target:type_name -> edge.control.v1.Target
 	10, // 31: edge.control.v1.ArtifactRequest.session:type_name -> edge.control.v1.Session
@@ -3135,23 +3227,24 @@ var file_control_proto_depIdxs = []int32{
 	34, // 36: edge.control.v1.Telemetry.resources:type_name -> edge.control.v1.ResourceUsage
 	9,  // 37: edge.control.v1.Health.active:type_name -> edge.control.v1.Version
 	0,  // 38: edge.control.v1.Health.module:type_name -> edge.control.v1.Module
-	5,  // 39: edge.control.v1.MachineControl.Enroll:input_type -> edge.control.v1.Enrollment
-	6,  // 40: edge.control.v1.MachineControl.Renew:input_type -> edge.control.v1.Renewal
-	13, // 41: edge.control.v1.MachineControl.Connect:input_type -> edge.control.v1.NodeFrame
-	26, // 42: edge.control.v1.MachineControl.Fetch:input_type -> edge.control.v1.ArtifactRequest
-	28, // 43: edge.control.v1.MachineControl.ReportUsage:input_type -> edge.control.v1.UsageBatch
-	32, // 44: edge.control.v1.MachineControl.ReportTelemetry:input_type -> edge.control.v1.Telemetry
-	7,  // 45: edge.control.v1.MachineControl.Enroll:output_type -> edge.control.v1.Certificate
-	7,  // 46: edge.control.v1.MachineControl.Renew:output_type -> edge.control.v1.Certificate
-	14, // 47: edge.control.v1.MachineControl.Connect:output_type -> edge.control.v1.ControlFrame
-	27, // 48: edge.control.v1.MachineControl.Fetch:output_type -> edge.control.v1.Chunk
-	31, // 49: edge.control.v1.MachineControl.ReportUsage:output_type -> edge.control.v1.UsageAck
-	36, // 50: edge.control.v1.MachineControl.ReportTelemetry:output_type -> edge.control.v1.TelemetryAck
-	45, // [45:51] is the sub-list for method output_type
-	39, // [39:45] is the sub-list for method input_type
-	39, // [39:39] is the sub-list for extension type_name
-	39, // [39:39] is the sub-list for extension extendee
-	0,  // [0:39] is the sub-list for field type_name
+	36, // 39: edge.control.v1.Health.routing_peers:type_name -> edge.control.v1.RoutingPeerSample
+	5,  // 40: edge.control.v1.MachineControl.Enroll:input_type -> edge.control.v1.Enrollment
+	6,  // 41: edge.control.v1.MachineControl.Renew:input_type -> edge.control.v1.Renewal
+	13, // 42: edge.control.v1.MachineControl.Connect:input_type -> edge.control.v1.NodeFrame
+	26, // 43: edge.control.v1.MachineControl.Fetch:input_type -> edge.control.v1.ArtifactRequest
+	28, // 44: edge.control.v1.MachineControl.ReportUsage:input_type -> edge.control.v1.UsageBatch
+	32, // 45: edge.control.v1.MachineControl.ReportTelemetry:input_type -> edge.control.v1.Telemetry
+	7,  // 46: edge.control.v1.MachineControl.Enroll:output_type -> edge.control.v1.Certificate
+	7,  // 47: edge.control.v1.MachineControl.Renew:output_type -> edge.control.v1.Certificate
+	14, // 48: edge.control.v1.MachineControl.Connect:output_type -> edge.control.v1.ControlFrame
+	27, // 49: edge.control.v1.MachineControl.Fetch:output_type -> edge.control.v1.Chunk
+	31, // 50: edge.control.v1.MachineControl.ReportUsage:output_type -> edge.control.v1.UsageAck
+	37, // 51: edge.control.v1.MachineControl.ReportTelemetry:output_type -> edge.control.v1.TelemetryAck
+	46, // [46:52] is the sub-list for method output_type
+	40, // [40:46] is the sub-list for method input_type
+	40, // [40:40] is the sub-list for extension type_name
+	40, // [40:40] is the sub-list for extension extendee
+	0,  // [0:40] is the sub-list for field type_name
 }
 
 func init() { file_control_proto_init() }
@@ -3180,7 +3273,7 @@ func file_control_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_control_proto_rawDesc), len(file_control_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   32,
+			NumMessages:   33,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

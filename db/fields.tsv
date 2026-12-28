@@ -149,7 +149,7 @@ exported_count	已宣告前缀数
 fail_policy	失效处理策略
 family	地址族
 fault_domain	故障域
-fib_count	内核路由数
+fib_count	BIRD 内核通道导出路由数
 fib_mode	FIB安装模式
 file_ref	文件引用
 filter_digest	查询条件摘要

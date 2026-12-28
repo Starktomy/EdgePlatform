@@ -252,5 +252,13 @@ message Health {
   string build_id = 6;
   repeated string features = 7;
   bool reachable = 8;
+  repeated RoutingPeerSample routing_peers = 9;
+}
+message RoutingPeerSample {
+  bytes peer_id = 1;
+  string state = 2;
+  uint64 accepted_count = 3;
+  uint64 exported_count = 4;
+  uint64 kernel_exported_count = 5;
 }
 message TelemetryAck { uint64 last_seen_sequence = 1; }

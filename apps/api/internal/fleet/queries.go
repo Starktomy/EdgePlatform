@@ -242,6 +242,8 @@ func (s *Service) attachTelemetry(ctx context.Context, items []Machine) error {
 		}
 		moduleName := ""
 		switch module {
+		case 2:
+			moduleName = "routing"
 		case 3:
 			moduleName = "cdn"
 		case 4:

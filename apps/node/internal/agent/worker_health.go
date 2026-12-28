@@ -186,6 +186,9 @@ func (s *store) probeWorkerHealth(ctx context.Context, module pb.Module, dir str
 		return health
 	}
 	health.Active = workerHealth.Active
+	if module == pb.Module_ROUTING && len(workerHealth.RoutingPeers) <= 64 {
+		health.RoutingPeers = workerHealth.RoutingPeers
+	}
 	health.Ready = workerHealth.Ready
 	health.ReasonCode = probeReason(workerHealth.ReasonCode)
 	if health.Ready && health.Active == nil {

@@ -1212,7 +1212,7 @@ CREATE TABLE machine_worker_health (
   last_probe_unix_ms BIGINT UNSIGNED NOT NULL,
   updated_at DATETIME(6) NOT NULL,
   PRIMARY KEY(machine_id,module),
-  CHECK(module IN (3,4)),
+  CHECK(module IN (2,3,4)),
   CHECK(last_probe_unix_ms>0),
   CHECK(active_revision IS NULL OR active_revision>0),
   CHECK((active_resource_id IS NULL AND active_assignment_id IS NULL AND active_revision IS NULL AND active_digest IS NULL)

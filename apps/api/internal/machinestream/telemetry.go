@@ -200,7 +200,7 @@ func validateTelemetry(msg *pb.Telemetry) error {
 }
 
 func validWorkerModule(module pb.Module) bool {
-	return module == pb.Module_PROXY || module == pb.Module_CDN
+	return module == pb.Module_PROXY || module == pb.Module_CDN || module == pb.Module_ROUTING
 }
 
 func validReasonCode(value string) bool {
@@ -226,6 +226,24 @@ func validateHealth(h *pb.Health, now time.Time, seen map[pb.Module]bool) error 
 		strings.IndexFunc(h.ReasonCode, unicode.IsControl) >= 0 || h.LastProbeUnixMs < 0 ||
 		len(h.ProtoReflect().GetUnknown()) != 0 {
 		return errInvalidTelemetry
+	}
+	if len(h.RoutingPeers) > 0 {
+		if h.Module != pb.Module_ROUTING || h.Active == nil || !h.Ready || len(h.RoutingPeers) > 64 {
+			return errInvalidTelemetry
+		}
+		ids := map[string]bool{}
+		for _, peer := range h.RoutingPeers {
+			if peer == nil || len(peer.PeerId) != 16 || ids[string(peer.PeerId)] || len(peer.ProtoReflect().GetUnknown()) > 0 ||
+				peer.AcceptedCount > 10000000 || peer.ExportedCount > 10000000 || peer.KernelExportedCount > 1000000000 {
+				return errInvalidTelemetry
+			}
+			switch peer.State {
+			case "unknown", "idle", "connect", "active", "opensent", "openconfirm", "established", "close":
+			default:
+				return errInvalidTelemetry
+			}
+			ids[string(peer.PeerId)] = true
+		}
 	}
 	if h.Module == pb.Module_MODULE_UNSPECIFIED {
 		if h.Reachable || h.BuildId != "" || len(h.Features) != 0 {
@@ -278,6 +296,29 @@ func persistWorkerHealth(ctx context.Context, tx *sql.Tx, machine []byte, health
 	for _, h := range health {
 		if h == nil || h.Module == pb.Module_MODULE_UNSPECIFIED {
 			continue
+		}
+		if h.Module == pb.Module_ROUTING && len(h.RoutingPeers) > 0 {
+			// Ignore observations racing activation or a rollback. A foreign
+			// peer ID must never be able to write another machine's history.
+			for _, peer := range h.RoutingPeers {
+				_, err := tx.ExecContext(ctx, `INSERT INTO route_observations
+ (id,peer_id,sampled_at,state,accepted_count,exported_count,fib_count)
+ SELECT ?,p.id,?,?,?,?,? FROM bgp_peers p JOIN router_plans r ON r.id=p.plan_id
+ JOIN assignments a ON a.id=r.assignment_id AND a.active_rev=r.revision
+ WHERE p.id=? AND a.machine_id=? AND a.module=2 AND a.retired_at IS NULL AND a.resource_id=?
+ AND a.id=? AND a.active_rev=? AND a.active_digest=?
+ ON DUPLICATE KEY UPDATE id=route_observations.id`, releaseID(), time.UnixMilli(h.LastProbeUnixMs).UTC(), peer.State,
+					peer.AcceptedCount, peer.ExportedCount, peer.KernelExportedCount, peer.PeerId, machine, h.Active.Target.ResourceId, h.Active.Target.AssignmentId, h.Active.Revision, h.Active.ContentSha256)
+				if err != nil {
+					return err
+				}
+			}
+			_, err := tx.ExecContext(ctx, `DELETE o FROM route_observations o JOIN bgp_peers p ON p.id=o.peer_id
+ JOIN router_plans r ON r.id=p.plan_id JOIN assignments a ON a.id=r.assignment_id
+ WHERE a.machine_id=? AND o.sampled_at<UTC_TIMESTAMP(6)-INTERVAL 1 DAY`, machine)
+			if err != nil {
+				return err
+			}
 		}
 		features := h.Features
 		if features == nil {

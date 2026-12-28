@@ -30,6 +30,7 @@ type Worker struct {
 	kernel    Kernel
 	active    []*WireGuardLink
 	manifest  []byte
+	peers     []*artifact.Peer
 	result    *control.Result
 	draining  bool
 	accepting bool
@@ -104,6 +105,7 @@ func (w *Worker) restore() error {
 		w.result = &control.Result{Requested: manifest.Desired, Active: manifest.Desired,
 			State: control.ResultState_VERIFIED, EvidenceSha256: manifest.Desired.ContentSha256}
 	}
+	w.peers = manifest.GetRouting().Peers
 	w.manifest = bytes.Clone(raw)
 	w.active = make([]*WireGuardLink, len(links))
 	for i := range links {
@@ -205,6 +207,7 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 		_ = writePrivate(filepath.Join(w.dir, "result.bin"), encodedResult)
 	}
 	w.active = applied
+	w.peers = manifest.GetRouting().Peers
 	w.manifest = bytes.Clone(raw)
 	w.result = committed
 	return w.result, nil
@@ -249,10 +252,22 @@ func (w *Worker) Status(ctx context.Context) *control.Health {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	ready := w.result != nil && w.result.State == control.ResultState_VERIFIED && !w.draining
-	if ready && w.speaker.Status(ctx) != nil {
-		ready = false
+	h := &control.Health{Active: w.result.GetActive(), Ready: ready}
+	if ready {
+		if w.speaker.Status(ctx) != nil {
+			h.Ready = false
+			h.ReasonCode = "bird_unavailable"
+		} else if len(w.peers) > 0 {
+			samples, err := w.speaker.observe(ctx, w.peers)
+			if err != nil {
+				h.Ready = false
+				h.ReasonCode = "bird_protocols_unavailable"
+			} else {
+				h.RoutingPeers = samples
+			}
+		}
 	}
-	return &control.Health{Active: w.result.GetActive(), Ready: ready}
+	return h
 }
 
 func (w *Worker) Drain() {
