@@ -723,6 +723,7 @@ type Site struct {
 	//
 	//	*Site_HttpOrigin
 	Backend isSite_Backend `protobuf_oneof:"backend"`
+	Origins []*CDNOrigin   `protobuf:"bytes,16,rep,name=origins,proto3" json:"origins,omitempty"`
 	// SHA-256 of the leaf DER in the local private certificate store.
 	CertificateSha256     []byte   `protobuf:"bytes,12,opt,name=certificate_sha256,json=certificateSha256,proto3" json:"certificate_sha256,omitempty"`
 	PublicCacheTtlSeconds uint32   `protobuf:"varint,13,opt,name=public_cache_ttl_seconds,json=publicCacheTtlSeconds,proto3" json:"public_cache_ttl_seconds,omitempty"`
@@ -847,6 +848,13 @@ func (x *Site) GetHttpOrigin() *CDNOrigin {
 	return nil
 }
 
+func (x *Site) GetOrigins() []*CDNOrigin {
+	if x != nil {
+		return x.Origins
+	}
+	return nil
+}
+
 func (x *Site) GetCertificateSha256() []byte {
 	if x != nil {
 		return x.CertificateSha256
@@ -885,6 +893,7 @@ type CDNOrigin struct {
 	Host    string                 `protobuf:"bytes,3,opt,name=host,proto3" json:"host,omitempty"`
 	// Empty for plaintext. Otherwise require TLS and verify this server name.
 	TlsName       string `protobuf:"bytes,4,opt,name=tls_name,json=tlsName,proto3" json:"tls_name,omitempty"`
+	Weight        uint32 `protobuf:"varint,5,opt,name=weight,proto3" json:"weight,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -945,6 +954,13 @@ func (x *CDNOrigin) GetTlsName() string {
 		return x.TlsName
 	}
 	return ""
+}
+
+func (x *CDNOrigin) GetWeight() uint32 {
+	if x != nil {
+		return x.Weight
+	}
+	return 0
 }
 
 type ProxyPlan struct {
@@ -1416,7 +1432,7 @@ const file_artifact_proto_rawDesc = "" +
 	"\tlisteners\x18\x01 \x03(\v2\x1a.edge.artifact.v1.ListenerR\tlisteners\x12,\n" +
 	"\x05sites\x18\x02 \x03(\v2\x16.edge.artifact.v1.SiteR\x05sites\x12(\n" +
 	"\x10removed_site_ids\x18\x03 \x03(\fR\x0eremovedSiteIds\x122\n" +
-	"\x15platform_baseline_ref\x18\x04 \x01(\fR\x13platformBaselineRef\"\xab\x04\n" +
+	"\x15platform_baseline_ref\x18\x04 \x01(\fR\x13platformBaselineRef\"\xe2\x04\n" +
 	"\x04Site\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\fR\x02id\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x04R\brevision\x12%\n" +
@@ -1432,16 +1448,18 @@ const file_artifact_proto_rawDesc = "" +
 	"project_id\x18\n" +
 	" \x01(\fR\tprojectId\x12>\n" +
 	"\vhttp_origin\x18\x0f \x01(\v2\x1b.edge.artifact.v1.CDNOriginH\x00R\n" +
-	"httpOrigin\x12-\n" +
+	"httpOrigin\x125\n" +
+	"\aorigins\x18\x10 \x03(\v2\x1b.edge.artifact.v1.CDNOriginR\aorigins\x12-\n" +
 	"\x12certificate_sha256\x18\f \x01(\fR\x11certificateSha256\x127\n" +
 	"\x18public_cache_ttl_seconds\x18\r \x01(\rR\x15publicCacheTtlSeconds\x12!\n" +
 	"\fdenied_paths\x18\x0e \x03(\tR\vdeniedPathsB\t\n" +
-	"\abackend\"h\n" +
+	"\abackend\"\x80\x01\n" +
 	"\tCDNOrigin\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\fR\aaddress\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\rR\x04port\x12\x12\n" +
 	"\x04host\x18\x03 \x01(\tR\x04host\x12\x19\n" +
-	"\btls_name\x18\x04 \x01(\tR\atlsName\"\xa4\x01\n" +
+	"\btls_name\x18\x04 \x01(\tR\atlsName\x12\x16\n" +
+	"\x06weight\x18\x05 \x01(\rR\x06weight\"\xa4\x01\n" +
 	"\tProxyPlan\x125\n" +
 	"\binbounds\x18\x01 \x03(\v2\x19.edge.artifact.v1.InboundR\binbounds\x124\n" +
 	"\x06access\x18\x02 \x01(\v2\x1c.edge.access.v1.AccessBundleR\x06access\x12*\n" +
@@ -1530,15 +1548,16 @@ var file_artifact_proto_depIdxs = []int32{
 	2,  // 9: edge.artifact.v1.CDNPlan.listeners:type_name -> edge.artifact.v1.Listener
 	7,  // 10: edge.artifact.v1.CDNPlan.sites:type_name -> edge.artifact.v1.Site
 	8,  // 11: edge.artifact.v1.Site.http_origin:type_name -> edge.artifact.v1.CDNOrigin
-	10, // 12: edge.artifact.v1.ProxyPlan.inbounds:type_name -> edge.artifact.v1.Inbound
-	15, // 13: edge.artifact.v1.ProxyPlan.access:type_name -> edge.access.v1.AccessBundle
-	2,  // 14: edge.artifact.v1.Inbound.listener:type_name -> edge.artifact.v1.Listener
-	11, // 15: edge.artifact.v1.Inbound.singbox:type_name -> edge.artifact.v1.SingBoxOptions
-	16, // [16:16] is the sub-list for method output_type
-	16, // [16:16] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	8,  // 12: edge.artifact.v1.Site.origins:type_name -> edge.artifact.v1.CDNOrigin
+	10, // 13: edge.artifact.v1.ProxyPlan.inbounds:type_name -> edge.artifact.v1.Inbound
+	15, // 14: edge.artifact.v1.ProxyPlan.access:type_name -> edge.access.v1.AccessBundle
+	2,  // 15: edge.artifact.v1.Inbound.listener:type_name -> edge.artifact.v1.Listener
+	11, // 16: edge.artifact.v1.Inbound.singbox:type_name -> edge.artifact.v1.SingBoxOptions
+	17, // [17:17] is the sub-list for method output_type
+	17, // [17:17] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_artifact_proto_init() }

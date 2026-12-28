@@ -88,6 +88,7 @@ impl Cdn {
 #[derive(Default)]
 pub struct Request {
     route: Option<Arc<Route>>,
+    origin: Option<crate::snapshot::OriginRoute>,
     key: Option<Key>,
     fill: Option<Fill>,
     hit: bool,
@@ -199,8 +200,14 @@ impl ProxyHttp for Cdn {
         let r = c.route.as_ref().ok_or_else(|| {
             Error::explain(pingora::ErrorType::InternalError, "route unavailable")
         })?;
-        let mut p = HttpPeer::new(r.origin, !r.tls_name.is_empty(), r.tls_name.clone());
-        p.group_key = r.group;
+        let (index, origin) = r.choose_origin();
+        c.origin = Some(origin.clone());
+        let mut p = HttpPeer::new(
+            origin.address,
+            !origin.tls_name.is_empty(),
+            origin.tls_name.clone(),
+        );
+        p.group_key = r.group ^ index as u64;
         p.options.verify_cert = true;
         p.options.verify_hostname = true;
         p.options.connection_timeout = Some(Duration::from_secs(4));
@@ -216,7 +223,7 @@ impl ProxyHttp for Cdn {
         req: &mut RequestHeader,
         c: &mut Request,
     ) -> Result<()> {
-        let r = c.route.as_ref().expect("selected upstream");
+        let origin = c.origin.as_ref().expect("selected origin");
         for h in [
             "forwarded",
             "x-forwarded-for",
@@ -235,7 +242,7 @@ impl ProxyHttp for Cdn {
         ] {
             req.remove_header(h);
         }
-        req.insert_header("Host", r.host.clone())?;
+        req.insert_header("Host", origin.host.clone())?;
         req.insert_header("X-Forwarded-Proto", "https")?;
         if let Some(a) = s.client_addr().and_then(|addr| addr.as_inet()) {
             req.insert_header("X-Forwarded-For", a.ip().to_string())?;

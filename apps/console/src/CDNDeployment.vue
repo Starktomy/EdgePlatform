@@ -392,7 +392,7 @@ onScopeDispose(() => {
           <h3>站点放置</h3>
           <span class="muted">一台站点对应一台节点</span>
         </div>
-        <p class="muted">站点需处于启用状态、至少有一个已验证域名，且当前只有一个固定 IP 源站和合法回源 Host。多个源站暂不能发布到 Rust/Pingora。</p>
+        <p class="muted">站点需处于启用状态、至少有一个已验证域名。每个源站必须是固定 IP 并配置合法回源 Host；当前快照支持每站点 1 至 8 个源站并按权重轮转。</p>
         <form class="form-grid" @submit.prevent="savePlacement">
           <label>目标节点
             <select v-model="machineID" name="cdn_placement_machine" required :disabled="busy || !machines.length">

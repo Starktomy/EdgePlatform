@@ -397,7 +397,10 @@ func normalizeOrigins(input []OriginInput) ([]Origin, error) {
 	seen := make(map[string]bool, len(input))
 	out := make([]Origin, 0, len(input))
 	for _, item := range input {
-		if item.Scheme != "http" && item.Scheme != "https" || item.Port == 0 || item.Port > 65535 {
+		if item.Weight == 0 {
+			item.Weight = 1
+		}
+		if item.Scheme != "http" && item.Scheme != "https" || item.Port == 0 || item.Port > 65535 || item.Weight > 1000 {
 			return nil, ErrInvalid
 		}
 		host, err := normalizeOriginHost(item.Host)

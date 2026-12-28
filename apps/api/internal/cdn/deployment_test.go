@@ -330,7 +330,8 @@ func TestPublishReleaseSnapshotsAndStatus(t *testing.T) {
 		t.Fatalf("re-enabled snapshot: %+v", sites)
 	}
 
-	// A multi-origin site is rejected instead of silently discarding an origin.
+	// Multiple fixed origins publish with their weights instead of silently
+	// discarding any origin.
 	current1, err := f.svc.GetSite(f.ctx, f.actor, f.project, site1.Site.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -342,8 +343,16 @@ func TestPublishReleaseSnapshotsAndStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = f.svc.PublishRelease(f.ctx, f.staff, machine, "release-multi", ReleaseInput{Listen: "127.0.0.1:443", ExpiresInSeconds: 300})
-	requireRule(t, err, "single_origin_required")
-	f.count(4, "SELECT COUNT(*) FROM cdn_releases WHERE machine_id=UNHEX(?)", machine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.count(5, "SELECT COUNT(*) FROM cdn_releases WHERE machine_id=UNHEX(?)", machine)
+	multi := sitesByHost(f.manifest(machine, 5))
+	for _, site := range multi {
+		if string(site.Id) == string(mustBytes16(site1.Site.ID)) && len(site.Origins) != 2 {
+			t.Fatalf("multi-origin manifest = %+v", site.Origins)
+		}
+	}
 	current1, _ = f.svc.GetSite(f.ctx, f.actor, f.project, site1.Site.ID)
 	if _, err := f.svc.UpdateOrigins(f.ctx, f.actor, f.project, site1.Site.ID, "restore-origin", current1.Revision, origin(18092)); err != nil {
 		t.Fatal(err)

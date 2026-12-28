@@ -22,7 +22,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -175,13 +175,20 @@ pub struct Binding {
     pub site: Id,
     pub entitlement: Id,
 }
+#[derive(Clone)]
+pub struct OriginRoute {
+    pub address: SocketAddr,
+    pub host: String,
+    pub tls_name: String,
+    pub weight: u32,
+}
+
 pub struct Route {
     pub binding: Binding,
     pub chain: Vec<X509>,
     pub key: PKey<Private>,
-    pub origin: SocketAddr,
-    pub host: String,
-    pub tls_name: String,
+    pub origins: Vec<OriginRoute>,
+    pub next_origin: AtomicUsize,
     pub group: u64,
     pub ttl: u32,
     pub content_identity: [u8; 32],
@@ -190,6 +197,21 @@ pub struct Route {
     pub fingerprint: Vec<u8>,
     pub expires: i64,
 }
+impl Route {
+    pub fn choose_origin(&self) -> (usize, &OriginRoute) {
+        let total: usize = self.origins.iter().map(|o| o.weight as usize).sum();
+        let cursor = self.next_origin.fetch_add(1, Ordering::Relaxed) % total;
+        let mut left = cursor;
+        for (index, origin) in self.origins.iter().enumerate() {
+            if left < origin.weight as usize {
+                return (index, origin);
+            }
+            left -= origin.weight as usize;
+        }
+        (0, &self.origins[0])
+    }
+}
+
 pub struct Snapshot {
     pub version: pb::Version,
     pub routes: HashMap<String, Arc<Route>>,
@@ -409,16 +431,36 @@ fn load_route(
                 .all(|p| p.len() <= 1024 && valid_path(p)),
         "invalid policy"
     );
-    let Some(Backend::HttpOrigin(o)) = &s.backend else {
-        bail!("missing HTTP origin")
+    let raw_origins: Vec<&artifact::CdnOrigin> = if s.origins.is_empty() {
+        match s.backend.as_ref() {
+            Some(Backend::HttpOrigin(origin)) => vec![origin],
+            None => Vec::new(),
+        }
+    } else {
+        s.origins.iter().collect()
     };
-    let origin = addr(&o.address, o.port)?;
     ensure!(
-        cfg.origins.contains(&origin)
-            && dns_name(&o.host)
-            && (o.tls_name.is_empty() || dns_name(&o.tls_name)),
-        "origin not allowed"
+        !raw_origins.is_empty() && raw_origins.len() <= 8,
+        "invalid origin count"
     );
+    let mut origins = Vec::with_capacity(raw_origins.len());
+    for o in &raw_origins {
+        let address = addr(&o.address, o.port)?;
+        ensure!(
+            cfg.origins.contains(&address)
+                && dns_name(&o.host)
+                && (o.tls_name.is_empty() || dns_name(&o.tls_name))
+                && o.weight > 0
+                && o.weight <= 1000,
+            "origin not allowed"
+        );
+        origins.push(OriginRoute {
+            address,
+            host: o.host.clone(),
+            tls_name: o.tls_name.clone(),
+            weight: o.weight,
+        });
+    }
     let directory = cfg.dir.join("certs");
     private_dir(&directory)?;
     let id = hex::encode(&s.certificate_sha256);
@@ -472,7 +514,9 @@ fn load_route(
     hash.update(binding.site);
     hash.update(binding.entitlement);
     hash.update(&s.cache_namespace);
-    hash.update(o.encode_to_vec());
+    for origin in &raw_origins {
+        hash.update(origin.encode_to_vec());
+    }
     hash.update(s.public_cache_ttl_seconds.to_be_bytes());
     for path in &s.denied_paths {
         hash.update((path.len() as u64).to_be_bytes());
@@ -502,9 +546,8 @@ fn load_route(
         binding,
         chain,
         key,
-        origin,
-        host: o.host.clone(),
-        tls_name: o.tls_name.clone(),
+        origins,
+        next_origin: AtomicUsize::new(0),
         group: u64::from_be_bytes(namespace[..8].try_into()?),
         ttl: s.public_cache_ttl_seconds,
         content_identity,
@@ -835,6 +878,7 @@ mod tests {
                 port: origin_port,
                 host: "origin.test".to_owned(),
                 tls_name: String::new(),
+                weight: 1,
             })),
             certificate_sha256: fingerprint.to_vec(),
             public_cache_ttl_seconds: 60,
