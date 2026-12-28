@@ -176,6 +176,19 @@ func TestRoutingChangeApprovalPublishAndRollback(t *testing.T) {
 	if err != nil || status.State != "pending" || status.Revision != "1" || status.OperationID == "" {
 		t.Fatalf("release = %+v, %v", status, err)
 	}
+	replayed, err := f.svc.PublishRelease(f.ctx, f.reviewer1, "release-one", change.ID,
+		ReleaseInput{Digest: change.Digest, ExpiresInSeconds: 300})
+	if err != nil || replayed != status || replayed.ChangeID != change.ID {
+		t.Fatalf("replayed release = %+v, want %+v, %v", replayed, status, err)
+	}
+	latest, err := f.svc.LatestRelease(f.ctx, f.author, change.MachineID)
+	if err != nil || latest != status {
+		t.Fatalf("latest release = %+v, want %+v, %v", latest, status, err)
+	}
+	history, err := f.svc.ListReleases(f.ctx, f.author, change.MachineID)
+	if err != nil || len(history) != 1 || history[0] != status {
+		t.Fatalf("release history = %+v, want %+v, %v", history, status, err)
+	}
 	var sealed []byte
 	if err = f.db.QueryRowContext(f.ctx, `SELECT sealed_artifact FROM routing_releases WHERE operation_id=UNHEX(?)`, status.OperationID).Scan(&sealed); err != nil {
 		t.Fatal(err)

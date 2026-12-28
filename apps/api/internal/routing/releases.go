@@ -205,7 +205,7 @@ func (s *Service) PublishRelease(ctx context.Context, actor, key, changeID strin
 	}
 	return ReleaseStatus{OperationID: hex.EncodeToString(operationID), Revision: strconv.FormatUint(revision, 10),
 		ChangeID: changeID, MachineID: hex.EncodeToString(machine), State: "pending", Pending: true,
-		ExpiresAt: releaseExpires.Format(time.RFC3339Nano)}, nil
+		ExpiresAt: releaseExpires.Format("2006-01-02T15:04:05.000000Z")}, nil
 }
 
 // The review covers the exact compiled BGP and WireGuard content, including
@@ -429,19 +429,24 @@ func (s *Service) FinalizeReleaseTx(ctx context.Context, tx *sql.Tx, machine, ce
 	return instruction, nil
 }
 
+const releaseColumns = `SELECT operation_id,revision,change_id,machine_id,verified,
+ COALESCE(DATE_FORMAT(expires_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
+ COALESCE(DATE_FORMAT(received_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),error_code,expires_at<=UTC_TIMESTAMP(6)
+ FROM routing_releases`
+
 func loadReleaseByOperationTx(ctx context.Context, tx *sql.Tx, operationID []byte) (ReleaseStatus, error) {
+	return scanRelease(tx.QueryRowContext(ctx, releaseColumns+" WHERE operation_id=?", operationID))
+}
+
+func scanRelease(row interface{ Scan(...any) error }) (ReleaseStatus, error) {
 	var status ReleaseStatus
-	var rawOperation, rawMachine []byte
+	var rawOperation, rawChange, rawMachine []byte
 	var revision uint64
 	var verified sql.NullBool
 	var receivedAt string
 	var errCode sql.NullString
 	var expired bool
-	err := tx.QueryRowContext(ctx, `SELECT operation_id,revision,change_id,machine_id,verified,
- COALESCE(DATE_FORMAT(expires_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
- COALESCE(DATE_FORMAT(received_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),error_code,expires_at<=UTC_TIMESTAMP(6)
- FROM routing_releases WHERE operation_id=?`, operationID).
-		Scan(&rawOperation, &revision, &status.ChangeID, &rawMachine, &verified, &status.ExpiresAt, &receivedAt, &errCode, &expired)
+	err := row.Scan(&rawOperation, &revision, &rawChange, &rawMachine, &verified, &status.ExpiresAt, &receivedAt, &errCode, &expired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReleaseStatus{}, ErrNotFound
 	}
@@ -449,6 +454,7 @@ func loadReleaseByOperationTx(ctx context.Context, tx *sql.Tx, operationID []byt
 		return ReleaseStatus{}, err
 	}
 	status.OperationID = hex.EncodeToString(rawOperation)
+	status.ChangeID = hex.EncodeToString(rawChange)
 	status.MachineID = hex.EncodeToString(rawMachine)
 	status.Revision = strconv.FormatUint(revision, 10)
 	status.Verified = verified.Valid && verified.Bool
@@ -482,16 +488,8 @@ func (s *Service) LatestRelease(ctx context.Context, actor, machineID string) (R
 	if err = authorizeNetwork(ctx, tx, actor); err != nil {
 		return ReleaseStatus{}, err
 	}
-	var operation []byte
-	err = tx.QueryRowContext(ctx, `SELECT operation_id FROM routing_releases WHERE machine_id=UNHEX(?)
- ORDER BY revision DESC LIMIT 1`, machineID).Scan(&operation)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ReleaseStatus{}, ErrNotFound
-	}
-	if err != nil {
-		return ReleaseStatus{}, err
-	}
-	return loadReleaseByOperationTx(ctx, tx, operation)
+	return scanRelease(tx.QueryRowContext(ctx, releaseColumns+
+		" WHERE machine_id=UNHEX(?) ORDER BY revision DESC LIMIT 1", machineID))
 }
 
 func (s *Service) ListReleases(ctx context.Context, actor, machineID string) ([]ReleaseStatus, error) {
@@ -506,31 +504,21 @@ func (s *Service) ListReleases(ctx context.Context, actor, machineID string) ([]
 	if err = authorizeNetwork(ctx, tx, actor); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT operation_id FROM routing_releases WHERE machine_id=UNHEX(?) ORDER BY revision DESC LIMIT 100`, machineID)
+	rows, err := tx.QueryContext(ctx, releaseColumns+
+		" WHERE machine_id=UNHEX(?) ORDER BY revision DESC LIMIT 100", machineID)
 	if err != nil {
 		return nil, err
 	}
-	var ids [][]byte
+	defer rows.Close()
+	out := make([]ReleaseStatus, 0)
 	for rows.Next() {
-		var id []byte
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err = rows.Close(); err != nil {
-		return nil, err
-	}
-	out := make([]ReleaseStatus, 0, len(ids))
-	for _, id := range ids {
-		status, err := loadReleaseByOperationTx(ctx, tx, id)
+		status, err := scanRelease(rows)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, status)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // Rollback starts a new two-person change from a prior immutable plan
