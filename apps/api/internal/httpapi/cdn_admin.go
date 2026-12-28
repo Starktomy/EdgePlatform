@@ -1,0 +1,86 @@
+package httpapi
+
+import (
+	"errors"
+	"time"
+
+	"edge.local/platform/apps/api/internal/cdn"
+)
+
+func cdnRuleProblem(err error) error {
+	var rule *cdn.RuleError
+	if errors.As(err, &rule) {
+		return problem{409, rule.Code, rule.Detail}
+	}
+	return err
+}
+
+func (s *server) cdnCertificates(r *request) (any, error) {
+	return rowPage(s, r, func(after string, limit int) ([]cdn.Certificate, error) {
+		return s.CDN.AdminCertificatesPage(r.Context(), r.principal.ID, after, limit)
+	}, func(cert cdn.Certificate) string { return cert.ID })
+}
+
+func (s *server) cdnCreateCertificate(r *request) (any, error) {
+	var body struct {
+		SHA256    string    `json:"sha256"`
+		Label     string    `json:"label"`
+		NotBefore time.Time `json:"not_before"`
+		NotAfter  time.Time `json:"not_after"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	certificate, err := s.CDN.CreateCertificate(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.Header.Get("Idempotency-Key"), cdn.CertificateInput{
+			SHA256: body.SHA256, Label: body.Label, NotBefore: body.NotBefore, NotAfter: body.NotAfter,
+		})
+	return certificate, cdnRuleProblem(err)
+}
+
+func (s *server) cdnPlacement(r *request) (any, error) {
+	placement, err := s.CDN.GetPlacement(r.Context(), r.principal.ID, r.PathValue("site"))
+	return placement, cdnRuleProblem(err)
+}
+
+func (s *server) cdnPutPlacement(r *request) (any, error) {
+	ifMatch, err := cdnIfMatch(r)
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		MachineID             string   `json:"machine_id"`
+		CertificateSHA256     string   `json:"certificate_sha256"`
+		PublicCacheTTLSeconds uint32   `json:"public_cache_ttl_seconds"`
+		DeniedPaths           []string `json:"denied_paths"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	placement, err := s.CDN.PutPlacement(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.PathValue("site"), r.Header.Get("Idempotency-Key"), ifMatch, cdn.PlacementInput{
+			MachineID: body.MachineID, CertificateSHA256: body.CertificateSHA256,
+			PublicCacheTTLSeconds: body.PublicCacheTTLSeconds, DeniedPaths: body.DeniedPaths,
+		})
+	return placement, cdnRuleProblem(err)
+}
+
+func (s *server) cdnCreateRelease(r *request) (any, error) {
+	var body struct {
+		Listen           string `json:"listen"`
+		ExpiresInSeconds uint32 `json:"expires_in_seconds"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	status, err := s.CDN.PublishRelease(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.PathValue("machine"), r.Header.Get("Idempotency-Key"), cdn.ReleaseInput{
+			Listen: body.Listen, ExpiresInSeconds: body.ExpiresInSeconds,
+		})
+	return status, cdnRuleProblem(err)
+}
+
+func (s *server) cdnLatestRelease(r *request) (any, error) {
+	status, err := s.CDN.LatestRelease(r.Context(), r.principal.ID, r.PathValue("machine"))
+	return status, cdnRuleProblem(err)
+}

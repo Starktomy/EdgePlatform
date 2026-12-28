@@ -18,11 +18,12 @@ func (s *server) cdnCreateSite(r *request) (any, error) {
 		EntitlementID string `json:"entitlement_id"`
 		Domain        string `json:"domain"`
 		Origins       []struct {
-			Scheme  string `json:"scheme"`
-			Host    string `json:"host"`
-			Port    uint32 `json:"port"`
-			Weight  uint32 `json:"weight"`
-			TLSName string `json:"tls_name"`
+			Scheme     string `json:"scheme"`
+			Host       string `json:"host"`
+			HostHeader string `json:"host_header"`
+			Port       uint32 `json:"port"`
+			Weight     uint32 `json:"weight"`
+			TLSName    string `json:"tls_name"`
 		} `json:"origins"`
 	}
 	if err := decode(r, &body); err != nil {
@@ -30,7 +31,7 @@ func (s *server) cdnCreateSite(r *request) (any, error) {
 	}
 	origins := make([]cdn.OriginInput, len(body.Origins))
 	for i, origin := range body.Origins {
-		origins[i] = cdn.OriginInput{Scheme: origin.Scheme, Host: origin.Host, Port: origin.Port, Weight: origin.Weight, TLSName: origin.TLSName}
+		origins[i] = cdn.OriginInput{Scheme: origin.Scheme, Host: origin.Host, HostHeader: origin.HostHeader, Port: origin.Port, Weight: origin.Weight, TLSName: origin.TLSName}
 	}
 	return s.CDN.CreateSite(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
 		r.PathValue("project"), r.Header.Get("Idempotency-Key"), cdn.CreateSiteInput{
@@ -105,11 +106,12 @@ func (s *server) cdnPutOrigins(r *request) (any, error) {
 	}
 	var body struct {
 		Origins []struct {
-			Scheme  string `json:"scheme"`
-			Host    string `json:"host"`
-			Port    uint32 `json:"port"`
-			Weight  uint32 `json:"weight"`
-			TLSName string `json:"tls_name"`
+			Scheme     string `json:"scheme"`
+			Host       string `json:"host"`
+			HostHeader string `json:"host_header"`
+			Port       uint32 `json:"port"`
+			Weight     uint32 `json:"weight"`
+			TLSName    string `json:"tls_name"`
 		} `json:"origins"`
 	}
 	if err := decode(r, &body); err != nil {
@@ -117,7 +119,7 @@ func (s *server) cdnPutOrigins(r *request) (any, error) {
 	}
 	origins := make([]cdn.OriginInput, len(body.Origins))
 	for i, origin := range body.Origins {
-		origins[i] = cdn.OriginInput{Scheme: origin.Scheme, Host: origin.Host, Port: origin.Port, Weight: origin.Weight, TLSName: origin.TLSName}
+		origins[i] = cdn.OriginInput{Scheme: origin.Scheme, Host: origin.Host, HostHeader: origin.HostHeader, Port: origin.Port, Weight: origin.Weight, TLSName: origin.TLSName}
 	}
 	change, err := s.CDN.UpdateOrigins(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
 		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), ifMatch, origins)

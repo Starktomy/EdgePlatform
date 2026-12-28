@@ -17,69 +17,127 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// PublishDevelopmentCDN accepts an operator's complete instance snapshot. The
-// dev stack has one CDN instance per enrolled machine. No private key is sent.
-func PublishDevelopmentCDN(ctx context.Context, db *sql.DB, machine []byte, base uint64, plan *artifact.CDNPlan, expires time.Time) (uint64, error) {
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return 0, err
+var (
+	ErrCDNConflict    = errors.New("CDN version conflict")
+	ErrCDNUnavailable = errors.New("CDN machine unavailable")
+	ErrCDNInvalid     = errors.New("invalid CDN manifest")
+)
+
+// PublishedCDN identifies the durable assignment and immutable revision
+// created by one full-instance snapshot.
+type PublishedCDN struct {
+	AssignmentID []byte
+	ResourceID   []byte
+	Revision     uint64
+}
+
+// PublishCDNPlanTx persists a full CDN snapshot inside the caller's
+// transaction. The caller must lock all site inputs used to build plan before
+// calling this function and commit the transaction together with any audit or
+// idempotency records.
+func PublishCDNPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, base uint64, plan *artifact.CDNPlan, expires time.Time) (PublishedCDN, error) {
+	if len(machine) != 16 || plan == nil || !expires.After(time.Now()) || base == ^uint64(0) {
+		return PublishedCDN{}, ErrCDNInvalid
 	}
-	defer tx.Rollback()
 	var org []byte
-	if err = tx.QueryRowContext(ctx, "SELECT org_id FROM machines WHERE id=? AND lifecycle IN ('enrolled','online','unknown') FOR UPDATE", machine).Scan(&org); err != nil {
-		return 0, err
+	if err := tx.QueryRowContext(ctx, "SELECT org_id FROM machines WHERE id=? AND lifecycle IN ('enrolled','online','unknown') FOR UPDATE", machine).Scan(&org); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return PublishedCDN{}, ErrCDNUnavailable
+		}
+		return PublishedCDN{}, err
 	}
 	var assignment, resource []byte
 	var revision uint64
-	err = tx.QueryRowContext(ctx, `SELECT id,resource_id,desired_rev FROM assignments
-        WHERE machine_id=? AND module=3 AND retired_at IS NULL FOR UPDATE`, machine).Scan(&assignment, &resource, &revision)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
+	rows, err := tx.QueryContext(ctx, `SELECT id,resource_id,desired_rev FROM assignments
+        WHERE machine_id=? AND module=3 AND retired_at IS NULL FOR UPDATE`, machine)
+	if err != nil {
+		return PublishedCDN{}, err
 	}
+	found := false
+	for rows.Next() {
+		if found {
+			rows.Close()
+			return PublishedCDN{}, ErrCDNConflict
+		}
+		if err := rows.Scan(&assignment, &resource, &revision); err != nil {
+			rows.Close()
+			return PublishedCDN{}, err
+		}
+		found = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return PublishedCDN{}, err
+	}
+	rows.Close()
 	if revision != base || base == ^uint64(0) {
-		return 0, errors.New("CDN version conflict")
+		return PublishedCDN{}, ErrCDNConflict
 	}
 	revision++
-	if errors.Is(err, sql.ErrNoRows) {
+	if !found {
 		assignment, resource = releaseID(), releaseID()
 		_, err = tx.ExecContext(ctx, `INSERT INTO assignments(id,org_id,machine_id,module,resource_id,desired_rev,state)
             VALUES(?,?,?,3,?,?,'planned')`, assignment, org, machine, resource, revision)
 		if err != nil {
-			return 0, err
+			return PublishedCDN{}, err
 		}
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE assignments SET desired_rev=?,state=IF(active_rev=0,'preparing',state) WHERE id=?`, revision, assignment)
 	if err != nil {
-		return 0, err
+		return PublishedCDN{}, err
 	}
 	wire := proto.MarshalOptions{Deterministic: true}
 	raw, err := wire.Marshal(plan)
 	if err != nil {
-		return 0, err
+		return PublishedCDN{}, ErrCDNInvalid
 	}
 	content := sha256.Sum256(raw)
 	target := &pb.Target{Module: pb.Module_CDN, ResourceId: resource, AssignmentId: assignment}
 	version := &pb.Version{Target: target, Revision: revision, ContentSha256: content[:]}
 	manifest, err := wire.Marshal(&artifact.Manifest{MachineId: machine, Desired: version, SchemaVersion: 1, ExpiresAtMs: expires.UnixMilli(), Payload: &artifact.Manifest_Cdn{Cdn: plan}})
 	if err != nil || len(manifest) > 4<<20 {
-		return 0, errors.New("invalid CDN manifest")
+		return PublishedCDN{}, ErrCDNInvalid
 	}
 	digest := sha256.Sum256(manifest)
 	i := &pb.Instruction{OperationId: releaseID(), JobId: releaseID(), Desired: version,
 		Phase: pb.Phase_APPLY, FullSnapshot: true, ArtifactId: releaseID(), ArtifactSha256: digest[:], ExecuteBeforeUnix: expires.Unix()}
 	encoded, err := wire.Marshal(i)
 	if err != nil {
-		return 0, err
+		return PublishedCDN{}, ErrCDNInvalid
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO cdn_releases(operation_id,machine_id,assignment_id,revision,artifact_id,instruction,cdn_manifest,expires_at)
         VALUES(?,?,?,?,?,?,?,?)`, i.OperationId, machine, assignment, revision, i.ArtifactId, encoded, manifest, expires)
 	if err != nil {
-		return 0, err
+		return PublishedCDN{}, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE cdn_releases SET cdn_manifest=NULL WHERE machine_id=? AND revision<? AND cdn_manifest IS NOT NULL`, machine, revision); err != nil {
-		return 0, err
+		return PublishedCDN{}, err
 	}
-	return revision, tx.Commit()
+	return PublishedCDN{AssignmentID: bytes.Clone(assignment), ResourceID: bytes.Clone(resource), Revision: revision}, nil
+}
+
+// PublishCDNRelease persists an already validated complete snapshot and
+// returns the assignment created for it.
+func PublishCDNRelease(ctx context.Context, db *sql.DB, machine []byte, base uint64, plan *artifact.CDNPlan, expires time.Time) (PublishedCDN, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return PublishedCDN{}, err
+	}
+	defer tx.Rollback()
+	published, err := PublishCDNPlanTx(ctx, tx, machine, base, plan, expires)
+	if err != nil {
+		return PublishedCDN{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return PublishedCDN{}, err
+	}
+	return published, nil
+}
+
+// PublishDevelopmentCDN retains the operator CLI's revision-only signature.
+func PublishDevelopmentCDN(ctx context.Context, db *sql.DB, machine []byte, base uint64, plan *artifact.CDNPlan, expires time.Time) (uint64, error) {
+	published, err := PublishCDNRelease(ctx, db, machine, base, plan, expires)
+	return published.Revision, err
 }
 
 func (s *Service) nextCDNRelease(ctx context.Context, c *session) (*pb.Instruction, error) {

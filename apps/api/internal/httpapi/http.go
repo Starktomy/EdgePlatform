@@ -105,9 +105,15 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "GET /api/v1/admin/machines/{id}/probes/{job}", true, machineOnly(s.probeStatus))
 		}
 		if s.CDN != nil {
+			s.route(routes, "GET /api/v1/admin/cdn/certificates", true, cdnStaff(s.cdnCertificates))
+			s.route(routes, "POST /api/v1/admin/cdn/certificates", true, cdnStaff(s.cdnCreateCertificate))
 			s.route(routes, "GET /api/v1/admin/cdn/sites", true, cdnStaff(s.cdnAdminSites))
+			s.route(routes, "GET /api/v1/admin/cdn/sites/{site}/placement", true, cdnStaff(s.cdnPlacement))
+			s.route(routes, "PUT /api/v1/admin/cdn/sites/{site}/placement", true, cdnStaff(s.cdnPutPlacement))
 			s.route(routes, "GET /api/v1/admin/cdn/pools", true, cdnStaff(s.cdnAdminPools))
 			s.route(routes, "POST /api/v1/admin/cdn/pools", true, cdnStaff(s.cdnCreatePool))
+			s.route(routes, "POST /api/v1/admin/cdn/machines/{machine}/releases", true, cdnStaff(s.cdnCreateRelease))
+			s.route(routes, "GET /api/v1/admin/cdn/machines/{machine}/releases", true, cdnStaff(s.cdnLatestRelease))
 		}
 	case Customer:
 		s.cookie = "__Host-portal"

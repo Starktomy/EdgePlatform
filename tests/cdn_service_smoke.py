@@ -1,18 +1,35 @@
 """Exercise the customer-facing CDN configuration API on the disposable stack."""
+from datetime import datetime, timedelta, timezone
+import os
+import re
 import secrets
+import subprocess
 
 
-def exercise_cdn(customer, other, grants, staff, finance):
+def _dev_db_execute(sql):
+    """Test-only mutation of the disposable development database."""
+    database = os.environ.get('EDGE_DEV_DB', '')
+    socket = os.environ.get('TEST_DB_SOCKET', '')
+    if not re.fullmatch(r'edge_dev_[a-f0-9]{16}', database) or not socket:
+        raise AssertionError('development database identity unavailable')
+    command = [os.environ.get('MARIADB_BIN', 'mariadb'), '--no-defaults', '--socket=' + socket,
+               '-u', os.environ.get('EDGE_DEV_DB_USER', 'root'), '-NB', database, '-e', sql]
+    subprocess.run(command, check=True, timeout=10)
+
+
+def exercise_cdn(customer, other, grants, staff, finance, machine_operator):
     right, = [grant for grant in grants if grant["kind"] == "cdn"]
     base = f"/projects/{customer.project}/cdn/sites"
     suffix = secrets.token_hex(4)
     domain = f"site-{suffix}.example.test"
     second = f"alt-{suffix}.example.test"
-    origin = {"scheme": "http", "host": "127.0.0.1", "port": 18090, "weight": 1}
+    origin = {"scheme": "http", "host": "127.0.0.1", "host_header": "origin.test",
+              "port": 18090, "weight": 1}
 
     create = {"entitlement_id": right["id"], "domain": domain, "origins": [origin]}
     created = customer.request(base, create, key="cdn-site-create")
     site = created["site"]["id"]
+    first_claim = created["challenge"]["claim_id"]
     assert created["site"]["domain"] == domain and created["site"]["revision"] == "1"
     assert created["challenge"]["record_name"] == "_edge-challenge." + domain
     assert created["challenge"]["value"].startswith("edge-verify=")
@@ -59,9 +76,56 @@ def exercise_cdn(customer, other, grants, staff, finance):
 
     finance.request("/admin/cdn/sites", want=403)
     finance.request("/admin/cdn/pools", want=403)
+    finance.request("/admin/cdn/certificates", want=403)
     pool = staff.request("/admin/cdn/pools", {"name": "edge-cdn-" + suffix, "region": "local"},
                          key="cdn-pool-create")
     assert pool["name"] == "edge-cdn-" + suffix
     assert pool["id"] in {item["id"] for item in staff.request("/admin/cdn/pools")["items"]}
     assert site in {item["id"] for item in staff.request("/admin/cdn/sites")["items"]}
-    print("OK  CDN site, domain challenge, origin revisions, pool and role isolation")
+
+    # The smoke database is disposable. Direct SQL models a domain verification
+    # already observed by DNS and an enrolled node that has advertised its CDN
+    # capability; this API-focused smoke does not run a second DNS/TLS server.
+    assert re.fullmatch(r'[a-f0-9]{32}', site)
+    _dev_db_execute("UPDATE domain_claims SET verified_at=UTC_TIMESTAMP(6) "
+                    f"WHERE canonical_name='{domain}' AND released_at IS NULL")
+    verified = customer.request(base + "/" + site + "/verifications",
+                                {"claim_id": first_claim}, key="cdn-verify-record")
+    assert verified["verified"] is True and verified["state"] == "verified"
+    before_release = customer.request(base + "/" + site)
+    customer.request(base + "/" + site, {"enabled": True}, method="PATCH",
+                     headers={"If-Match": before_release["revision"]}, key="cdn-enable-for-release")
+
+    machine_receipt = machine_operator.request("/admin/machines", {
+        "name": "cdn-smoke-" + suffix, "fault_domain": "local-cdn", "forward_proxy": False,
+    }, key="cdn-smoke-machine")
+    machine = machine_receipt["resource_id"]
+    assert re.fullmatch(r'[a-f0-9]{32}', machine)
+    _dev_db_execute("UPDATE machines SET lifecycle='online',capabilities='[\"cdn_https_v1\"]' "
+                    f"WHERE id=UNHEX('{machine}')")
+
+    fingerprint = secrets.token_hex(32)
+    now = datetime.now(timezone.utc)
+    certificate = staff.request("/admin/cdn/certificates", {
+        "sha256": fingerprint, "label": "smoke-node-cert",
+        "not_before": (now - timedelta(minutes=1)).isoformat(),
+        "not_after": (now + timedelta(hours=1)).isoformat(),
+    }, key="cdn-smoke-certificate")
+    assert certificate["sha256"] == fingerprint and certificate["hosts"] == []
+    assert fingerprint in {item["sha256"] for item in staff.request("/admin/cdn/certificates")["items"]}
+
+    placement_body = {"machine_id": machine, "certificate_sha256": fingerprint,
+                      "public_cache_ttl_seconds": 60, "denied_paths": ["/denied"]}
+    placement = staff.request("/admin/cdn/sites/" + site + "/placement", placement_body,
+                              method="PUT", headers={"If-Match": "0"}, key="cdn-smoke-placement")
+    assert placement["machine_id"] == machine and placement["revision"] == "1"
+    assert staff.request("/admin/cdn/sites/" + site + "/placement") == placement
+    staff.request("/admin/cdn/sites/" + site + "/placement", placement_body, method="PUT",
+                  headers={"If-Match": "0"}, key="cdn-smoke-stale", want=412)
+
+    release = staff.request("/admin/cdn/machines/" + machine + "/releases", {
+        "listen": "127.0.0.1:18443", "expires_in_seconds": 300,
+    }, key="cdn-smoke-release")
+    assert release["revision"] == "1" and release["pending"] is True and release["state"] == "pending"
+    assert staff.request("/admin/cdn/machines/" + machine + "/releases") == release
+    print("OK  CDN site, domain challenge, origin revisions, deployment and role isolation")

@@ -11028,7 +11028,74 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
+      },
+      "post": {
+        "operationId": "post_api_v1_admin_cdn_certificates",
+        "tags": [
+          "站点和代理"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.cdn",
+        "x-reserved": false,
+        "summary": "登记节点本机证书元数据",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostApiV1AdminCdnCertificatesBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "登记节点本机证书元数据",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Cert"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-implementation": "local"
       }
     },
     "/api/v1/admin/cdn/changes": {
@@ -13816,6 +13883,262 @@
         ],
         "x-implementation": "local"
       }
+    },
+    "/api/v1/admin/cdn/sites/{site}/placement": {
+      "get": {
+        "operationId": "get_api_v1_admin_cdn_sites_site_placement",
+        "tags": [
+          "站点和代理"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.cdn",
+        "x-reserved": false,
+        "summary": "读取 CDN 站点放置",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "读取 CDN 站点放置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Placement"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-implementation": "local"
+      },
+      "put": {
+        "operationId": "put_api_v1_admin_cdn_sites_site_placement",
+        "tags": [
+          "站点和代理"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.cdn",
+        "x-reserved": false,
+        "summary": "配置 CDN 站点放置",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutApiV1AdminCdnSitesSitePlacementBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "配置 CDN 站点放置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Placement"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-implementation": "local"
+      }
+    },
+    "/api/v1/admin/cdn/machines/{machine}/releases": {
+      "get": {
+        "operationId": "get_api_v1_admin_cdn_machines_machine_releases",
+        "tags": [
+          "站点和代理"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.cdn",
+        "x-reserved": false,
+        "summary": "读取 CDN 实例最新发布回执",
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "读取 CDN 实例最新发布回执",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-implementation": "local"
+      },
+      "post": {
+        "operationId": "post_api_v1_admin_cdn_machines_machine_releases",
+        "tags": [
+          "站点和代理"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.cdn",
+        "x-reserved": false,
+        "summary": "发布 CDN 实例完整快照",
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostApiV1AdminCdnMachinesMachineReleasesBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "发布 CDN 实例完整快照",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-implementation": "local"
+      }
     }
   },
   "components": {
@@ -15055,12 +15378,31 @@
           "expires_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "not_before": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "not_after": {
+            "type": "string",
+            "format": "date-time"
           }
         },
         "required": [
           "id",
           "hosts",
-          "expires_at"
+          "expires_at",
+          "sha256",
+          "not_before",
+          "not_after"
         ]
       },
       "Version": {
@@ -15809,6 +16151,11 @@
             "maximum": 4294967295
           },
           "tls_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "host_header": {
             "type": "string",
             "minLength": 1,
             "maxLength": 256
@@ -19096,6 +19443,11 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 253
+          },
+          "host_header": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
           }
         },
         "required": [
@@ -19200,6 +19552,192 @@
           "verified",
           "state",
           "checked_at"
+        ]
+      },
+      "Placement": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "site_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "machine_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "certificate_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "cache_namespace": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "public_cache_ttl_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3600
+          },
+          "denied_paths": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "string",
+              "maxLength": 1024
+            }
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "site_id",
+          "machine_id",
+          "certificate_sha256",
+          "cache_namespace",
+          "revision",
+          "public_cache_ttl_seconds",
+          "denied_paths",
+          "updated_at"
+        ]
+      },
+      "PostApiV1AdminCdnCertificatesBody": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "not_before": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "not_after": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "sha256",
+          "not_before",
+          "not_after"
+        ]
+      },
+      "PutApiV1AdminCdnSitesSitePlacementBody": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "machine_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "certificate_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "public_cache_ttl_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3600
+          },
+          "denied_paths": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "string",
+              "maxLength": 1024
+            }
+          }
+        },
+        "required": [
+          "machine_id",
+          "certificate_sha256",
+          "public_cache_ttl_seconds",
+          "denied_paths"
+        ]
+      },
+      "PostApiV1AdminCdnMachinesMachineReleasesBody": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "listen": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "expires_in_seconds": {
+            "type": "integer",
+            "minimum": 15,
+            "maximum": 86400
+          }
+        },
+        "required": [
+          "listen",
+          "expires_in_seconds"
+        ]
+      },
+      "ReleaseStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "assignment_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "verified",
+              "failed",
+              "expired"
+            ]
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "pending": {
+            "type": "boolean"
+          },
+          "expired": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error_code": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "revision",
+          "assignment_id",
+          "state",
+          "verified",
+          "pending",
+          "expired",
+          "expires_at"
         ]
       }
     },

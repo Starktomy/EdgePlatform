@@ -38,9 +38,15 @@ func TestCDNRouteRegistration(t *testing.T) {
 			{"GET", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/versions"},
 		}},
 		{Staff, "https://staff.example.test", [][2]string{
+			{"GET", "/api/v1/admin/cdn/certificates"},
+			{"POST", "/api/v1/admin/cdn/certificates"},
 			{"GET", "/api/v1/admin/cdn/sites"},
+			{"GET", "/api/v1/admin/cdn/sites/" + id + "/placement"},
+			{"PUT", "/api/v1/admin/cdn/sites/" + id + "/placement"},
 			{"GET", "/api/v1/admin/cdn/pools"},
 			{"POST", "/api/v1/admin/cdn/pools"},
+			{"POST", "/api/v1/admin/cdn/machines/" + id + "/releases"},
+			{"GET", "/api/v1/admin/cdn/machines/" + id + "/releases"},
 		}},
 	} {
 		t.Run(tc.audience, func(t *testing.T) {

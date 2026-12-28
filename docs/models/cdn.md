@@ -188,12 +188,14 @@ FOREIGN KEY(policy_id) REFERENCES waf_policies(id)
 | `id` | 主键 | `BINARY(16) PRIMARY KEY` | `[]byte` |
 | `project_id` | 项目 | `BINARY(16)` | `[]byte` |
 | `fingerprint` | 指纹 | `BINARY(32) NOT NULL` | `[]byte` |
+| `label` | 显示名称 | `VARCHAR(256) NOT NULL DEFAULT ''` | `string` |
 | `chain_ref` | 证书链引用 | `VARBINARY(512) NOT NULL` | `[]byte` |
 | `private_key_ref` | 证书私钥引用 | `VARBINARY(512) NOT NULL` | `[]byte` |
 | `not_before` | 证书生效时间 | `DATETIME(6) NOT NULL` | `time.Time` |
 | `not_after` | 证书失效时间 | `DATETIME(6) NOT NULL` | `time.Time` |
 
 ```sql
+UNIQUE(fingerprint)
 KEY(project_id,fingerprint)
 CHECK(not_before<not_after)
 FOREIGN KEY(project_id) REFERENCES projects(id)
@@ -237,6 +239,31 @@ FOREIGN KEY(certificate_id) REFERENCES certificates(id)
 UNIQUE(claim_id,request_key)
 FOREIGN KEY(claim_id) REFERENCES domain_claims(id)
 FOREIGN KEY(certificate_id) REFERENCES certificates(id)
+```
+
+## CDNPlacement · 站点到 CDN 机器的显式放置及发布参数
+
+表 `cdn_placements`
+
+| 字段 | 含义 | SQL 定义 | Go 类型 |
+| --- | --- | --- | --- |
+| `site_id` | 站点 | `BINARY(16) PRIMARY KEY` | `[]byte` |
+| `machine_id` | 物理或虚拟设备 | `BINARY(16) NOT NULL` | `[]byte` |
+| `certificate_sha256` | 站点证书指纹 | `BINARY(32) NOT NULL` | `[]byte` |
+| `cache_namespace` | 站点缓存命名空间 | `BINARY(16) NOT NULL` | `[]byte` |
+| `revision` | 版本 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
+| `public_cache_ttl_seconds` | 公共缓存最长期限秒数 | `INT UNSIGNED NOT NULL DEFAULT 0` | `uint32` |
+| `denied_paths` | 禁止访问的路径前缀 | `JSON NOT NULL` | `json.RawMessage` |
+| `created_at` | 创建时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+| `updated_at` | 最近更新时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+
+```sql
+KEY(machine_id,site_id)
+CHECK(revision>0)
+CHECK(public_cache_ttl_seconds<=3600)
+FOREIGN KEY(site_id) REFERENCES cdn_sites(id)
+FOREIGN KEY(machine_id) REFERENCES machines(id)
+FOREIGN KEY(certificate_sha256) REFERENCES certificates(fingerprint)
 ```
 
 ## CacheJob · 清理或预热范围

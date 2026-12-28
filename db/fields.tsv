@@ -228,6 +228,11 @@ next_try	下次投递
 nexthops	下一跳集合
 nonce	探测请求随机值
 not_after	证书失效时间
+updated_at	最近更新时间
+cache_namespace	站点缓存命名空间
+certificate_sha256	站点证书指纹
+denied_paths	禁止访问的路径前缀
+public_cache_ttl_seconds	公共缓存最长期限秒数
 not_before	证书生效时间
 numerator	倍率分子
 object_ref	对象存储引用

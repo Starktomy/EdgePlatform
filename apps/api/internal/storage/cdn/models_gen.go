@@ -127,6 +127,7 @@ type Certificate struct {
 	ID            []byte    `db:"id" json:"-"`              // 主键
 	ProjectID     []byte    `db:"project_id" json:"-"`      // 项目
 	Fingerprint   []byte    `db:"fingerprint" json:"-"`     // 指纹
+	Label         string    `db:"label" json:"-"`           // 显示名称
 	ChainRef      []byte    `db:"chain_ref" json:"-"`       // 证书链引用
 	PrivateKeyRef []byte    `db:"private_key_ref" json:"-"` // 证书私钥引用
 	NotBefore     time.Time `db:"not_before" json:"-"`      // 证书生效时间
@@ -160,6 +161,21 @@ type ACMEOrder struct {
 }
 
 func (ACMEOrder) TableName() string { return "acme_orders" }
+
+// CDNPlacement stores cdn_placements. 站点到 CDN 机器的显式放置及发布参数
+type CDNPlacement struct {
+	SiteID                []byte          `db:"site_id" json:"-"`                  // 站点
+	MachineID             []byte          `db:"machine_id" json:"-"`               // 物理或虚拟设备
+	CertificateSha256     []byte          `db:"certificate_sha256" json:"-"`       // 站点证书指纹
+	CacheNamespace        []byte          `db:"cache_namespace" json:"-"`          // 站点缓存命名空间
+	Revision              uint64          `db:"revision" json:"-"`                 // 版本
+	PublicCacheTtlSeconds uint32          `db:"public_cache_ttl_seconds" json:"-"` // 公共缓存最长期限秒数
+	DeniedPaths           json.RawMessage `db:"denied_paths" json:"-"`             // 禁止访问的路径前缀
+	CreatedAt             time.Time       `db:"created_at" json:"-"`               // 创建时间
+	UpdatedAt             time.Time       `db:"updated_at" json:"-"`               // 最近更新时间
+}
+
+func (CDNPlacement) TableName() string { return "cdn_placements" }
 
 // CacheJob stores cache_jobs. 清理或预热范围
 type CacheJob struct {

@@ -934,10 +934,12 @@ CREATE TABLE certificates (
   id BINARY(16) PRIMARY KEY,
   project_id BINARY(16),
   fingerprint BINARY(32) NOT NULL,
+  label VARCHAR(256) NOT NULL DEFAULT '',
   chain_ref VARBINARY(512) NOT NULL,
   private_key_ref VARBINARY(512) NOT NULL,
   not_before DATETIME(6) NOT NULL,
   not_after DATETIME(6) NOT NULL,
+  UNIQUE(fingerprint),
   KEY(project_id,fingerprint),
   CHECK(not_before<not_after),
   FOREIGN KEY(project_id) REFERENCES projects(id)
@@ -1053,6 +1055,25 @@ CREATE TABLE machines (
   UNIQUE (org_id,name),
   KEY (org_id,fault_domain,lifecycle),
   UNIQUE(org_id,id)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- @model cdn CDNPlacement 站点到 CDN 机器的显式放置及发布参数
+CREATE TABLE cdn_placements (
+  site_id BINARY(16) PRIMARY KEY,
+  machine_id BINARY(16) NOT NULL,
+  certificate_sha256 BINARY(32) NOT NULL,
+  cache_namespace BINARY(16) NOT NULL,
+  revision BIGINT UNSIGNED NOT NULL,
+  public_cache_ttl_seconds INT UNSIGNED NOT NULL DEFAULT 0,
+  denied_paths JSON NOT NULL,
+  created_at DATETIME(6) NOT NULL,
+  updated_at DATETIME(6) NOT NULL,
+  KEY(machine_id,site_id),
+  CHECK(revision>0),
+  CHECK(public_cache_ttl_seconds<=3600),
+  FOREIGN KEY(site_id) REFERENCES cdn_sites(id),
+  FOREIGN KEY(machine_id) REFERENCES machines(id),
+  FOREIGN KEY(certificate_sha256) REFERENCES certificates(fingerprint)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- @model fleet MachineCredential 设备证书与撤销记录

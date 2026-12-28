@@ -36,6 +36,7 @@ def verify_contract(method, path, reply, status):
     route = route.replace('/projects/{id}', '/projects/{project}')
     route = route.replace('/probes/{id}', '/probes/{job}')
     route = route.replace('/cdn/sites/{id}', '/cdn/sites/{site}')
+    route = route.replace('/cdn/machines/{id}/releases', '/cdn/machines/{machine}/releases')
     key = (method.lower(), '/api/v1' + route)
     op = operations[key]
     response = op['responses']['200' if status == 200 else 'default']
@@ -296,7 +297,7 @@ cdn_login = cdn_staff.request('/admin/auth/sessions', {
 cdn_staff.request('/admin/auth/mfa', {
     'challenge_id': cdn_login['challenge_id'], 'code': code(cdn_email, 'staff_mfa')})
 assert cdn_staff.profile()['roles'] == ['cdn']
-exercise_cdn(a, b, grants, cdn_staff, staff)
+exercise_cdn(a, b, grants, cdn_staff, staff, machine)
 for browser in (a, b, staff, machine, cdn_staff):
     browser.logout()
 assert visited == set(operations), set(operations) - visited

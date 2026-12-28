@@ -1,0 +1,365 @@
+package cdn
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"net"
+	"net/netip"
+	"strconv"
+	"time"
+
+	"edge.local/platform/apps/api/internal/machinestream"
+	artifact "edge.local/platform/contracts/gen/artifact/v1"
+)
+
+const (
+	minReleaseSeconds = 15
+	maxReleaseSeconds = 86400
+	maxPlanSites      = 128
+	maxPlanHosts      = 256
+)
+
+type ReleaseInput struct {
+	Listen           string
+	ExpiresInSeconds uint32
+}
+
+type ReleaseStatus struct {
+	Revision     string `json:"revision"`
+	AssignmentID string `json:"assignment_id"`
+	State        string `json:"state"`
+	Verified     bool   `json:"verified"`
+	Pending      bool   `json:"pending"`
+	Expired      bool   `json:"expired"`
+	ExpiresAt    string `json:"expires_at"`
+	ReceivedAt   string `json:"received_at,omitempty"`
+	ErrorCode    string `json:"error_code,omitempty"`
+}
+
+func parseReleaseInput(input ReleaseInput) (netip.AddrPort, error) {
+	listen, err := netip.ParseAddrPort(input.Listen)
+	if err != nil || !listen.IsValid() || listen.Port() == 0 || listen.Addr().Zone() != "" ||
+		listen.Addr().IsUnspecified() || listen.Addr().IsMulticast() ||
+		input.ExpiresInSeconds < minReleaseSeconds || input.ExpiresInSeconds > maxReleaseSeconds {
+		return netip.AddrPort{}, ErrInvalid
+	}
+	return netip.AddrPortFrom(listen.Addr().Unmap(), listen.Port()), nil
+}
+
+func loadReleaseStatusTx(ctx context.Context, tx *sql.Tx, machine []byte, revision uint64) (ReleaseStatus, error) {
+	var status ReleaseStatus
+	var assignment string
+	var verified sql.NullBool
+	var expiresAt string
+	var receivedAt string
+	var expired bool
+	var value uint64
+	err := tx.QueryRowContext(ctx, `SELECT r.revision,LOWER(HEX(r.assignment_id)),r.verified,
+ DATE_FORMAT(r.expires_at,'%Y-%m-%dT%H:%i:%s.%fZ'),
+ COALESCE(DATE_FORMAT(r.received_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
+ COALESCE(r.error_code,''),r.expires_at<=UTC_TIMESTAMP(6)
+ FROM cdn_releases r WHERE r.machine_id=? AND r.revision=?`, machine, revision).
+		Scan(&value, &assignment, &verified, &expiresAt, &receivedAt, &status.ErrorCode, &expired)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ReleaseStatus{}, ErrNotFound
+	}
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	status.Revision = strconv.FormatUint(value, 10)
+	status.AssignmentID = assignment
+	status.ExpiresAt, status.ReceivedAt, status.Expired = expiresAt, receivedAt, expired
+	status.Verified = verified.Valid && verified.Bool
+	status.Pending = !verified.Valid
+	switch {
+	case status.Pending:
+		status.State = "pending"
+	case status.Verified && expired:
+		status.State = "expired"
+	case status.Verified:
+		status.State = "verified"
+	default:
+		status.State = "failed"
+	}
+	return status, nil
+}
+
+func (s *Service) LatestRelease(ctx context.Context, actor, machineID string) (ReleaseStatus, error) {
+	if !validID(actor) || !validID(machineID) {
+		return ReleaseStatus{}, ErrInvalid
+	}
+	machine, err := hex.DecodeString(machineID)
+	if err != nil {
+		return ReleaseStatus{}, ErrInvalid
+	}
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	defer tx.Rollback()
+	if err := authorizeStaff(ctx, tx, actor, false); err != nil {
+		return ReleaseStatus{}, err
+	}
+	var revision uint64
+	err = tx.QueryRowContext(ctx, `SELECT revision FROM cdn_releases
+ WHERE machine_id=? ORDER BY revision DESC LIMIT 1`, machine).Scan(&revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ReleaseStatus{}, ErrNotFound
+	}
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	return loadReleaseStatusTx(ctx, tx, machine, revision)
+}
+
+func validOriginHostHeader(origin Origin) bool {
+	if origin.HostHeader == "" {
+		return false
+	}
+	header, err := normalizeHostname(origin.HostHeader, false)
+	return err == nil && header == origin.HostHeader && net.ParseIP(header) == nil
+}
+
+// buildPlanTx expects the caller to hold the machine lock. It locks all
+// placements and sites in a deterministic order before reading versions,
+// domains and origins so a concurrent site update cannot split a snapshot.
+func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, machine string, listen netip.AddrPort) (*artifact.CDNPlan, error) {
+	machineRaw, err := hex.DecodeString(machine)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT site_id FROM cdn_placements
+ WHERE machine_id=? ORDER BY site_id FOR UPDATE`, machineRaw)
+	if err != nil {
+		return nil, err
+	}
+	var siteIDs []string
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		siteIDs = append(siteIDs, hex.EncodeToString(raw))
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	for _, siteID := range siteIDs {
+		var exists int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM cdn_sites WHERE id=UNHEX(?) FOR UPDATE`, siteID).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	plan := &artifact.CDNPlan{Listeners: []*artifact.Listener{{
+		Address: listen.Addr().AsSlice(), Port: uint32(listen.Port()), Transport: artifact.Listener_TCP,
+	}}}
+	seenHosts := make(map[string]bool)
+	for _, siteID := range siteIDs {
+		site, err := loadSiteTx(ctx, tx, siteID)
+		if err != nil {
+			return nil, err
+		}
+		if !site.Enabled {
+			continue
+		}
+		verified := sortedVerifiedDomains(site.Domains)
+		if len(verified) == 0 {
+			return nil, ruleError("site_domain_unverified", "站点没有已验证域名，不能发布", ErrConflict)
+		}
+		if len(site.Origins) != 1 {
+			return nil, ruleError("single_origin_required", "Rust/Pingora 发布清单当前每站点只支持一个源站", ErrConflict)
+		}
+		origin := site.Origins[0]
+		if origin.Scheme != "http" && origin.Scheme != "https" {
+			return nil, ruleError("invalid_origin", "源站协议无效", ErrConflict)
+		}
+		if !validOriginHostHeader(origin) {
+			return nil, ruleError("origin_host_header_required", "部署到节点时源站必须同时提供合法的 host_header", ErrConflict)
+		}
+		originIP := net.ParseIP(origin.Host)
+		if originIP == nil {
+			return nil, ruleError("origin_address_required", "部署到节点时源站地址必须是固定 IP，可另外填写 host_header", ErrConflict)
+		}
+		if originIP.IsUnspecified() || originIP.IsMulticast() {
+			return nil, ruleError("invalid_origin", "源站地址必须是具体单播地址", ErrConflict)
+		}
+		placement, err := loadPlacementTx(ctx, tx, siteID)
+		if err != nil {
+			return nil, err
+		}
+		if placement.MachineID != machine {
+			return nil, ErrConflict
+		}
+		namespace, err := hex.DecodeString(placement.CacheNamespace)
+		if err != nil || len(namespace) != 16 {
+			return nil, ErrInvalid
+		}
+		certificate, err := hex.DecodeString(placement.CertificateSHA256)
+		if err != nil || len(certificate) != sha256.Size {
+			return nil, ErrInvalid
+		}
+		var validCertificate bool
+		err = tx.QueryRowContext(ctx, `SELECT not_after>UTC_TIMESTAMP(6) FROM certificates
+ WHERE fingerprint=? AND project_id IS NULL FOR UPDATE`, certificate).Scan(&validCertificate)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ruleError("certificate_not_registered", "站点证书元数据不存在", ErrConflict)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !validCertificate {
+			return nil, ruleError("certificate_expired", "站点证书已过期，不能发布", ErrConflict)
+		}
+		paths, err := normalizeDeniedPaths(placement.DeniedPaths)
+		if err != nil {
+			return nil, ruleError("invalid_denied_paths", "站点路径规则无效", ErrConflict)
+		}
+		siteRevision, err := strconv.ParseUint(site.Revision, 10, 64)
+		if err != nil || siteRevision == 0 || !validID(site.ProjectID) || !validID(site.EntitlementID) {
+			return nil, ErrInvalid
+		}
+		artifactSite := &artifact.Site{
+			Id: mustBytes16(site.ID), Revision: siteRevision, VerifiedHosts: verified,
+			ProjectId: mustBytes16(site.ProjectID), EntitlementId: mustBytes16(site.EntitlementID),
+			CacheNamespace: namespace, CertificateSha256: certificate, DeniedPaths: paths,
+			PublicCacheTtlSeconds: placement.PublicCacheTTLSeconds,
+		}
+		address := originIP.To4()
+		if address == nil {
+			address = originIP.To16()
+		}
+		if len(address) != 4 && len(address) != 16 {
+			return nil, ErrInvalid
+		}
+		if origin.Port == 0 || origin.Port > 65535 {
+			return nil, ErrInvalid
+		}
+		originPort := uint16(origin.Port)
+		artifactSite.Backend = &artifact.Site_HttpOrigin{HttpOrigin: &artifact.CDNOrigin{
+			Address: address, Port: uint32(originPort), Host: origin.HostHeader, TlsName: origin.TLSName,
+		}}
+		for _, host := range verified {
+			if seenHosts[host] || len(seenHosts) >= maxPlanHosts {
+				return nil, ruleError("host_conflict", "多个站点声明了同一域名或域名数量超过上限", ErrConflict)
+			}
+			seenHosts[host] = true
+		}
+		originAddr, ok := netip.AddrFromSlice(address)
+		if !ok || (originAddr.Unmap() == listen.Addr().Unmap() && originPort == listen.Port()) {
+			return nil, ruleError("origin_listener_conflict", "回源地址不能等于 CDN 监听地址", ErrConflict)
+		}
+		if len(plan.Sites) >= maxPlanSites {
+			return nil, ruleError("too_many_sites", "单机 CDN 快照最多包含 128 个站点", ErrConflict)
+		}
+		plan.Sites = append(plan.Sites, artifactSite)
+	}
+	return plan, nil
+}
+
+func mustBytes16(value string) []byte {
+	raw, _ := hex.DecodeString(value)
+	return raw
+}
+
+// PublishRelease builds and persists a complete machine snapshot atomically.
+// Existing assignments are fenced by their current desired revision; retrying
+// the same Idempotency-Key returns the original release without a new version.
+func (s *Service) PublishRelease(ctx context.Context, actor, machineID, key string, input ReleaseInput) (ReleaseStatus, error) {
+	if !validKey(key) || !validID(machineID) {
+		return ReleaseStatus{}, ErrInvalid
+	}
+	listen, err := parseReleaseInput(input)
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	machine, err := hex.DecodeString(machineID)
+	if err != nil || len(machine) != 16 {
+		return ReleaseStatus{}, ErrInvalid
+	}
+	digest := sha256.Sum256([]byte("cdn.release.create|" + machineID + "|" + listen.String() + "|" +
+		strconv.FormatUint(uint64(input.ExpiresInSeconds), 10)))
+	expires := time.Now().UTC().Add(time.Duration(input.ExpiresInSeconds) * time.Second)
+	tx, err := s.begin(ctx, true)
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	defer tx.Rollback()
+	if err := authorizeStaff(ctx, tx, actor, true); err != nil {
+		return ReleaseStatus{}, err
+	}
+	if err := lockActor(ctx, tx, actor); err != nil {
+		return ReleaseStatus{}, err
+	}
+	if found, result, err := idempotency(ctx, tx, actor, machineID, "cdn.release.create", key, digest, true); err != nil {
+		return ReleaseStatus{}, err
+	} else if found {
+		gotMachine, revision, err := decodeSiteRevision(result)
+		if err != nil || gotMachine != machineID {
+			return ReleaseStatus{}, ErrConflict
+		}
+		return loadReleaseStatusTx(ctx, tx, machine, revision)
+	}
+	var lifecycle string
+	var capable bool
+	err = tx.QueryRowContext(ctx, `SELECT lifecycle,JSON_CONTAINS(capabilities,'"cdn_https_v1"')
+ FROM machines WHERE id=? AND lifecycle IN ('enrolled','online','unknown') FOR UPDATE`, machine).Scan(&lifecycle, &capable)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ReleaseStatus{}, ruleError("machine_unavailable", "节点未注册或已撤销，不能发布 CDN", ErrConflict)
+	}
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	if !capable {
+		return ReleaseStatus{}, ruleError("cdn_capability_missing", "节点尚未上报 cdn_https_v1 能力", ErrConflict)
+	}
+	// Lock the assignment before reading placements, matching placement updates.
+	var base uint64
+	err = tx.QueryRowContext(ctx, `SELECT desired_rev FROM assignments
+ WHERE machine_id=? AND module=3 AND retired_at IS NULL FOR UPDATE`, machine).Scan(&base)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return ReleaseStatus{}, err
+	}
+	plan, err := s.buildPlanTx(ctx, tx, machineID, listen)
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	published, err := machinestream.PublishCDNPlanTx(ctx, tx, machine, base, plan, expires)
+	if errors.Is(err, machinestream.ErrCDNConflict) {
+		return ReleaseStatus{}, ruleError("release_conflict", "站点发布版本已被其他操作更新，请刷新后重试", ErrConflict)
+	}
+	if errors.Is(err, machinestream.ErrCDNUnavailable) {
+		return ReleaseStatus{}, ruleError("machine_unavailable", "节点暂不可接收 CDN 发布", ErrConflict)
+	}
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	raw, err := encodeSiteRevision(machineID, published.Revision)
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	if err := saveIdempotency(ctx, tx, actor, machineID, "cdn.release.create", key, digest, raw); err != nil {
+		return ReleaseStatus{}, err
+	}
+	if err := recordAudit(ctx, tx, platformScopeID, actor, "cdn.release.create", machineID, digest[:]); err != nil {
+		return ReleaseStatus{}, err
+	}
+	status, err := loadReleaseStatusTx(ctx, tx, machine, published.Revision)
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ReleaseStatus{}, err
+	}
+	return status, nil
+}

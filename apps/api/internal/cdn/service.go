@@ -32,6 +32,21 @@ var (
 	ErrPrecondition = errors.New("CDN revision does not match")
 )
 
+// RuleError gives an operator an actionable reason for a rejected deployment
+// while preserving the sentinel semantics used by the HTTP classifier.
+type RuleError struct {
+	Code   string
+	Detail string
+	Cause  error
+}
+
+func (e *RuleError) Error() string { return e.Detail }
+func (e *RuleError) Unwrap() error { return e.Cause }
+
+func ruleError(code, detail string, cause error) error {
+	return &RuleError{Code: code, Detail: detail, Cause: cause}
+}
+
 // TXTResolver is deliberately injected so verification can be tested without
 // external DNS. The production service uses net.DefaultResolver.
 type TXTResolver interface {
@@ -91,19 +106,21 @@ type Domain struct {
 }
 
 type OriginInput struct {
-	Scheme  string `json:"scheme"`
-	Host    string `json:"host"`
-	Port    uint32 `json:"port"`
-	Weight  uint32 `json:"weight"`
-	TLSName string `json:"tls_name"`
+	Scheme     string `json:"scheme"`
+	Host       string `json:"host"`
+	HostHeader string `json:"host_header,omitempty"`
+	Port       uint32 `json:"port"`
+	Weight     uint32 `json:"weight"`
+	TLSName    string `json:"tls_name"`
 }
 
 type Origin struct {
-	Scheme  string `json:"scheme"`
-	Host    string `json:"host"`
-	Port    uint32 `json:"port"`
-	Weight  uint32 `json:"weight"`
-	TLSName string `json:"tls_name,omitempty"`
+	Scheme     string `json:"scheme"`
+	Host       string `json:"host"`
+	HostHeader string `json:"host_header,omitempty"`
+	Port       uint32 `json:"port"`
+	Weight     uint32 `json:"weight"`
+	TLSName    string `json:"tls_name,omitempty"`
 }
 
 type DomainChallenge struct {
@@ -387,6 +404,16 @@ func normalizeOrigins(input []OriginInput) ([]Origin, error) {
 		if err != nil {
 			return nil, err
 		}
+		hostHeader := item.HostHeader
+		if hostHeader == "" && net.ParseIP(host) == nil {
+			hostHeader = host
+		}
+		if hostHeader != "" {
+			hostHeader, err = normalizeHostname(hostHeader, false)
+			if err != nil || net.ParseIP(hostHeader) != nil {
+				return nil, ErrInvalid
+			}
+		}
 		tlsName := ""
 		if item.Scheme == "http" {
 			if item.TLSName != "" {
@@ -402,12 +429,12 @@ func normalizeOrigins(input []OriginInput) ([]Origin, error) {
 				}
 			}
 		}
-		key := fmt.Sprintf("%s|%s|%d", item.Scheme, host, item.Port)
+		key := fmt.Sprintf("%s|%s|%s|%d", item.Scheme, host, hostHeader, item.Port)
 		if seen[key] {
 			return nil, ErrConflict
 		}
 		seen[key] = true
-		out = append(out, Origin{Scheme: item.Scheme, Host: host, Port: item.Port, Weight: item.Weight, TLSName: tlsName})
+		out = append(out, Origin{Scheme: item.Scheme, Host: host, HostHeader: hostHeader, Port: item.Port, Weight: item.Weight, TLSName: tlsName})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
@@ -419,6 +446,9 @@ func normalizeOrigins(input []OriginInput) ([]Origin, error) {
 		}
 		if a.Port != b.Port {
 			return a.Port < b.Port
+		}
+		if a.HostHeader != b.HostHeader {
+			return a.HostHeader < b.HostHeader
 		}
 		if a.Weight != b.Weight {
 			return a.Weight < b.Weight
@@ -462,7 +492,7 @@ func digestOfSnapshot(label string, enabled bool, domains []string, origins []Or
 		fmt.Fprintf(h, "D%d:%s\n", len(domain), domain)
 	}
 	for _, origin := range origins {
-		fmt.Fprintf(h, "O%s|%s|%d|%d|%s\n", origin.Scheme, origin.Host, origin.Port, origin.Weight, origin.TLSName)
+		fmt.Fprintf(h, "O%s|%s|%s|%d|%d|%s\n", origin.Scheme, origin.Host, origin.HostHeader, origin.Port, origin.Weight, origin.TLSName)
 	}
 	var out [32]byte
 	copy(out[:], h.Sum(nil))

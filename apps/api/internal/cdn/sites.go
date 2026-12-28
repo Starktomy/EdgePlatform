@@ -28,7 +28,7 @@ func hexBytes(value string) ([]byte, error) {
 func originsFingerprint(origins []Origin) string {
 	var b strings.Builder
 	for _, origin := range origins {
-		fmt.Fprintf(&b, "%s|%s|%d|%d|%s\n", origin.Scheme, origin.Host, origin.Port, origin.Weight, origin.TLSName)
+		fmt.Fprintf(&b, "%s|%s|%s|%d|%d|%s\n", origin.Scheme, origin.Host, origin.HostHeader, origin.Port, origin.Weight, origin.TLSName)
 	}
 	return b.String()
 }
@@ -61,8 +61,8 @@ func loadOrigins(ctx context.Context, tx *sql.Tx, versionID string) ([]Origin, e
 	if versionID == "" {
 		return []Origin{}, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT scheme,host,port,weight,COALESCE(tls_name,'')
- FROM origins WHERE version_id=UNHEX(?) ORDER BY scheme,host,port,weight,tls_name`, versionID)
+	rows, err := tx.QueryContext(ctx, `SELECT scheme,host,port,weight,COALESCE(tls_name,''),COALESCE(host_header,'')
+ FROM origins WHERE version_id=UNHEX(?) ORDER BY scheme,host,port,weight,tls_name,host_header`, versionID)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +71,7 @@ func loadOrigins(ctx context.Context, tx *sql.Tx, versionID string) ([]Origin, e
 	for rows.Next() {
 		var origin Origin
 		var port uint16
-		if err := rows.Scan(&origin.Scheme, &origin.Host, &port, &origin.Weight, &origin.TLSName); err != nil {
+		if err := rows.Scan(&origin.Scheme, &origin.Host, &port, &origin.Weight, &origin.TLSName, &origin.HostHeader); err != nil {
 			return nil, err
 		}
 		origin.Port = uint32(port)
@@ -171,7 +171,7 @@ func insertVersion(ctx context.Context, tx *sql.Tx, siteID string, revision, bas
 		tlsName := nullString(origin.TLSName)
 		_, err = tx.ExecContext(ctx, `INSERT INTO origins
  (id,version_id,scheme,host,port,host_header,tls_name,weight,probe_path)
- VALUES(UNHEX(?),UNHEX(?),?,?,?,?,?,?, '/')`, originID, versionID, origin.Scheme, origin.Host, uint16(origin.Port), origin.Host, tlsName, origin.Weight)
+ VALUES(UNHEX(?),UNHEX(?),?,?,?,?,?,?, '/')`, originID, versionID, origin.Scheme, origin.Host, uint16(origin.Port), origin.HostHeader, tlsName, origin.Weight)
 		if err != nil {
 			return "", err
 		}
@@ -333,7 +333,7 @@ func (s *Service) CreateSite(ctx context.Context, actor, project, key string, in
 		_, err = tx.ExecContext(ctx, `INSERT INTO origins
  (id,version_id,scheme,host,port,host_header,tls_name,weight,probe_path)
  VALUES(UNHEX(?),UNHEX(?),?,?,?,?,?,?, '/')`, originID, versionID, origin.Scheme, origin.Host,
-			uint16(origin.Port), origin.Host, nullString(origin.TLSName), origin.Weight)
+			uint16(origin.Port), origin.HostHeader, nullString(origin.TLSName), origin.Weight)
 		if err != nil {
 			return SiteCreated{}, err
 		}
