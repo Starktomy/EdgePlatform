@@ -18,7 +18,7 @@ from replica_smoke import (LOOPBACK, ROOT, Website, certificates, configuration,
 class LocalMariaDB:
     """The only administrative connection uses a socket inside this run's private directory."""
 
-    def __init__(self, stack, directory, env):
+    def __init__(self, stack, directory, env, *, server_id=None, standby=False):
         base = Path(os.environ.get('MARIADB_BASEDIR', '/usr')).resolve(strict=True)
         self.directory = directory
         self.env = env.copy()
@@ -59,6 +59,10 @@ class LocalMariaDB:
                         '--require-secure-transport', '--ssl-ca=' + self.cert['ca_file'],
                         '--ssl-cert=' + self.cert['cert_file'], '--ssl-key=' + self.cert['key_file'],
                         '--log-error=' + str(directory / 'mariadb.log')]
+        if server_id is not None:
+            self.command.extend([f'--server-id={server_id}', '--binlog-format=ROW', '--sync-binlog=1',
+                                 '--log-bin=edge-bin', '--relay-log=edge-relay', '--log-slave-updates',
+                                 '--skip-slave-start', '--read-only=' + ('1' if standby else '0')])
 
     def sql(self, query):
         # Only the process we started can be the target of SET GLOBAL. Never
@@ -97,14 +101,15 @@ class LocalMariaDB:
             self.proc = None
 
 
-def exercise(stack, work):
-    api = Path(os.environ['EDGE_API_BIN']).resolve(strict=True)
+def private_environment(work):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(('EDGE_', 'MYSQL', 'MARIADB', 'TEST_DB_'))
            and k.lower() not in ('http_proxy', 'https_proxy', 'all_proxy')}
     env.update(HOME=str(work), TMPDIR=str(work))
-    db = LocalMariaDB(stack, work, env)
-    db.start()
+    return env
+
+
+def migrate(work, env, api, db, port, ca_file):
     name = 'edge' + secrets.token_hex(8)
     db_password = secrets.token_hex(32)
     pwd_file = write(work / 'db-password', db_password)
@@ -116,11 +121,18 @@ def exercise(stack, work):
     subprocess.run([api, 'migrate', '--config', migration, '--schema', ROOT / 'db/schema.sql'],
                    env=env, check=True, timeout=30)
 
+    return dict(name=name, user=name, password_file=pwd_file, address=f'{LOOPBACK}:{port}', ca_file=ca_file)
+
+
+def exercise(stack, work):
+    api = Path(os.environ['EDGE_API_BIN']).resolve(strict=True)
+    env = private_environment(work)
+    db = LocalMariaDB(stack, work, env)
+    db.start()
+    app = migrate(work, env, api, db, db.port, db.cert['ca_file'])
     cert = certificates(work / 'service-tls')
     env['SSL_CERT_FILE'] = cert['ca_file']
     smtp, code = stack.enter_context(mailbox(cert))
-    app = dict(name=name, user=name, password_file=pwd_file, address=f'{LOOPBACK}:{db.port}',
-               ca_file=db.cert['ca_file'])
     a, b = configuration(work, app, cert, smtp)
     configs = [write(work / f'replica-{i}.json', cfg) for i, cfg in enumerate((a, b))]
 

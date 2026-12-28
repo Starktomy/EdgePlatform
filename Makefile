@@ -37,7 +37,7 @@ integration: schema smoke
 	EDGE_COMMERCE_TEST_SOCKET="$${TEST_DB_SOCKET}" EDGE_CDN_TEST_SOCKET="$${TEST_DB_SOCKET}" \
 	go test -count=1 -race ./apps/api/...
 
-SERVICE_TESTS = replica-smoke restore-smoke ingress-smoke database-restart-smoke node-restart-smoke
+SERVICE_TESTS = replica-smoke restore-smoke ingress-smoke database-restart-smoke database-failover-smoke node-restart-smoke
 
 .PHONY: $(SERVICE_TESTS)
 $(SERVICE_TESTS): web

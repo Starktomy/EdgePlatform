@@ -18,7 +18,7 @@ EdgeNode ── 主动建立 gRPC 连接 ─────────────
 
 示例地址、域名、邮箱和文件名都需要按环境核对。入口切换可能打断在途请求。客户端应查询请求结果，支持幂等键的操作以原请求内容和原键重试。节点控制流会重连并增加会话代次。
 
-**验收范围**覆盖同机独立进程、真实 HAProxy、MariaDB 只读与停机重启、跨库逻辑恢复。跨主机入口漂移、数据库自动选主和整机房故障仍需在部署环境演练。SMTP 使用本地 TLS 中继验证。公网 CA、客户 DNS 和支付渠道未参与这组验收。
+**验收范围**覆盖同机独立进程、真实 HAProxy、MariaDB 只读与停机重启、两库复制追平后受控切换、跨库逻辑恢复。跨主机入口漂移、数据库自动选主和整机房故障仍需在部署环境演练。SMTP 使用本地 TLS 中继验证。公网 CA、客户 DNS 和支付渠道未参与这组验收。
 
 ## 构建和安装
 
@@ -211,7 +211,7 @@ mariadb --defaults-file=/secure/restore.cnf --binary-mode --database=edge_restor
 
 ## 在源码仓库复验
 
-在隔离的 Linux 测试环境安装构建依赖、Python 3.11.4+、OpenSSL 和 MariaDB 客户端。除 `database-restart-smoke` 外，以下测试需通过 `TEST_DB_SOCKET` 连接专用 MariaDB 测试实例，使用有权限管理临时库和临时账号的本地 root。请勿连接业务实例。测试使用回环地址和临时 TLS 邮件中继。
+在隔离的 Linux 测试环境安装构建依赖、Python 3.11.4+、OpenSSL 和 MariaDB 客户端。除 `database-restart-smoke` 和 `database-failover-smoke` 外，以下测试需通过 `TEST_DB_SOCKET` 连接专用 MariaDB 测试实例，使用有权限管理临时库和临时账号的本地 root。请勿连接业务实例。测试使用回环地址和临时 TLS 邮件中继。
 
 | 命令 | 核验内容 |
 | --- | --- |
@@ -219,5 +219,6 @@ mariadb --defaults-file=/secure/restore.cnf --binary-mode --database=edge_restor
 | `make replica-smoke` | 迁移、MFA、分页、幂等、强停副本、整套重启、设备重连和跨副本注销 |
 | `make ingress-smoke` | 使用真实 HAProxy，验证前后端 TLS、Host 过滤、来源重写、轮流强停两个后端和数据库连接恢复。可设 `HAPROXY_BIN` |
 | `make database-restart-smoke` | 使用独立的临时 MariaDB 服务和 TLS 账号，验证证书、只读、停机、重启及节点新回执。`MARIADB_BASEDIR` 默认 `/usr`，需包含 `bin/mariadb-install-db`、`sbin/mariadbd` 和系统表脚本，`localhost` 须解析为回环地址 |
+| `make database-failover-smoke` | 两个临时 MariaDB 经 TLS 异步复制。冻结旧库写入、核对二进制日志位点、停旧库、切换测试入口、提升备库。核验两站会话、幂等、节点重连和新旧回执。依赖同上一项，未模拟随机宕机或自动选主 |
 | `make node-restart-smoke` | 在回执入库前和入库后、确认前分别强停 EdgeNode 及其当前 API，核验重启后原始回执编号、执行代次和去重 |
 | `make restore-smoke` | 用 `mariadb-dump` 实际导出再导入另一个库，核验快照时的注销、吊销状态、原设备身份和未决探测。可设 `MARIADB_DUMP_BIN` |
