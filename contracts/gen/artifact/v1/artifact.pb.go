@@ -281,7 +281,6 @@ type RouterPlan struct {
 	Peers              []*Peer                `protobuf:"bytes,5,rep,name=peers,proto3" json:"peers,omitempty"`
 	Links              []*Link                `protobuf:"bytes,6,rep,name=links,proto3" json:"links,omitempty"`
 	StaticNetworkRef   []byte                 `protobuf:"bytes,7,opt,name=static_network_ref,json=staticNetworkRef,proto3" json:"static_network_ref,omitempty"`
-	OspfBfdRef         []byte                 `protobuf:"bytes,8,opt,name=ospf_bfd_ref,json=ospfBfdRef,proto3" json:"ospf_bfd_ref,omitempty"`
 	RpkiPolicyRef      []byte                 `protobuf:"bytes,9,opt,name=rpki_policy_ref,json=rpkiPolicyRef,proto3" json:"rpki_policy_ref,omitempty"`
 	OriginPolicyRef    []byte                 `protobuf:"bytes,10,opt,name=origin_policy_ref,json=originPolicyRef,proto3" json:"origin_policy_ref,omitempty"`
 	FibMode            string                 `protobuf:"bytes,11,opt,name=fib_mode,json=fibMode,proto3" json:"fib_mode,omitempty"`
@@ -364,13 +363,6 @@ func (x *RouterPlan) GetLinks() []*Link {
 func (x *RouterPlan) GetStaticNetworkRef() []byte {
 	if x != nil {
 		return x.StaticNetworkRef
-	}
-	return nil
-}
-
-func (x *RouterPlan) GetOspfBfdRef() []byte {
-	if x != nil {
-		return x.OspfBfdRef
 	}
 	return nil
 }
@@ -1329,7 +1321,7 @@ const file_artifact_proto_rawDesc = "" +
 	"\tTransport\x12\v\n" +
 	"\aUNKNOWN\x10\x00\x12\a\n" +
 	"\x03TCP\x10\x01\x12\a\n" +
-	"\x03UDP\x10\x02\"\xd0\x03\n" +
+	"\x03UDP\x10\x02\"\xae\x03\n" +
 	"\n" +
 	"RouterPlan\x126\n" +
 	"\x06intent\x18\x01 \x01(\v2\x1e.edge.control.v1.RoutingIntentR\x06intent\x120\n" +
@@ -1339,9 +1331,7 @@ const file_artifact_proto_rawDesc = "" +
 	"routerIdV4\x12,\n" +
 	"\x05peers\x18\x05 \x03(\v2\x16.edge.artifact.v1.PeerR\x05peers\x12,\n" +
 	"\x05links\x18\x06 \x03(\v2\x16.edge.artifact.v1.LinkR\x05links\x12,\n" +
-	"\x12static_network_ref\x18\a \x01(\fR\x10staticNetworkRef\x12 \n" +
-	"\fospf_bfd_ref\x18\b \x01(\fR\n" +
-	"ospfBfdRef\x12&\n" +
+	"\x12static_network_ref\x18\a \x01(\fR\x10staticNetworkRef\x12&\n" +
 	"\x0frpki_policy_ref\x18\t \x01(\fR\rrpkiPolicyRef\x12*\n" +
 	"\x11origin_policy_ref\x18\n" +
 	" \x01(\fR\x0foriginPolicyRef\x12\x19\n" +

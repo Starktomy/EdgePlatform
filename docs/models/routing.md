@@ -169,25 +169,6 @@ FOREIGN KEY(link_id,left_plan,right_plan) REFERENCES backbone_links(id,left_plan
 CHECK(plan_id=left_plan OR plan_id=right_plan)
 ```
 
-## OSPFInterface · BIRD OSPFv3 接口与区域
-
-表 `ospf_interfaces`
-
-| 字段 | 含义 | SQL 定义 | Go 类型 |
-| --- | --- | --- | --- |
-| `id` | 主键 | `BINARY(16) PRIMARY KEY` | `[]byte` |
-| `plan_id` | 路由计划 | `BINARY(16) NOT NULL` | `[]byte` |
-| `if_name` | 接口名 | `VARCHAR(96) NOT NULL` | `string` |
-| `area_id` | OSPF区域 | `INT UNSIGNED NOT NULL` | `uint32` |
-| `cost` | 路由成本 | `INT UNSIGNED NOT NULL` | `uint32` |
-| `passive` | 被动模式 | `BOOLEAN NOT NULL` | `bool` |
-
-```sql
-UNIQUE(plan_id,if_name)
-CHECK(cost BETWEEN 1 AND 65535)
-FOREIGN KEY(plan_id) REFERENCES router_plans(id)
-```
-
 ## BFDProfile · BIRD BFD 定时参数
 
 表 `bfd_profiles`

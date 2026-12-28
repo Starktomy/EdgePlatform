@@ -32,7 +32,6 @@ message RouterPlan {
   repeated Peer peers = 5;
   repeated Link links = 6;
   bytes static_network_ref = 7;
-  bytes ospf_bfd_ref = 8;
   bytes rpki_policy_ref = 9;
   bytes origin_policy_ref = 10;
   string fib_mode = 11;

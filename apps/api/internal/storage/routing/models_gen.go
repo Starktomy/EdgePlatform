@@ -110,18 +110,6 @@ type WireGuardEnd struct {
 
 func (WireGuardEnd) TableName() string { return "wireguard_ends" }
 
-// OSPFInterface stores ospf_interfaces. BIRD OSPFv3 接口与区域
-type OSPFInterface struct {
-	ID      []byte `db:"id" json:"-"`      // 主键
-	PlanID  []byte `db:"plan_id" json:"-"` // 路由计划
-	IfName  string `db:"if_name" json:"-"` // 接口名
-	AreaID  uint32 `db:"area_id" json:"-"` // OSPF区域
-	Cost    uint32 `db:"cost" json:"-"`    // 路由成本
-	Passive bool   `db:"passive" json:"-"` // 被动模式
-}
-
-func (OSPFInterface) TableName() string { return "ospf_interfaces" }
-
 // BFDProfile stores bfd_profiles. BIRD BFD 定时参数
 type BFDProfile struct {
 	ID         []byte `db:"id" json:"-"`         // 主键

@@ -1529,19 +1529,6 @@ CREATE TABLE wireguard_ends (
   CHECK(plan_id=left_plan OR plan_id=right_plan)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
--- @model routing OSPFInterface BIRD OSPFv3 接口与区域
-CREATE TABLE ospf_interfaces (
-  id BINARY(16) PRIMARY KEY,
-  plan_id BINARY(16) NOT NULL,
-  if_name VARCHAR(96) NOT NULL,
-  area_id INT UNSIGNED NOT NULL,
-  cost INT UNSIGNED NOT NULL,
-  passive BOOLEAN NOT NULL,
-  UNIQUE(plan_id,if_name),
-  CHECK(cost BETWEEN 1 AND 65535),
-  FOREIGN KEY(plan_id) REFERENCES router_plans(id)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
 -- @model routing BFDProfile BIRD BFD 定时参数
 CREATE TABLE bfd_profiles (
   id BINARY(16) PRIMARY KEY,
