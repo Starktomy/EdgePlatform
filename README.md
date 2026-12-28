@@ -1,59 +1,142 @@
 # EdgePlatform
 
-Edge 使用一个 Git 仓库管理平台控制面、节点、两个前端与接口规范。各应用拥有独立构建和发布边界。客户可以购买订阅代理、HTTP 或 SOCKS5 正向代理和 CDN。BGP 只面向平台网络管理员。所有设备共用 EdgeNode 和设备 mTLS 身份。订阅核心仅允许 sing-box。客户与员工分别登录，AI 默认关闭。
+EdgePlatform 是一个多租户边缘服务平台，统一管理订阅代理、HTTP / SOCKS5 正向代理和 CDN。客户在 **EdgePortal** 购买服务、配置资源、查看用量。运营人员在 **EdgeConsole** 核对收款、管理机器和发布站点。BGP 与 WireGuard 仅向获授权的网络管理员开放。
 
-**本地开发版可以验证从模拟付款到节点交付和用量回传。** 已接入 223 个 HTTP 操作中的 94 个。订阅支持十种 sing-box 协议，正向代理支持 HTTP 和 SOCKS5。当前代理目标限启动时指定的回环 TCP 服务。生产支付、公网出口和跨机房容灾仍需开发和验收。
+一台机器可以同时运行代理、CDN 和路由服务。**EdgeNode** 用同一份机器身份接收配置，交给本机工作进程执行，再把回执和用量送回 **EdgeAPI**。代理连接和网站请求直接到达边缘节点。
 
-**EdgeNode 统一接收控制指令。** 路由由独立的 `edge-router` 配合 BIRD 和 Linux 内核 WireGuard 执行。Rust / Pingora CDN 支持多站点 HTTPS、内存和磁盘缓存、多源站、结构化 WAF、按路径清理、托管 DNS、ACME、用量上报和多区域配置发布。管理员可为已验证快照启用自动续期。公网 DNS 和外部 CA 仍待实测。见 [CDN 构建和验收](apps/cdn/README.md)。
+[快速启动](#快速启动) · [系统架构](#系统架构) · [功能与限制](#功能与限制) · [自动化验收](#自动化验收) · [代码与文档](#代码与文档)
 
-[查看 2026-12-28 全流程审查、修复记录和下一步](docs/review-2026-12-28.md)
+> **当前版本适合本地开发和隔离测试。** 收款使用模拟渠道，代理出口仅允许指定的本机 TCP 目标。生产服务入口、真实支付、数据库升级迁移和跨机房容灾仍待完成。详见[全流程审查与验证记录](docs/review-2026-12-28.md)。
 
 ## 快速启动
 
-使用 Go 1.27.5、Node.js 22.12+、OpenSSL 和独立的 MariaDB 测试实例。将示例路径替换为本地测试库的 socket，确保当前用户可使用 MariaDB 客户端建库和删库。
+在 Linux 上准备 Bash、GNU Make、Go 1.27.5、Node.js 22.12+、npm、OpenSSL、MariaDB 客户端和**独立的 MariaDB 测试实例**。体验两个网站无需安装 Rust、BIRD 或 WireGuard。
 
-~~~bash
+在仓库根目录执行以下命令。请将 `TEST_DB_SOCKET` 改为测试实例的 Unix socket 路径。启动脚本需要创建和删除临时数据库，**请勿连接业务实例**。
+
+```bash
 export TEST_DB_SOCKET=/path/to/test-mariadb.sock
 npm --prefix apps/portal ci
 npm --prefix apps/console ci
 make dev
-~~~
+```
 
-客户站使用 [localhost:28443](https://localhost:28443)，员工站使用 [127.0.0.1:29443](https://127.0.0.1:29443)。两站和两个 gRPC 控制进程只监听回环地址。启动日志给出控制地址、临时密码及测试信箱所在目录，退出后清理测试库。正向代理通过单个测试节点转发至指定的回环目标。运行和测试步骤见[本地运行与验收](docs/development.md)。
+默认以 `root` 通过 socket 登录数据库。可用 `EDGE_DEV_DB_USER` 指定开发账号，用 `MARIADB_BIN` 指定客户端的绝对路径。
 
-## 导航
+`make dev` 构建两个前端，启动一个 HTTPS 服务和两个独立的 gRPC 控制进程。所有入口只监听本机回环地址。两个网站使用不同的主机名隔离会话，请按日志中的完整地址访问。开发证书为本次生成的自签证书，可在临时目录中核对 `cert.pem`。
 
-| 阅读目标 | 文件 |
-| --- | --- |
-| 用户、运营、产品和设备的全流程 | [目标架构](docs/architecture.md) |
-| 业务模型、字段、外键和约束 | [15 个业务域的模型字典](docs/models/README.md) · [空库 DDL](db/schema.sql) |
-| 订单、收款、审核、控制任务等状态转换 | [状态图机器定义](apps/api/internal/lifecycle/states.json) |
-| 代理核心如何运行、选择依据及实测 | [EdgeProxy 设计](docs/spec/proxy.md) |
-| CDN 构建、验收和后续工作 | [运行手册](apps/cdn/README.md) · [OpenFlare 全链路对照](docs/spec/cdn-openflare.md) · [Rust / Pingora 引擎与性能验证](docs/spec/cdn.md) |
-| 数据、代码、接口与可靠性规则 | [工程与事务规范](docs/spec/standards.md) |
-| 编码依赖、运营指标、交付验收 | [实施顺序](docs/spec/implementation.md) |
-| HTTP 请求响应和受众 | [OpenAPI](contracts/http/openapi.json) · [权限索引](contracts/http/routes.csv) |
-| 机器通信和数据面 | [控制流](contracts/proto/control.proto) · [本机 UDS](contracts/proto/local.proto) · [授权](contracts/proto/access.proto) · [配置制品](contracts/proto/artifact.proto) |
-| 上游需求追溯 | [Xboard 路由](docs/reference/xboard-routes.csv) · [设置](docs/reference/xboard-settings.csv) |
-| 应用边界 | [用户端](apps/portal/README.md) · [员工端](apps/console/README.md) · [公用组件](packages/ui/README.md) · [部署](deploy/README.md) |
+| 入口 | 默认地址 | 首次使用 |
+| --- | --- | --- |
+| EdgePortal 客户站 | [https://localhost:28443](https://localhost:28443) | 用测试邮箱注册，选择组织和项目 |
+| EdgeConsole 员工站 | [https://127.0.0.1:29443](https://127.0.0.1:29443) | 用预置的员工账号登录并完成二次验证 |
+| 设备控制服务 | 日志 `Node endpoints` 后的两个随机端口 | 供 EdgeNode 注册、续签和建立控制连接 |
 
-## 本地校验
+### 验证第一笔订单
 
-使用 Go 1.27.5、Python 3.11+、GNU Make 和 gofmt。Python 包版本见 `tools/requirements.txt`。在仓库根执行。
+在日志的 `Local test files` 后找到本次临时目录。验证码只写入其中的 `mailbox.jsonl`，不会对外发信。目录还包含临时密码和私钥，请勿分享。
 
-~~~bash
+1. 在客户站选择“注册新账户”，输入测试邮箱和密码，点击“获取验证码”，再从信箱中读取该邮箱最新的 `register` 验证码。登录后选择个人组织和默认项目。
+2. 选择套餐，获取报价并下单。点击“模拟付款”并确认。订单完成后，核对合同、项目权益和交易流水。
+3. 在员工站使用 `finance@example.test` 和 `staff-password` 文件中的密码登录。从信箱读取 `staff_mfa` 验证码，按订单号核对金额和入账状态。
+
+**订单完成表示合同和项目权益已就绪。** 验证实际转发还需要接入节点、发布配置并检查回执。`make dev` 会编译 `edge-node` 和 `edge-proxy`，这两个进程需要单独启动。
+
+- 手动接入时，用 `machine@example.test` 和 `machine-password` 文件中的密码登录员工站，创建机器并签发一次性令牌，然后按[节点注册与代理验收](docs/development.md#本地接入一个-edgenode)操作。
+- 自动验收时，按[测试指引](#自动化验收)运行 `make smoke`。脚本会创建独立的测试环境并启动节点和代理。
+
+完成体验后按 `Ctrl+C`。正常退出会删除本次临时库和测试文件。下次启动会生成新的设备 CA，需要重新注册测试节点。
+
+## 系统架构
+
+```mermaid
+flowchart TB
+    Portal["EdgePortal · 客户"] -->|HTTPS| API["EdgeAPI · Go"]
+    Console["EdgeConsole · 员工"] -->|HTTPS| API
+    API <--> DB[(MariaDB)]
+    API <-->|双向 gRPC · mTLS| Agent["edge-node"]
+    Client["代理客户端"] ==> Proxy
+    Agent <-->|Unix socket| Proxy["edge-proxy · Go / sing-box"]
+    Agent <-->|Unix socket| Router["edge-router · Go"]
+    Agent <-->|Unix socket| CDN["edge-cdn · Rust / Pingora"]
+    Visitor["网站访客"] ==> CDN
+    Router --> Bird["BIRD · BGP / BFD"]
+    Router --> WG["Linux · WireGuard"]
+    Bird --> Kernel["Linux 路由表"]
+    classDef control fill:#e6f0ff,stroke:#4876ba,color:#12376c
+    classDef worker fill:#e1f6f1,stroke:#30957e,color:#0d4b41
+    classDef endpoint fill:#f6f8fa,stroke:#94a3b8,color:#26354b
+    class API,Agent control
+    class Proxy,Router,CDN,Bird worker
+    class Portal,Console,DB,Client,Visitor,WG,Kernel endpoint
+```
+
+- **两个网站**均使用 Vue 3 和 TypeScript，独立构建，可分域名部署。业务接口统一使用 `/api/v1`，员工接口位于 `/api/v1/admin/`。订阅客户端通过 `GET /s/{token}` 下载配置。
+- **设备控制**以 `Machine` 为单位。EdgeNode 主动连接控制服务，首次注册使用一次性令牌，后续用设备证书认证。连接中断后可切换控制进程，重发已落盘但尚未确认的回执。开发环境的两个控制进程共享 MariaDB 和设备 CA。
+- **节点进程**按需启用。纯 CDN 节点只运行 `edge-node` 和 `edge-cdn`。同机再启用代理和路由时，会增加 `edge-proxy`、`edge-router` 和 `bird`，共五个常驻用户态进程。Linux 内核负责路由转发和 WireGuard。
+
+## 功能与限制
+
+[接口清单](contracts/http/routes.csv)按受众、权限和实现状态列出各项操作。标为“本地已实现”的接口可以在开发环境调用，部分功能还需通过 API 操作。AI、Pages、SmartDNS、Wasm 和 Tunnel 仍为预留能力。
+
+### 代理
+
+- **订阅代理**使用 [EdgeProxy 锁定的 sing-box 版本](apps/proxy/go.mod)作为内嵌核心，支持 VLESS、VMess、Trojan、Shadowsocks、Hysteria、Hysteria2、TUIC、Naive、AnyTLS 和 Mieru。客户可分别轮换下载链接和连接身份。下载只返回已授权、已发布且有健康副本的线路。
+- **账号密码代理**支持 HTTP、CONNECT 和 SOCKS5 TCP。客户可以签发账号、换密和撤销。节点应用新配置后会断开失效凭据的旧连接。
+
+每次向节点分配代理服务时需选择一种模式。两种模式都只允许连接启动时指定的 `127.0.0.1:端口`，尚未开放公网出口和 UDP 目标。用量批次可持久化重传，进程重启后的剩余额度恢复和跨节点对账仍待完成。
+
+### CDN
+
+客户创建站点、验证域名、配置源站。运营人员选择节点并发布配置快照。站点可部署到多个区域，逐个副本核对回执。各节点独立维护缓存，跨区域流量调度和缓存同步仍待实现。
+
+- **请求处理**支持 HTTPS、HTTP/2、结构化 WAF、内存与磁盘缓存、按路径或前缀清理。每站可配置 1 至 8 个固定 IP 源站，按权重选源，支持健康探测和故障切换。
+- **证书与 DNS**支持 Cloudflare、RFC 2136 和单主机名 ACME DNS-01 签发与续签。配置快照可单独启用自动续期。公网 DNS 和外部 CA 尚未实测。`EDGE_ACME_DIRECTORY` 默认指向正式 CA，联调时请显式指定测试 CA 的目录 URL。
+- **用量**按站点记录请求数、交付字节和带宽样本。计量数据可查询，正式账单结算仍待接入。
+
+### 运营网络
+
+网络管理员授权前缀、预览计划，经两名独立审核人批准后发布。`edge-router` 检查配置并协调 BIRD 重载。只有显式列入 `export_prefixes` 的前缀才可向邻居宣告。内核路由安装策略支持 `full`、`filtered`、`default` 和 `none`。WireGuard 只随获批的 BGP 骨干链路启用，无需单独的管理隧道。
+
+审批与回滚流程在 API 测试中使用模拟回执。双栈 eBGP、BFD 撤路和 WireGuard 握手使用隔离网络中的真实进程及内核验证。真实上游全表和双机协同回滚仍待验收。
+
+## 自动化验收
+
+使用 Python 3.11+，在仓库根目录创建虚拟环境。仅运行 `make check` 时无需启动数据库或安装前端依赖。
+
+```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python3 -m pip install -r tools/requirements.txt
-make generate
-make proto
 make check
-make test
-make docs
-~~~
+```
 
-`make check` 校验 HTTP 语法、受众、状态图覆盖、生成文件一致性、四份 Protobuf、Go vet 和单元测试。`make test` 对业务包执行竞态检测，需要 CGO 和 C 编译器。`make docs` 生成 `dist/edge-platform.html` 离线手册。手册只读取本仓库的资料。`make proto` 将指定版本的 Go 插件安装到临时目录，从四份 Protobuf 重新生成 `contracts/gen`。首次运行需要下载依赖。
+**首次联调推荐运行 `make smoke`。** 沿用快速启动中的两个网站依赖和 `TEST_DB_SOCKET`，无需保持 `make dev` 运行。测试会注册真实节点，模拟控制进程故障，验证节点重连，并通过 HTTP、SOCKS5 和 VLESS 访问本地目标。
 
-在隔离 MariaDB 测试实例设置 `TEST_DB_SOCKET`，可通过 `MARIADB_BIN` 指定客户端，运行 `make schema`。测试建临时随机库并在结束时清理该库，要求测试账户拥有相应权限。禁止指向实际业务库。测试覆盖唯一键、外键和部分 CHECK。安装两站依赖后使用 `make integration` 运行约束校验、真实 HTTPS 测试和数据库竞态测试。另可按[本地开发指引](docs/development.md)运行 `make browser`。
+| 命令 | 验证范围 | 额外条件 |
+| --- | --- | --- |
+| `make check` | HTTP 路由与 OpenAPI、状态图、模型、Protobuf、Go vet 和单元测试 | Go 与上述 Python 环境 |
+| `make test` | Go 竞态检测 | CGO 和 C 编译器 |
+| `make schema` | 空库建表、唯一键、外键和检查约束 | 隔离 MariaDB 测试实例 |
+| `make integration` | `schema`、`smoke` 和 API 数据库竞态测试 | 快速启动环境、测试库 root 权限、CGO |
+| `make browser` | 客户下单、员工二次验证、节点接入等浏览器操作 | 先执行 `npm --prefix tests/browser ci`，用 `CHROME_PATH` 指定 Chromium |
+| `make cdn-check` | Rust 格式、Clippy 和单元测试 | Rust / Cargo 1.93+ 及 [CDN 构建依赖](apps/cdn/README.md) |
+| `make cdn-smoke` | 真实 Rust 进程、HTTPS 回源、缓存、WAF、清理和用量回传 | `smoke` 环境、CDN 构建依赖、支持 HTTP/2 的 curl |
+| `make routing-integration` | BIRD 配置、双栈 eBGP、BFD 撤路和内核 WireGuard | 仅限隔离实验环境，需要网络命名空间权限、BIRD 2、birdc、iproute2 和 util-linux |
 
-`docs/reference/proxybench` 保留对照实验，不参与产品构建。对照使用上游的独立工具链。代理运行时只为 sing-box 与 Go 正向代理保留执行接口。CDN 单独运行 `make cdn-check` 和 `make cdn-smoke` 校验。
+## 代码与文档
+
+仓库通过 [Go workspace](go.work) 管理 API、节点、代理和共享契约。CDN 使用 Cargo，两个网站分别使用 npm。生成的 Go 代码已随仓库提交，首次构建无需手动生成。
+
+| 任务 | 主要代码与资料 |
+| --- | --- |
+| 理解产品和部署边界 | [目标架构](docs/architecture.md) · [部署边界](deploy/README.md) · [实施顺序](docs/spec/implementation.md) |
+| 修改客户站或员工站 | [EdgePortal](apps/portal/README.md) · [EdgeConsole](apps/console/README.md) · [共享组件](packages/ui/README.md) |
+| 开发业务接口 | [EdgeAPI](apps/api/internal) · [OpenAPI](contracts/http/openapi.json) · [工程规范](docs/spec/standards.md) |
+| 修改数据模型 | [模型字典](docs/models/README.md) · [建表 SQL](db/schema.sql) · [字段词典](db/fields.tsv) · [状态转换](apps/api/internal/lifecycle/states.json) |
+| 接入机器或工作进程 | [EdgeNode](apps/node/internal/agent) · [本地运行与验收](docs/development.md) · [控制流](contracts/proto/control.proto) · [本机通信](contracts/proto/local.proto) · [授权](contracts/proto/access.proto) · [配置制品](contracts/proto/artifact.proto) |
+| 维护代理 | [EdgeProxy](apps/proxy) · [代理设计](docs/spec/proxy.md) · [协议评估](docs/reference/protocol-security-review.md) · [第三方声明](apps/proxy/THIRD_PARTY_NOTICES.md) |
+| 维护 CDN | [运行手册](apps/cdn/README.md) · [引擎设计](docs/spec/cdn.md) · [OpenFlare 对照](docs/spec/cdn-openflare.md) |
+| 维护运营网络 | [计划与审批](apps/api/internal/routing) · [路由执行与隔离测试](apps/node/internal/routing) |
+| 追溯 Xboard 需求 | [路由映射](docs/reference/xboard-routes.csv) · [设置映射](docs/reference/xboard-settings.csv) |
+
+修改 `db/schema.sql` 或 `db/fields.tsv` 后运行 `make generate`，修改 `contracts/proto` 后运行 `make proto`，再用 `make check` 校验。运行 `make docs` 可生成离线手册 `dist/edge-platform.html`。
