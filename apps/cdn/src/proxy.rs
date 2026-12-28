@@ -177,6 +177,7 @@ impl ProxyHttp for Cdn {
         let Some(snap) = self.state.current.load_full().filter(|x| x.live()) else {
             return reject(s, 503).await;
         };
+        let body_empty = s.is_body_empty();
         let req = s.req_header();
         let Some(name) = host(req, self.state.cfg.listen.port()) else {
             return reject(s, 400).await;
@@ -213,20 +214,28 @@ impl ProxyHttp for Cdn {
             .client_addr()
             .and_then(|addr| addr.as_inet())
             .map(|addr| addr.ip());
-        if route
+        match route
             .waf
             .as_ref()
-            .and_then(|policy| policy.evaluate(req, client_ip))
-            == Some(crate::waf::Decision::Block)
+            .and_then(|policy| policy.evaluate(req, client_ip, body_empty))
         {
-            return reject(s, 403).await;
+            Some(crate::waf::Decision::Block) => {
+                if self.state.cfg.access_log {
+                    eprintln!("site={} waf=block", hex::encode(route.binding.site));
+                }
+                return reject(s, 403).await;
+            }
+            Some(crate::waf::Decision::Log) if self.state.cfg.access_log => {
+                eprintln!("site={} waf=observe", hex::encode(route.binding.site))
+            }
+            _ => {}
         }
         let cache_namespace = route.namespace_for_path(path);
         self.state.inflight.fetch_add(1, Ordering::Relaxed);
         c.counted = Some(self.state.clone());
         s.set_read_timeout(Some(Duration::from_secs(30)));
         s.set_write_timeout(Some(Duration::from_secs(30)));
-        if route.ttl > 0 && s.is_body_empty() {
+        if route.ttl > 0 && body_empty {
             c.key = cache::key(s.req_header(), cache_namespace, &name);
         }
         c.meter = snap.meter_context();
@@ -281,7 +290,8 @@ impl ProxyHttp for Cdn {
         c: &mut Request,
         mut error: Box<Error>,
     ) -> Box<Error> {
-        let retry = session.req_header().method.is_idempotent()
+        let retry = session.response_written().is_none()
+            && session.req_header().method.is_idempotent()
             && !session.as_ref().retry_buffer_truncated();
         self.record_origin_failure(c, retry, &mut error);
         error
@@ -295,10 +305,13 @@ impl ProxyHttp for Cdn {
         c: &mut Request,
         _client_reused: bool,
     ) -> Box<Error> {
-        let retry = session.req_header().method.is_idempotent()
+        let retry = session.response_written().is_none()
+            && session.req_header().method.is_idempotent()
             && !session.as_ref().retry_buffer_truncated();
-        self.record_origin_failure(c, retry, &mut error);
-        if !retry {
+        if matches!(error.esource, pingora::ErrorSource::Upstream) {
+            self.record_origin_failure(c, retry, &mut error);
+        } else {
+            // Client disconnects must not evict healthy origins.
             error.set_retry(false);
         }
         error

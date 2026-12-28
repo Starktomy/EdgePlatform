@@ -1,6 +1,7 @@
 use crate::{artifact, snapshot::valid_path};
 use anyhow::{Result, bail, ensure};
 use http::HeaderMap;
+use percent_encoding::percent_decode_str;
 use pingora::http::RequestHeader;
 use std::{net::IpAddr, str::FromStr};
 
@@ -113,10 +114,15 @@ impl Policy {
         })
     }
 
-    pub fn evaluate(&self, request: &RequestHeader, client: Option<IpAddr>) -> Option<Decision> {
+    pub fn evaluate(
+        &self,
+        request: &RequestHeader,
+        client: Option<IpAddr>,
+        body_empty: bool,
+    ) -> Option<Decision> {
         let mut observed = false;
         for rule in &self.rules {
-            if !matches(rule, request, client) {
+            if !matches(rule, request, client, body_empty) {
                 continue;
             }
             match rule.action {
@@ -139,13 +145,33 @@ fn parse_cidr(value: &str) -> Result<(IpAddr, u8)> {
     Ok((network, bits))
 }
 
-fn matches(rule: &Rule, request: &RequestHeader, client: Option<IpAddr>) -> bool {
+fn query_matches(raw: &str, want: &str) -> bool {
+    if raw == want {
+        return true;
+    }
+    if raw.contains('+') {
+        return percent_decode_str(&raw.replace('+', " ")).eq(want.bytes());
+    }
+    percent_decode_str(raw).eq(want.bytes())
+}
+
+fn matches(rule: &Rule, request: &RequestHeader, client: Option<IpAddr>, body_empty: bool) -> bool {
     match &rule.matcher {
-        Matcher::PathPrefix(prefix) => request.uri.path().starts_with(prefix),
+        Matcher::PathPrefix(prefix) => {
+            let path = request.uri.path();
+            // Match the decoded path and reject ambiguous traversal forms
+            // under an enforced path policy before contacting the origin.
+            percent_decode_str(path)
+                .decode_utf8()
+                .map_or(true, |decoded| {
+                    !valid_path(&decoded) || decoded.starts_with(prefix)
+                })
+        }
         Matcher::QueryPair(name, value) => request.uri.query().is_some_and(|query| {
-            query
-                .split('&')
-                .any(|pair| pair.split_once('=') == Some((name.as_str(), value.as_str())))
+            query.split('&').any(|pair| {
+                pair.split_once('=')
+                    .is_some_and(|(k, v)| query_matches(k, name) && query_matches(v, value))
+            })
         }),
         Matcher::HeaderContains(name, marker) => request
             .headers
@@ -156,11 +182,16 @@ fn matches(rule: &Rule, request: &RequestHeader, client: Option<IpAddr>) -> bool
         Matcher::ClientCidr { network, bits } => {
             client.is_some_and(|ip| cidr_contains(*network, *bits, ip))
         }
-        Matcher::BodySizeGreater(limit) => body_is_greater(&request.headers, *limit),
+        Matcher::BodySizeGreater(limit) => body_is_greater(&request.headers, *limit, body_empty),
     }
 }
 
-fn body_is_greater(headers: &HeaderMap, limit: u64) -> bool {
+fn body_is_greater(headers: &HeaderMap, limit: u64, body_empty: bool) -> bool {
+    if headers.contains_key("transfer-encoding")
+        || headers.get_all("content-length").iter().count() > 1
+    {
+        return true;
+    }
     if let Some(value) = headers.get("content-length") {
         return value
             .to_str()
@@ -170,11 +201,7 @@ fn body_is_greater(headers: &HeaderMap, limit: u64) -> bool {
     }
     // A streaming or chunked body has no proven upper bound before buffering.
     // Treat it as exceeding the configured size so no unbounded body can pass.
-    headers.contains_key("transfer-encoding") || request_may_have_body(headers)
-}
-
-fn request_may_have_body(headers: &HeaderMap) -> bool {
-    headers.contains_key("transfer-encoding")
+    !body_empty
 }
 
 fn cidr_contains(network: IpAddr, bits: u8, candidate: IpAddr) -> bool {
@@ -226,17 +253,42 @@ mod tests {
     #[test]
     fn evaluates_structured_rules_without_regex() {
         let request = RequestHeader::build(Method::GET, b"/private/a?mode=raw", None).unwrap();
-        assert_eq!(policy(true).evaluate(&request, None), Some(Decision::Block));
-        assert_eq!(policy(false).evaluate(&request, None), Some(Decision::Log));
+        assert_eq!(
+            policy(true).evaluate(&request, None, true),
+            Some(Decision::Block)
+        );
+        assert_eq!(
+            policy(false).evaluate(&request, None, true),
+            Some(Decision::Log)
+        );
         let other = RequestHeader::build(Method::GET, b"/public", None).unwrap();
         assert_eq!(
-            policy(true).evaluate(&other, Some("203.0.113.9".parse().unwrap())),
+            policy(true).evaluate(&other, Some("203.0.113.9".parse().unwrap()), true),
             Some(Decision::Log)
         );
         assert_eq!(
-            policy(true).evaluate(&other, Some("198.51.100.1".parse().unwrap())),
+            policy(true).evaluate(&other, Some("198.51.100.1".parse().unwrap()), true),
             None
         );
+    }
+
+    #[test]
+    fn decoded_request_targets_and_unbounded_streams() {
+        let mut policy = policy(true);
+        policy.rules.push(Rule {
+            matcher: Matcher::QueryPair("mode".into(), "bad value".into()),
+            action: Action::Block,
+        });
+        for path in [
+            "/%70rivate/a",
+            "/public/%2e%2e/private",
+            "/public?m%6fde=b%61d+value",
+        ] {
+            let r = RequestHeader::build(Method::GET, path.as_bytes(), None).unwrap();
+            assert_eq!(policy.evaluate(&r, None, true), Some(Decision::Block));
+        }
+        assert!(body_is_greater(&HeaderMap::new(), 128, false));
+        assert!(!body_is_greater(&HeaderMap::new(), 128, true));
     }
 
     #[test]
@@ -253,11 +305,11 @@ mod tests {
         ));
         let mut request = RequestHeader::build(Method::POST, b"/upload", None).unwrap();
         request.insert_header("content-length", "1025").unwrap();
-        assert!(body_is_greater(&request.headers, 1024));
+        assert!(body_is_greater(&request.headers, 1024, false));
         let mut chunked = RequestHeader::build(Method::POST, b"/upload", None).unwrap();
         chunked
             .insert_header("transfer-encoding", "chunked")
             .unwrap();
-        assert!(body_is_greater(&chunked.headers, 1024));
+        assert!(body_is_greater(&chunked.headers, 1024, false));
     }
 }

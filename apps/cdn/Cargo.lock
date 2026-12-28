@@ -537,6 +537,7 @@ dependencies = [
  "hyper-util",
  "lru",
  "openssl",
+ "percent-encoding",
  "pingora",
  "prost",
  "rustix",
