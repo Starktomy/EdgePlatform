@@ -117,7 +117,7 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	defer w.mu.Unlock()
 	i := req.GetInstruction()
 	result := &control.Result{
-		ReceiptId: randomBytes(16), Requested: i.GetDesired(), ExecutedUnderEpoch: req.GetSessionEpoch(),
+		ReceiptId: randomBytes(16), OperationId: i.GetOperationId(), Requested: i.GetDesired(), ExecutedUnderEpoch: req.GetSessionEpoch(),
 		CoordinatorEpoch: i.GetCoordinatorEpoch(), State: control.ResultState_FAILED, Active: w.result.GetActive(),
 	}
 	if w.draining || !w.accepting || len(i.GetRouting().GetEnabledWireguardLinks()) > 0 && !i.GetRouting().GetBgpEnabled() {

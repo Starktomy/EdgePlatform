@@ -102,6 +102,25 @@ func TestRoutingReleaseSealsDispatchesAndCommits(t *testing.T) {
 	if _, err = stream.RoutingArtifact(f.ctx, f.machine, f.cert, wrong); status.Code(err) != codes.NotFound {
 		t.Fatalf("wrong assignment accepted: %v", err)
 	}
+	// Reconnect before receipt delivery with the same certificate.
+	previousRequest := proto.Clone(request).(*pb.ArtifactRequest)
+	c, err = stream.acquire(f.ctx, f.machine, f.cert)
+	must(t, err)
+	c.routing = true
+	replayed, err := stream.nextRoutingRelease(f.ctx, c)
+	must(t, err)
+	if !proto.Equal(replayed, instruction) {
+		t.Fatal("reconnect changed the immutable instruction")
+	}
+	if _, err := stream.RoutingArtifact(f.ctx, f.machine, f.cert, previousRequest); status.Code(err) != codes.NotFound {
+		t.Fatalf("stale session fetched the routing artifact: %v", err)
+	}
+	request.Session = c.wire
+	retried, err := stream.RoutingArtifact(f.ctx, f.machine, f.cert, request)
+	must(t, err)
+	if !bytes.Equal(retried, sealed) {
+		t.Fatal("changed sealed artifact on reconnect")
+	}
 	result := &pb.Result{ReceiptId: random(16), OperationId: instruction.OperationId, Requested: instruction.Desired,
 		Active: instruction.Desired, State: pb.ResultState_VERIFIED, EvidenceSha256: instruction.Desired.ContentSha256,
 		ExecutedUnderEpoch: c.wire.Epoch, CoordinatorEpoch: instruction.CoordinatorEpoch}
@@ -120,5 +139,11 @@ func TestRoutingReleaseSealsDispatchesAndCommits(t *testing.T) {
 	must(t, err)
 	if ack.GetReceiptAck().Disposition != pb.Disposition_DUPLICATE {
 		t.Fatalf("duplicate ack = %+v", ack)
+	}
+	c, err = stream.acquire(f.ctx, f.machine, f.cert)
+	must(t, err)
+	c.routing = true
+	if retry, err := stream.nextRoutingRelease(f.ctx, c); err != nil || retry != nil {
+		t.Fatalf("redispatched terminal revision: %v, %v", retry, err)
 	}
 }

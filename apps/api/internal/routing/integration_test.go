@@ -264,3 +264,30 @@ func TestRoutingWireGuardLinkCompilesIntoBothPlans(t *testing.T) {
 		t.Fatalf("compiled link = %+v", plan.Links)
 	}
 }
+
+func TestExpiredChangesAndUndeliveredReleasesUnblockNextRevision(t *testing.T) {
+	f := newRoutingFixture(t)
+	f.authorize("2001:db8:100::/48", 64512)
+	expired := f.approvedChange(f.machine, routingConfig(), "expired")
+	if _, err := f.db.Exec("UPDATE change_sets SET expires_at=UTC_TIMESTAMP(6) WHERE id=UNHEX(?)", expired.ID); err != nil {
+		t.Fatal(err)
+	}
+	change := f.approvedChange(f.machine, routingConfig(), "replacement")
+	_, err := f.svc.PublishRelease(f.ctx, f.reviewer1, "pub", change.ID, ReleaseInput{Digest: change.Digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.svc.PublishRelease(f.ctx, f.reviewer1, "pub", change.ID, ReleaseInput{Digest: strings.Repeat("0", 64)}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("changed digest replay: %v", err)
+	}
+	if _, err := f.db.Exec("UPDATE routing_releases SET expires_at=UTC_TIMESTAMP(6) WHERE change_id=UNHEX(?)", change.ID); err != nil {
+		t.Fatal(err)
+	}
+	status, err := f.svc.LatestRelease(f.ctx, f.author, change.MachineID)
+	if err != nil || status.State != "expired" || status.Pending {
+		t.Fatalf("expired release: %+v, %v", status, err)
+	}
+	if next := f.approvedChange(f.machine, routingConfig(), "next"); next.Revision != "3" {
+		t.Fatalf("next revision: %v", next.Revision)
+	}
+}

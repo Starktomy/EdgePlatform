@@ -101,6 +101,16 @@ func (s *Service) CreateChange(ctx context.Context, actor, key, machineID string
 	if err != nil {
 		return Change{}, err
 	}
+	// An offline node or an abandoned review must not lock the machine
+	// permanently. A dispatched release has its own execution deadline.
+	if _, err = tx.ExecContext(ctx, `UPDATE change_sets c JOIN routing_plan_specs p ON p.change_id=c.id
+ LEFT JOIN routing_releases rr ON rr.change_id=c.id
+ SET c.state='expired'
+ WHERE p.machine_id=? AND c.kind='routing' AND
+ ((c.state IN ('planned','approved') AND c.expires_at<=UTC_TIMESTAMP(6)) OR
+ (c.state='released' AND rr.verified IS NULL AND rr.expires_at<=UTC_TIMESTAMP(6)))`, machine); err != nil {
+		return Change{}, err
+	}
 	var pending int
 	err = tx.QueryRowContext(ctx, `SELECT 1 FROM change_sets c JOIN routing_plan_specs p ON p.change_id=c.id
  WHERE p.machine_id=? AND c.kind='routing' AND c.state IN ('planned','approved','released') LIMIT 1 FOR UPDATE`, machine).Scan(&pending)
@@ -426,7 +436,7 @@ func loadChangeTx(ctx context.Context, tx *sql.Tx, changeID string) (Change, err
 	change.AssignmentID, change.Revision, change.BaseRevision = hex.EncodeToString(assignment), strconv.FormatUint(revision, 10), strconv.FormatUint(base, 10)
 	change.Digest, change.State, change.Risk = digest, state, risk
 	change.ExpiresAt, change.CreatedAt, change.ApprovalCount = expires, created, uint32(approvals)
-	if state == "planned" && expires < time.Now().UTC().Format(time.RFC3339Nano) {
+	if (state == "planned" || state == "approved") && expires < time.Now().UTC().Format("2006-01-02T15:04:05.000000Z") {
 		change.State = "expired"
 	}
 	if err = json.Unmarshal(summaryRaw, &change.Config); err != nil {

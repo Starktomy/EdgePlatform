@@ -75,7 +75,7 @@ func (s *Service) PublishRelease(ctx context.Context, actor, key, changeID strin
 	if err != nil {
 		return ReleaseStatus{}, err
 	}
-	requestDigest := sha256.Sum256([]byte("routing.release.publish\x00" + changeID + "\x00" + strconv.FormatUint(uint64(ttl), 10)))
+	requestDigest := sha256.Sum256([]byte("routing.release.publish\x00" + changeID + "\x00" + input.Digest + "\x00" + strconv.FormatUint(uint64(ttl), 10)))
 	changeRaw := mustHex(changeID)
 	var storedDigest, resultRef []byte
 	err = tx.QueryRowContext(ctx, `SELECT request_digest,result_ref FROM idempotency_keys
@@ -312,11 +312,14 @@ func (s *Service) FinalizeReleaseTx(ctx context.Context, tx *sql.Tx, machine, ce
 		!bytes.Equal(instruction.Desired.Target.AssignmentId, assignment) || instruction.Desired.Revision != revision {
 		return nil, ErrInvalid
 	}
-	if len(sealed) > 0 && len(instruction.ArtifactSha256) == 32 && bytes.Equal(sealedCert, certDigest) {
-		return instruction, nil
-	}
-	if expired {
+	if expired || instruction.ExecuteBeforeUnix <= time.Now().Unix() {
 		return nil, ErrConflict
+	}
+	if len(sealed) > 0 && len(instruction.ArtifactSha256) == 32 && bytes.Equal(sealedCert, certDigest) {
+		// A new control session may reuse the same envelope. Fetch still
+		// requires the epoch that actually dispatched the instruction.
+		_, err = tx.ExecContext(ctx, "UPDATE routing_releases SET last_dispatch_epoch=? WHERE operation_id=?", epoch, operationID)
+		return instruction, err
 	}
 	var planID []byte
 	err = tx.QueryRowContext(ctx, `SELECT plan_id FROM routing_plan_specs WHERE change_id=?`, changeID).Scan(&planID)
@@ -360,7 +363,9 @@ func (s *Service) FinalizeReleaseTx(ctx context.Context, tx *sql.Tx, machine, ce
 	}
 	artifactDigest := sha256.Sum256(manifestRaw)
 	instruction.ArtifactSha256 = artifactDigest[:]
-	instruction.CoordinatorEpoch = epoch
+	if instruction.CoordinatorEpoch == 0 {
+		instruction.CoordinatorEpoch = epoch
+	}
 	if instruction.ExecuteBeforeUnix <= time.Now().Unix() {
 		return nil, ErrConflict
 	}
@@ -400,7 +405,7 @@ func loadReleaseByOperationTx(ctx context.Context, tx *sql.Tx, operationID []byt
 	status.MachineID = hex.EncodeToString(rawMachine)
 	status.Revision = strconv.FormatUint(revision, 10)
 	status.Verified = verified.Valid && verified.Bool
-	status.Pending = !verified.Valid
+	status.Pending = !verified.Valid && !expired
 	status.Expired, status.ReceivedAt = expired, receivedAt
 	if errCode.Valid {
 		status.ErrorCode = errCode.String
@@ -408,7 +413,7 @@ func loadReleaseByOperationTx(ctx context.Context, tx *sql.Tx, operationID []byt
 	switch {
 	case status.Pending:
 		status.State = "pending"
-	case status.Verified && expired:
+	case !verified.Valid && expired:
 		status.State = "expired"
 	case status.Verified:
 		status.State = "verified"

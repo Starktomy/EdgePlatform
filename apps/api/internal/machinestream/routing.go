@@ -34,7 +34,7 @@ func (s *Service) nextRoutingRelease(ctx context.Context, c *session) (*pb.Instr
  JOIN assignments a ON a.id=rr.assignment_id AND a.machine_id=rr.machine_id AND a.module=2
   AND a.resource_id=rr.machine_id AND a.desired_rev=rr.revision AND a.retired_at IS NULL
  WHERE rr.machine_id=? AND rr.revision>? AND rr.expires_at>UTC_TIMESTAMP(6)
-  AND (rr.verified IS NULL OR rr.verified=1)
+  AND rr.verified IS NULL
  ORDER BY rr.revision DESC LIMIT 1 FOR UPDATE`, c.machine, c.routingRevision).Scan(&revision)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -144,7 +144,7 @@ func (s *Service) routingReceipt(ctx context.Context, c *session, r *pb.Result) 
 			}
 			return nil
 		}
-		if seen >= r.ExecutedUnderEpoch || expired {
+		if seen != 0 || expired {
 			ack.Disposition = pb.Disposition_SUPERSEDED
 			return nil
 		}
