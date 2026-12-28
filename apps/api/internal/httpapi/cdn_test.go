@@ -40,6 +40,7 @@ func TestCDNRouteRegistration(t *testing.T) {
 		{Staff, "https://staff.example.test", [][2]string{
 			{"GET", "/api/v1/admin/cdn/certificates"},
 			{"POST", "/api/v1/admin/cdn/certificates"},
+			{"GET", "/api/v1/admin/cdn/machines"},
 			{"GET", "/api/v1/admin/cdn/sites"},
 			{"GET", "/api/v1/admin/cdn/sites/" + id + "/placement"},
 			{"PUT", "/api/v1/admin/cdn/sites/" + id + "/placement"},

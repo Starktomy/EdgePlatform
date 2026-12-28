@@ -103,6 +103,14 @@ def exercise_cdn(customer, other, grants, staff, finance, machine_operator):
     assert re.fullmatch(r'[a-f0-9]{32}', machine)
     _dev_db_execute("UPDATE machines SET lifecycle='online',capabilities='[\"cdn_https_v1\"]' "
                     f"WHERE id=UNHEX('{machine}')")
+    finance.request("/admin/cdn/machines", want=403)
+    eligible = staff.request("/admin/cdn/machines?limit=100")
+    candidate, = [item for item in eligible["items"] if item["id"] == machine]
+    assert {"id", "name", "fault_domain", "lifecycle"} <= set(candidate)
+    assert set(candidate) <= {"id", "name", "fault_domain", "lifecycle", "inventory", "capacity"}
+    assert not ({"owner_api", "lease_until", "session_epoch", "forward_proxy"} & set(candidate))
+    first_candidate = staff.request("/admin/cdn/machines?limit=1")["items"][0]
+    assert set(first_candidate) <= {"id", "name", "fault_domain", "lifecycle", "inventory", "capacity"}
 
     fingerprint = secrets.token_hex(32)
     now = datetime.now(timezone.utc)

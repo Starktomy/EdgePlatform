@@ -5,7 +5,20 @@ import (
 	"time"
 
 	"edge.local/platform/apps/api/internal/cdn"
+	"edge.local/platform/apps/api/internal/fleet"
 )
+
+// cdnMachine is the deliberately small selection view for CDN placement.
+// Session ownership, lease timing, epoch and proxy assignment are not needed
+// by an operator choosing a node.
+type cdnMachine struct {
+	ID          string           `json:"id"`
+	Name        string           `json:"name"`
+	FaultDomain string           `json:"fault_domain"`
+	Lifecycle   string           `json:"lifecycle"`
+	Inventory   *fleet.Inventory `json:"inventory,omitempty"`
+	Capacity    *fleet.Capacity  `json:"capacity,omitempty"`
+}
 
 func cdnRuleProblem(err error) error {
 	var rule *cdn.RuleError
@@ -19,6 +32,26 @@ func (s *server) cdnCertificates(r *request) (any, error) {
 	return rowPage(s, r, func(after string, limit int) ([]cdn.Certificate, error) {
 		return s.CDN.AdminCertificatesPage(r.Context(), r.principal.ID, after, limit)
 	}, func(cert cdn.Certificate) string { return cert.ID })
+}
+
+func (s *server) cdnMachines(r *request) (any, error) {
+	if s.Fleet == nil {
+		return nil, errors.New("machine inventory unavailable")
+	}
+	return rowPage(s, r, func(after string, limit int) ([]cdnMachine, error) {
+		machines, err := s.Fleet.CDNMachines(r.Context(), after, limit)
+		if err != nil {
+			return nil, err
+		}
+		items := make([]cdnMachine, 0, len(machines))
+		for _, machine := range machines {
+			items = append(items, cdnMachine{
+				ID: machine.ID, Name: machine.Name, FaultDomain: machine.FaultDomain,
+				Lifecycle: machine.Lifecycle, Inventory: machine.Inventory, Capacity: machine.Capacity,
+			})
+		}
+		return items, nil
+	}, func(machine cdnMachine) string { return machine.ID })
 }
 
 func (s *server) cdnCreateCertificate(r *request) (any, error) {

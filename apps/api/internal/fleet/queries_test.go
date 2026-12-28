@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"os"
+	"sort"
 	"testing"
 	"time"
 
@@ -118,5 +119,86 @@ func TestMachineWithoutTelemetryStaysCompatible(t *testing.T) {
 	}
 	if got.Inventory != nil || got.Capacity != nil || got.Capabilities == nil || len(got.Capabilities) != 0 {
 		t.Fatalf("legacy machine = %+v", got)
+	}
+}
+
+func TestCDNMachinesFilterAndPage(t *testing.T) {
+	db := fleetTestDB(t)
+	service := New(db)
+	ctx := t.Context()
+
+	type seeded struct {
+		name, lifecycle, capabilities string
+		included                      bool
+	}
+	cases := []seeded{
+		{"cdn-online", "online", `["cdn_https_v1","telemetry_v1"]`, true},
+		{"cdn-created", "created", `["cdn_https_v1"]`, true},
+		{"cdn-revoked", "revoked", `["cdn_https_v1"]`, false},
+		{"proxy-only", "online", `["proxy_forward_v1"]`, false},
+	}
+	var included []string
+	var telemetryMachine []byte
+	for _, item := range cases {
+		id := fleetRandom(16)
+		if _, err := db.ExecContext(ctx, `INSERT INTO machines
+ (id,org_id,name,fault_domain,lifecycle,auth_epoch,capabilities)
+ VALUES(?,UNHEX(?),?, 'local',?,1,?)`, id, scope, item.name, item.lifecycle, item.capabilities); err != nil {
+			t.Fatal(err)
+		}
+		if item.included {
+			included = append(included, hex.EncodeToString(id))
+			if item.name == "cdn-online" {
+				telemetryMachine = id
+			}
+		}
+	}
+	sort.Strings(included)
+	boot := fleetRandom(16)
+	if _, err := db.ExecContext(ctx, `INSERT INTO machine_inventory
+ (machine_id,boot_id,sequence,agent_version,hostname,os,arch,logical_cpus,cpu_model,
+  memory_total_bytes,disk_total_bytes,sampled_at,received_at)
+ VALUES(?,?,1,'edge-node/0.1','cdn-host','linux','amd64',4,'test cpu',1048576,2097152,
+ UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`, telemetryMachine, boot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO capacity_samples
+ (id,machine_id,sampled_at,cpu_millis,ram_bytes,disk_bytes,open_fds)
+ VALUES(?,?,UTC_TIMESTAMP(6),500,262144,524288,12)`, fleetRandom(16), telemetryMachine); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := service.CDNMachines(ctx, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != len(included) {
+		t.Fatalf("cdn machines = %+v", items)
+	}
+	for i, item := range items {
+		if item.ID != included[i] {
+			t.Fatalf("order[%d] = %s, want %s", i, item.ID, included[i])
+		}
+	}
+	online := items[sort.SearchStrings(included, hex.EncodeToString(telemetryMachine))]
+	if online.Inventory == nil || online.Inventory.Hostname != "cdn-host" || online.Capacity == nil || online.Capacity.OpenFDs != 12 {
+		t.Fatalf("cdn machine telemetry = %+v", online)
+	}
+
+	first, err := service.CDNMachines(ctx, "", 1)
+	if err != nil || len(first) != 2 || first[0].ID != included[0] || first[1].ID != included[1] {
+		t.Fatalf("first CDN page = %+v, err=%v", first, err)
+	}
+	tail, err := service.CDNMachines(ctx, first[0].ID, 1)
+	if err != nil || len(tail) != 1 || tail[0].ID != included[1] {
+		t.Fatalf("tail CDN page = %+v, err=%v", tail, err)
+	}
+	for _, bad := range []struct {
+		after string
+		limit int
+	}{{"", 0}, {"", 101}, {"bad", 10}} {
+		if _, err := service.CDNMachines(ctx, bad.after, bad.limit); err != ErrInvalid {
+			t.Errorf("invalid CDN page %+v: %v", bad, err)
+		}
 	}
 }

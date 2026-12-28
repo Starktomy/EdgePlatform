@@ -102,6 +102,36 @@ func (s *Service) Machines(ctx context.Context, after string, limit int) ([]Mach
 	}
 	return items, s.attachTelemetry(ctx, items)
 }
+
+// CDNMachines lists platform nodes that advertised the CDN worker capability
+// and have not been revoked. The caller receives the same inventory and
+// capacity view as the machine inventory without needing direct SQL access.
+func (s *Service) CDNMachines(ctx context.Context, after string, limit int) ([]Machine, error) {
+	if limit <= 0 || limit > 100 || after != "" && !validID(after) {
+		return nil, ErrInvalid
+	}
+	rows, err := s.db.QueryContext(ctx, machineQuery+`
+ AND m.lifecycle<>'revoked'
+ AND JSON_CONTAINS(m.capabilities, '"cdn_https_v1"')
+ AND (?='' OR m.id>UNHEX(?)) ORDER BY m.id LIMIT ?`, scope, after, after, limit+1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]Machine, 0, limit+1)
+	for rows.Next() {
+		item, err := readMachine(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, s.attachTelemetry(ctx, items)
+}
+
 func (s *Service) Machine(ctx context.Context, id string) (Machine, error) {
 	if !validID(id) {
 		return Machine{}, ErrInvalid
