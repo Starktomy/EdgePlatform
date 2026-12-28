@@ -303,9 +303,29 @@ FOREIGN KEY(certificate_sha256) REFERENCES certificates(fingerprint)
 
 ```sql
 UNIQUE(job_id)
+UNIQUE(site_id,action_key,generation)
 CHECK(action_key IN ('purge','prefetch'))
 FOREIGN KEY(site_id) REFERENCES cdn_sites(id)
 FOREIGN KEY(job_id) REFERENCES jobs(id)
+```
+
+## CacheJobTarget · 清理任务要求各副本确认的最低版本
+
+表 `cache_job_targets`
+
+| 字段 | 含义 | SQL 定义 | Go 类型 |
+| --- | --- | --- | --- |
+| `job_id` | 任务 | `BINARY(16) NOT NULL` | `[]byte` |
+| `assignment_id` | 副本部署 | `BINARY(16) NOT NULL` | `[]byte` |
+| `revision` | 版本 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
+| `state` | 业务状态 | `VARCHAR(24) NOT NULL` | `string` |
+
+```sql
+PRIMARY KEY(job_id,assignment_id)
+KEY(assignment_id,state,revision)
+CHECK(revision>0 AND state IN ('running','completed','failed'))
+FOREIGN KEY(job_id) REFERENCES cache_jobs(job_id)
+FOREIGN KEY(assignment_id) REFERENCES assignments(id)
 ```
 
 ## CDNRelease · 绑定实例的 HTTPS 清单和探测回执

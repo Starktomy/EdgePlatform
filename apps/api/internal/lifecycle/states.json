@@ -27,6 +27,7 @@
   "machines":{"":["created"],"created":["enrolled","revoked"],"enrolled":["online","revoked"],"online":["unknown","draining","revoked"],"unknown":["online","draining","revoked"],"draining":["retired","online","revoked"]},
   "assignments":{"":["planned"],"planned":["preparing","retired"],"preparing":["active","failed"],"active":["draining","degraded"],"failed":["preparing","retired"],"degraded":["active","draining"],"draining":["retired","active"]},
   "listener_claims":{"":["reserved"],"reserved":["active","released"],"active":["draining"],"draining":["released","active"]},
+  "cache_job_targets":{"":["running"],"running":["completed","failed"]},
   "jobs":{"":["queued"],"queued":["running","cancelled"],"running":["verifying","rolling_back","failed"],"verifying":["committing","rolling_back"],"committing":["completed","commit_pending"],"commit_pending":["committing"],"rolling_back":["rolled_back","rollback_pending"],"rollback_pending":["rolling_back"]},
   "operations":{"":["pending"],"pending":["dispatched","superseded"],"dispatched":["received","verified","failed","superseded"],"received":["verified","failed"],"verified":["acknowledged"],"failed":["acknowledged"]},
   "change_sets":{"":["draft"],"draft":["planned","discarded"],"planned":["approved","rejected","expired"],"approved":["released","expired"],"released":["committed","rolled_back","failed"]},

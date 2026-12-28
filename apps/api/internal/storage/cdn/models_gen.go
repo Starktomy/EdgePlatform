@@ -203,6 +203,16 @@ type CacheJob struct {
 
 func (CacheJob) TableName() string { return "cache_jobs" }
 
+// CacheJobTarget stores cache_job_targets. 清理任务要求各副本确认的最低版本
+type CacheJobTarget struct {
+	JobID        []byte `db:"job_id" json:"-"`        // 任务
+	AssignmentID []byte `db:"assignment_id" json:"-"` // 副本部署
+	Revision     uint64 `db:"revision" json:"-"`      // 版本
+	State        string `db:"state" json:"-"`         // 业务状态
+}
+
+func (CacheJobTarget) TableName() string { return "cache_job_targets" }
+
 // CDNRelease stores cdn_releases. 绑定实例的 HTTPS 清单和探测回执
 type CDNRelease struct {
 	OperationID        []byte     `db:"operation_id" json:"-"`         // 部署操作

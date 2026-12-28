@@ -254,8 +254,14 @@ func (s *Service) cdnReceipt(ctx context.Context, c *session, r *pb.Result) (*pb
             active_rev=IF(?,?,active_rev),active_digest=IF(?,?,active_digest)
             WHERE id=? AND machine_id=? AND desired_rev=? AND retired_at IS NULL`,
 			ok, ok, v.Revision, ok, v.ContentSha256, v.Target.AssignmentId, c.machine, v.Revision)
+		if err != nil {
+			return err
+		}
+		if err = settleCacheJobs(ctx, tx, v.Target.AssignmentId, v.Revision, ok); err != nil {
+			return err
+		}
 		ack.Disposition = pb.Disposition_STORED
-		return err
+		return nil
 	})
 	if err != nil {
 		var duplicate *mysql.MySQLError
@@ -268,4 +274,48 @@ func (s *Service) cdnReceipt(ctx context.Context, c *session, r *pb.Result) (*pb
 		c.cdnPending = nil
 	}
 	return &pb.ControlFrame{Body: &pb.ControlFrame_ReceiptAck{ReceiptAck: ack}}, nil
+}
+
+// A newer full snapshot carries all previous purge generations. Settle only
+// after each targeted assignment has acknowledged a covering revision.
+func settleCacheJobs(ctx context.Context, tx *sql.Tx, assignment []byte, revision uint64, verified bool) error {
+	rows, err := tx.QueryContext(ctx, `SELECT job_id FROM cache_job_targets
+ WHERE assignment_id=? AND revision<=? AND state='running' ORDER BY job_id`, assignment, revision)
+	if err != nil {
+		return err
+	}
+	var jobs [][]byte
+	for rows.Next() {
+		var id []byte
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		jobs = append(jobs, id)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err = rows.Close(); err != nil {
+		return err
+	}
+	for _, id := range jobs {
+		var state string
+		if err = tx.QueryRowContext(ctx, "SELECT state FROM jobs WHERE id=? FOR UPDATE", id).Scan(&state); err != nil {
+			return err
+		}
+		if state != "running" {
+			continue
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE cache_job_targets SET state=IF(?,'completed','failed') WHERE job_id=? AND assignment_id=? AND state='running'`, verified, id, assignment); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE jobs SET state=CASE WHEN deadline<=UTC_TIMESTAMP(6) OR ?=0 THEN 'failed'
+ WHEN NOT EXISTS(SELECT 1 FROM cache_job_targets WHERE job_id=? AND state<>'completed') THEN 'completed'
+ ELSE 'running' END WHERE id=?`, verified, id, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }

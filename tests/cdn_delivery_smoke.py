@@ -113,11 +113,11 @@ class _RustWorker:
         self.start()
 
 
-def _curl(cert, domain, port, *, expect_ok=True):
+def _curl(cert, domain, port, *, path="/", expect_ok=True):
     command = [
         "curl", "--noproxy", "*", "--http1.1", "--silent", "--show-error", "--include",
         "--max-time", "5", "--cacert", str(cert),
-        "--resolve", f"{domain}:{port}:127.0.0.1", f"https://{domain}:{port}/",
+        "--resolve", f"{domain}:{port}:127.0.0.1", f"https://{domain}:{port}{path}",
     ]
     result = subprocess.run(command, capture_output=True, timeout=10)
     if not expect_ok:
@@ -280,6 +280,19 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         assert rust.process.poll() is None
         assert _curl(cert, domain, listen_port) == (200, b"alpha/", b"hit")
 
+        assert _curl(cert, domain, listen_port, path="/other") == (200, b"alpha/other", b"miss")
+        purge_key = f"cdn-targeted-{suffix}"
+        def purge():
+            return customer.request(site_path + "/purges", {"paths": ["/"]}, key=purge_key)
+        job = purge()
+        completed = _wait_for("all purge receipts", purge, lambda result: result["state"] == "completed")
+        assert completed["id"] == job["id"]
+        assert _curl(cert, domain, listen_port, path="/other") == (200, b"alpha/other", b"hit")
+        assert _curl(cert, domain, listen_port) == (200, b"alpha/", b"miss")
+        assert _curl(cert, domain, listen_port) == (200, b"alpha/", b"hit")
+        rust.restart()
+        assert _curl(cert, domain, listen_port, path="/other")[2] == b"hit"
+        print("OK  Targeted purge preserves unrelated cache entries across restart")
         changed_origin = {
             "scheme": "http", "host": "127.0.0.1", "host_header": "origin.test",
             "port": beta.server_port, "weight": 1,
@@ -288,7 +301,7 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
                                    headers={"If-Match": detail["revision"]},
                                    key=f"cdn-delivery-origin-{suffix}")
         assert int(changed["revision"]) > int(detail["revision"])
-        _publish(cdn_staff, machine, listen, f"cdn-delivery-release-2-{suffix}", revision=2)
+        _publish(cdn_staff, machine, listen, f"cdn-delivery-release-3-{suffix}", revision=3)
         assert customer.request(site_path + "/deployment")["state"] == "verified"
         assert _curl(cert, domain, listen_port) == (200, b"beta/", b"miss")
         assert _curl(cert, domain, listen_port) == (200, b"beta/", b"hit")
@@ -297,7 +310,7 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         customer.request(site_path, {"enabled": False}, method="PATCH",
                          headers={"If-Match": detail["revision"]},
                          key=f"cdn-delivery-disable-{suffix}")
-        _publish(cdn_staff, machine, listen, f"cdn-delivery-release-3-{suffix}", revision=3)
+        _publish(cdn_staff, machine, listen, f"cdn-delivery-release-4-{suffix}", revision=4)
         assert customer.request(site_path + "/deployment")["state"] == "disabled"
         assert rust.process.poll() is None
         _curl(cert, domain, listen_port, expect_ok=False)

@@ -695,12 +695,8 @@ fn load_route(
         hash.update((path.len() as u64).to_be_bytes());
         hash.update(path);
     }
-    for rule in &purges {
-        hash.update(rule.generation.to_be_bytes());
-        hash.update([u8::from(rule.prefix)]);
-        hash.update((rule.path.len() as u64).to_be_bytes());
-        hash.update(rule.path.as_bytes());
-    }
+    // Purges affect only the matching path's derived namespace. Including
+    // them in this identity would invalidate every object on the site.
     hash.update((s.waf_ref.len() as u64).to_be_bytes());
     hash.update(&s.waf_ref);
     for host in &s.verified_hosts {

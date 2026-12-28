@@ -2063,9 +2063,23 @@ CREATE TABLE cache_jobs (
   generation BIGINT UNSIGNED NOT NULL DEFAULT 1,
   deadline DATETIME(6) NOT NULL,
   UNIQUE(job_id),
+  UNIQUE(site_id,action_key,generation),
   CHECK(action_key IN ('purge','prefetch')),
   FOREIGN KEY(site_id) REFERENCES cdn_sites(id),
   FOREIGN KEY(job_id) REFERENCES jobs(id)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- @model cdn CacheJobTarget 清理任务要求各副本确认的最低版本
+CREATE TABLE cache_job_targets (
+  job_id BINARY(16) NOT NULL,
+  assignment_id BINARY(16) NOT NULL,
+  revision BIGINT UNSIGNED NOT NULL,
+  state VARCHAR(24) NOT NULL,
+  PRIMARY KEY(job_id,assignment_id),
+  KEY(assignment_id,state,revision),
+  CHECK(revision>0 AND state IN ('running','completed','failed')),
+  FOREIGN KEY(job_id) REFERENCES cache_jobs(job_id),
+  FOREIGN KEY(assignment_id) REFERENCES assignments(id)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- @model metering QuotaGrant 绑定副本和主体的短期可用额度

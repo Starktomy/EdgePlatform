@@ -161,30 +161,13 @@ func (s *Service) Purge(ctx context.Context, actor, project, siteID, key string,
 		return PurgeJob{}, ruleError("site_not_placed", "站点尚未发布到任何 CDN 节点", ErrConflict)
 	}
 	for _, machine := range machines {
-		listen, err := previousListenTx(ctx, tx, machine)
+		published, err := amendPublishedSiteTx(ctx, tx, machine, siteID, func(site *artifact.Site) error {
+			return compilePurgesTx(ctx, tx, site)
+		})
 		if err != nil {
 			return PurgeJob{}, err
 		}
-		var locked int
-		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM machines WHERE id=? AND lifecycle IN ('enrolled','online','unknown') FOR UPDATE`, machine).Scan(&locked); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return PurgeJob{}, ErrConflict
-			}
-			return PurgeJob{}, err
-		}
-		var base uint64
-		if err := tx.QueryRowContext(ctx, `SELECT desired_rev FROM assignments
- WHERE machine_id=? AND module=3 AND retired_at IS NULL FOR UPDATE`, machine).Scan(&base); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return PurgeJob{}, err
-		}
-		plan, err := s.buildPlanTx(ctx, tx, hex.EncodeToString(machine), listen)
-		if err != nil {
-			return PurgeJob{}, err
-		}
-		if _, err = machinestream.PublishCDNPlanTx(ctx, tx, machine, base, plan, time.Now().UTC().Add(purgeReleaseWindow)); err != nil {
-			if errors.Is(err, machinestream.ErrCDNConflict) || errors.Is(err, machinestream.ErrCDNUnavailable) {
-				return PurgeJob{}, fmt.Errorf("publish purge release for %s from base %d: %w", hex.EncodeToString(machine), base, ErrConflict)
-			}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO cache_job_targets(job_id,assignment_id,revision,state) VALUES(?,?,?,'running')`, jobID, published.AssignmentID, published.Revision); err != nil {
 			return PurgeJob{}, err
 		}
 	}
@@ -199,6 +182,79 @@ func (s *Service) Purge(ctx context.Context, actor, project, siteID, key string,
 	}
 	return PurgeJob{ID: hex.EncodeToString(jobID), State: "running", Generation: strconv.FormatUint(generation, 10),
 		Paths: paths, Deadline: deadline.Format(time.RFC3339Nano)}, nil
+}
+
+// Automatic site changes reuse the authorized snapshot, including its expiry.
+// Never promote pending tenant edits or extend a different site's lease.
+func amendPublishedSiteTx(ctx context.Context, tx *sql.Tx, machine []byte, siteID string, amend func(*artifact.Site) error) (machinestream.PublishedCDN, error) {
+	var zero machinestream.PublishedCDN
+	var raw []byte
+	var revision uint64
+	err := tx.QueryRowContext(ctx, `SELECT r.revision,r.cdn_manifest FROM machines m JOIN assignments a ON a.machine_id=m.id
+ JOIN cdn_releases r ON r.assignment_id=a.id AND r.revision=a.desired_rev
+ WHERE m.id=? AND a.module=3 AND a.retired_at IS NULL AND r.cdn_manifest IS NOT NULL
+ AND r.expires_at>UTC_TIMESTAMP(6) AND (r.verified IS NULL OR r.verified=1) FOR UPDATE`, machine).Scan(&revision, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return zero, ruleError("release_unavailable", "节点尚无有效 CDN 发布", ErrConflict)
+	}
+	if err != nil {
+		return zero, err
+	}
+	var manifest artifact.Manifest
+	if proto.Unmarshal(raw, &manifest) != nil || manifest.GetCdn() == nil || manifest.GetDesired().GetRevision() != revision {
+		return zero, ErrConflict
+	}
+	for _, site := range manifest.GetCdn().Sites {
+		if hex.EncodeToString(site.Id) != siteID {
+			continue
+		}
+		if err = amend(site); err != nil {
+			return zero, err
+		}
+		return machinestream.PublishCDNPlanTx(ctx, tx, machine, revision, manifest.GetCdn(), time.UnixMilli(manifest.ExpiresAtMs).UTC())
+	}
+	return zero, ruleError("site_not_published", "当前节点的已发布版本中没有该站点", ErrConflict)
+}
+
+// Bound selectors, not jobs. If history overflows, fold the discarded
+// generations into one all-path rule so retired objects never reappear.
+func compilePurgesTx(ctx context.Context, tx *sql.Tx, site *artifact.Site) error {
+	rows, err := tx.QueryContext(ctx, `SELECT generation,paths FROM cache_jobs WHERE site_id=? AND action_key='purge' ORDER BY generation DESC LIMIT 257`, site.Id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	site.Purges = nil
+	seen := map[string]bool{}
+	for n := 0; rows.Next(); n++ {
+		var generation uint64
+		var raw []byte
+		if err := rows.Scan(&generation, &raw); err != nil {
+			return err
+		}
+		var paths []string
+		if json.Unmarshal(raw, &paths) != nil {
+			return ErrInvalid
+		}
+		for _, policy := range paths {
+			if n == 256 || len(site.Purges) == maxPurgePaths {
+				if len(site.Purges) == maxPurgePaths {
+					generation = site.Purges[maxPurgePaths-1].Generation
+					site.Purges = site.Purges[:maxPurgePaths-1]
+				}
+				site.Purges = append(site.Purges, &artifact.PurgeRule{Generation: generation, Path: "/", Prefix: true})
+				return nil
+			}
+			if !seen[policy] {
+				seen[policy] = true
+				site.Purges = append(site.Purges, &artifact.PurgeRule{Generation: generation, Path: strings.TrimSuffix(policy, "*"), Prefix: strings.HasSuffix(policy, "*")})
+			}
+			if policy == "/*" {
+				return nil
+			}
+		}
+	}
+	return rows.Err()
 }
 
 func previousListenTx(ctx context.Context, tx *sql.Tx, machine []byte) (netip.AddrPort, error) {
@@ -231,7 +287,7 @@ func loadPurgeJobTx(ctx context.Context, tx *sql.Tx, jobID []byte) (PurgeJob, er
 	var job PurgeJob
 	var state, pathsRaw, deadline string
 	var generation uint64
-	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(j.id)),j.state,c.generation,CAST(c.paths AS CHAR),
+	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(j.id)),IF(j.state='running' AND j.deadline<=UTC_TIMESTAMP(6),'failed',j.state),c.generation,CAST(c.paths AS CHAR),
  DATE_FORMAT(c.deadline,'%Y-%m-%dT%H:%i:%s.%fZ') FROM jobs j JOIN cache_jobs c ON c.job_id=j.id
  WHERE j.id=? AND c.action_key='purge'`, jobID).Scan(&job.ID, &state, &generation, &pathsRaw, &deadline)
 	if errors.Is(err, sql.ErrNoRows) {

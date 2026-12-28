@@ -5,12 +5,10 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"net"
 	"net/netip"
 	"strconv"
-	"strings"
 	"time"
 
 	"edge.local/platform/apps/api/internal/machinestream"
@@ -76,11 +74,11 @@ func loadReleaseStatusTx(ctx context.Context, tx *sql.Tx, machine []byte, revisi
 	status.AssignmentID = assignment
 	status.ExpiresAt, status.ReceivedAt, status.Expired = expiresAt, receivedAt, expired
 	status.Verified = verified.Valid && verified.Bool
-	status.Pending = !verified.Valid
+	status.Pending = !verified.Valid && !expired
 	switch {
 	case status.Pending:
 		status.State = "pending"
-	case status.Verified && expired:
+	case expired && (!verified.Valid || status.Verified):
 		status.State = "expired"
 	case status.Verified:
 		status.State = "verified"
@@ -224,31 +222,7 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, machine string, l
 			CacheNamespace: namespace, CertificateSha256: certificate, DeniedPaths: paths,
 			PublicCacheTtlSeconds: placement.PublicCacheTTLSeconds,
 		}
-		purgeRows, err := tx.QueryContext(ctx, `SELECT generation,paths FROM cache_jobs
- WHERE site_id=UNHEX(?) AND action_key='purge' ORDER BY generation DESC LIMIT 256`, site.ID)
-		if err != nil {
-			return nil, err
-		}
-		for purgeRows.Next() {
-			var generation uint64
-			var rawPaths []byte
-			if err := purgeRows.Scan(&generation, &rawPaths); err != nil {
-				purgeRows.Close()
-				return nil, err
-			}
-			var policies []string
-			if json.Unmarshal(rawPaths, &policies) != nil {
-				purgeRows.Close()
-				return nil, ErrInvalid
-			}
-			for _, policy := range policies {
-				prefix := strings.HasSuffix(policy, "*")
-				artifactSite.Purges = append(artifactSite.Purges, &artifact.PurgeRule{
-					Generation: generation, Path: strings.TrimSuffix(policy, "*"), Prefix: prefix,
-				})
-			}
-		}
-		if err := purgeRows.Close(); err != nil {
+		if err := compilePurgesTx(ctx, tx, artifactSite); err != nil {
 			return nil, err
 		}
 		wafPolicy, err := compileWAFTx(ctx, tx, site.ID)
@@ -337,7 +311,7 @@ func (s *Service) PublishRelease(ctx context.Context, actor, machineID, key stri
 	}
 	digest := sha256.Sum256([]byte("cdn.release.create|" + machineID + "|" + listen.String() + "|" +
 		strconv.FormatUint(uint64(input.ExpiresInSeconds), 10)))
-	expires := time.Now().UTC().Add(time.Duration(input.ExpiresInSeconds) * time.Second)
+	expires := time.Now().UTC().Truncate(time.Millisecond).Add(time.Duration(input.ExpiresInSeconds) * time.Second)
 	tx, err := s.begin(ctx, true)
 	if err != nil {
 		return ReleaseStatus{}, err

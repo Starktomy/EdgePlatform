@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -487,6 +488,24 @@ func TestPurgeRepublishesTargetedRulesForPlacedMachines(t *testing.T) {
 		t.Fatalf("purge replay = %+v, %v", replay, err)
 	}
 	f.count(2, "SELECT COUNT(*) FROM cdn_releases WHERE machine_id=UNHEX(?)", machine)
+	f.count(1, "SELECT COUNT(DISTINCT expires_at) FROM cdn_releases WHERE machine_id=UNHEX(?)", machine)
+	paths := make([]string, 256)
+	for i := range paths {
+		paths[i] = "/asset" + strconv.Itoa(i)
+	}
+	if _, err := f.svc.Purge(f.ctx, f.actor, f.project, site.Site.ID, "overflow", paths); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.QueryRow("SELECT cdn_manifest FROM cdn_releases WHERE machine_id=UNHEX(?) AND revision=3", machine).Scan(&manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err := proto.Unmarshal(manifest, &deployed); err != nil {
+		t.Fatal(err)
+	}
+	rules := deployed.GetCdn().Sites[0].Purges
+	if len(rules) > 256 || !rules[len(rules)-1].Prefix || rules[len(rules)-1].Path != "/" {
+		t.Fatal("unbounded or unsafe purge history")
+	}
 }
 
 func TestWAFPolicyBindingPersistsIntoCDNSnapshot(t *testing.T) {
