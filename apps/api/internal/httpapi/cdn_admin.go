@@ -152,6 +152,10 @@ func (s *server) cdnPublishReplicas(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	return s.CDN.PublishSiteReplicas(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
-		r.PathValue("site"), body.ExpiresInSeconds)
+	items, err := s.CDN.PublishSiteReplicas(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.ExpiresInSeconds)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"items": items}, nil
 }

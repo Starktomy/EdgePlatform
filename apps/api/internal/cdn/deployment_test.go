@@ -614,9 +614,20 @@ func TestReplicateSitePublishesAllRegions(t *testing.T) {
 	if err != nil || len(statuses) != 2 {
 		t.Fatalf("replicas = %+v, %v", statuses, err)
 	}
-	published, err := f.svc.PublishSiteReplicas(WithRequestID(f.ctx, mustID(t)), f.staff, site.Site.ID, 300)
+	published, err := f.svc.PublishSiteReplicas(WithRequestID(f.ctx, mustID(t)), f.staff, site.Site.ID, "publish-both", 300)
 	if err != nil || len(published) != 2 {
 		t.Fatalf("fanout = %+v, %v", published, err)
+	}
+	replayed, err := f.svc.PublishSiteReplicas(f.ctx, f.staff, site.Site.ID, "publish-both", 300)
+	if err != nil || len(replayed) != 2 || replayed[0].Revision != "2" {
+		t.Fatalf("fanout replay = %+v %v", replayed, err)
+	}
+	if _, err = f.svc.PublishSiteReplicas(f.ctx, f.staff, site.Site.ID, "publish-both", 600); !errors.Is(err, ErrConflict) {
+		t.Fatalf("conflicting lifetime %v", err)
+	}
+	if _, err = f.svc.Replicate(f.ctx, f.staff, site.Site.ID, "replica-add", ReplicaInput{
+		MachineID: secondMachine, CertificateSHA256: secondCertificate.SHA256, Listen: "127.0.0.1:444", PublicCacheTTLSeconds: 91, DeniedPaths: []string{"/private"}, ExpiresInSeconds: 300}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("conflicting replica TTL %v", err)
 	}
 	f.count(2, "SELECT COUNT(*) FROM cdn_releases WHERE machine_id=UNHEX(?)", firstMachine)
 	f.count(2, "SELECT COUNT(*) FROM cdn_releases WHERE machine_id=UNHEX(?)", secondMachine)

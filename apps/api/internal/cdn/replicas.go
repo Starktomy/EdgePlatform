@@ -49,8 +49,11 @@ func (s *Service) Replicate(ctx context.Context, actor, siteID, key string, inpu
 	if err != nil {
 		return ReplicaStatus{}, err
 	}
-	digest := sha256.Sum256([]byte("cdn.replica.create|" + siteID + "|" + placementInput.MachineID + "|" +
-		listen.String() + "|" + input.CertificateSHA256 + "|" + strconv.FormatUint(uint64(input.ExpiresInSeconds), 10)))
+	canonical, err := json.Marshal(placementInput)
+	if err != nil {
+		return ReplicaStatus{}, ErrInvalid
+	}
+	digest := sha256.Sum256(append([]byte("cdn.replica.create|"+siteID+"|"+listen.String()+"|"+strconv.FormatUint(uint64(input.ExpiresInSeconds), 10)+"|"), canonical...))
 	ctx = WithRequestID(ctx, auditRequestID(ctx))
 	tx, err := s.begin(ctx, true)
 	if err != nil {
@@ -66,14 +69,14 @@ func (s *Service) Replicate(ctx context.Context, actor, siteID, key string, inpu
 	if found, result, err := idempotency(ctx, tx, actor, siteID, "cdn.replica.create", key, digest, true); err != nil {
 		return ReplicaStatus{}, err
 	} else if found {
-		gotSite, _, decodeErr := decodeSiteRevision(result)
+		gotSite, revision, decodeErr := decodeSiteRevision(result)
 		if decodeErr != nil {
 			return ReplicaStatus{}, ErrConflict
 		}
 		if gotSite != siteID {
 			return ReplicaStatus{}, ErrConflict
 		}
-		status, loadErr := loadReplicaStatusTx(ctx, tx, siteID, input.MachineID)
+		status, loadErr := replicaAtTx(ctx, tx, siteID, placementInput.MachineID, revision)
 		if loadErr == nil {
 			_ = tx.Commit()
 		}
@@ -158,7 +161,7 @@ func (s *Service) Replicate(ctx context.Context, actor, siteID, key string, inpu
 		}
 		return ReplicaStatus{}, err
 	}
-	result, _ := encodeSiteRevision(siteID, siteRevision)
+	result, _ := encodeSiteRevision(siteID, published.Revision)
 	if err = saveIdempotency(ctx, tx, actor, siteID, "cdn.replica.create", key, digest, result); err != nil {
 		return ReplicaStatus{}, err
 	}
@@ -176,8 +179,8 @@ func (s *Service) Replicate(ctx context.Context, actor, siteID, key string, inpu
 	return status, nil
 }
 
-func (s *Service) PublishSiteReplicas(ctx context.Context, actor, siteID string, expiresInSeconds uint32) ([]ReplicaStatus, error) {
-	if !validID(actor) || !validID(siteID) || expiresInSeconds < 15 || expiresInSeconds > 86400 {
+func (s *Service) PublishSiteReplicas(ctx context.Context, actor, siteID, key string, expiresInSeconds uint32) ([]ReplicaStatus, error) {
+	if !validID(actor) || !validID(siteID) || !validKey(key) || expiresInSeconds < 15 || expiresInSeconds > 86400 {
 		return nil, ErrInvalid
 	}
 	ctx = WithRequestID(ctx, auditRequestID(ctx))
@@ -191,6 +194,13 @@ func (s *Service) PublishSiteReplicas(ctx context.Context, actor, siteID string,
 	}
 	if err = lockActor(ctx, tx, actor); err != nil {
 		return nil, err
+	}
+	const action = "cdn.replica.publish"
+	digest := sha256.Sum256([]byte(action + "|" + siteID + "|" + strconv.FormatUint(uint64(expiresInSeconds), 10)))
+	if found, result, err := idempotency(ctx, tx, actor, siteID, action, key, digest, true); err != nil {
+		return nil, err
+	} else if found {
+		return replicaReceipts(ctx, tx, siteID, result)
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(machine_id)) FROM cdn_placements WHERE site_id=UNHEX(?) ORDER BY machine_id FOR UPDATE`, siteID)
 	if err != nil {
@@ -209,9 +219,10 @@ func (s *Service) PublishSiteReplicas(ctx context.Context, actor, siteID string,
 		return nil, err
 	}
 	if len(machines) == 0 {
-		return []ReplicaStatus{}, nil
+		return nil, ErrNotFound
 	}
 	expires := time.Now().UTC().Truncate(time.Second).Add(time.Duration(expiresInSeconds) * time.Second)
+	result := make([]byte, 0, len(machines)*24)
 	for _, machine := range machines {
 		machineRaw := mustBytes16(machine)
 		listen, listenErr := previousListenTx(ctx, tx, machineRaw)
@@ -227,22 +238,50 @@ func (s *Service) PublishSiteReplicas(ctx context.Context, actor, siteID string,
 		if buildErr != nil {
 			return nil, buildErr
 		}
-		if _, publishErr := machinestream.PublishCDNPlanTx(ctx, tx, machineRaw, base, plan, expires); publishErr != nil {
+		published, publishErr := machinestream.PublishCDNPlanTx(ctx, tx, machineRaw, base, plan, expires)
+		if publishErr != nil {
 			return nil, publishErr
 		}
+		ref, err := encodeSiteRevision(machine, published.Revision)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, ref...)
+	}
+	if err = saveIdempotency(ctx, tx, actor, siteID, action, key, digest, result); err != nil {
+		return nil, err
+	}
+	if err = recordAudit(ctx, tx, platformScopeID, actor, action, siteID, digest[:]); err != nil {
+		return nil, err
+	}
+	statuses, err := replicaReceipts(ctx, tx, siteID, result)
+	if err != nil {
+		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
-	statuses := make([]ReplicaStatus, 0, len(machines))
-	for _, machine := range machines {
-		status, err := s.loadReplicaStatus(ctx, actor, siteID, machine)
+	return statuses, nil
+}
+
+func replicaReceipts(ctx context.Context, tx *sql.Tx, siteID string, result []byte) ([]ReplicaStatus, error) {
+	if len(result) == 0 || len(result)%24 != 0 || len(result) > maxSiteReplicas*24 {
+		return nil, ErrConflict
+	}
+	out := make([]ReplicaStatus, 0, len(result)/24)
+	for len(result) > 0 {
+		machine, revision, err := decodeSiteRevision(result[:24])
 		if err != nil {
 			return nil, err
 		}
-		statuses = append(statuses, status)
+		status, err := replicaAtTx(ctx, tx, siteID, machine, revision)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, status)
+		result = result[24:]
 	}
-	return statuses, nil
+	return out, nil
 }
 
 func (s *Service) ListReplicas(ctx context.Context, actor, siteID string) ([]ReplicaStatus, error) {
@@ -285,19 +324,11 @@ func (s *Service) ListReplicas(ctx context.Context, actor, siteID string) ([]Rep
 	return out, nil
 }
 
-func (s *Service) loadReplicaStatus(ctx context.Context, actor, siteID, machineID string) (ReplicaStatus, error) {
-	tx, err := s.begin(ctx, false)
-	if err != nil {
-		return ReplicaStatus{}, err
-	}
-	defer tx.Rollback()
-	if err = authorizeStaff(ctx, tx, actor, false); err != nil {
-		return ReplicaStatus{}, err
-	}
-	return loadReplicaStatusTx(ctx, tx, siteID, machineID)
+func loadReplicaStatusTx(ctx context.Context, tx *sql.Tx, siteID, machineID string) (ReplicaStatus, error) {
+	return replicaAtTx(ctx, tx, siteID, machineID, 0)
 }
 
-func loadReplicaStatusTx(ctx context.Context, tx *sql.Tx, siteID, machineID string) (ReplicaStatus, error) {
+func replicaAtTx(ctx context.Context, tx *sql.Tx, siteID, machineID string, revision uint64) (ReplicaStatus, error) {
 	var status ReplicaStatus
 	var verified sql.NullBool
 	var expires string
@@ -306,8 +337,9 @@ func loadReplicaStatusTx(ctx context.Context, tx *sql.Tx, siteID, machineID stri
  COALESCE(r.revision,0),r.verified,COALESCE(DATE_FORMAT(r.expires_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
  COALESCE(r.expires_at<=UTC_TIMESTAMP(6),FALSE)
  FROM cdn_placements p JOIN machines m ON m.id=p.machine_id
- LEFT JOIN cdn_releases r ON r.machine_id=p.machine_id AND r.revision=(SELECT MAX(x.revision) FROM cdn_releases x WHERE x.machine_id=p.machine_id)
- WHERE p.site_id=UNHEX(?) AND p.machine_id=UNHEX(?)`, siteID, machineID).
+ LEFT JOIN cdn_releases r ON r.machine_id=p.machine_id AND r.revision=COALESCE(NULLIF(?,0),(SELECT MAX(x.revision) FROM cdn_releases x WHERE x.machine_id=p.machine_id))
+ AND EXISTS(SELECT 1 FROM cdn_release_sites rs WHERE rs.operation_id=r.operation_id AND rs.site_id=p.site_id)
+ WHERE p.site_id=UNHEX(?) AND p.machine_id=UNHEX(?)`, revision, siteID, machineID).
 		Scan(&status.PlacementID, &status.MachineID, &status.FaultDomain, &status.Revision, &verified, &expires, &expired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReplicaStatus{}, ErrNotFound
@@ -315,16 +347,16 @@ func loadReplicaStatusTx(ctx context.Context, tx *sql.Tx, siteID, machineID stri
 	if err != nil {
 		return ReplicaStatus{}, err
 	}
-	status.Verified, status.ExpiresAt = verified.Valid && verified.Bool, expires
+	status.Verified, status.ExpiresAt = verified.Valid && verified.Bool && !expired, expires
 	switch {
 	case status.Revision == "0":
 		status.State = "not_released"
+	case expired:
+		status.State = "expired"
 	case !verified.Valid:
 		status.State = "pending"
 	case !verified.Bool:
 		status.State = "failed"
-	case expired:
-		status.State = "expired"
 	default:
 		status.State = "healthy"
 	}
