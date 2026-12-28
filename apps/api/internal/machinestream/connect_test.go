@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"edge.local/platform/apps/api/internal/migrations"
 	pb "edge.local/platform/contracts/gen/control/v1"
 	"github.com/go-sql-driver/mysql"
 	"google.golang.org/grpc"
@@ -52,6 +53,7 @@ func newFixture(t *testing.T) *fixture {
 	cfg := mysql.NewConfig()
 	cfg.User, cfg.Net, cfg.Addr = "root", "unix", socket
 	cfg.Timeout = 3 * time.Second
+	cfg.ParseTime = true
 	admin, err := sql.Open("mysql", cfg.FormatDSN())
 	must(t, err)
 	t.Cleanup(func() { admin.Close() })
@@ -67,12 +69,9 @@ func newFixture(t *testing.T) *fixture {
 	db, err := sql.Open("mysql", cfg.FormatDSN())
 	must(t, err)
 	t.Cleanup(func() { db.Close() })
-	raw, err := os.ReadFile("../../../../db/schema.sql")
-	must(t, err)
-	_, err = db.Exec(string(raw))
-	must(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	t.Cleanup(cancel)
+	must(t, migrations.Apply(ctx, db, "../../../../db/schema.sql"))
 	f := &fixture{t: t, ctx: ctx, db: db, org: random(16), machine: random(16), cert: random(32)}
 	f.exec("INSERT INTO organizations(id,name) VALUES (?,'test')", f.org)
 	f.exec(`INSERT INTO machines(id,org_id,name,fault_domain,lifecycle,auth_epoch,capabilities)

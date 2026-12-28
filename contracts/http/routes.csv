@@ -42,8 +42,9 @@
 客户,组织结算,POST,/api/v1/organizations/{org}/orders,finance.manage,本地已实现
 客户,组织结算,POST,/api/v1/organizations/{org}/orders/{id}/checkout,finance.manage,本地已实现
 客户,组织结算,POST,/api/v1/organizations/{org}/orders/{id}/cancellations,finance.manage,正式设计
-客户,组织结算,POST,/api/v1/organizations/{org}/orders/{id}/refund-requests,finance.manage,正式设计
-客户,组织结算,POST,/api/v1/organizations/{org}/contracts/{id}/renewals,finance.manage,正式设计
+客户,组织结算,GET,/api/v1/organizations/{org}/refunds,finance.read,本地已实现
+客户,组织结算,POST,/api/v1/organizations/{org}/orders/{id}/refund-requests,finance.manage,本地已实现
+客户,组织结算,POST,/api/v1/organizations/{org}/contracts/{id}/renewals,finance.manage,本地已实现
 客户,组织结算,PATCH,/api/v1/organizations/{org}/contracts/{id},finance.manage,正式设计
 客户,组织结算,POST,/api/v1/organizations/{org}/coupon-checks,finance.manage,正式设计
 客户,组织结算,POST,/api/v1/organizations/{org}/redemptions,finance.manage,正式设计
@@ -85,13 +86,16 @@
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/dns/connections,cdn.manage,本地已实现
 客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/dns/connections,cdn.manage,本地已实现
 客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/dns/records,cdn.manage,本地已实现
+客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/waf-policies,cdn.read,本地已实现
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites,cdn.read,本地已实现
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site},cdn.read,本地已实现
-客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/analytics,cdn.read,正式设计
-客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/access-logs,cdn.read,正式设计
+客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/analytics,cdn.read,本地已实现
+客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/access-logs,cdn.read,本地已实现
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/certificates,cdn.read,本地已实现
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/versions,cdn.read,本地已实现
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/deployment,cdn.read,本地已实现
+客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/regions,cdn.read,本地已实现
+客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/waf,cdn.read,本地已实现
 客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites,cdn.manage,本地已实现
 客户,自助 CDN,PATCH,/api/v1/projects/{project}/cdn/sites/{site},cdn.manage,本地已实现
 客户,自助 CDN,DELETE,/api/v1/projects/{project}/cdn/sites/{site},cdn.manage,正式设计
@@ -102,10 +106,10 @@
 客户,自助 CDN,PUT,/api/v1/projects/{project}/cdn/sites/{site}/cache-rules,cdn.manage,正式设计
 客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/certificates,cdn.manage,本地已实现
 客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/previews,cdn.manage,正式设计
-客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/releases,cdn.manage,正式设计
-客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/rollbacks,cdn.manage,正式设计
+客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/releases,cdn.manage,本地已实现
+客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/rollbacks,cdn.manage,本地已实现
 客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/purges,cdn.cache,本地已实现
-客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/prefetches,cdn.cache,正式设计
+客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/prefetches,cdn.cache,本地已实现
 客户,项目助手,POST,/api/v1/projects/{project}/assistant/runs,assistant.project,预留，需开启并逐工具授权
 客户,项目助手,GET,/api/v1/projects/{project}/assistant/runs/{id},assistant.project,预留，需开启并逐工具授权
 客户,项目助手,GET,/api/v1/projects/{project}/assistant/runs/{id}/events,assistant.project,预留，需开启并逐工具授权
@@ -129,10 +133,16 @@
 员工,运营,GET,/api/v1/admin/invoices,staff.finance,正式设计
 员工,运营,POST,/api/v1/admin/orders,staff.finance,正式设计
 员工,运营,POST,/api/v1/admin/orders/{id}/reconciliations,staff.finance,正式设计
-员工,运营,POST,/api/v1/admin/refunds,staff.finance,正式设计
+员工,运营,GET,/api/v1/admin/refunds,staff.finance,本地已实现
+员工,运营,POST,/api/v1/admin/refunds,staff.finance,本地已实现
+员工,运营,POST,/api/v1/admin/refunds/{id}/reviews,staff.finance,本地已实现
+员工,运营,POST,/api/v1/admin/refunds/{id}/submissions,staff.finance,本地已实现
 员工,运营,POST,/api/v1/admin/payout-reviews,staff.finance,正式设计
 员工,运营,GET,/api/v1/admin/payments,staff.finance,本地已实现
-员工,运营,POST,/api/v1/admin/payment-channels,staff.finance,正式设计
+员工,运营,GET,/api/v1/admin/payment-channels,staff.finance,本地已实现
+员工,运营,POST,/api/v1/admin/payment-channels,staff.finance,本地已实现
+员工,运营,GET,/api/v1/admin/reconciliations,staff.finance,本地已实现
+员工,运营,POST,/api/v1/admin/reconciliations,staff.finance,本地已实现
 员工,运营,POST,/api/v1/admin/credit-adjustments,staff.finance,正式设计
 员工,运营,GET,/api/v1/admin/campaigns,staff.growth,正式设计
 员工,运营,POST,/api/v1/admin/coupons,staff.growth,正式设计
@@ -168,16 +178,21 @@
 员工,CDN,GET,/api/v1/admin/cdn/sites/{site}/replicas,staff.cdn,本地已实现
 员工,CDN,POST,/api/v1/admin/cdn/sites/{site}/replicas,staff.cdn,本地已实现
 员工,CDN,POST,/api/v1/admin/cdn/sites/{site}/replicas/publish,staff.cdn,本地已实现
+员工,CDN,GET,/api/v1/admin/cdn/sites/{site}/waf,staff.cdn,本地已实现
+员工,CDN,GET,/api/v1/admin/cdn/sites/{site}/analytics,staff.cdn,本地已实现
+员工,CDN,GET,/api/v1/admin/cdn/sites/{site}/access-logs,staff.cdn,本地已实现
 员工,站点和代理,PUT,/api/v1/admin/cdn/sites/{site}/placement,staff.cdn,本地已实现
 员工,站点和代理,GET,/api/v1/admin/cdn/machines,staff.cdn,本地已实现
 员工,站点和代理,POST,/api/v1/admin/cdn/machines/{machine}/releases,staff.cdn,本地已实现
 员工,站点和代理,GET,/api/v1/admin/cdn/machines/{machine}/releases,staff.cdn,本地已实现
 员工,站点和代理,GET,/api/v1/admin/cdn/pools,staff.cdn,本地已实现
 员工,站点和代理,POST,/api/v1/admin/cdn/pools,staff.cdn,本地已实现
+员工,站点和代理,GET,/api/v1/admin/cdn/waf-templates,staff.cdn,本地已实现
 员工,站点和代理,POST,/api/v1/admin/cdn/waf-templates,staff.cdn,本地已实现
 员工,站点和代理,GET,/api/v1/admin/cdn/certificates,staff.cdn,本地已实现
 员工,站点和代理,POST,/api/v1/admin/cdn/changes,staff.cdn,正式设计
 员工,网络,GET,/api/v1/admin/bgp/peers,staff.network.read,本地已实现
+员工,网络,GET,/api/v1/admin/bgp/machines,staff.network.read,本地已实现
 员工,网络,GET,/api/v1/admin/bgp/routes,staff.network.read,本地已实现
 员工,网络,GET,/api/v1/admin/bgp/topology,staff.network.read,本地已实现
 员工,网络,GET,/api/v1/admin/bgp/changes,staff.network.read,本地已实现
@@ -219,6 +234,6 @@
 员工,运营助手,GET,/api/v1/admin/assistant/runs/{id}/events,staff.assistant,预留，需开启并逐工具授权
 员工,运营助手,POST,/api/v1/admin/assistant/runs/{id}/cancellations,staff.assistant,预留，需开启并逐工具授权
 员工,运营助手,GET,/api/v1/admin/assistant/proposals/{id},staff.assistant,预留，需开启并逐工具授权
-签名回调,集成,POST,/api/v1/hooks/payments/{channel},merchant.signature,正式设计
+签名回调,集成,POST,/api/v1/hooks/payments/{channel},merchant.signature,本地已实现
 签名回调,集成,POST,/api/v1/hooks/telegram/{bot},bot.signature,正式设计
 订阅客户端,交付,GET,/s/{token},subscription.download,本地已实现

@@ -67,6 +67,11 @@ type server struct {
 }
 
 type operation func(*request) (any, error)
+
+type acceptedResponse struct{ body any }
+
+func accepted(body any) any { return acceptedResponse{body: body} }
+
 type request struct {
 	w http.ResponseWriter
 	*http.Request
@@ -104,6 +109,7 @@ func New(cfg Config) (http.Handler, error) {
 	cfg.Key = bytes.Clone(cfg.Key)
 	s := &server{Config: cfg, host: u.Host}
 	routes := http.NewServeMux()
+	s.route(routes, "POST /api/v1/hooks/payments/{channel}", false, s.paymentWebhook)
 	switch s.Audience {
 	case Staff:
 		s.cookie = "__Host-console"
@@ -113,6 +119,14 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "DELETE /api/v1/admin/auth/sessions/{id}", true, s.logout)
 		s.route(routes, "GET /api/v1/admin/orders", true, s.adminOrders)
 		s.route(routes, "GET /api/v1/admin/payments", true, s.adminPayments)
+		s.route(routes, "GET /api/v1/admin/refunds", true, financeStaff(s.adminRefunds))
+		s.route(routes, "POST /api/v1/admin/refunds", true, financeStaff(s.adminCreateRefund))
+		s.route(routes, "POST /api/v1/admin/refunds/{id}/reviews", true, financeStaff(s.adminReviewRefund))
+		s.route(routes, "POST /api/v1/admin/refunds/{id}/submissions", true, financeStaff(s.adminSubmitRefund))
+		s.route(routes, "GET /api/v1/admin/payment-channels", true, financeStaff(s.adminPaymentChannels))
+		s.route(routes, "POST /api/v1/admin/payment-channels", true, financeStaff(s.adminCreatePaymentChannel))
+		s.route(routes, "GET /api/v1/admin/reconciliations", true, financeStaff(s.adminReconciliations))
+		s.route(routes, "POST /api/v1/admin/reconciliations", true, financeStaff(s.adminCreateReconciliation))
 		if s.Fleet != nil {
 			s.route(routes, "GET /api/v1/admin/machines", true, machineOnly(s.machines))
 			s.route(routes, "POST /api/v1/admin/machines", true, machineOnly(s.createMachine))
@@ -137,6 +151,7 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "GET /api/v1/admin/proxy/usage", true, proxyStaff(s.adminProxyUsage))
 		}
 		if s.Routing != nil {
+			s.route(routes, "GET /api/v1/admin/bgp/machines", true, networkStaff(s.bgpMachines))
 			s.route(routes, "GET /api/v1/admin/bgp/peers", true, networkStaff(s.bgpPeers))
 			s.route(routes, "GET /api/v1/admin/bgp/routes", true, networkStaff(s.bgpRoutes))
 			s.route(routes, "GET /api/v1/admin/bgp/topology", true, networkStaff(s.bgpTopology))
@@ -160,8 +175,12 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "GET /api/v1/admin/cdn/sites/{site}/replicas", true, cdnStaff(s.cdnListReplicas))
 			s.route(routes, "POST /api/v1/admin/cdn/sites/{site}/replicas", true, cdnStaff(s.cdnReplicate))
 			s.route(routes, "POST /api/v1/admin/cdn/sites/{site}/replicas/publish", true, cdnStaff(s.cdnPublishReplicas))
+			s.route(routes, "GET /api/v1/admin/cdn/sites/{site}/waf", true, cdnStaff(s.cdnAdminSiteWAF))
+			s.route(routes, "GET /api/v1/admin/cdn/sites/{site}/analytics", true, cdnStaff(s.cdnAdminSiteAnalytics))
+			s.route(routes, "GET /api/v1/admin/cdn/sites/{site}/access-logs", true, cdnStaff(s.cdnAdminSiteAccessLogs))
 			s.route(routes, "GET /api/v1/admin/cdn/pools", true, cdnStaff(s.cdnAdminPools))
 			s.route(routes, "POST /api/v1/admin/cdn/pools", true, cdnStaff(s.cdnCreatePool))
+			s.route(routes, "GET /api/v1/admin/cdn/waf-templates", true, cdnStaff(s.cdnAdminWAFPolicies))
 			s.route(routes, "POST /api/v1/admin/cdn/waf-templates", true, cdnStaff(s.cdnCreateWAFPolicy))
 			s.route(routes, "GET /api/v1/admin/cdn/machines", true, cdnStaff(s.cdnMachines))
 			s.route(routes, "POST /api/v1/admin/cdn/machines/{machine}/releases", true, cdnStaff(s.cdnCreateRelease))
@@ -182,7 +201,12 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "GET /api/v1/organizations/{org}/orders", true, s.orders)
 		s.route(routes, "GET /api/v1/organizations/{org}/orders/{id}", true, s.detail)
 		s.route(routes, "GET /api/v1/organizations/{org}/contracts", true, s.contracts)
+		s.route(routes, "POST /api/v1/organizations/{org}/contracts/{id}/renewals", true, s.renewContract)
 		s.route(routes, "GET /api/v1/organizations/{org}/transactions", true, s.transactions)
+		s.route(routes, "GET /api/v1/organizations/{org}/refunds", true, s.refunds)
+		s.route(routes, "POST /api/v1/organizations/{org}/orders/{id}/refund-requests", true, s.requestRefund)
+		s.route(routes, "GET /api/v1/organizations/{org}/payment-methods", true, s.paymentMethods)
+		s.route(routes, "POST /api/v1/organizations/{org}/orders/{id}/checkout", true, s.checkout)
 		s.route(routes, "GET /api/v1/projects/{project}/entitlements", true, s.rights)
 		if s.Metering != nil {
 			s.route(routes, "GET /api/v1/projects/{project}/usage", true, s.projectUsage)
@@ -203,6 +227,7 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "GET /api/v1/projects/{project}/cdn/dns/connections", true, s.cdnDNSConnections)
 			s.route(routes, "POST /api/v1/projects/{project}/cdn/dns/connections", true, s.cdnCreateDNSConnection)
 			s.route(routes, "POST /api/v1/projects/{project}/cdn/dns/records", true, s.cdnApplyDNSRecord)
+			s.route(routes, "GET /api/v1/projects/{project}/cdn/waf-policies", true, s.cdnProjectWAFPolicies)
 			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites", true, s.cdnSites)
 			s.route(routes, "POST /api/v1/projects/{project}/cdn/sites", true, s.cdnCreateSite)
 			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites/{site}", true, s.cdnSite)
@@ -212,14 +237,17 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "PUT /api/v1/projects/{project}/cdn/sites/{site}/origins", true, s.cdnPutOrigins)
 			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites/{site}/versions", true, s.cdnVersions)
 			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites/{site}/deployment", true, s.cdnSiteDeployment)
+			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites/{site}/regions", true, s.cdnSiteRegions)
+			s.route(routes, "POST /api/v1/projects/{project}/cdn/sites/{site}/releases", true, s.cdnPublishSite)
+			s.route(routes, "POST /api/v1/projects/{project}/cdn/sites/{site}/rollbacks", true, s.cdnRollbackSite)
+			s.route(routes, "POST /api/v1/projects/{project}/cdn/sites/{site}/prefetches", true, s.cdnPrefetch)
+			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites/{site}/analytics", true, s.cdnSiteAnalytics)
+			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites/{site}/access-logs", true, s.cdnSiteAccessLogs)
+			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites/{site}/waf", true, s.cdnSiteWAF)
 			s.route(routes, "PUT /api/v1/projects/{project}/cdn/sites/{site}/waf", true, s.cdnPutWAF)
 			s.route(routes, "POST /api/v1/projects/{project}/cdn/sites/{site}/purges", true, s.cdnPurge)
 			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites/{site}/certificates", true, s.cdnSiteCertificates)
 			s.route(routes, "POST /api/v1/projects/{project}/cdn/sites/{site}/certificates", true, s.cdnIssueCertificate)
-		}
-		if cfg.SandboxCheckout {
-			s.route(routes, "GET /api/v1/organizations/{org}/payment-methods", true, s.paymentMethods)
-			s.route(routes, "POST /api/v1/organizations/{org}/orders/{id}/checkout", true, s.checkout)
 		}
 	default:
 		return nil, errors.New("invalid audience")
@@ -277,6 +305,10 @@ func (s *server) route(mux *http.ServeMux, pattern string, auth bool, op operati
 			data = map[string]any{"code": p.code, "detail": p.detail, "request_id": req.requestID, "retryable": p.status == 429 || p.status == 503}
 		} else {
 			w.Header().Set("Content-Type", "application/json")
+			if response, ok := data.(acceptedResponse); ok {
+				w.WriteHeader(http.StatusAccepted)
+				data = response.body
+			}
 		}
 		_ = json.NewEncoder(w).Encode(data)
 	})
@@ -336,8 +368,9 @@ func classify(err error) problem {
 
 func (s *server) process(r *request, auth bool, op operation) (any, error) {
 	write := r.Method != "GET" && r.Method != "HEAD"
+	webhook := strings.HasPrefix(r.URL.Path, "/api/v1/hooks/")
 	if write {
-		if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != s.Origin {
+		if !webhook && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != s.Origin) {
 			return nil, forbidden
 		}
 		if r.Method == "POST" {

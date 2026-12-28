@@ -1,7 +1,7 @@
 MODULES = ./contracts/... ./apps/api/... ./apps/node/... ./apps/proxy/...
 export GOTOOLCHAIN ?= go1.27.5
 
-.PHONY: generate proto check test schema docs web api-bundle api-bundle-smoke node-bundle node-bundle-smoke backup-smoke dev dev-ha smoke integration browser routing-integration
+.PHONY: generate proto check test schema docs web api-bundle api-bundle-smoke node-bundle node-bundle-smoke backup-smoke key-rotation-smoke dev dev-ha smoke integration browser routing-integration routing-full-table
 generate:
 	python3 tools/models.py
 proto:
@@ -31,6 +31,10 @@ backup-smoke:
 	@set -eu; dir="$$(mktemp -d)"; trap 'rm -f "$$dir/edge-api"; rmdir "$$dir"' EXIT; \
 	go build -o "$$dir/edge-api" ./apps/api/cmd/edge-api; \
 	EDGE_API_BIN="$$dir/edge-api" python3 -u tests/backup_smoke.py
+key-rotation-smoke: web
+	@set -eu; dir="$$(mktemp -d)"; trap 'rm -f "$$dir/edge-api"; rmdir "$$dir"' EXIT; \
+	go build -o "$$dir/edge-api" ./apps/api/cmd/edge-api; \
+	EDGE_API_BIN="$$dir/edge-api" python3 -u tests/key_rotation_smoke.py
 dev: web
 	bash tools/dev.sh
 dev-ha: web
@@ -62,6 +66,12 @@ $(SERVICE_TESTS): web
 routing-integration:
 	@for tool in bird birdc ip unshare nsenter; do command -v "$$tool" >/dev/null || { echo "Missing $$tool" >&2; exit 1; }; done
 	EDGE_ROUTING_NETNS_TEST=1 go test -count=1 -v ./apps/node/internal/routing -run '^(TestIsolated|TestBIRDParser)'
+
+ROUTING_FULL_TABLE_COUNT ?= 1000000
+routing-full-table:
+	@for tool in bird birdc ip unshare nsenter; do command -v "$$tool" >/dev/null || { echo "Missing $$tool" >&2; exit 1; }; done
+	EDGE_ROUTING_NETNS_TEST=1 EDGE_ROUTING_FULL_TABLE_COUNT=$(ROUTING_FULL_TABLE_COUNT) \
+		go test -count=1 -v ./apps/node/internal/routing -run '^TestIsolatedFullTableRIBAndFIB$$'
 
 CDN_MANIFEST = apps/cdn/Cargo.toml
 CDN_TARGET = $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),apps/cdn/target)

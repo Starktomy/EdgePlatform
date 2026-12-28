@@ -5,13 +5,15 @@ import Brand from '../../../packages/ui/Brand.vue'
 import OrderTable from '../../../packages/ui/OrderTable.vue'
 import Machines from './Machines.vue'
 import CDNAdmin from './CDNAdmin.vue'
+import RoutingAdmin from './RoutingAdmin.vue'
+import FinanceAdmin from './FinanceAdmin.vue'
 import SettlementTable, { type Settlement } from '../../../packages/ui/SettlementTable.vue'
 import { request, message, RequestError } from '../../../packages/ui/http'
 import { type Order } from '../../../packages/ui/format'
 import { collection } from '../../../packages/ui/pager'
 
 type Profile = { email: string; csrf_token: string; session_id: string; roles: string[] }
-type RoleView = 'machine' | 'cdn' | 'finance'
+type RoleView = 'machine' | 'cdn' | 'network' | 'finance'
 const profile = ref<Profile>()
 const view = ref<RoleView>()
 const canReadOrders = computed(() => profile.value?.roles.includes('finance'))
@@ -20,6 +22,7 @@ const views = computed<{ key: RoleView; label: string }[]>(() => {
   const available: { key: RoleView; label: string }[] = []
   if (roles.includes('machine')) available.push({ key: 'machine', label: '边缘节点' })
   if (roles.includes('cdn')) available.push({ key: 'cdn', label: 'CDN 管理' })
+  if (roles.includes('network')) available.push({ key: 'network', label: 'BGP 与 WireGuard' })
   if (roles.includes('finance')) available.push({ key: 'finance', label: '财务订单' })
   return available
 })
@@ -140,6 +143,7 @@ async function logout() {
       </nav>
       <Machines v-if="view === 'machine'" :csrf="profile.csrf_token" @expired="expired"/>
       <CDNAdmin v-else-if="view === 'cdn'" :csrf="profile.csrf_token" @expired="expired"/>
+      <RoutingAdmin v-else-if="view === 'network'" :csrf="profile.csrf_token" @expired="expired"/>
       <template v-else-if="view === 'finance'">
         <div class="eyebrow">财务管理</div>
         <h1>平台订单</h1>
@@ -148,6 +152,7 @@ async function logout() {
         <template v-if="canReadOrders">
           <OrderTable :list="orders"/>
           <SettlementTable :list="payments" staff/>
+          <FinanceAdmin :csrf="profile.csrf_token" @expired="expired"/>
         </template>
       </template>
       <template v-else>
