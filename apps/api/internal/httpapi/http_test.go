@@ -154,7 +154,7 @@ func TestSandboxRoutesRequireDevelopmentOrigin(t *testing.T) {
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, req)
 			want := 404
-			if enabled && strings.HasSuffix(path, "/checkout") {
+			if strings.HasSuffix(path, "/checkout") {
 				want = 401
 			}
 			if w.Code != want {

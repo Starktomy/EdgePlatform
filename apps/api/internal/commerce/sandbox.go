@@ -10,10 +10,10 @@ import (
 // no HTTP endpoint accepting a user-supplied event, payment result or total.
 // Event and transaction IDs are stable across a timeout and a client retry.
 func (s *Service) CheckoutSandbox(ctx context.Context, userID, orgID, orderID, methodID, key string) (Attempt, error) {
-	a, err := s.StartCheckout(ctx, userID, orgID, orderID, methodID, key)
-	if err != nil {
-		return Attempt{}, err
-	}
+	return s.StartHostedCheckout(ctx, userID, orgID, orderID, methodID, key, true)
+}
+
+func (s *Service) CheckoutSandboxAttempt(ctx context.Context, a Attempt) (Attempt, error) {
 	if a.State == "succeeded" {
 		return a, nil
 	}
@@ -24,7 +24,7 @@ func (s *Service) CheckoutSandbox(ctx context.Context, userID, orgID, orderID, m
 		digest := sha256.Sum256([]byte("local/" + kind + "/" + a.ID))
 		return hex.EncodeToString(digest[:16])
 	}
-	_, err = s.BookSandbox(ctx, PaymentEvent{
+	_, err := s.BookSandbox(ctx, PaymentEvent{
 		MethodID: a.MethodID, AttemptID: a.ID, OrderID: a.OrderID,
 		EventID: id("event"), TransactionID: id("transaction"),
 		AmountMinor: a.AmountMinor, Currency: a.Currency,

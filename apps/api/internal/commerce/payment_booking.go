@@ -17,8 +17,21 @@ import (
 // authenticates the sender before invoking this method. Client redirects never
 // establish a payment fact.
 func (s *Service) BookSandbox(ctx context.Context, event PaymentEvent) (string, error) {
+	return s.bookProviderPayment(ctx, event, "sandbox")
+}
+
+// bookProviderPayment is called only after the channel adapter has verified a
+// provider signature and mapped the provider event into the canonical payload.
+func (s *Service) bookProviderPayment(ctx context.Context, event PaymentEvent, expectedMethod string) (string, error) {
+	if expectedMethod != "sandbox" && expectedMethod != "stripe" {
+		return "", ErrInvalid
+	}
 	if !validID(event.MethodID) || !validID(event.AttemptID) || !validID(event.OrderID) ||
-		!validID(event.EventID) || !validID(event.TransactionID) || event.Currency != "CNY" {
+		event.Currency != "CNY" {
+		return "", ErrInvalid
+	}
+	if expectedMethod == "sandbox" && (!validID(event.EventID) || !validID(event.TransactionID)) ||
+		expectedMethod == "stripe" && (!validExternalRef(event.EventID) || !validExternalRef(event.TransactionID)) {
 		return "", ErrInvalid
 	}
 	amount, err := paymentAmount(event.AmountMinor)
@@ -29,7 +42,7 @@ func (s *Service) BookSandbox(ctx context.Context, event PaymentEvent) (string, 
 	// waiters on that same unique key. Retry only a confirmed deadlock victim,
 	// never an ambiguous commit or an application-level conflict.
 	for retry := 0; ; retry++ {
-		id, err := s.bookSandboxOnce(ctx, event, amount)
+		id, err := s.bookProviderPaymentOnce(ctx, event, expectedMethod, amount)
 		var dbErr *mysql.MySQLError
 		if retry >= 4 || !errors.As(err, &dbErr) || dbErr.Number != 1213 {
 			return id, err
@@ -42,7 +55,19 @@ func (s *Service) BookSandbox(ctx context.Context, event PaymentEvent) (string, 
 	}
 }
 
-func (s *Service) bookSandboxOnce(ctx context.Context, event PaymentEvent, amount int64) (string, error) {
+func validExternalRef(value string) bool {
+	if value == "" || len(value) > 128 {
+		return false
+	}
+	for _, character := range []byte(value) {
+		if character < 0x21 || character > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) bookProviderPaymentOnce(ctx context.Context, event PaymentEvent, expectedMethod string, amount int64) (string, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return "", err
@@ -61,9 +86,14 @@ func (s *Service) bookSandboxOnce(ctx context.Context, event PaymentEvent, amoun
 	if a.AmountMinor != event.AmountMinor || a.Currency != event.Currency {
 		return "", ErrConflict
 	}
-	if err := lockSandbox(ctx, tx, a.MethodID); err != nil {
+	channel, err := loadPaymentChannel(ctx, tx, a.MethodID)
+	if err != nil {
 		return "", err
 	}
+	if channel.method != expectedMethod {
+		return "", ErrNotFound
+	}
+	a.Provider = channel.method
 	expired, err := lockAttempt(ctx, tx, &a)
 	if err != nil {
 		return "", err
@@ -182,13 +212,13 @@ func settle(ctx context.Context, tx *sql.Tx, a Attempt, orgID, paymentID string,
 	if _, err := tx.ExecContext(ctx, "UPDATE payments SET state='booked' WHERE id=UNHEX(?) AND state='verified'", paymentID); err != nil {
 		return err
 	}
-	if err := postReceipt(ctx, tx, orgID, paymentID, a.Currency, amount); err != nil {
+	if err := postReceipt(ctx, tx, orgID, paymentID, a.Currency, amount, a.Provider); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO platform_audit
  (id,org_id,principal,action,resource_id,request_id,after_digest,recorded_at)
  VALUES(UNHEX(?),UNHEX(?),?,'payment.booked',UNHEX(?),UNHEX(?),?,UTC_TIMESTAMP(6))`,
-		newID(), orgID, "sandbox/"+a.MethodID, paymentID, auditRequestID(ctx), digest)
+		newID(), orgID, a.Provider+"/"+a.MethodID, paymentID, auditRequestID(ctx), digest)
 	if err != nil {
 		return err
 	}
@@ -199,12 +229,16 @@ func settle(ctx context.Context, tx *sql.Tx, a Attempt, orgID, paymentID string,
 
 // Debit the channel clearing account and credit deferred revenue. Always take
 // account locks in the same order. No spendable wallet balance is touched.
-func postReceipt(ctx context.Context, tx *sql.Tx, orgID, paymentID, currency string, amount int64) error {
+func postReceipt(ctx context.Context, tx *sql.Tx, orgID, paymentID, currency string, amount int64, provider string) error {
 	if amount <= 0 {
 		return ErrInvalid
 	}
 	var accounts [2]string
-	for i, key := range []string{"sandbox_clearing", "deferred_revenue"} {
+	clearing := provider + "_clearing"
+	if provider == "" {
+		clearing = "sandbox_clearing"
+	}
+	for i, key := range []string{clearing, "deferred_revenue"} {
 		_, err := tx.ExecContext(ctx, `INSERT INTO ledger_accounts(id,org_id,currency,account_key,revision)
  VALUES(UNHEX(?),UNHEX(?),?,?,1) ON DUPLICATE KEY UPDATE revision=revision+1`, newID(), orgID, currency, key)
 		if err != nil {

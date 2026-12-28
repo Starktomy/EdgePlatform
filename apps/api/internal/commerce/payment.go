@@ -7,13 +7,15 @@ import (
 	"database/sql"
 	"errors"
 	"strconv"
+	"strings"
 
 	"edge.local/platform/apps/api/internal/lifecycle"
 )
 
 type Method struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Provider string `json:"provider,omitempty"`
 }
 
 type Attempt struct {
@@ -23,6 +25,8 @@ type Attempt struct {
 	MethodID    string `json:"method_id"`
 	AmountMinor string `json:"amount_minor"`
 	Currency    string `json:"currency"`
+	Provider    string `json:"provider,omitempty"`
+	CheckoutURL string `json:"checkout_url,omitempty"`
 }
 
 type PaymentEvent struct {
@@ -35,8 +39,40 @@ type PaymentEvent struct {
 	Currency      string `json:"currency"`
 }
 
-const sandboxFilter = ` FROM payment_channels WHERE method='sandbox' AND account_key='local'
- AND signing_ref='sandbox:local' AND state='enabled'`
+type paymentChannel struct {
+	id, method, accountKey, signingRef, state string
+}
+
+func loadPaymentChannel(ctx context.Context, query interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, id string) (paymentChannel, error) {
+	var channel paymentChannel
+	err := query.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),method,account_key,CAST(signing_ref AS CHAR),state
+ FROM payment_channels WHERE id=UNHEX(?) FOR UPDATE`, id).Scan(&channel.id, &channel.method, &channel.accountKey,
+		&channel.signingRef, &channel.state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return paymentChannel{}, ErrNotFound
+	}
+	if err != nil {
+		return paymentChannel{}, err
+	}
+	if channel.state != "enabled" {
+		return paymentChannel{}, ErrNotFound
+	}
+	switch channel.method {
+	case "sandbox":
+		if channel.accountKey != "local" || channel.signingRef != "sandbox:local" {
+			return paymentChannel{}, ErrNotFound
+		}
+	case "stripe":
+		if !strings.HasPrefix(channel.signingRef, "file:/") {
+			return paymentChannel{}, ErrNotFound
+		}
+	default:
+		return paymentChannel{}, ErrNotFound
+	}
+	return channel, nil
+}
 
 // SeedSandbox opts a development database into local simulation. Never re-enable
 // a previously disabled merchant or overwrite an operator's signing reference.
@@ -67,24 +103,31 @@ func (s *Service) PaymentMethods(ctx context.Context, userID, orgID string) ([]M
 		return nil, err
 	}
 	defer tx.Rollback()
-	var id string
-	err = tx.QueryRowContext(ctx, "SELECT LOWER(HEX(id))"+sandboxFilter).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return []Method{}, nil
-	}
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(id)),method,account_key,CAST(signing_ref AS CHAR)
+ FROM payment_channels WHERE state='enabled' ORDER BY method,account_key`)
 	if err != nil {
 		return nil, err
 	}
-	return []Method{{ID: id, Name: "本地模拟支付"}}, nil
-}
-
-func lockSandbox(ctx context.Context, tx *sql.Tx, methodID string) error {
-	var ok int
-	err := tx.QueryRowContext(ctx, "SELECT 1"+sandboxFilter+" AND id=UNHEX(?) LOCK IN SHARE MODE", methodID).Scan(&ok)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
+	defer rows.Close()
+	methods := []Method{}
+	for rows.Next() {
+		var id, provider, accountKey, signingRef string
+		if err := rows.Scan(&id, &provider, &accountKey, &signingRef); err != nil {
+			return nil, err
+		}
+		if provider == "sandbox" && (accountKey != "local" || signingRef != "sandbox:local") ||
+			provider == "stripe" && !strings.HasPrefix(signingRef, "file:/") {
+			continue
+		}
+		name := accountKey
+		if provider == "sandbox" {
+			name = "本地模拟支付"
+		} else if provider == "stripe" {
+			name = "Stripe · " + accountKey
+		}
+		methods = append(methods, Method{ID: id, Name: name, Provider: provider})
 	}
-	return err
+	return methods, rows.Err()
 }
 
 func paymentAmount(raw string) (int64, error) {
@@ -98,7 +141,11 @@ func paymentAmount(raw string) (int64, error) {
 // The merchant request key binds the attempt to the exact amount and currency
 // at checkout. Multiple customer idempotency keys may refer to this attempt.
 func (a Attempt) merchantKey() []byte {
-	d := sha256.Sum256([]byte("sandbox/" + a.ID + "/" + a.MethodID + "/" + a.OrderID + "/" + a.AmountMinor + "/" + a.Currency))
+	provider := a.Provider
+	if provider == "" {
+		provider = "sandbox"
+	}
+	d := sha256.Sum256([]byte(provider + "/" + a.ID + "/" + a.MethodID + "/" + a.OrderID + "/" + a.AmountMinor + "/" + a.Currency))
 	return d[:]
 }
 
@@ -133,7 +180,12 @@ func (s *Service) StartCheckout(ctx context.Context, userID, orgID, orderID, met
 	if _, err := paymentAmount(order.AmountMinor); err != nil || order.Currency != "CNY" {
 		return Attempt{}, ErrConflict
 	}
-	a := Attempt{ID: ref, OrderID: orderID, MethodID: methodID, AmountMinor: order.AmountMinor, Currency: order.Currency}
+	channel, err := loadPaymentChannel(ctx, tx, methodID)
+	if err != nil {
+		return Attempt{}, err
+	}
+	a := Attempt{ID: ref, OrderID: orderID, MethodID: methodID, AmountMinor: order.AmountMinor,
+		Currency: order.Currency, Provider: channel.method}
 	if replay {
 		expired, err := lockAttempt(ctx, tx, &a)
 		if err != nil {
@@ -151,9 +203,6 @@ func (s *Service) StartCheckout(ctx context.Context, userID, orgID, orderID, met
 	}
 	if order.State != "pending" {
 		return Attempt{}, ErrConflict
-	}
-	if err := lockSandbox(ctx, tx, methodID); err != nil {
-		return Attempt{}, err
 	}
 	if replay {
 		return a, nil

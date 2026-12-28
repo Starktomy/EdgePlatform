@@ -49,6 +49,7 @@ func (s *Service) Catalog(ctx context.Context) ([]Plan, error) {
 
 type line struct {
 	PriceID     string `json:"price_id"`
+	ContractID  string `json:"contract_id,omitempty"`
 	PlanVersion string `json:"plan_version"`
 	Contents    string `json:"plan_digest"`
 	Name        string `json:"name"`
@@ -88,6 +89,7 @@ func fetchLines(ctx context.Context, tx *sql.Tx, items []QuoteItem) ([]line, err
 			return nil, ErrNotFound
 		}
 		l.Quantity = item.Quantity
+		l.ContractID = item.ContractID
 		result[i] = l
 	}
 	plans, err := planContents(ctx, tx, result)

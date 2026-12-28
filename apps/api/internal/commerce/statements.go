@@ -14,6 +14,7 @@ type Contract struct {
 	State       string `json:"state"`
 	ExpiresAt   string `json:"expires_at,omitempty"`
 	AutoRenew   bool   `json:"auto_renew"`
+	PriceID     string `json:"price_id,omitempty"`
 }
 
 type Right struct {
@@ -67,12 +68,14 @@ func (s *Service) ContractsPage(ctx context.Context, userID, orgID, after string
 	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(c.id)),LOWER(HEX(c.project_id)),LOWER(HEX(o.id)),LOWER(HEX(c.plan_version)),
  CASE WHEN c.state='active' AND c.valid_until<=UTC_TIMESTAMP(6) THEN 'expired' ELSE c.state END,
  COALESCE(DATE_FORMAT(c.valid_until,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
- EXISTS(SELECT 1 FROM renewal_mandates rm WHERE rm.contract_id=c.id AND rm.revoked_at IS NULL)
+ EXISTS(SELECT 1 FROM renewal_mandates rm WHERE rm.contract_id=c.id AND rm.revoked_at IS NULL),
+ COALESCE((SELECT LOWER(HEX(pr.id)) FROM prices pr WHERE pr.plan_version=c.plan_version
+ AND pr.period_key='month' AND pr.currency='CNY' ORDER BY pr.amount_minor,pr.id LIMIT 1),'')
  FROM contracts c JOIN order_items i ON i.id=c.original_item AND i.project_id=c.project_id
  JOIN orders o ON o.id=i.order_id AND o.project_id=i.project_id
  WHERE o.org_id=UNHEX(?) AND (?='' OR c.id>UNHEX(?)) ORDER BY c.id LIMIT ?`, orgID, after, after, limit+1)
 	return collectRows(rows, err, func(c *Contract) []any {
-		return []any{&c.ID, &c.ProjectID, &c.OrderID, &c.PlanVersion, &c.State, &c.ExpiresAt, &c.AutoRenew}
+		return []any{&c.ID, &c.ProjectID, &c.OrderID, &c.PlanVersion, &c.State, &c.ExpiresAt, &c.AutoRenew, &c.PriceID}
 	})
 }
 

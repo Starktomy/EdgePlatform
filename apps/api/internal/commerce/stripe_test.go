@@ -1,0 +1,238 @@
+package commerce
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func writeStripeConfig(t *testing.T, apiBase string) (string, []byte) {
+	t.Helper()
+	dir := t.TempDir()
+	secret := []byte("sk_test_edgeplatform")
+	webhook := []byte("whsec_edgeplatform_test")
+	secretPath := filepath.Join(dir, "secret.key")
+	webhookPath := filepath.Join(dir, "webhook.key")
+	if err := os.WriteFile(secretPath, secret, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(webhookPath, webhook, 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(stripeConfig{SecretKeyFile: secretPath, WebhookSecretFile: webhookPath,
+		APIBase: apiBase, SuccessURL: "http://127.0.0.1/success", CancelURL: "http://127.0.0.1/cancel"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "stripe.json")
+	if err = os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path, webhook
+}
+
+func signStripePayload(t *testing.T, secret, payload []byte, timestamp time.Time) string {
+	t.Helper()
+	mac := hmac.New(sha256.New, secret)
+	fmt.Fprintf(mac, "%d.", timestamp.Unix())
+	mac.Write(payload)
+	return "t=" + strconv.FormatInt(timestamp.Unix(), 10) + ",v1=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+func stripeWebhookPayload(eventID, attemptID, orderID string, amount int64) []byte {
+	raw, _ := json.Marshal(map[string]any{
+		"id": eventID, "type": "checkout.session.completed",
+		"data": map[string]any{"object": map[string]any{
+			"id": "cs_test_1", "client_reference_id": attemptID, "payment_intent": "pi_test_1",
+			"payment_status": "paid", "amount_total": amount, "currency": "cny",
+			"metadata": map[string]string{"attempt_id": attemptID, "order_id": orderID},
+		}},
+	})
+	return raw
+}
+
+func TestStripeCheckoutSessionAndWebhookSignature(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/checkout/sessions" ||
+			r.Header.Get("Authorization") != "Bearer sk_test_edgeplatform" ||
+			r.Header.Get("Idempotency-Key") != "edge-attempt-0123456789abcdef0123456789abcdef" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		values, _ := url.ParseQuery(string(body))
+		if values.Get("line_items[0][price_data][unit_amount]") != "2900" ||
+			values.Get("metadata[order_id]") != "fedcba9876543210fedcba9876543210" {
+			http.Error(w, "bad fields", http.StatusBadRequest)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"id":"cs_test_session","url":"%s/hosted/session"}`, "http://"+r.Host)
+	}))
+	defer server.Close()
+	configPath, webhook := writeStripeConfig(t, server.URL)
+	provider, err := loadStripeProvider("file:" + configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(provider.secretKey)
+	defer clear(provider.webhookSecret)
+	attempt := Attempt{ID: "0123456789abcdef0123456789abcdef", OrderID: "fedcba9876543210fedcba9876543210",
+		MethodID: "00112233445566778899aabbccddeeff", AmountMinor: "2900", Currency: "CNY", Provider: "stripe"}
+	session, err := provider.createCheckout(t.Context(), attempt)
+	if err != nil || session.ID != "cs_test_session" || !strings.Contains(session.URL, "/hosted/session") || requests.Load() != 1 {
+		t.Fatalf("session = %+v, %v, requests=%d", session, err, requests.Load())
+	}
+	payload := stripeWebhookPayload("evt_test_1", attempt.ID, attempt.OrderID, 2900)
+	signedAt := time.Unix(1_900_000_000, 0)
+	provider.now = func() time.Time { return signedAt.Add(5 * time.Second) }
+	event, err := provider.verifyWebhook(payload, signStripePayload(t, webhook, payload, signedAt))
+	if err != nil || event.EventID != "evt_test_1" || event.AmountMinor != "2900" || event.Currency != "CNY" {
+		t.Fatalf("verified event = %+v, %v", event, err)
+	}
+	if _, err = provider.verifyWebhook(payload, signStripePayload(t, []byte("wrong"), payload, signedAt)); !errors.Is(err, ErrDenied) {
+		t.Fatalf("bad signature = %v", err)
+	}
+	old := signedAt.Add(-paymentWebhookTolerance - time.Second)
+	if _, err = provider.verifyWebhook(payload, signStripePayload(t, webhook, payload, old)); !errors.Is(err, ErrDenied) {
+		t.Fatalf("expired signature = %v", err)
+	}
+}
+
+func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
+	var sessionRequests atomic.Int32
+	var refundRequests atomic.Int32
+	stripeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/checkout/sessions":
+			sessionRequests.Add(1)
+			_, _ = fmt.Fprintf(w, `{"id":"cs_db_session","url":"http://%s/hosted/db-session"}`, r.Host)
+		case "/v1/refunds":
+			refundRequests.Add(1)
+			_ = r.ParseForm()
+			if r.Form.Get("payment_intent") != "pi_test_1" || r.Form.Get("amount") != "2900" ||
+				!strings.HasPrefix(r.Header.Get("Idempotency-Key"), "edge-refund-") {
+				http.Error(w, "invalid refund", http.StatusBadRequest)
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":"re_test_1","status":"succeeded"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer stripeServer.Close()
+	configPath, webhookSecret := writeStripeConfig(t, stripeServer.URL)
+	db := isolatedDB(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	svc := New(db)
+	if err := svc.SeedCatalog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	plans, err := svc.Catalog(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	org, project, user, staff := newID(), newID(), newID(), newID()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO organizations(id,name) VALUES(UNHEX(?),'stripe')", org)
+	exec("INSERT INTO projects(id,org_id,name) VALUES(UNHEX(?),UNHEX(?),'default')", project, org)
+	exec("INSERT INTO identities(id,audience,email_key,auth_epoch) VALUES(UNHEX(?),'customer',?,1)", user, user+"@example.test")
+	exec("INSERT INTO memberships(org_id,user_id,role_key) VALUES(UNHEX(?),UNHEX(?),'owner')", org, user)
+	exec("INSERT INTO identities(id,audience,email_key,auth_epoch) VALUES(UNHEX(?),'staff',?,1)", staff, staff+"@example.test")
+	exec(`INSERT INTO staff_roles(id,identity_id,audience,role_key,scope_id)
+ VALUES(UNHEX(?),UNHEX(?),'staff','finance',UNHEX(REPEAT('00',16)))`, newID(), staff)
+	quote, err := svc.Quote(ctx, user, org, newID(), QuoteInput{Currency: "CNY", ProjectID: project,
+		Items: []QuoteItem{{PriceID: plans[0].Prices[0].ID, Quantity: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	orderID, err := svc.Place(ctx, user, org, newID(), quote.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	channel, err := svc.CreatePaymentChannel(ctx, staff, "create-stripe-channel", "stripe", "main", "file:"+configPath)
+	if err != nil || channel.Method != "stripe" || channel.State != "enabled" {
+		t.Fatalf("create channel = %+v, %v", channel, err)
+	}
+	channelID := channel.ID
+	if replay, err := svc.CreatePaymentChannel(ctx, staff, "create-stripe-channel", "stripe", "main", "file:"+configPath); err != nil || replay.ID != channel.ID {
+		t.Fatalf("channel replay = %+v, %v", replay, err)
+	}
+	methods, err := svc.PaymentMethods(ctx, user, org)
+	if err != nil || len(methods) != 1 || methods[0].Provider != "stripe" {
+		t.Fatalf("methods = %+v, %v", methods, err)
+	}
+	attempt, err := svc.StartHostedCheckout(ctx, user, org, orderID, channelID, "stripe-checkout", false)
+	if err != nil || attempt.State != "pending" || attempt.Provider != "stripe" || !strings.Contains(attempt.CheckoutURL, "/hosted/db-session") || sessionRequests.Load() != 1 {
+		t.Fatalf("hosted checkout = %+v, %v", attempt, err)
+	}
+	amount, _ := strconv.ParseInt(quote.AmountMinor, 10, 64)
+	payload := stripeWebhookPayload("evt_db_paid_1", attempt.ID, orderID, amount)
+	now := time.Now()
+	if _, err = svc.HandlePaymentWebhook(ctx, channelID, payload, signStripePayload(t, []byte("wrong"), payload, now)); !errors.Is(err, ErrDenied) {
+		t.Fatalf("unsigned webhook = %v", err)
+	}
+	wrongAmount := stripeWebhookPayload("evt_db_wrong", attempt.ID, orderID, amount+1)
+	if _, err = svc.HandlePaymentWebhook(ctx, channelID, wrongAmount, signStripePayload(t, webhookSecret, wrongAmount, now)); !errors.Is(err, ErrConflict) {
+		t.Fatalf("wrong amount webhook = %v", err)
+	}
+	paymentID, err := svc.HandlePaymentWebhook(ctx, channelID, payload, signStripePayload(t, webhookSecret, payload, now))
+	if err != nil || !validID(paymentID) {
+		t.Fatalf("book payment = %q, %v", paymentID, err)
+	}
+	replayed, err := svc.HandlePaymentWebhook(ctx, channelID, payload, signStripePayload(t, webhookSecret, payload, now))
+	if err != nil || replayed != paymentID {
+		t.Fatalf("replayed payment = %q, want %q, %v", replayed, paymentID, err)
+	}
+	var count int
+	if err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM payments WHERE merchant_id=UNHEX(?)", channelID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("provider payments = %d, %v", count, err)
+	}
+	if err = db.QueryRowContext(ctx, `SELECT amount_minor FROM postings p JOIN ledger_accounts a ON a.id=p.account_id
+ WHERE a.account_key='stripe_clearing'`).Scan(&amount); err != nil || amount != 2900 {
+		t.Fatalf("stripe clearing posting = %d, %v", amount, err)
+	}
+	if found, err := svc.FulfillNext(ctx); err != nil || !found {
+		t.Fatalf("fulfillment = %t, %v", found, err)
+	}
+	var state string
+	if err = db.QueryRowContext(ctx, "SELECT state FROM orders WHERE id=UNHEX(?)", orderID).Scan(&state); err != nil || state != "completed" {
+		t.Fatalf("order state = %q, %v", state, err)
+	}
+	refund, err := svc.RequestRefund(ctx, user, org, orderID, "stripe-refund-one", amount, "customer request")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.ReviewRefund(ctx, staff, "stripe-review", refund.ID, "approve", "approved refund"); err != nil {
+		t.Fatal(err)
+	}
+	refund, err = svc.SubmitRefund(ctx, staff, refund.ID, "stripe-submit")
+	if err != nil || refund.State != "settled" || refund.ChannelRef != "re_test_1" || refundRequests.Load() != 1 {
+		t.Fatalf("settled stripe refund = %+v, %v, requests=%d", refund, err, refundRequests.Load())
+	}
+	if err = db.QueryRowContext(ctx, "SELECT state FROM payments WHERE id=UNHEX(?)", paymentID).Scan(&state); err != nil || state != "refunded" {
+		t.Fatalf("payment state after refund = %q, %v", state, err)
+	}
+}

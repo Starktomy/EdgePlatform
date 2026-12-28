@@ -127,6 +127,17 @@ func (ev paidEvent) apply(ctx context.Context, tx *sql.Tx) error {
 func (ev paidEvent) deliver(ctx context.Context, tx *sql.Tx, project, until string, units, grants int64) error {
 	const scope = " WHERE i.project_id=UNHEX(?) AND i.order_id=UNHEX(?)"
 	const order = "UPDATE orders SET state=? WHERE project_id=UNHEX(?) AND id=UNHEX(?) AND state=?"
+	var renewals int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(action_key='renew'),0) FROM order_items i`+scope,
+		project, ev.order).Scan(&renewals); err != nil {
+		return err
+	}
+	if renewals > 0 {
+		if renewals != units {
+			return ErrConflict
+		}
+		return ev.deliverRenewals(ctx, tx, project, ev.order, units)
+	}
 	const fulfillment = `UPDATE order_items i STRAIGHT_JOIN fulfillments f FORCE INDEX (item_id) ON i.id=f.item_id
  SET f.state=?` + scope + " AND f.state=?"
 	for _, step := range []struct {
@@ -175,6 +186,80 @@ func (ev paidEvent) deliver(ctx context.Context, tx *sql.Tx, project, until stri
 		if n != step.count {
 			return ErrConflict
 		}
+	}
+	return nil
+}
+
+func (ev paidEvent) deliverRenewals(ctx context.Context, tx *sql.Tx, project, order string, units int64) error {
+	if !lifecycle.Allowed("orders", "paid", "fulfilling") || !lifecycle.Allowed("orders", "fulfilling", "completed") {
+		return ErrConflict
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE orders SET state='fulfilling'
+ WHERE project_id=UNHEX(?) AND id=UNHEX(?) AND state='paid'`, project, order)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return ErrConflict
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT cc.id,cc.contract_id,c.state,
+ TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(6),c.valid_until)
+ FROM contract_changes cc JOIN order_items i ON i.id=cc.item_id AND i.project_id=cc.project_id
+ JOIN contracts c ON c.id=cc.contract_id AND c.project_id=i.project_id
+ WHERE i.project_id=UNHEX(?) AND i.order_id=UNHEX(?) AND i.action_key='renew' FOR UPDATE`, project, order)
+	if err != nil {
+		return err
+	}
+	type renewal struct {
+		change, contract []byte
+		state            string
+		seconds          int64
+	}
+	var items []renewal
+	for rows.Next() {
+		var item renewal
+		if err = rows.Scan(&item.change, &item.contract, &item.state, &item.seconds); err != nil {
+			rows.Close()
+			return err
+		}
+		items = append(items, item)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if int64(len(items)) != units {
+		return ErrConflict
+	}
+	for _, item := range items {
+		if item.state != "active" || item.seconds <= 0 {
+			return ErrConflict
+		}
+		result, err = tx.ExecContext(ctx, `UPDATE contracts SET valid_until=DATE_ADD(valid_until,INTERVAL 1 MONTH)
+ WHERE id=? AND project_id=UNHEX(?) AND state='active' AND valid_until>UTC_TIMESTAMP(6)`, item.contract, project)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return ErrConflict
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE entitlements SET state='active',revision=revision+1
+ WHERE contract_id=? AND project_id=UNHEX(?) AND state='suspended'`, item.contract, project); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE contract_changes SET effective_at=UTC_TIMESTAMP(6),
+ after_digest=UNHEX(SHA2(CONCAT('renewed/',LOWER(HEX(id))),256)) WHERE id=?`, item.change); err != nil {
+			return err
+		}
+	}
+	result, err = tx.ExecContext(ctx, `UPDATE orders SET state='completed'
+ WHERE project_id=UNHEX(?) AND id=UNHEX(?) AND state='fulfilling'`, project, order)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return ErrConflict
 	}
 	return nil
 }

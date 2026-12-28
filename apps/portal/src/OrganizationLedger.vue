@@ -11,7 +11,7 @@ import { type Order, localTime, money, stateName } from '../../../packages/ui/fo
 import { message, request, RequestError } from '../../../packages/ui/http'
 import { collection } from '../../../packages/ui/pager'
 
-type Method = { id: string; name: string }
+type Method = { id: string; name: string; provider?: string }
 type Contract = {
   id: string
   project_id: string
@@ -20,8 +20,13 @@ type Contract = {
   state: string
   expires_at?: string
   auto_renew: boolean
+  price_id?: string
 }
 type Entitlement = { id: string; kind: string; state: string; contract_id: string; valid_until?: string }
+type Refund = {
+  id: string; payment_id: string; order_id: string; amount_minor: string; currency: string
+  reason: string; state: string; channel_ref?: string; created_at: string
+}
 
 const props = defineProps<{
   prefix: string
@@ -39,6 +44,7 @@ const kinds: Record<string, string> = { subscription: '订阅代理', forward: '
 const orders = collection<Order>(() => props.prefix + '/orders', expired)
 const methods = collection<Method>(() => props.prefix + '/payment-methods', expired)
 const transactions = collection<Settlement>(() => props.prefix + '/transactions', expired)
+const refunds = collection<Refund>(() => props.prefix + '/refunds', expired)
 const contracts = collection<Contract>(() => props.prefix + '/contracts', expired)
 const rights = collection<Entitlement>(() =>
   props.project ? '/api/v1/projects/' + encodeURIComponent(props.project) + '/entitlements' : '', expired
@@ -53,9 +59,14 @@ const sandbox = computed(() => methods.items.find(v => v.id && v.name === '本�
 const replacements = new Map<string, string>()
 const dialog = ref<HTMLDialogElement>()
 const selected = ref<Order>()
+const selectedMethod = ref<Method>()
 const paying = ref('')
 const notice = ref('')
 const error = ref('')
+const refundOrder = ref<Order>()
+const refundAmount = ref('')
+const refundReason = ref('')
+const refundDialog = ref<HTMLDialogElement>()
 let active: AbortController | undefined
 onScopeDispose(() => {
   active?.abort()
@@ -65,8 +76,9 @@ onScopeDispose(() => {
 defineExpose({ refreshOrders: orders.refresh })
 
 function confirm(order: Order) {
-  if (order.state !== 'pending' || paying.value || !sandbox.value) return
+  if (order.state !== 'pending' || paying.value || !methods.items.length) return
   selected.value = order
+  selectedMethod.value = sandbox.value ?? methods.items[0]
   dialog.value?.showModal()
 }
 
@@ -83,14 +95,14 @@ function waitForWorker(signal: AbortSignal) {
 }
 
 async function checkout() {
-  const method = sandbox.value
+  const method = selectedMethod.value
   const order = selected.value
   if (!method || !order || paying.value) return
   dialog.value?.close()
   selected.value = undefined
   paying.value = order.id
   error.value = ''
-  notice.value = '正在提交本地模拟付款…'
+  notice.value = method.provider === 'sandbox' ? '正在提交本地模拟付款…' : '正在创建支付渠道会话…'
 
   const control = new AbortController()
   const { signal } = control
@@ -99,11 +111,16 @@ async function checkout() {
   const key = `checkout-${order.id}-${method.id}`
   const path = props.prefix + '/orders/' + encodeURIComponent(order.id)
   try {
-    const attempt = await request<{ id: string; state: string }>(path + '/checkout', {
+    const attempt = await request<{ id: string; state: string; provider?: string; payment_url?: string }>(path + '/checkout', {
       method: 'POST', csrf: props.csrf, signal, key: replacements.get(key) ?? key,
       body: { method_id: method.id }
     })
     signal.throwIfAborted()
+    if (attempt.payment_url) {
+      notice.value = '支付会话已创建，正在跳转到支付渠道…'
+      window.location.assign(attempt.payment_url)
+      return
+    }
     if (attempt.state !== 'succeeded') {
       notice.value = '尚未收到模拟付款成功回执，请刷新订单核对状态。'
       return
@@ -144,6 +161,7 @@ async function checkout() {
       void orders.reload()
       void contracts.refresh()
       void transactions.refresh()
+      void refunds.refresh()
       if (props.project) {
         void rights.refresh()
         void proxy.value?.refresh()
@@ -154,35 +172,144 @@ async function checkout() {
     }
   }
 }
+
+function canRefund(order: Order) {
+  return ['completed', 'partial_refund'].includes(order.state) && !paying.value
+}
+
+function toMinor(raw: string) {
+  const text = raw.trim()
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) return ''
+  const [whole, fraction = ''] = text.split('.')
+  const value = BigInt(whole) * 100n + BigInt((fraction + '00').slice(0, 2))
+  return value > 0n ? value.toString() : ''
+}
+
+function openRefund(order: Order) {
+  if (!canRefund(order)) return
+  refundOrder.value = order
+  refundAmount.value = (Number(order.amount_minor) / 100).toFixed(2)
+  refundReason.value = ''
+  refundDialog.value?.showModal()
+}
+
+async function submitRefund() {
+  const order = refundOrder.value
+  const amount = toMinor(refundAmount.value)
+  if (!order || !amount || !refundReason.value.trim()) {
+    error.value = '请输入最多两位小数的有效金额和退款原因。'
+    return
+  }
+  if (BigInt(amount) > BigInt(order.amount_minor)) {
+    error.value = '退款金额不能超过订单金额。'
+    return
+  }
+  const control = new AbortController()
+  active = control
+  paying.value = order.id
+  error.value = notice.value = ''
+  try {
+    await request(props.prefix + '/orders/' + encodeURIComponent(order.id) + '/refund-requests', {
+      method: 'POST', csrf: props.csrf, signal: control.signal, key: crypto.randomUUID(),
+      body: { amount_minor: amount, reason: refundReason.value.trim() }
+    })
+    refundDialog.value?.close()
+    refundOrder.value = undefined
+    notice.value = '退款申请已提交，等待财务审批。'
+  } catch (err) {
+    if (control === active) error.value = message(err)
+  } finally {
+    if (control === active) {
+      active = undefined
+      paying.value = ''
+      void refunds.refresh()
+    }
+  }
+}
+
+const refundStateNames: Record<string, string> = {
+  requested: '待审批', approved: '已批准', rejected: '已拒绝', submitted: '提交中',
+  review: '待核对', settled: '已退款', failed: '失败'
+}
+
+async function renew(contract: Contract) {
+  if (!contract.price_id || paying.value) return
+  const control = new AbortController()
+  active = control
+  paying.value = contract.id
+  error.value = notice.value = ''
+  try {
+    const quote = await request<{ id: string }>(props.prefix + '/contracts/' + encodeURIComponent(contract.id) + '/renewals', {
+      method: 'POST', csrf: props.csrf, signal: control.signal, key: crypto.randomUUID(),
+      body: { price_id: contract.price_id }
+    })
+    await request(props.prefix + '/orders', {
+      method: 'POST', csrf: props.csrf, signal: control.signal, key: crypto.randomUUID(),
+      body: { quote_id: quote.id }
+    })
+    notice.value = '续费订单已创建，请在订单列表中选择支付方式。'
+  } catch (err) {
+    if (control === active) error.value = message(err)
+  } finally {
+    if (control === active) {
+      active = undefined
+      paying.value = ''
+      void orders.refresh()
+    }
+  }
+}
 </script>
 
 <template>
   <OrderTable :list="orders" :projectNames>
     <template #notice>
-      <p v-if="sandbox && !notice" class="muted">本地模拟支付不扣款。正向代理可通过已启用的节点提供服务。</p>
+      <p v-if="methods.items.length && !notice" class="muted">支付由所选渠道完成；真实支付成功回执入账后自动履约。</p>
       <p v-if="notice" class="notice" role="status">{{ notice }}</p>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
     </template>
-    <template #action="{ order }" v-if="sandbox && orders.items.some(item => item.state === 'pending')">
+    <template #action="{ order }" v-if="methods.items.length">
       <button v-if="order.state === 'pending'" type="button" :disabled="!!paying" @click="confirm(order)">
-        {{ paying === order.id ? '处理中…' : '模拟付款' }}
+        {{ paying === order.id ? '处理中…' : '去支付' }}
+      </button>
+      <button v-else-if="canRefund(order)" class="quiet" type="button" :disabled="!!paying" @click="openRefund(order)">
+        {{ paying === order.id ? '提交中…' : '申请退款' }}
       </button>
       <span v-else class="muted">—</span>
     </template>
   </OrderTable>
 
   <dialog ref="dialog" class="payment-dialog" aria-labelledby="payment-title" @cancel="selected = undefined">
-    <h2 id="payment-title">本地模拟支付</h2>
+    <h2 id="payment-title">选择支付方式</h2>
     <template v-if="selected">
       <p class="muted">订单 <code>{{ selected.id }}</code></p>
       <p class="total">{{ projectNames[selected.project_id] ?? selected.project_id }}
         <b>{{ money(selected.amount_minor, selected.currency) }}</b>
       </p>
-      <p>确认后生成合同和项目权益，不会实际扣款。购买正向代理后可创建 HTTP / SOCKS5 账号。</p>
+      <div class="method-list">
+        <label v-for="method in methods.items" :key="method.id" class="method-option">
+          <input v-model="selectedMethod" type="radio" :value="method" :name="'payment-' + selected.id"/>
+          <span><b>{{ method.name }}</b><small>{{ method.provider === 'sandbox' ? '仅开发环境使用，不会实际扣款' : '跳转到支付渠道托管页面，签约信息不经过本站' }}</small></span>
+        </label>
+      </div>
       <div class="row">
         <button class="quiet" type="button" autofocus @click="dialog?.close(); selected = undefined">取消</button>
-        <button type="button" @click="checkout">确认模拟付款</button>
+        <button type="button" :disabled="!selectedMethod" @click="checkout">{{ selectedMethod?.provider === 'sandbox' ? '确认模拟付款' : '前往支付' }}</button>
       </div>
+    </template>
+  </dialog>
+
+  <dialog ref="refundDialog" class="payment-dialog" aria-labelledby="refund-title" @cancel="refundOrder = undefined">
+    <h2 id="refund-title">申请退款</h2>
+    <template v-if="refundOrder">
+      <p class="muted">订单 <code>{{ refundOrder.id }}</code> · 实付 {{ money(refundOrder.amount_minor, refundOrder.currency) }}</p>
+      <form @submit.prevent="submitRefund">
+        <label>退款金额（元）<input v-model.trim="refundAmount" inputmode="decimal" required pattern="[0-9]+(\.[0-9]{1,2})?" :disabled="!!paying"/></label>
+        <label>退款原因<input v-model.trim="refundReason" required maxlength="253" :disabled="!!paying" placeholder="说明退款原因"/></label>
+        <div class="row">
+          <button class="quiet" type="button" :disabled="!!paying" @click="refundDialog?.close(); refundOrder = undefined">取消</button>
+          <button type="submit" :disabled="!!paying">{{ paying === refundOrder.id ? '提交中…' : '提交退款申请' }}</button>
+        </div>
+      </form>
     </template>
   </dialog>
 
@@ -210,10 +337,23 @@ async function checkout() {
   <CDNSites v-if="project" :key="'cdn-' + project" ref="cdn" :project :csrf
     :entitlements="rights.items" @expired="expired"/>
   <UsagePanel v-if="project" :key="'usage-' + project" ref="usage" :project @expired="expired"/>
+  <RecordsPanel :list="refunds" title="退款记录" name="退款">
+    <table>
+      <thead><tr><th>退款编号</th><th>关联订单</th><th>金额</th><th>原因</th><th>状态</th><th>申请时间</th></tr></thead>
+      <tbody><tr v-for="refund in refunds.items" :key="refund.id">
+        <td data-label="退款编号"><code>{{ refund.id }}</code></td>
+        <td data-label="关联订单"><code>{{ refund.order_id }}</code></td>
+        <td data-label="金额">{{ money(refund.amount_minor, refund.currency) }}</td>
+        <td data-label="原因">{{ refund.reason }}</td>
+        <td data-label="状态"><span class="tag">{{ refundStateNames[refund.state] ?? refund.state }}</span><small v-if="refund.channel_ref">渠道 {{ refund.channel_ref }}</small></td>
+        <td data-label="申请时间">{{ localTime(refund.created_at) }}</td>
+      </tr></tbody>
+    </table>
+  </RecordsPanel>
   <RecordsPanel :list="contracts" title="组织合同" name="合同">
     <table>
       <thead>
-        <tr><th>套餐与合同编号</th><th>所属项目与关联订单</th><th>到期时间</th><th>状态</th></tr>
+        <tr><th>套餐与合同编号</th><th>所属项目与关联订单</th><th>到期时间</th><th>状态</th><th>操作</th></tr>
       </thead>
       <tbody>
         <tr v-for="contract in contracts.items" :key="contract.id">
@@ -229,6 +369,7 @@ async function checkout() {
               <span class="muted" v-if="contract.auto_renew"> 自动续约</span>
             </div>
           </td>
+          <td data-label="操作"><button v-if="contract.price_id && contract.state === 'active'" class="quiet" type="button" :disabled="!!paying" @click="renew(contract)">{{ paying === contract.id ? '处理中…' : '续费' }}</button><span v-else class="muted">—</span></td>
         </tr>
       </tbody>
     </table>
@@ -246,4 +387,8 @@ async function checkout() {
 .payment-dialog::backdrop { background: #10263788; }
 .payment-dialog .row { justify-content: flex-end; margin-top: 22px; }
 .payment-dialog button { padding-inline: 14px; }
+.payment-dialog form { display: grid; gap: 14px; }
+.method-list { display: grid; gap: 8px; margin-top: 16px; }
+.method-option { display: flex; flex-direction: row; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--rule); border-radius: 6px; }
+.method-option input { width: auto; margin-top: 3px; }.method-option span { display: grid; gap: 3px; }.method-option small { color: var(--muted); }
 </style>

@@ -37,9 +37,13 @@ func validItems(items []QuoteItem) bool {
 	if len(items) == 0 || len(items) > maxUnits {
 		return false
 	}
+	renewal := items[0].ContractID != ""
+	if renewal && (len(items) != 1 || items[0].Quantity != 1 || !validID(items[0].ContractID)) {
+		return false
+	}
 	left := uint32(maxUnits)
 	for _, item := range items {
-		if !validID(item.PriceID) || item.ContractID != "" || item.Quantity == 0 || item.Quantity > left {
+		if !validID(item.PriceID) || (item.ContractID != "") != renewal || item.Quantity == 0 || item.Quantity > left {
 			return false
 		}
 		left -= item.Quantity
@@ -75,6 +79,23 @@ func (s *Service) Quote(ctx context.Context, userID, orgID, key string, in Quote
 	if e != nil {
 		return Quote{}, e
 	}
+	renewalPlan := ""
+	if in.Items[0].ContractID != "" {
+		var state string
+		var current bool
+		e = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(plan_version)),state,COALESCE(valid_until>UTC_TIMESTAMP(6),FALSE)
+ FROM contracts WHERE id=UNHEX(?) AND project_id=UNHEX(?) LOCK IN SHARE MODE`,
+			in.Items[0].ContractID, in.ProjectID).Scan(&renewalPlan, &state, &current)
+		if errors.Is(e, sql.ErrNoRows) {
+			return Quote{}, ErrNotFound
+		}
+		if e != nil {
+			return Quote{}, e
+		}
+		if state != "active" || !current {
+			return Quote{}, ErrConflict
+		}
+	}
 	defer tx.Rollback()
 	var present int
 	e = tx.QueryRowContext(ctx, `SELECT 1 FROM projects WHERE org_id=UNHEX(?) AND id=UNHEX(?) LOCK IN SHARE MODE`, orgID, in.ProjectID).Scan(&present)
@@ -108,6 +129,9 @@ func (s *Service) Quote(ctx context.Context, userID, orgID, key string, in Quote
 	lines, e := fetchLines(ctx, tx, in.Items)
 	if e != nil {
 		return Quote{}, e
+	}
+	if renewalPlan != "" && lines[0].PlanVersion != renewalPlan {
+		return Quote{}, ErrConflict
 	}
 	amount, e := sum(lines)
 	if e != nil {

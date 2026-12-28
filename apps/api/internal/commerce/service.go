@@ -23,6 +23,8 @@ type Service struct{ db *sql.DB }
 
 func New(db *sql.DB) *Service { return &Service{db: db} }
 
+func (s *Service) Ready() bool { return s != nil && s.db != nil }
+
 type requestIDKey struct{}
 
 // WithRequestID connects audit entries to the HTTP request that created them.

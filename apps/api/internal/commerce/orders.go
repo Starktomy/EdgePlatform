@@ -54,7 +54,7 @@ func (s *Service) Place(ctx context.Context, userID, orgID, key, quoteID string)
 	}
 	items := make([]QuoteItem, len(snap.Lines))
 	for i, l := range snap.Lines {
-		items[i] = QuoteItem{PriceID: l.PriceID, Quantity: l.Quantity}
+		items[i] = QuoteItem{PriceID: l.PriceID, Quantity: l.Quantity, ContractID: l.ContractID}
 	}
 	if !validItems(items) {
 		return "", ErrConflict
@@ -89,15 +89,40 @@ func (s *Service) Place(ctx context.Context, userID, orgID, key, quoteID string)
 	// Each unit will acquire its own contract and independent fulfillment state.
 	stmt, e := tx.PrepareContext(ctx, `INSERT INTO order_items
  (id,order_id,project_id,plan_version,amount_minor,action_key)
- VALUES(UNHEX(?),UNHEX(?),UNHEX(?),UNHEX(?),?,'new')`)
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),UNHEX(?),?,?)`)
 	if e != nil {
 		return "", e
 	}
 	defer stmt.Close()
 	for _, l := range snap.Lines {
-		for range l.Quantity {
-			if _, e := stmt.ExecContext(ctx, newID(), id, snap.ProjectID, l.PlanVersion, l.Unit); e != nil {
+		action := "new"
+		if l.ContractID != "" {
+			action = "renew"
+			var existing int
+			e = tx.QueryRowContext(ctx, `SELECT 1 FROM contract_changes cc JOIN order_items i ON i.id=cc.item_id
+ JOIN orders o ON o.id=i.order_id WHERE cc.contract_id=UNHEX(?) AND o.state IN ('pending','paid','fulfilling') LIMIT 1 FOR UPDATE`,
+				l.ContractID).Scan(&existing)
+			if e == nil {
+				return "", ErrConflict
+			}
+			if !errors.Is(e, sql.ErrNoRows) {
 				return "", e
+			}
+		}
+		for range l.Quantity {
+			itemID := newID()
+			if _, e := stmt.ExecContext(ctx, itemID, id, snap.ProjectID, l.PlanVersion, l.Unit, action); e != nil {
+				return "", e
+			}
+			if l.ContractID != "" {
+				before := sha256.Sum256([]byte("renew-before/" + l.ContractID))
+				after := sha256.Sum256([]byte("renew-after/" + l.ContractID + "/" + l.PriceID + "/" + l.Contents))
+				if _, e = tx.ExecContext(ctx, `INSERT INTO contract_changes
+ (id,contract_id,item_id,action_key,effective_at,before_digest,after_digest,project_id)
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),'renew',UTC_TIMESTAMP(6),?,?,UNHEX(?))`,
+					newID(), l.ContractID, itemID, before[:], after[:], snap.ProjectID); e != nil {
+					return "", e
+				}
 			}
 		}
 	}
@@ -215,8 +240,9 @@ func checkPurchasedItems(ctx context.Context, tx *sql.Tx, orderID string) (int64
 		return 0, 0, ErrConflict
 	}
 	type unit struct {
-		version string
-		price   uint64
+		version  string
+		price    uint64
+		contract string
 	}
 	expected := make(map[unit]int64)
 	var units, seen, grants int64
@@ -225,7 +251,10 @@ func checkPurchasedItems(ctx context.Context, tx *sql.Tx, orderID string) (int64
 		if units > maxUnits || !validID(l.PriceID) || !validID(l.PlanVersion) || l.Period != "month" || l.Unit == 0 {
 			return 0, 0, ErrConflict
 		}
-		expected[unit{l.PlanVersion, l.Unit}] += int64(l.Quantity)
+		if l.ContractID != "" && !validID(l.ContractID) {
+			return 0, 0, ErrConflict
+		}
+		expected[unit{l.PlanVersion, l.Unit, l.ContractID}] += int64(l.Quantity)
 	}
 	plans, err := planContents(ctx, tx, snap.Lines)
 	if err != nil {
@@ -238,8 +267,10 @@ func checkPurchasedItems(ctx context.Context, tx *sql.Tx, orderID string) (int64
 		}
 		grants += plan.grants * int64(l.Quantity)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(i.plan_version)),i.amount_minor,i.action_key
- FROM order_items i WHERE i.project_id=UNHEX(?) AND i.order_id=UNHEX(?) LOCK IN SHARE MODE`, project, orderID)
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(i.plan_version)),i.amount_minor,i.action_key,
+ COALESCE(LOWER(HEX(cc.contract_id)),'') FROM order_items i
+ LEFT JOIN contract_changes cc ON cc.item_id=i.id AND cc.project_id=i.project_id
+ WHERE i.project_id=UNHEX(?) AND i.order_id=UNHEX(?) LOCK IN SHARE MODE`, project, orderID)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -247,10 +278,11 @@ func checkPurchasedItems(ctx context.Context, tx *sql.Tx, orderID string) (int64
 	for rows.Next() {
 		var item unit
 		var action string
-		if err := rows.Scan(&item.version, &item.price, &action); err != nil {
+		if err := rows.Scan(&item.version, &item.price, &action, &item.contract); err != nil {
 			return 0, 0, err
 		}
-		if action != "new" || expected[item] == 0 {
+		if action == "new" && item.contract != "" || action == "renew" && item.contract == "" ||
+			action != "new" && action != "renew" || expected[item] == 0 {
 			return 0, 0, ErrConflict
 		}
 		expected[item]--

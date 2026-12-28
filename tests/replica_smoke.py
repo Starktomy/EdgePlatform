@@ -188,8 +188,6 @@ class Website:
             raw = res.read()
             assert res.getheader('X-Edge-Dev-Owner') is None
             assert res.status == want, (method, path.split('?')[0], res.status, want)
-            if want == 404:
-                assert res.getheader('X-Request-ID') is None, 'sandbox route unexpectedly registered'
             if want != 200 or not path.startswith('/api/'):
                 return raw
             data = json.loads(raw)
@@ -255,7 +253,7 @@ def login(a, b, portal, staff, operator, code):
     path = '/api/v1/organizations/' + org['id']
     for cfg in (a, b):
         assert portal.request(cfg, '/api/v1/public/catalog')['items'] == []
-        portal.request(cfg, path + '/payment-methods', want=404)
+        assert portal.request(cfg, path + '/payment-methods') == {'items': []}
         portal.request(cfg, path + '/orders/' + '0' * 32 + '/checkout', {}, want=404)
 
     auth = '/api/v1/admin/auth/'

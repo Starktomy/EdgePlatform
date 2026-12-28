@@ -18,7 +18,8 @@ func TestQuoteBounds(t *testing.T) {
 		t.Fatal("key validation")
 	}
 	for _, items := range [][]QuoteItem{
-		nil, {{PriceID: id}}, {{PriceID: "bad-id", Quantity: 1}}, {{PriceID: id, Quantity: 1, ContractID: id}},
+		nil, {{PriceID: id}}, {{PriceID: "bad-id", Quantity: 1}},
+		{{PriceID: id, Quantity: 1, ContractID: id}, {PriceID: id, Quantity: 1, ContractID: id}},
 		{{PriceID: id, Quantity: maxUnits}, {PriceID: id, Quantity: 1}}, {{PriceID: id, Quantity: math.MaxUint32}},
 	} {
 		if validItems(items) {
@@ -27,6 +28,9 @@ func TestQuoteBounds(t *testing.T) {
 	}
 	if !validItems([]QuoteItem{{PriceID: id, Quantity: maxUnits}}) {
 		t.Fatal("max quantity denied")
+	}
+	if !validItems([]QuoteItem{{PriceID: id, Quantity: 1, ContractID: id}}) {
+		t.Fatal("single-contract renewal syntax denied")
 	}
 	for _, role := range []string{"member", "staff", "viewer", "support", ""} {
 		if canBill(role) {
