@@ -28,6 +28,7 @@ import (
 	"edge.local/platform/apps/api/internal/identity"
 	"edge.local/platform/apps/api/internal/metering"
 	"edge.local/platform/apps/api/internal/provision"
+	"edge.local/platform/apps/api/internal/routing"
 	"edge.local/platform/apps/api/internal/subscription"
 	"github.com/go-sql-driver/mysql"
 )
@@ -139,6 +140,10 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("create proxy provisioning service: %w", err)
 	}
+	routingService, err := routing.New(db, secret)
+	if err != nil {
+		return fmt.Errorf("create routing service: %w", err)
+	}
 	password, err := os.ReadFile(filepath.Join(dir, "staff-password"))
 	if err != nil {
 		return err
@@ -158,6 +163,9 @@ func run() error {
 	}
 	if err := staff.CreateProxyOperator(ctx, "proxy@example.test", strings.TrimSpace(string(password))); err != nil {
 		return fmt.Errorf("create proxy operator: %w", err)
+	}
+	if err := staff.CreateNetworkOperator(ctx, "network@example.test", strings.TrimSpace(string(password))); err != nil {
+		return fmt.Errorf("create network operator: %w", err)
 	}
 	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"))
 	if err != nil {
@@ -195,7 +203,8 @@ func run() error {
 			Audience: ep.audience, Origin: origin, Static: os.DirFS(ep.dist),
 			Identity: ep.identity, Commerce: shop, Key: randomKey(),
 			SandboxCheckout: ep.audience == httpapi.Customer, Fleet: inventory, CDN: cdnSites,
-			Subscription: subscriptionService, Provision: provisionService, Metering: metering.New(db), ControlEndpoints: endpointsRPC,
+			Subscription: subscriptionService, Provision: provisionService, Routing: routingService,
+			Metering: metering.New(db), ControlEndpoints: endpointsRPC,
 		})
 		if err != nil {
 			return err

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"edge.local/platform/apps/api/internal/lifecycle"
+	"edge.local/platform/apps/api/internal/routing"
 	pb "edge.local/platform/contracts/gen/control/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -24,6 +25,7 @@ type Service struct {
 	endpoints        []string
 	heartbeat, lease time.Duration
 	secret           []byte
+	routing          *routing.Service
 }
 
 func New(db *sql.DB, owner []byte, endpoints []string, heartbeat, lease time.Duration) *Service {
@@ -33,8 +35,12 @@ func New(db *sql.DB, owner []byte, endpoints []string, heartbeat, lease time.Dur
 // NewWithSecret additionally enables subscription sing-box release compilation.
 // Existing forward-proxy and CDN callers continue to use New without a secret.
 func NewWithSecret(db *sql.DB, owner []byte, endpoints []string, heartbeat, lease time.Duration, secret []byte) *Service {
-	return &Service{db: db, owner: bytes.Clone(owner), endpoints: slices.Clone(endpoints),
+	service := &Service{db: db, owner: bytes.Clone(owner), endpoints: slices.Clone(endpoints),
 		heartbeat: heartbeat, lease: lease, secret: bytes.Clone(secret)}
+	if router, err := routing.New(db, secret); err == nil {
+		service.routing = router
+	}
+	return service
 }
 
 type session struct {
@@ -52,6 +58,8 @@ type session struct {
 	routing            bool
 	cdnPending         *pb.Instruction
 	cdnRevision        uint64
+	routingPending     *pb.Instruction
+	routingRevision    uint64
 }
 
 var (

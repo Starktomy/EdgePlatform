@@ -205,6 +205,9 @@ func (s *Service) step(ctx context.Context, p *transport, c *session, tick <-cha
 			if m.frame.GetResult().GetRequested().GetTarget().GetModule() == pb.Module_CDN {
 				return s.cdnReceipt(ctx, c, m.frame.GetResult())
 			}
+			if m.frame.GetResult().GetRequested().GetTarget().GetModule() == pb.Module_ROUTING {
+				return s.routingReceipt(ctx, c, m.frame.GetResult())
+			}
 			return s.proxyReceipt(ctx, c, m.frame.GetResult())
 		default:
 			return nil, status.Error(codes.InvalidArgument, "unsupported control frame")
@@ -215,7 +218,8 @@ func (s *Service) step(ctx context.Context, p *transport, c *session, tick <-cha
 func (s *Service) nextTask(ctx context.Context, c *session) (*pb.ControlFrame, error) {
 	// Only one release per module can be outstanding. A slow CDN deployment
 	// must not delay proxy credential revocation on the same machine.
-	if c.cdnPending != nil && c.cdnPending.ExecuteBeforeUnix <= time.Now().Unix() {
+	if c.cdnPending != nil && c.cdnPending.ExecuteBeforeUnix <= time.Now().Unix() ||
+		c.routingPending != nil && c.routingPending.ExecuteBeforeUnix <= time.Now().Unix() {
 		return nil, errExpired
 	}
 	if c.forwardProxy {
@@ -234,6 +238,15 @@ func (s *Service) nextTask(ctx context.Context, c *session) (*pb.ControlFrame, e
 		}
 		if instruction != nil {
 			return &pb.ControlFrame{Body: &pb.ControlFrame_Instruction{Instruction: instruction}}, nil
+		}
+	}
+	if c.routing && c.routingPending == nil {
+		i, err := s.nextRoutingRelease(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		if i != nil {
+			return &pb.ControlFrame{Body: &pb.ControlFrame_Instruction{Instruction: i}}, nil
 		}
 	}
 	if c.cdn && c.cdnPending == nil {

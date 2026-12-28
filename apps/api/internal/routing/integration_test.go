@@ -1,0 +1,266 @@
+package routing
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+)
+
+type routingFixture struct {
+	t                            *testing.T
+	ctx                          context.Context
+	db                           *sql.DB
+	svc                          *Service
+	org, machine                 []byte
+	author, reviewer1, reviewer2 string
+}
+
+func newRoutingFixture(t *testing.T) *routingFixture {
+	t.Helper()
+	socket := os.Getenv("EDGE_ROUTING_TEST_SOCKET")
+	if socket == "" {
+		socket = os.Getenv("EDGE_FLEET_TEST_SOCKET")
+	}
+	if socket == "" {
+		t.Skip("set EDGE_ROUTING_TEST_SOCKET to a disposable MariaDB socket")
+	}
+	cfg := mysql.NewConfig()
+	cfg.Net, cfg.Addr, cfg.User, cfg.Timeout = "unix", socket, "root", 3*time.Second
+	admin, err := sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+	name := "edge_routing_" + hex.EncodeToString(randomTestBytes(16))
+	if _, err = admin.Exec("CREATE DATABASE " + name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec("DROP DATABASE " + name); err != nil {
+			t.Error(err)
+		}
+	})
+	cfg.DBName, cfg.MultiStatements, cfg.ParseTime = name, true, true
+	cfg.Params = map[string]string{"time_zone": "'+00:00'"}
+	db, err := sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	schema, err := os.ReadFile("../../../../db/schema.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(string(schema)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+	org, machine := randomTestBytes(16), randomTestBytes(16)
+	if _, err = db.ExecContext(ctx, `INSERT INTO organizations(id,name) VALUES(?,'routing')`, org); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, `INSERT INTO machines(id,org_id,name,fault_domain,lifecycle,auth_epoch,capabilities)
+ VALUES(?,?,'router-one','test','online',1,'[]')`, machine, org); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := New(db, bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &routingFixture{t: t, ctx: ctx, db: db, svc: svc, org: org, machine: machine}
+	f.author, f.reviewer1, f.reviewer2 = f.staff("author"), f.staff("one"), f.staff("two")
+	return f
+}
+
+func randomTestBytes(n int) []byte { raw := make([]byte, n); _, _ = rand.Read(raw); return raw }
+
+func (f *routingFixture) staff(label string) string {
+	f.t.Helper()
+	id := randomTestBytes(16)
+	_, err := f.db.ExecContext(f.ctx, `INSERT INTO identities(id,audience,email_key,password_hash,auth_epoch,state)
+ VALUES(?,'staff',?,X'00',1,'active')`, id, []byte(label+"@routing.test"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	_, err = f.db.ExecContext(f.ctx, `INSERT INTO staff_roles(id,identity_id,audience,role_key,scope_id)
+ VALUES(?,?,'staff','network',UNHEX(REPEAT('00',16)))`, randomTestBytes(16), id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return hex.EncodeToString(id)
+}
+
+func (f *routingFixture) authorize(prefix string, asn uint32) {
+	f.t.Helper()
+	if _, err := f.svc.AuthorizePrefix(f.ctx, f.reviewer1, PrefixAuthorizationInput{
+		Prefix: prefix, OriginASN: asn, MaxLen: map[bool]uint32{true: 128, false: 32}[strings.Contains(prefix, ":")],
+		Purpose: "integration-test", ExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func routingConfig() Config {
+	return Config{Enabled: true, BGPEnabled: true, LocalASN: 64512, RouterID: "192.0.2.1", FIBMode: "filtered",
+		OriginPrefixes: []string{"2001:db8:100::/48"}, Peers: []PeerConfig{{
+			PeerASN: 64513, LocalIP: "2001:db8:2::1", PeerIP: "2001:db8:2::2", Multihop: 2, MaxPrefixes: 100000,
+			Password: "integration-secret", ImportPrefixes: []string{"2001:db8::/32"}, BFD: true,
+		}}}
+}
+
+func (f *routingFixture) approvedChange(machine []byte, config Config, key string) Change {
+	f.t.Helper()
+	change, err := f.svc.CreateChange(WithRequestID(f.ctx, hex.EncodeToString(randomTestBytes(16))), f.author, key,
+		hex.EncodeToString(machine), config, time.Hour)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err = f.svc.ApproveChange(f.ctx, f.reviewer1, change.ID, change.Digest, "approve", "reviewed"); err != nil {
+		f.t.Fatal(err)
+	}
+	change, err = f.svc.ApproveChange(f.ctx, f.reviewer2, change.ID, change.Digest, "approve", "reviewed")
+	if err != nil || change.State != "approved" || change.ApprovalCount != 2 {
+		f.t.Fatalf("approve = %+v, %v", change, err)
+	}
+	return change
+}
+
+func TestRoutingChangeApprovalPublishAndRollback(t *testing.T) {
+	f := newRoutingFixture(t)
+	f.authorize("2001:db8:100::/48", 64512)
+	config := routingConfig()
+	change, err := f.svc.CreateChange(WithRequestID(f.ctx, hex.EncodeToString(randomTestBytes(16))), f.author,
+		"change-one", hex.EncodeToString(f.machine), config, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.State != "planned" || change.ApprovalCount != 0 || change.PlanID == "" || change.Config.Enabled != true {
+		t.Fatalf("change = %+v", change)
+	}
+	encoded, _ := json.Marshal(change)
+	if bytes.Contains(encoded, []byte("integration-secret")) {
+		t.Fatal("password leaked in change response")
+	}
+	replay, err := f.svc.CreateChange(f.ctx, f.author, "change-one", hex.EncodeToString(f.machine), config, time.Hour)
+	if err != nil || replay.ID != change.ID {
+		t.Fatalf("idempotent change = %+v, %v", replay, err)
+	}
+	if _, err = f.svc.ApproveChange(f.ctx, f.author, change.ID, change.Digest, "approve", "reviewed"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("author self approval: %v", err)
+	}
+	first, err := f.svc.ApproveChange(f.ctx, f.reviewer1, change.ID, change.Digest, "approve", "reviewed")
+	if err != nil || first.State != "planned" || first.ApprovalCount != 1 {
+		t.Fatalf("first approval = %+v, %v", first, err)
+	}
+	replay, err = f.svc.ApproveChange(f.ctx, f.reviewer1, change.ID, change.Digest, "approve", "reviewed")
+	if err != nil || replay.ApprovalCount != 1 {
+		t.Fatalf("approval replay = %+v, %v", replay, err)
+	}
+	approved, err := f.svc.ApproveChange(f.ctx, f.reviewer2, change.ID, change.Digest, "approve", "reviewed")
+	if err != nil || approved.State != "approved" || approved.ApprovalCount != 2 {
+		t.Fatalf("second approval = %+v, %v", approved, err)
+	}
+	status, err := f.svc.PublishRelease(WithRequestID(f.ctx, hex.EncodeToString(randomTestBytes(16))), f.reviewer1,
+		"release-one", change.ID, ReleaseInput{Digest: change.Digest, ExpiresInSeconds: 300})
+	if err != nil || status.State != "pending" || status.Revision != "1" || status.OperationID == "" {
+		t.Fatalf("release = %+v, %v", status, err)
+	}
+	var sealed []byte
+	if err = f.db.QueryRowContext(f.ctx, `SELECT sealed_artifact FROM routing_releases WHERE operation_id=UNHEX(?)`, status.OperationID).Scan(&sealed); err != nil {
+		t.Fatal(err)
+	}
+	if len(sealed) != 0 {
+		t.Fatal("release stored plaintext or early device envelope")
+	}
+	var planID []byte
+	if err = f.db.QueryRowContext(f.ctx, `SELECT plan_id FROM routing_plan_specs WHERE change_id=UNHEX(?)`, change.ID).Scan(&planID); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.svc.begin(f.ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	plan, err := f.svc.buildPlanTx(f.ctx, tx, planID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.LocalAsn != 64512 || len(plan.Peers) != 1 || plan.Peers[0].Password != "integration-secret" || !plan.Peers[0].Bfd ||
+		len(plan.OriginPrefixes) != 1 || plan.OriginPrefixes[0] != "2001:db8:100::/48" {
+		t.Fatalf("compiled plan = %+v", plan)
+	}
+	if _, err = f.svc.PublishRelease(f.ctx, f.reviewer2, "release-again", change.ID, ReleaseInput{Digest: change.Digest, ExpiresInSeconds: 300}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate publish = %v", err)
+	}
+	if _, err = f.db.ExecContext(f.ctx, `UPDATE routing_releases SET verified=1,receipt_id=?,executed_under_epoch=1,received_at=UTC_TIMESTAMP(6) WHERE operation_id=UNHEX(?)`,
+		randomTestBytes(16), status.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.db.ExecContext(f.ctx, `UPDATE change_sets SET state='committed' WHERE id=UNHEX(?)`, change.ID); err != nil {
+		t.Fatal(err)
+	}
+	rollback, err := f.svc.Rollback(f.ctx, f.reviewer1, "rollback-one", change.ID, "1", "restore previous", time.Hour)
+	if err != nil || rollback.ID == "" || rollback.State != "planned" {
+		t.Fatalf("rollback = %+v, %v", rollback, err)
+	}
+}
+
+func TestRoutingWireGuardLinkCompilesIntoBothPlans(t *testing.T) {
+	f := newRoutingFixture(t)
+	second := randomTestBytes(16)
+	if _, err := f.db.ExecContext(f.ctx, `INSERT INTO machines(id,org_id,name,fault_domain,lifecycle,auth_epoch,capabilities)
+ VALUES(?,?,'router-two','test','online',1,'[]')`, second, f.org); err != nil {
+		t.Fatal(err)
+	}
+	f.authorize("2001:db8:100::/48", 64512)
+	f.authorize("2001:db8:200::/48", 64512)
+	leftConfig := routingConfig()
+	rightConfig := routingConfig()
+	rightConfig.Peers[0].LocalIP, rightConfig.Peers[0].PeerIP = "2001:db8:3::1", "2001:db8:3::2"
+	rightConfig.OriginPrefixes = []string{"2001:db8:200::/48"}
+	left := f.approvedChange(f.machine, leftConfig, "left")
+	right := f.approvedChange(second, rightConfig, "right")
+	link, err := f.svc.CreateLink(f.ctx, f.reviewer1, LinkInput{LeftPlan: left.PlanID, RightPlan: right.PlanID,
+		LeftEndpointIP: "198.51.100.1", RightEndpointIP: "198.51.100.2", LeftPort: 51820, RightPort: 51821,
+		LeftTunnel: "10.20.0.1/32", RightTunnel: "10.20.0.2/32",
+		LeftAllowed: []string{"2001:db8:200::/48"}, RightAllowed: []string{"2001:db8:100::/48"}, MTU: 1400})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if link.ID == "" || link.Left.PublicKey == link.Right.PublicKey || len(link.Left.PublicKey) != 64 {
+		t.Fatalf("link = %+v", link)
+	}
+	if _, err = f.svc.CreateLink(f.ctx, f.reviewer1, LinkInput{LeftPlan: left.PlanID, RightPlan: right.PlanID,
+		LeftEndpointIP: "198.51.100.1", RightEndpointIP: "198.51.100.2", LeftPort: 51820, RightPort: 51821,
+		LeftTunnel: "10.20.0.1/32", RightTunnel: "10.20.0.2/32", LeftAllowed: []string{"2001:db8:200::/48"},
+		RightAllowed: []string{"2001:db8:100::/48"}, MTU: 1400}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate link = %v", err)
+	}
+	tx, err := f.svc.begin(f.ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	planID, _ := hex.DecodeString(link.Left.PlanID)
+	plan, err := f.svc.buildPlanTx(f.ctx, tx, planID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Links) != 1 || len(plan.Links[0].PrivateKey) != 32 || plan.Links[0].Mtu != 1400 ||
+		plan.Links[0].EndpointPort != link.Right.EndpointPort || len(plan.Links[0].AllowedPrefixes) != len(link.Right.AllowedPrefixes) ||
+		plan.Links[0].AllowedPrefixes[0] != link.Right.AllowedPrefixes[0] || len(plan.Intent.EnabledWireguardLinks) != 1 ||
+		!bytes.Equal(plan.Links[0].PeerPublicKey, mustHex(link.Right.PublicKey)) {
+		t.Fatalf("compiled link = %+v", plan.Links)
+	}
+}

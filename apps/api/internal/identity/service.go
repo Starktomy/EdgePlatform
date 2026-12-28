@@ -134,6 +134,12 @@ func (s *Service) CreateProxyOperator(ctx context.Context, email, password strin
 	return s.createStaff(ctx, email, password, "proxy")
 }
 
+// CreateNetworkOperator grants the narrow BGP planning and release role. It
+// does not include finance, proxy, or CDN operator permissions.
+func (s *Service) CreateNetworkOperator(ctx context.Context, email, password string) error {
+	return s.createStaff(ctx, email, password, "network")
+}
+
 func (s *Service) createStaff(ctx context.Context, email, password, role string) error {
 	normalized, err := normalizeEmail(email)
 	if err != nil || !validPassword(password) {

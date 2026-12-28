@@ -15,9 +15,9 @@
 | [计量与额度](metering.md) | 11 | 88 | `metering` |
 | [设备与部署](fleet.md) | 16 | 128 | `fleet` |
 | [协调与审计](release.md) | 10 | 83 | `release` |
-| [运营网络](routing.md) | 11 | 86 | `routing` |
+| [运营网络](routing.md) | 13 | 111 | `routing` |
 | [客服和消息](support.md) | 9 | 60 | `support` |
 | [平台自动化](operations.md) | 11 | 68 | `operations` |
 | [AI 扩展](assistant.md) | 5 | 42 | `assistant` |
 
-共 15 个业务域，165 个持久化模型，1154 个字段。
+共 15 个业务域，167 个持久化模型，1179 个字段。

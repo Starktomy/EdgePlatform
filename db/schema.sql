@@ -2287,6 +2287,48 @@ CREATE TABLE singbox_releases (
   FOREIGN KEY(machine_id) REFERENCES machines(id)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
+-- @model routing PlanSpec 路由变更的加密配置和脱敏摘要
+CREATE TABLE routing_plan_specs (
+  change_id BINARY(16) PRIMARY KEY,
+  plan_id BINARY(16) NOT NULL,
+  machine_id BINARY(16) NOT NULL,
+  config_ref MEDIUMBLOB NOT NULL,
+  summary JSON NOT NULL,
+  created_at DATETIME(6) NOT NULL,
+  UNIQUE(plan_id),
+  FOREIGN KEY(change_id) REFERENCES change_sets(id),
+  FOREIGN KEY(plan_id) REFERENCES router_plans(id),
+  FOREIGN KEY(machine_id) REFERENCES machines(id)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- @model routing Release 路由制品的加密下发和验证回执
+CREATE TABLE routing_releases (
+  operation_id BINARY(16) PRIMARY KEY,
+  machine_id BINARY(16) NOT NULL,
+  assignment_id BINARY(16) NOT NULL,
+  module SMALLINT UNSIGNED NOT NULL DEFAULT 2 CHECK(module=2),
+  revision BIGINT UNSIGNED NOT NULL,
+  change_id BINARY(16) NOT NULL,
+  artifact_id BINARY(16) NOT NULL UNIQUE,
+  cert_digest BINARY(32),
+  instruction VARBINARY(1024) NOT NULL,
+  sealed_artifact MEDIUMBLOB,
+  expires_at DATETIME(6) NOT NULL,
+  first_epoch BIGINT UNSIGNED,
+  last_dispatch_epoch BIGINT UNSIGNED,
+  receipt_id BINARY(16) UNIQUE,
+  result_digest BINARY(32),
+  verified BOOLEAN,
+  error_code VARCHAR(64),
+  executed_under_epoch BIGINT UNSIGNED,
+  received_at DATETIME(6),
+  UNIQUE(machine_id,revision),
+  CHECK(first_epoch<=last_dispatch_epoch),
+  FOREIGN KEY(machine_id,assignment_id) REFERENCES assignments(machine_id,id),
+  FOREIGN KEY(assignment_id,module) REFERENCES assignments(id,module),
+  FOREIGN KEY(change_id) REFERENCES change_sets(id)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
 -- @model cdn CDNRelease 绑定实例的 HTTPS 清单和探测回执
 CREATE TABLE cdn_releases (
   operation_id BINARY(16) PRIMARY KEY,

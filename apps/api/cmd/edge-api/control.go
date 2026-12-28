@@ -178,6 +178,8 @@ func (s *controlAPI) Fetch(in *pb.ArtifactRequest, stream pb.MachineControl_Fetc
 	fetch := s.streams.ProxyArtifact
 	if in.GetTarget().GetModule() == pb.Module_CDN {
 		fetch = s.streams.CDNArtifact
+	} else if in.GetTarget().GetModule() == pb.Module_ROUTING {
+		fetch = s.streams.RoutingArtifact
 	}
 	raw, err := fetch(ctx, id, digest[:], in)
 	if err != nil {

@@ -30,6 +30,7 @@ import (
 	"edge.local/platform/apps/api/internal/identity"
 	"edge.local/platform/apps/api/internal/metering"
 	"edge.local/platform/apps/api/internal/provision"
+	"edge.local/platform/apps/api/internal/routing"
 	"edge.local/platform/apps/api/internal/subscription"
 )
 
@@ -48,6 +49,7 @@ type Config struct {
 	CDN              *cdn.Service
 	Subscription     *subscription.Service
 	Provision        *provision.Service
+	Routing          *routing.Service
 	Metering         *metering.Service
 	Key              []byte
 	SandboxCheckout  bool
@@ -123,6 +125,21 @@ func New(cfg Config) (http.Handler, error) {
 		}
 		if s.Metering != nil {
 			s.route(routes, "GET /api/v1/admin/proxy/usage", true, proxyStaff(s.adminProxyUsage))
+		}
+		if s.Routing != nil {
+			s.route(routes, "GET /api/v1/admin/bgp/peers", true, networkStaff(s.bgpPeers))
+			s.route(routes, "GET /api/v1/admin/bgp/routes", true, networkStaff(s.bgpRoutes))
+			s.route(routes, "GET /api/v1/admin/bgp/topology", true, networkStaff(s.bgpTopology))
+			s.route(routes, "GET /api/v1/admin/bgp/changes", true, networkStaff(s.bgpChanges))
+			s.route(routes, "POST /api/v1/admin/bgp/changes", true, networkStaff(s.bgpCreateChange))
+			s.route(routes, "POST /api/v1/admin/bgp/changes/{change}/plans", true, networkStaff(s.bgpPreview))
+			s.route(routes, "POST /api/v1/admin/bgp/changes/{change}/approvals", true, networkStaff(s.bgpApproveChange))
+			s.route(routes, "POST /api/v1/admin/bgp/changes/{change}/releases", true, networkStaff(s.bgpPublishRelease))
+			s.route(routes, "POST /api/v1/admin/bgp/changes/{change}/rollbacks", true, networkStaff(s.bgpRollback))
+			s.route(routes, "GET /api/v1/admin/bgp/health", true, networkStaff(s.bgpHealth))
+			s.route(routes, "GET /api/v1/admin/bgp/authorizations", true, networkStaff(s.bgpAuthorizations))
+			s.route(routes, "POST /api/v1/admin/bgp/authorizations", true, networkStaff(s.bgpAuthorizePrefix))
+			s.route(routes, "POST /api/v1/admin/bgp/links", true, networkStaff(s.bgpCreateLink))
 		}
 		if s.CDN != nil {
 			s.route(routes, "GET /api/v1/admin/cdn/certificates", true, cdnStaff(s.cdnCertificates))
@@ -253,15 +270,17 @@ func classify(err error) problem {
 		return problem{401, "invalid_credentials", "身份信息或验证码无效"}
 	case errors.Is(err, identity.ErrInvalid), errors.Is(err, commerce.ErrInvalid), errors.Is(err, fleet.ErrInvalid):
 		return invalid
-	case errors.Is(err, cdn.ErrInvalid), errors.Is(err, metering.ErrInvalid):
+	case errors.Is(err, cdn.ErrInvalid), errors.Is(err, metering.ErrInvalid), errors.Is(err, routing.ErrInvalid):
 		return invalid
 	case errors.Is(err, subscription.ErrInvalid), errors.Is(err, provision.ErrInvalid):
 		return invalid
-	case errors.Is(err, commerce.ErrDenied), errors.Is(err, fleet.ErrDenied), errors.Is(err, cdn.ErrDenied), errors.Is(err, metering.ErrDenied):
+	case errors.Is(err, commerce.ErrDenied), errors.Is(err, fleet.ErrDenied), errors.Is(err, cdn.ErrDenied),
+		errors.Is(err, metering.ErrDenied), errors.Is(err, routing.ErrDenied):
 		return forbidden
 	case errors.Is(err, subscription.ErrDenied), errors.Is(err, provision.ErrDenied):
 		return forbidden
-	case errors.Is(err, commerce.ErrNotFound), errors.Is(err, fleet.ErrNotFound), errors.Is(err, cdn.ErrNotFound), errors.Is(err, metering.ErrNotFound):
+	case errors.Is(err, commerce.ErrNotFound), errors.Is(err, fleet.ErrNotFound), errors.Is(err, cdn.ErrNotFound),
+		errors.Is(err, metering.ErrNotFound), errors.Is(err, routing.ErrNotFound):
 		return problem{404, "not_found", "资源不存在"}
 	case errors.Is(err, subscription.ErrNotFound):
 		return problem{404, "subscription_unavailable", "订阅不存在或链接已失效"}
@@ -269,7 +288,7 @@ func classify(err error) problem {
 		return problem{404, "not_found", "资源不存在"}
 	case errors.Is(err, cdn.ErrPrecondition):
 		return problem{412, "precondition_failed", "站点版本条件不匹配"}
-	case errors.Is(err, cdn.ErrConflict):
+	case errors.Is(err, cdn.ErrConflict), errors.Is(err, routing.ErrConflict):
 		return problem{409, "conflict", "记录已存在或请求冲突"}
 	case errors.Is(err, subscription.ErrConflict), errors.Is(err, provision.ErrConflict):
 		return problem{409, "conflict", "记录已存在或请求冲突"}

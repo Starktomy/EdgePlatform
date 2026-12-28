@@ -1,0 +1,535 @@
+package routing
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/x509"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"strconv"
+	"time"
+
+	"edge.local/platform/contracts/device"
+	artifact "edge.local/platform/contracts/gen/artifact/v1"
+	control "edge.local/platform/contracts/gen/control/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+const (
+	defaultReleaseTTL = 5 * time.Minute
+	minReleaseTTL     = 15 * time.Second
+	maxReleaseTTL     = 24 * time.Hour
+)
+
+type ReleaseInput struct {
+	Digest           string
+	ExpiresInSeconds uint32
+}
+
+type ReleaseStatus struct {
+	OperationID string `json:"operation_id"`
+	Revision    string `json:"revision"`
+	ChangeID    string `json:"change_id"`
+	MachineID   string `json:"machine_id"`
+	State       string `json:"state"`
+	Verified    bool   `json:"verified"`
+	Pending     bool   `json:"pending"`
+	Expired     bool   `json:"expired"`
+	ExpiresAt   string `json:"expires_at"`
+	ReceivedAt  string `json:"received_at,omitempty"`
+	ErrorCode   string `json:"error_code,omitempty"`
+}
+
+func (s *Service) PublishRelease(ctx context.Context, actor, key, changeID string, input ReleaseInput) (ReleaseStatus, error) {
+	if !validID(actor) || !validKey(key) || !validID(changeID) || !validDigest(input.Digest) {
+		return ReleaseStatus{}, ErrInvalid
+	}
+	ttl := time.Duration(input.ExpiresInSeconds) * time.Second
+	if ttl == 0 {
+		ttl = defaultReleaseTTL
+	}
+	if ttl < minReleaseTTL || ttl > maxReleaseTTL {
+		return ReleaseStatus{}, ErrInvalid
+	}
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	defer tx.Rollback()
+	if err = authorizeNetwork(ctx, tx, actor); err != nil {
+		return ReleaseStatus{}, err
+	}
+	var author, digest []byte
+	var state string
+	var expired bool
+	err = tx.QueryRowContext(ctx, `SELECT author_id,plan_digest,state,expires_at<=UTC_TIMESTAMP(6) FROM change_sets
+ WHERE id=UNHEX(?) AND kind='routing' FOR UPDATE`, changeID).Scan(&author, &digest, &state, &expired)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ReleaseStatus{}, ErrNotFound
+	}
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	requestDigest := sha256.Sum256([]byte("routing.release.publish\x00" + changeID + "\x00" + strconv.FormatUint(uint64(ttl), 10)))
+	changeRaw := mustHex(changeID)
+	var storedDigest, resultRef []byte
+	err = tx.QueryRowContext(ctx, `SELECT request_digest,result_ref FROM idempotency_keys
+ WHERE actor_id=UNHEX(?) AND scope_id=? AND action_key='routing.release.publish' AND client_key=? FOR UPDATE`,
+		actor, changeRaw, []byte(key)).Scan(&storedDigest, &resultRef)
+	if err == nil {
+		if !bytes.Equal(storedDigest, requestDigest[:]) || len(resultRef) != 16 {
+			return ReleaseStatus{}, ErrConflict
+		}
+		status, loadErr := loadReleaseByOperationTx(ctx, tx, resultRef)
+		if loadErr == nil {
+			_ = tx.Commit()
+		}
+		return status, loadErr
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return ReleaseStatus{}, err
+	}
+	if state != "approved" || expired || !bytes.Equal(digest, mustHex(input.Digest)) || bytes.Equal(author, mustHex(actor)) {
+		return ReleaseStatus{}, ErrConflict
+	}
+	var approvals uint32
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT reviewer_id) FROM change_approvals
+ WHERE change_id=UNHEX(?) AND plan_digest=? AND decision='approve' AND reviewer_id<>?`, changeID, digest, author).Scan(&approvals); err != nil {
+		return ReleaseStatus{}, err
+	}
+	if approvals < 2 {
+		return ReleaseStatus{}, ErrConflict
+	}
+	var planID, machine, assignment []byte
+	var revision uint64
+	err = tx.QueryRowContext(ctx, `SELECT p.plan_id,p.machine_id,r.assignment_id,r.revision
+ FROM routing_plan_specs p JOIN router_plans r ON r.id=p.plan_id WHERE p.change_id=UNHEX(?) FOR UPDATE`, changeID).
+		Scan(&planID, &machine, &assignment, &revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ReleaseStatus{}, ErrNotFound
+	}
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	var configRaw []byte
+	if err = tx.QueryRowContext(ctx, "SELECT config_ref FROM routing_plan_specs WHERE plan_id=?", planID).Scan(&configRaw); err != nil {
+		return ReleaseStatus{}, err
+	}
+	var config Config
+	if err = s.openConfig(changeRaw, configRaw, &config); err != nil {
+		return ReleaseStatus{}, err
+	}
+	if err = requireOriginAuthorization(ctx, tx, config); err != nil {
+		return ReleaseStatus{}, err
+	}
+	plan, err := s.buildPlanTx(ctx, tx, planID)
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	contentRaw, err := proto.MarshalOptions{Deterministic: true}.Marshal(plan)
+	if err != nil {
+		return ReleaseStatus{}, ErrInvalid
+	}
+	contentDigest := sha256.Sum256(contentRaw)
+	if !bytes.Equal(plan.ApprovedPlanDigest, digest) {
+		return ReleaseStatus{}, ErrConflict
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	releaseExpires := now.Add(ttl)
+	operationID, _ := randomID()
+	artifactID, _ := randomID()
+	desired := &control.Version{Target: &control.Target{Module: control.Module_ROUTING, ResourceId: machine, AssignmentId: assignment},
+		Revision: revision, ContentSha256: contentDigest[:]}
+	instruction := &control.Instruction{JobId: mustRandomID(), OperationId: operationID, Phase: control.Phase_APPLY,
+		Desired: desired, FullSnapshot: true, ArtifactId: artifactID, ExecuteBeforeUnix: releaseExpires.Unix(), Routing: plan.Intent}
+	instructionRaw, err := proto.MarshalOptions{Deterministic: true}.Marshal(instruction)
+	if err != nil || len(instructionRaw) > 1024 {
+		return ReleaseStatus{}, ErrInvalid
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO routing_releases
+ (operation_id,machine_id,assignment_id,module,revision,change_id,artifact_id,instruction,expires_at)
+ VALUES(?,?,?,2,?,?,?,?,?)`, operationID, machine, assignment, revision, changeRaw, artifactID, instructionRaw, releaseExpires)
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE routing_releases SET sealed_artifact=NULL
+ WHERE machine_id=? AND revision<? AND sealed_artifact IS NOT NULL`, machine, revision)
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE assignments SET desired_rev=?,state=IF(active_rev=0,'preparing',state)
+ WHERE id=? AND machine_id=? AND module=2 AND retired_at IS NULL`, revision, assignment, machine)
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	if err = requireOne(result); err != nil {
+		return ReleaseStatus{}, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE change_sets SET state='released' WHERE id=UNHEX(?) AND state='approved'`, changeID)
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO idempotency_keys(id,actor_id,scope_id,action_key,client_key,request_digest,result_ref,expires_at)
+ VALUES(?,UNHEX(?),?,'routing.release.publish',?,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 DAY)`,
+		mustRandomID(), actor, changeRaw, []byte(key), requestDigest[:], operationID)
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	var org []byte
+	_ = tx.QueryRowContext(ctx, `SELECT org_id FROM machines WHERE id=?`, machine).Scan(&org)
+	_, err = tx.ExecContext(ctx, `INSERT INTO platform_audit(id,org_id,principal,action,resource_id,request_id,after_digest,recorded_at)
+ VALUES(?,?,?,'routing.release.publish',?,?,?,UTC_TIMESTAMP(6))`,
+		mustRandomID(), org, actor, operationID, requestID(ctx), contentDigest[:])
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return ReleaseStatus{}, err
+	}
+	return ReleaseStatus{OperationID: hex.EncodeToString(operationID), Revision: strconv.FormatUint(revision, 10),
+		ChangeID: changeID, MachineID: hex.EncodeToString(machine), State: "pending", Pending: true,
+		ExpiresAt: releaseExpires.Format(time.RFC3339Nano)}, nil
+}
+
+func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, planID []byte) (*artifact.RouterPlan, error) {
+	var changeID, machine, assignment, configRaw, approvedDigest []byte
+	var revision uint64
+	var enabled, bgp bool
+	var localASN uint32
+	var routerRaw []byte
+	var fibMode string
+	err := tx.QueryRowContext(ctx, `SELECT ps.change_id,ps.machine_id,ps.config_ref,r.assignment_id,r.revision,r.enabled,r.bgp_enabled,
+ r.local_asn,r.router_ip,r.fib_mode,c.plan_digest
+ FROM routing_plan_specs ps JOIN router_plans r ON r.id=ps.plan_id JOIN change_sets c ON c.id=ps.change_id
+ WHERE ps.plan_id=?`, planID).Scan(&changeID, &machine, &configRaw, &assignment, &revision, &enabled, &bgp,
+		&localASN, &routerRaw, &fibMode, &approvedDigest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var config Config
+	if err = s.openConfig(changeID, configRaw, &config); err != nil {
+		return nil, err
+	}
+	if config.Enabled != enabled || config.BGPEnabled != bgp || config.LocalASN != localASN || len(routerRaw) != 4 {
+		return nil, ErrInvalid
+	}
+	intent := &control.RoutingIntent{Enabled: enabled, Engine: control.RoutingIntent_BIRD, BgpEnabled: bgp}
+	plan := &artifact.RouterPlan{Intent: intent, ApprovedPlanDigest: approvedDigest, LocalAsn: localASN,
+		RouterIdV4: bytes.Clone(routerRaw), FibMode: fibMode, OriginPrefixes: cloneStrings(config.OriginPrefixes)}
+	for _, peer := range config.Peers {
+		id, _ := hex.DecodeString(peer.ID)
+		local, _ := netip.ParseAddr(peer.LocalIP)
+		remote, _ := netip.ParseAddr(peer.PeerIP)
+		plan.Peers = append(plan.Peers, &artifact.Peer{Id: id, LocalIp: local.AsSlice(), RemoteIp: remote.AsSlice(),
+			PeerAsn: peer.PeerASN, MaxPrefixes: peer.MaxPrefixes, Multihop: peer.Multihop, Password: peer.Password,
+			ImportPrefixes: cloneStrings(peer.ImportPrefixes), ExportPrefixes: cloneStrings(peer.ExportPrefixes), Bfd: peer.BFD})
+	}
+	if enabled && bgp {
+		rows, err := tx.QueryContext(ctx, `SELECT b.id,b.key_generation,b.mtu,l.public_key,l.tunnel_ip,
+ r.public_key,r.endpoint_ip,r.port,r.allowed_prefixes,COALESCE(pa.id,UNHEX(''))
+ FROM backbone_links b JOIN wireguard_ends l ON l.link_id=b.id AND l.plan_id=?
+ JOIN wireguard_ends r ON r.link_id=b.id AND r.plan_id<>?
+ LEFT JOIN routing_plan_specs ps2 ON ps2.plan_id=r.plan_id
+ LEFT JOIN assignments pa ON pa.machine_id=ps2.machine_id AND pa.module=2 AND pa.retired_at IS NULL
+ WHERE b.enabled=1 AND b.bgp_enabled=1 ORDER BY b.id`, planID, planID)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var linkID, localPublic, tunnelRaw, peerPublic, endpointRaw, prefixRaw, peerAssignment []byte
+			var generation uint64
+			var mtu uint32
+			var peerPort uint16
+			if err := rows.Scan(&linkID, &generation, &mtu, &localPublic, &tunnelRaw,
+				&peerPublic, &endpointRaw, &peerPort, &prefixRaw, &peerAssignment); err != nil {
+				return nil, err
+			}
+			if generation == 0 || len(localPublic) != 32 || len(peerPublic) != 32 || len(endpointRaw) == 0 ||
+				len(peerAssignment) != 16 || mtu < 1280 || peerPort == 0 {
+				return nil, ErrInvalid
+			}
+			private, public, err := s.wireGuardPrivate(linkID, planID, generation)
+			if err != nil || !bytes.Equal(public, localPublic) {
+				return nil, ErrInvalid
+			}
+			tunnel, ok := netip.AddrFromSlice(tunnelRaw)
+			if !ok {
+				return nil, ErrInvalid
+			}
+			bits := 128
+			if tunnel.Is4() {
+				bits = 32
+			}
+			var peerAllowed []string
+			if json.Unmarshal(prefixRaw, &peerAllowed) != nil || len(peerAllowed) == 0 {
+				return nil, ErrInvalid
+			}
+			peer := &control.BackboneLink{LinkId: linkID, PeerRoutingAssignmentId: peerAssignment, KeyGeneration: generation}
+			plan.Links = append(plan.Links, &artifact.Link{Intent: peer, PeerPublicKey: peerPublic,
+				EndpointIp: endpointRaw, EndpointPort: uint32(peerPort), Mtu: mtu,
+				AllowedPrefixes: peerAllowed, LocalAddress: netip.PrefixFrom(tunnel, bits).String(), PrivateKey: private})
+			plan.Intent.EnabledWireguardLinks = append(plan.Intent.EnabledWireguardLinks, proto.Clone(peer).(*control.BackboneLink))
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	_ = machine
+	_ = revision
+	return plan, nil
+}
+
+// FinalizeReleaseTx builds and seals an immutable manifest for the current
+// machine key. It is called while the control session transaction holds the
+// device row, so renewed credentials can never resurrect an old envelope.
+func (s *Service) FinalizeReleaseTx(ctx context.Context, tx *sql.Tx, machine, certDigest []byte, revision, epoch uint64) (*control.Instruction, error) {
+	if len(machine) != 16 || len(certDigest) != 32 || revision == 0 || epoch == 0 {
+		return nil, ErrInvalid
+	}
+	var operationID, assignment, changeID, artifactID, sealedCert, instructionRaw, sealed []byte
+	var expired bool
+	err := tx.QueryRowContext(ctx, `SELECT operation_id,assignment_id,change_id,artifact_id,cert_digest,instruction,sealed_artifact,expires_at<=UTC_TIMESTAMP(6)
+ FROM routing_releases WHERE machine_id=? AND revision=? FOR UPDATE`, machine, revision).
+		Scan(&operationID, &assignment, &changeID, &artifactID, &sealedCert, &instructionRaw, &sealed, &expired)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	instruction := new(control.Instruction)
+	if proto.Unmarshal(instructionRaw, instruction) != nil || instruction.Desired == nil || instruction.Desired.Target == nil ||
+		instruction.Desired.Target.Module != control.Module_ROUTING || !bytes.Equal(instruction.Desired.Target.ResourceId, machine) ||
+		!bytes.Equal(instruction.Desired.Target.AssignmentId, assignment) || instruction.Desired.Revision != revision {
+		return nil, ErrInvalid
+	}
+	if len(sealed) > 0 && len(instruction.ArtifactSha256) == 32 && bytes.Equal(sealedCert, certDigest) {
+		return instruction, nil
+	}
+	if expired {
+		return nil, ErrConflict
+	}
+	var planID []byte
+	err = tx.QueryRowContext(ctx, `SELECT plan_id FROM routing_plan_specs WHERE change_id=?`, changeID).Scan(&planID)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := s.buildPlanTx(ctx, tx, planID)
+	if err != nil {
+		return nil, err
+	}
+	contentRaw, err := proto.MarshalOptions{Deterministic: true}.Marshal(plan)
+	if err != nil {
+		return nil, err
+	}
+	content := sha256.Sum256(contentRaw)
+	if !bytes.Equal(content[:], instruction.Desired.ContentSha256) {
+		return nil, ErrInvalid
+	}
+	var leaf []byte
+	err = tx.QueryRowContext(ctx, `SELECT leaf_der FROM machine_credentials WHERE machine_id=? AND cert_digest=?
+ AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(6)`, machine, certDigest).Scan(&leaf)
+	if err != nil {
+		return nil, err
+	}
+	certificate, err := x509.ParseCertificate(leaf)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	publicKey, ok := certificate.PublicKey.(ed25519.PublicKey)
+	if !ok {
+		return nil, ErrInvalid
+	}
+	manifestRaw, err := proto.MarshalOptions{Deterministic: true}.Marshal(&artifact.Manifest{MachineId: machine, Desired: instruction.Desired,
+		SchemaVersion: 1, ExpiresAtMs: instruction.ExecuteBeforeUnix * 1000, Payload: &artifact.Manifest_Routing{Routing: plan}})
+	if err != nil || len(manifestRaw) > 4<<20 {
+		return nil, ErrInvalid
+	}
+	sealed, err = device.SealProxy(manifestRaw, publicKey, machine)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	artifactDigest := sha256.Sum256(manifestRaw)
+	instruction.ArtifactSha256 = artifactDigest[:]
+	instruction.CoordinatorEpoch = epoch
+	if instruction.ExecuteBeforeUnix <= time.Now().Unix() {
+		return nil, ErrConflict
+	}
+	instructionRaw, err = proto.MarshalOptions{Deterministic: true}.Marshal(instruction)
+	if err != nil || len(instructionRaw) > 1024 {
+		return nil, ErrInvalid
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE routing_releases SET cert_digest=?,instruction=?,sealed_artifact=?,
+ first_epoch=IFNULL(LEAST(first_epoch,?),?),last_dispatch_epoch=GREATEST(IFNULL(last_dispatch_epoch,0),?)
+ WHERE operation_id=? AND machine_id=?`, certDigest, instructionRaw, sealed, epoch, epoch, epoch, operationID, machine)
+	if err != nil {
+		return nil, err
+	}
+	return instruction, nil
+}
+
+func loadReleaseByOperationTx(ctx context.Context, tx *sql.Tx, operationID []byte) (ReleaseStatus, error) {
+	var status ReleaseStatus
+	var rawOperation, rawMachine []byte
+	var revision uint64
+	var verified sql.NullBool
+	var receivedAt string
+	var errCode sql.NullString
+	var expired bool
+	err := tx.QueryRowContext(ctx, `SELECT operation_id,revision,change_id,machine_id,verified,
+ COALESCE(DATE_FORMAT(expires_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
+ COALESCE(DATE_FORMAT(received_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),error_code,expires_at<=UTC_TIMESTAMP(6)
+ FROM routing_releases WHERE operation_id=?`, operationID).
+		Scan(&rawOperation, &revision, &status.ChangeID, &rawMachine, &verified, &status.ExpiresAt, &receivedAt, &errCode, &expired)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ReleaseStatus{}, ErrNotFound
+	}
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	status.OperationID = hex.EncodeToString(rawOperation)
+	status.MachineID = hex.EncodeToString(rawMachine)
+	status.Revision = strconv.FormatUint(revision, 10)
+	status.Verified = verified.Valid && verified.Bool
+	status.Pending = !verified.Valid
+	status.Expired, status.ReceivedAt = expired, receivedAt
+	if errCode.Valid {
+		status.ErrorCode = errCode.String
+	}
+	switch {
+	case status.Pending:
+		status.State = "pending"
+	case status.Verified && expired:
+		status.State = "expired"
+	case status.Verified:
+		status.State = "verified"
+	default:
+		status.State = "failed"
+	}
+	return status, nil
+}
+
+func (s *Service) LatestRelease(ctx context.Context, actor, machineID string) (ReleaseStatus, error) {
+	if !validID(actor) || !validID(machineID) {
+		return ReleaseStatus{}, ErrInvalid
+	}
+	tx, err := s.begin(ctx, true)
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	defer tx.Rollback()
+	if err = authorizeNetwork(ctx, tx, actor); err != nil {
+		return ReleaseStatus{}, err
+	}
+	var operation []byte
+	err = tx.QueryRowContext(ctx, `SELECT operation_id FROM routing_releases WHERE machine_id=UNHEX(?)
+ ORDER BY revision DESC LIMIT 1`, machineID).Scan(&operation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ReleaseStatus{}, ErrNotFound
+	}
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	return loadReleaseByOperationTx(ctx, tx, operation)
+}
+
+func (s *Service) ListReleases(ctx context.Context, actor, machineID string) ([]ReleaseStatus, error) {
+	if !validID(actor) || !validID(machineID) {
+		return nil, ErrInvalid
+	}
+	tx, err := s.begin(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err = authorizeNetwork(ctx, tx, actor); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT operation_id FROM routing_releases WHERE machine_id=UNHEX(?) ORDER BY revision DESC LIMIT 100`, machineID)
+	if err != nil {
+		return nil, err
+	}
+	var ids [][]byte
+	for rows.Next() {
+		var id []byte
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err = rows.Close(); err != nil {
+		return nil, err
+	}
+	out := make([]ReleaseStatus, 0, len(ids))
+	for _, id := range ids {
+		status, err := loadReleaseByOperationTx(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, status)
+	}
+	return out, nil
+}
+
+// Rollback starts a new two-person change from a prior immutable plan
+// revision. It never reuses an old signature or an expired sealed artifact.
+func (s *Service) Rollback(ctx context.Context, actor, key, changeID, targetRevision, reason string, ttl time.Duration) (Change, error) {
+	if !validID(actor) || !validKey(key) || !validID(changeID) || targetRevision == "" || len(targetRevision) > 20 ||
+		targetRevision[0] < '1' || targetRevision[0] > '9' || !validReason(reason) || ttl < time.Minute || ttl > 7*24*time.Hour {
+		return Change{}, ErrInvalid
+	}
+	target, err := strconv.ParseUint(targetRevision, 10, 64)
+	if err != nil || target == 0 {
+		return Change{}, ErrInvalid
+	}
+	tx, err := s.begin(ctx, true)
+	if err != nil {
+		return Change{}, err
+	}
+	defer tx.Rollback()
+	if err = authorizeNetwork(ctx, tx, actor); err != nil {
+		return Change{}, err
+	}
+	var machine, assignment, sealed, changeRaw []byte
+	err = tx.QueryRowContext(ctx, `SELECT ps.machine_id,r.assignment_id,p.config_ref,ps.change_id
+ FROM routing_plan_specs ps JOIN router_plans r ON r.id=ps.plan_id JOIN routing_plan_specs p ON p.plan_id=r.id
+ WHERE ps.change_id=UNHEX(?)`, changeID).Scan(&machine, &assignment, &sealed, &changeRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Change{}, ErrNotFound
+	}
+	if err != nil {
+		return Change{}, err
+	}
+	var targetChange []byte
+	err = tx.QueryRowContext(ctx, `SELECT p.change_id FROM router_plans r JOIN routing_plan_specs p ON p.plan_id=r.id
+ WHERE r.assignment_id=? AND r.revision=?`, assignment, target).Scan(&targetChange)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Change{}, ErrNotFound
+	}
+	if err != nil {
+		return Change{}, err
+	}
+	var targetSealed []byte
+	if err = tx.QueryRowContext(ctx, `SELECT config_ref FROM routing_plan_specs WHERE change_id=?`, targetChange).Scan(&targetSealed); err != nil {
+		return Change{}, err
+	}
+	var config Config
+	if err = s.openConfig(targetChange, targetSealed, &config); err != nil {
+		return Change{}, err
+	}
+	machineText := hex.EncodeToString(machine)
+	_ = sealed
+	_ = changeRaw
+	_ = tx.Rollback()
+	return s.CreateChange(ctx, actor, key, machineText, config, ttl)
+}

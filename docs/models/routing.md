@@ -242,3 +242,57 @@ FOREIGN KEY(plan_id) REFERENCES router_plans(id)
 UNIQUE(peer_id,sampled_at)
 FOREIGN KEY(peer_id) REFERENCES bgp_peers(id)
 ```
+
+## PlanSpec · 路由变更的加密配置和脱敏摘要
+
+表 `routing_plan_specs`
+
+| 字段 | 含义 | SQL 定义 | Go 类型 |
+| --- | --- | --- | --- |
+| `change_id` | 变更单 | `BINARY(16) PRIMARY KEY` | `[]byte` |
+| `plan_id` | 路由计划 | `BINARY(16) NOT NULL` | `[]byte` |
+| `machine_id` | 物理或虚拟设备 | `BINARY(16) NOT NULL` | `[]byte` |
+| `config_ref` | 配置引用 | `MEDIUMBLOB NOT NULL` | `[]byte` |
+| `summary` | 摘要文本 | `JSON NOT NULL` | `json.RawMessage` |
+| `created_at` | 创建时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+
+```sql
+UNIQUE(plan_id)
+FOREIGN KEY(change_id) REFERENCES change_sets(id)
+FOREIGN KEY(plan_id) REFERENCES router_plans(id)
+FOREIGN KEY(machine_id) REFERENCES machines(id)
+```
+
+## Release · 路由制品的加密下发和验证回执
+
+表 `routing_releases`
+
+| 字段 | 含义 | SQL 定义 | Go 类型 |
+| --- | --- | --- | --- |
+| `operation_id` | 部署操作 | `BINARY(16) PRIMARY KEY` | `[]byte` |
+| `machine_id` | 物理或虚拟设备 | `BINARY(16) NOT NULL` | `[]byte` |
+| `assignment_id` | 副本部署 | `BINARY(16) NOT NULL` | `[]byte` |
+| `module` | 执行模块 | `SMALLINT UNSIGNED NOT NULL DEFAULT 2 CHECK(module=2)` | `uint16` |
+| `revision` | 版本 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
+| `change_id` | 变更单 | `BINARY(16) NOT NULL` | `[]byte` |
+| `artifact_id` | 制品 | `BINARY(16) NOT NULL UNIQUE` | `[]byte` |
+| `cert_digest` | 设备证书摘要 | `BINARY(32)` | `[]byte` |
+| `instruction` | 序列化的版本指令 | `VARBINARY(1024) NOT NULL` | `[]byte` |
+| `sealed_artifact` | 仅目标机器可解密的配置制品 | `MEDIUMBLOB` | `[]byte` |
+| `expires_at` | 到期时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+| `first_epoch` | 首次下发时的设备会话代次 | `BIGINT UNSIGNED` | `*uint64` |
+| `last_dispatch_epoch` | 最近下发时的设备会话代次 | `BIGINT UNSIGNED` | `*uint64` |
+| `receipt_id` | 回执 | `BINARY(16) UNIQUE` | `[]byte` |
+| `result_digest` | 执行回执摘要 | `BINARY(32)` | `[]byte` |
+| `verified` | 执行并通过验证 | `BOOLEAN` | `*bool` |
+| `error_code` | 错误代码 | `VARCHAR(64)` | `*string` |
+| `executed_under_epoch` | 执行会话代次 | `BIGINT UNSIGNED` | `*uint64` |
+| `received_at` | 接收时间 | `DATETIME(6)` | `*time.Time` |
+
+```sql
+UNIQUE(machine_id,revision)
+CHECK(first_epoch<=last_dispatch_epoch)
+FOREIGN KEY(machine_id,assignment_id) REFERENCES assignments(machine_id,id)
+FOREIGN KEY(assignment_id,module) REFERENCES assignments(id,module)
+FOREIGN KEY(change_id) REFERENCES change_sets(id)
+```

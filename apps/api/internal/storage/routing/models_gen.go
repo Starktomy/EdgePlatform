@@ -158,3 +158,40 @@ type RouteObservation struct {
 }
 
 func (RouteObservation) TableName() string { return "route_observations" }
+
+// PlanSpec stores routing_plan_specs. 路由变更的加密配置和脱敏摘要
+type PlanSpec struct {
+	ChangeID  []byte          `db:"change_id" json:"-"`  // 变更单
+	PlanID    []byte          `db:"plan_id" json:"-"`    // 路由计划
+	MachineID []byte          `db:"machine_id" json:"-"` // 物理或虚拟设备
+	ConfigRef []byte          `db:"config_ref" json:"-"` // 配置引用
+	Summary   json.RawMessage `db:"summary" json:"-"`    // 摘要文本
+	CreatedAt time.Time       `db:"created_at" json:"-"` // 创建时间
+}
+
+func (PlanSpec) TableName() string { return "routing_plan_specs" }
+
+// Release stores routing_releases. 路由制品的加密下发和验证回执
+type Release struct {
+	OperationID        []byte     `db:"operation_id" json:"-"`         // 部署操作
+	MachineID          []byte     `db:"machine_id" json:"-"`           // 物理或虚拟设备
+	AssignmentID       []byte     `db:"assignment_id" json:"-"`        // 副本部署
+	Module             uint16     `db:"module" json:"-"`               // 执行模块
+	Revision           uint64     `db:"revision" json:"-"`             // 版本
+	ChangeID           []byte     `db:"change_id" json:"-"`            // 变更单
+	ArtifactID         []byte     `db:"artifact_id" json:"-"`          // 制品
+	CertDigest         []byte     `db:"cert_digest" json:"-"`          // 设备证书摘要
+	Instruction        []byte     `db:"instruction" json:"-"`          // 序列化的版本指令
+	SealedArtifact     []byte     `db:"sealed_artifact" json:"-"`      // 仅目标机器可解密的配置制品
+	ExpiresAt          time.Time  `db:"expires_at" json:"-"`           // 到期时间
+	FirstEpoch         *uint64    `db:"first_epoch" json:"-"`          // 首次下发时的设备会话代次
+	LastDispatchEpoch  *uint64    `db:"last_dispatch_epoch" json:"-"`  // 最近下发时的设备会话代次
+	ReceiptID          []byte     `db:"receipt_id" json:"-"`           // 回执
+	ResultDigest       []byte     `db:"result_digest" json:"-"`        // 执行回执摘要
+	Verified           *bool      `db:"verified" json:"-"`             // 执行并通过验证
+	ErrorCode          *string    `db:"error_code" json:"-"`           // 错误代码
+	ExecutedUnderEpoch *uint64    `db:"executed_under_epoch" json:"-"` // 执行会话代次
+	ReceivedAt         *time.Time `db:"received_at" json:"-"`          // 接收时间
+}
+
+func (Release) TableName() string { return "routing_releases" }

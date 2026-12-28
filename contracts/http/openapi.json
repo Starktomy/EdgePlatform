@@ -11229,7 +11229,8 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/admin/bgp/routes": {
@@ -11288,7 +11289,8 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/admin/bgp/topology": {
@@ -11326,7 +11328,8 @@
               }
             }
           }
-        }
+        },
+        "x-implementation": "local"
       }
     },
     "/api/v1/admin/bgp/changes": {
@@ -11385,7 +11388,8 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       },
       "post": {
         "operationId": "post_api_v1_admin_bgp_changes",
@@ -11416,7 +11420,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Receipt"
+                  "$ref": "#/components/schemas/Change"
                 }
               }
             }
@@ -11449,7 +11453,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/admin/bgp/health": {
@@ -11508,10 +11513,146 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
-    "/api/v1/admin/bgp/changes/{id}/plans": {
+    "/api/v1/admin/bgp/authorizations": {
+      "get": {
+        "operationId": "get_api_v1_admin_bgp_authorizations",
+        "tags": [
+          "网络"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.network.read",
+        "x-reserved": false,
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-implementation": "local"
+      },
+      "post": {
+        "operationId": "post_api_v1_admin_bgp_authorizations",
+        "tags": [
+          "网络"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.network.plan",
+        "x-reserved": false,
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingPrefixAuthorization"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoutingPrefixAuthorizationInput"
+              }
+            }
+          }
+        },
+        "x-implementation": "local"
+      }
+    },
+    "/api/v1/admin/bgp/links": {
+      "post": {
+        "operationId": "post_api_v1_admin_bgp_links",
+        "tags": [
+          "网络"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.network.plan",
+        "x-reserved": false,
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingLink"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoutingLinkInput"
+              }
+            }
+          }
+        },
+        "x-implementation": "local"
+      }
+    },
+    "/api/v1/admin/bgp/changes/{change}/plans": {
       "post": {
         "operationId": "post_api_v1_admin_bgp_changes_id_plans",
         "tags": [
@@ -11559,7 +11700,7 @@
         },
         "parameters": [
           {
-            "name": "id",
+            "name": "change",
             "in": "path",
             "required": true,
             "schema": {
@@ -11582,10 +11723,11 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
-    "/api/v1/admin/bgp/changes/{id}/approvals": {
+    "/api/v1/admin/bgp/changes/{change}/approvals": {
       "post": {
         "operationId": "post_api_v1_admin_bgp_changes_id_approvals",
         "tags": [
@@ -11615,7 +11757,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Receipt"
+                  "$ref": "#/components/schemas/Change"
                 }
               }
             }
@@ -11633,7 +11775,7 @@
         },
         "parameters": [
           {
-            "name": "id",
+            "name": "change",
             "in": "path",
             "required": true,
             "schema": {
@@ -11656,10 +11798,11 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
-    "/api/v1/admin/bgp/changes/{id}/releases": {
+    "/api/v1/admin/bgp/changes/{change}/releases": {
       "post": {
         "operationId": "post_api_v1_admin_bgp_changes_id_releases",
         "tags": [
@@ -11689,7 +11832,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "type": "object"
                 }
               }
             }
@@ -11707,7 +11850,7 @@
         },
         "parameters": [
           {
-            "name": "id",
+            "name": "change",
             "in": "path",
             "required": true,
             "schema": {
@@ -11730,10 +11873,11 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
-    "/api/v1/admin/bgp/changes/{id}/rollbacks": {
+    "/api/v1/admin/bgp/changes/{change}/rollbacks": {
       "post": {
         "operationId": "post_api_v1_admin_bgp_changes_id_rollbacks",
         "tags": [
@@ -11763,7 +11907,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
+                  "$ref": "#/components/schemas/Change"
                 }
               }
             }
@@ -11781,7 +11925,7 @@
         },
         "parameters": [
           {
-            "name": "id",
+            "name": "change",
             "in": "path",
             "required": true,
             "schema": {
@@ -11804,7 +11948,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/admin/machines": {
@@ -19403,29 +19548,22 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "target_id": {
+          "machine_id": {
             "type": "string",
             "pattern": "^[a-f0-9]{32}$"
           },
-          "base_revision": {
-            "type": "string",
-            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          "config": {
+            "type": "object"
           },
-          "intent_id": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{32}$"
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
+          "expires_in_seconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 604800
           }
         },
         "required": [
-          "target_id",
-          "base_revision",
-          "intent_id",
-          "reason"
+          "machine_id",
+          "config"
         ]
       },
       "PostApiV1AdminBgpChangesIdPlansBody": {
@@ -19475,8 +19613,12 @@
         "properties": {
           "digest": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 256
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "expires_in_seconds": {
+            "type": "integer",
+            "minimum": 15,
+            "maximum": 86400
           }
         },
         "required": [
@@ -19489,12 +19631,17 @@
         "properties": {
           "target_revision": {
             "type": "string",
-            "pattern": "^(0|[1-9][0-9]{0,19})$"
+            "pattern": "^[1-9][0-9]{0,19}$"
           },
           "reason": {
             "type": "string",
             "minLength": 1,
             "maxLength": 256
+          },
+          "expires_in_seconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 604800
           }
         },
         "required": [
@@ -20820,6 +20967,161 @@
             "default": 300
           }
         }
+      },
+      "RoutingPrefixAuthorizationInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "prefix": {
+            "type": "string"
+          },
+          "origin_asn": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "max_len": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 128
+          },
+          "purpose": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "prefix",
+          "origin_asn",
+          "max_len",
+          "purpose",
+          "expires_at"
+        ]
+      },
+      "RoutingPrefixAuthorization": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "max_len": {
+            "type": "integer"
+          },
+          "origin_asn": {
+            "type": "integer"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "prefix",
+          "max_len",
+          "origin_asn",
+          "purpose",
+          "expires_at"
+        ]
+      },
+      "RoutingLinkInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "left_plan": {
+            "type": "string"
+          },
+          "right_plan": {
+            "type": "string"
+          },
+          "left_endpoint_ip": {
+            "type": "string"
+          },
+          "right_endpoint_ip": {
+            "type": "string"
+          },
+          "left_tunnel": {
+            "type": "string"
+          },
+          "right_tunnel": {
+            "type": "string"
+          },
+          "left_port": {
+            "type": "integer"
+          },
+          "right_port": {
+            "type": "integer"
+          },
+          "mtu": {
+            "type": "integer"
+          },
+          "left_allowed_prefixes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "right_allowed_prefixes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "left_plan",
+          "right_plan",
+          "left_endpoint_ip",
+          "right_endpoint_ip",
+          "left_port",
+          "right_port",
+          "left_tunnel",
+          "right_tunnel",
+          "left_allowed_prefixes",
+          "right_allowed_prefixes",
+          "mtu"
+        ]
+      },
+      "RoutingLink": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "string"
+          },
+          "mtu": {
+            "type": "integer"
+          },
+          "left": {
+            "type": "object"
+          },
+          "right": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "generation",
+          "mtu",
+          "left",
+          "right"
+        ]
       }
     },
     "securitySchemes": {

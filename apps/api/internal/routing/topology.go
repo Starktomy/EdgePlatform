@@ -1,0 +1,357 @@
+package routing
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"sort"
+	"strconv"
+	"time"
+)
+
+type PrefixAuthorizationInput struct {
+	Prefix    string
+	OriginASN uint32
+	MaxLen    uint32
+	Purpose   string
+	ExpiresAt time.Time
+}
+
+type PrefixAuthorization struct {
+	ID        string `json:"id"`
+	Prefix    string `json:"prefix"`
+	MaxLen    uint32 `json:"max_len"`
+	OriginASN uint32 `json:"origin_asn"`
+	Purpose   string `json:"purpose"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+func (s *Service) AuthorizePrefix(ctx context.Context, actor string, input PrefixAuthorizationInput) (PrefixAuthorization, error) {
+	if !validID(actor) || input.OriginASN == 0 || input.OriginASN == 23456 || input.MaxLen == 0 || input.MaxLen > 128 ||
+		input.Purpose == "" || len(input.Purpose) > 96 ||
+		input.ExpiresAt.Before(time.Now().Add(time.Minute)) || input.ExpiresAt.After(time.Now().Add(366*24*time.Hour)) {
+		return PrefixAuthorization{}, ErrInvalid
+	}
+	prefix, err := netip.ParsePrefix(input.Prefix)
+	if err != nil || !prefix.IsValid() || prefix.Addr().IsUnspecified() || prefix.Addr().IsMulticast() ||
+		prefix.Addr().Zone() != "" || prefix.Bits() == 0 || uint32(prefix.Bits()) > input.MaxLen ||
+		prefix.Addr().Is4() && input.MaxLen > 32 || prefix.Addr().Is6() && input.MaxLen > 128 {
+		return PrefixAuthorization{}, ErrInvalid
+	}
+	prefix = prefix.Masked()
+	input.Prefix = prefix.String()
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return PrefixAuthorization{}, err
+	}
+	defer tx.Rollback()
+	if err = authorizeNetwork(ctx, tx, actor); err != nil {
+		return PrefixAuthorization{}, err
+	}
+	id, err := randomID()
+	if err != nil {
+		return PrefixAuthorization{}, err
+	}
+	evidenceDigest := sha256.Sum256([]byte(prefix.String() + "\x00" + input.Purpose))
+	_, err = tx.ExecContext(ctx, `INSERT INTO prefix_authorizations(id,prefix,prefix_len,origin_asn,max_len,purpose,evidence_ref,expires_at)
+ VALUES(?,?,?,?,?,?,?,?)`, id, prefix.Addr().AsSlice(), prefix.Bits(), input.OriginASN, input.MaxLen, input.Purpose,
+		append([]byte("staff:"+actor+"\x00"), evidenceDigest[:]...), input.ExpiresAt.UTC())
+	if err != nil {
+		if isDuplicate(err) {
+			return PrefixAuthorization{}, ErrConflict
+		}
+		return PrefixAuthorization{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return PrefixAuthorization{}, err
+	}
+	return PrefixAuthorization{ID: hex.EncodeToString(id), Prefix: prefix.String(), MaxLen: input.MaxLen,
+		OriginASN: input.OriginASN, Purpose: input.Purpose, ExpiresAt: input.ExpiresAt.UTC().Format(time.RFC3339Nano)}, nil
+}
+
+func (s *Service) ListPrefixAuthorizations(ctx context.Context, actor string) ([]PrefixAuthorization, error) {
+	if !validID(actor) {
+		return nil, ErrInvalid
+	}
+	tx, err := s.begin(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err = authorizeNetwork(ctx, tx, actor); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(id)),prefix,prefix_len,max_len,origin_asn,purpose,
+ DATE_FORMAT(expires_at,'%Y-%m-%dT%H:%i:%s.%fZ') FROM prefix_authorizations ORDER BY expires_at DESC LIMIT 500`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PrefixAuthorization
+	for rows.Next() {
+		var item PrefixAuthorization
+		var raw []byte
+		var length uint32
+		if err := rows.Scan(&item.ID, &raw, &length, &item.MaxLen, &item.OriginASN, &item.Purpose, &item.ExpiresAt); err != nil {
+			return nil, err
+		}
+		addr, ok := netip.AddrFromSlice(raw)
+		if !ok || length > 128 {
+			return nil, ErrInvalid
+		}
+		item.Prefix = netip.PrefixFrom(addr.Unmap(), int(length)).String()
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+type LinkInput struct {
+	LeftPlan, RightPlan             string
+	LeftEndpointIP, RightEndpointIP string
+	LeftPort, RightPort             uint32
+	LeftTunnel, RightTunnel         string
+	LeftAllowed, RightAllowed       []string
+	MTU                             uint32
+}
+
+type LinkLeg struct {
+	PlanID          string   `json:"plan_id"`
+	EndpointIP      string   `json:"endpoint_ip"`
+	EndpointPort    uint32   `json:"endpoint_port"`
+	TunnelAddress   string   `json:"tunnel_address"`
+	AllowedPrefixes []string `json:"allowed_prefixes"`
+	PublicKey       string   `json:"public_key"`
+}
+
+type Link struct {
+	ID         string  `json:"id"`
+	Generation string  `json:"generation"`
+	MTU        uint32  `json:"mtu"`
+	Left       LinkLeg `json:"left"`
+	Right      LinkLeg `json:"right"`
+}
+
+func (s *Service) CreateLink(ctx context.Context, actor string, input LinkInput) (Link, error) {
+	if !validID(actor) || !validID(input.LeftPlan) || !validID(input.RightPlan) || input.LeftPlan == input.RightPlan ||
+		input.LeftPort == 0 || input.LeftPort > 65535 || input.RightPort == 0 || input.RightPort > 65535 ||
+		input.MTU < 1280 || input.MTU > 9000 {
+		return Link{}, ErrInvalid
+	}
+	leftEndpoint, err := parseLinkAddr(input.LeftEndpointIP)
+	if err != nil {
+		return Link{}, err
+	}
+	rightEndpoint, err := parseLinkAddr(input.RightEndpointIP)
+	if err != nil {
+		return Link{}, err
+	}
+	leftTunnel, err := netip.ParsePrefix(input.LeftTunnel)
+	if err != nil || !leftTunnel.IsValid() || leftTunnel.Addr().IsUnspecified() || leftTunnel.Addr().IsMulticast() ||
+		leftTunnel.Addr().Is4() && leftTunnel.Bits() != 32 || leftTunnel.Addr().Is6() && leftTunnel.Bits() != 128 {
+		return Link{}, ErrInvalid
+	}
+	rightTunnel, err := netip.ParsePrefix(input.RightTunnel)
+	if err != nil || !rightTunnel.IsValid() || rightTunnel.Addr().IsUnspecified() || rightTunnel.Addr().IsMulticast() ||
+		rightTunnel.Addr().Is4() && rightTunnel.Bits() != 32 || rightTunnel.Addr().Is6() && rightTunnel.Bits() != 128 ||
+		leftTunnel.Addr().Is4() != rightTunnel.Addr().Is4() || leftTunnel.Addr() == rightTunnel.Addr() {
+		return Link{}, ErrInvalid
+	}
+	leftAllowed, err := normalizePrefixes(input.LeftAllowed, 0, true)
+	if err != nil || len(leftAllowed) == 0 || len(leftAllowed) > 4096 {
+		return Link{}, ErrInvalid
+	}
+	rightAllowed, err := normalizePrefixes(input.RightAllowed, 0, true)
+	if err != nil || len(rightAllowed) == 0 || len(rightAllowed) > 4096 {
+		return Link{}, ErrInvalid
+	}
+	input.LeftEndpointIP, input.RightEndpointIP = leftEndpoint.String(), rightEndpoint.String()
+	input.LeftTunnel, input.RightTunnel = leftTunnel.String(), rightTunnel.String()
+	input.LeftAllowed, input.RightAllowed = leftAllowed, rightAllowed
+
+	leftPlan, _ := hex.DecodeString(input.LeftPlan)
+	rightPlan, _ := hex.DecodeString(input.RightPlan)
+	if bytes.Compare(leftPlan, rightPlan) > 0 {
+		input.LeftPlan, input.RightPlan = input.RightPlan, input.LeftPlan
+		input.LeftEndpointIP, input.RightEndpointIP = input.RightEndpointIP, input.LeftEndpointIP
+		input.LeftPort, input.RightPort = input.RightPort, input.LeftPort
+		input.LeftTunnel, input.RightTunnel = input.RightTunnel, input.LeftTunnel
+		input.LeftAllowed, input.RightAllowed = input.RightAllowed, input.LeftAllowed
+		leftPlan, rightPlan = rightPlan, leftPlan
+	}
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return Link{}, err
+	}
+	defer tx.Rollback()
+	if err = authorizeNetwork(ctx, tx, actor); err != nil {
+		return Link{}, err
+	}
+	leftMachine, err := approvedLinkPlan(ctx, tx, leftPlan)
+	if err != nil {
+		return Link{}, err
+	}
+	rightMachine, err := approvedLinkPlan(ctx, tx, rightPlan)
+	if err != nil {
+		return Link{}, err
+	}
+	if bytes.Equal(leftMachine, rightMachine) {
+		return Link{}, ErrConflict
+	}
+	var exists int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM backbone_links WHERE left_plan=? AND right_plan=? FOR UPDATE`, leftPlan, rightPlan).Scan(&exists)
+	if err == nil {
+		return Link{}, ErrConflict
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Link{}, err
+	}
+	linkID, err := randomID()
+	if err != nil {
+		return Link{}, err
+	}
+	generation := uint64(1)
+	_, err = tx.ExecContext(ctx, `INSERT INTO backbone_links(id,left_plan,right_plan,enabled,bgp_enabled,mtu,cost,key_generation)
+ VALUES(?,?,?,1,1,?,100,?)`, linkID, leftPlan, rightPlan, input.MTU, generation)
+	if err != nil {
+		return Link{}, err
+	}
+	leftPrivate, leftPublic, err := s.wireGuardPrivate(linkID, leftPlan, generation)
+	_ = leftPrivate
+	if err != nil {
+		return Link{}, err
+	}
+	rightPrivate, rightPublic, err := s.wireGuardPrivate(linkID, rightPlan, generation)
+	_ = rightPrivate
+	if err != nil {
+		return Link{}, err
+	}
+	leftAllowedRaw, _ := json.Marshal(input.LeftAllowed)
+	rightAllowedRaw, _ := json.Marshal(input.RightAllowed)
+	for _, end := range []struct {
+		id, plan, public []byte
+		ip               string
+		port             uint32
+		tunnel           string
+		allowed          []byte
+	}{
+		{linkID, leftPlan, leftPublic, input.LeftEndpointIP, input.LeftPort, input.LeftTunnel, leftAllowedRaw},
+		{linkID, rightPlan, rightPublic, input.RightEndpointIP, input.RightPort, input.RightTunnel, rightAllowedRaw},
+	} {
+		endpoint := netip.MustParseAddr(end.ip)
+		tunnel := netip.MustParsePrefix(end.tunnel).Addr().AsSlice()
+		_, err = tx.ExecContext(ctx, `INSERT INTO wireguard_ends(id,link_id,plan_id,public_key,endpoint_ip,port,tunnel_ip,allowed_prefixes,left_plan,right_plan)
+ VALUES(?,?,?,?,?,?,?,?,?,?)`, mustRandomID(), linkID, end.plan, end.public, endpoint.AsSlice(), end.port, tunnel, end.allowed, leftPlan, rightPlan)
+		if err != nil {
+			return Link{}, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return Link{}, err
+	}
+	return Link{ID: hex.EncodeToString(linkID), Generation: "1", MTU: input.MTU,
+		Left: LinkLeg{PlanID: input.LeftPlan, EndpointIP: input.LeftEndpointIP, EndpointPort: input.LeftPort,
+			TunnelAddress: input.LeftTunnel, AllowedPrefixes: input.LeftAllowed, PublicKey: hex.EncodeToString(leftPublic),
+		}, Right: LinkLeg{PlanID: input.RightPlan, EndpointIP: input.RightEndpointIP, EndpointPort: input.RightPort,
+			TunnelAddress: input.RightTunnel, AllowedPrefixes: input.RightAllowed, PublicKey: hex.EncodeToString(rightPublic),
+		}}, nil
+}
+
+func parseLinkAddr(raw string) (netip.Addr, error) {
+	addr, err := netip.ParseAddr(raw)
+	if err != nil || !validPeerAddr(addr) {
+		return netip.Addr{}, ErrInvalid
+	}
+	return addr, nil
+}
+
+func approvedLinkPlan(ctx context.Context, tx *sql.Tx, plan []byte) ([]byte, error) {
+	var machine []byte
+	var enabled, bgp bool
+	var state string
+	var approvals uint32
+	err := tx.QueryRowContext(ctx, `SELECT ps.machine_id,p.enabled,p.bgp_enabled,c.state,
+ (SELECT COUNT(DISTINCT a.reviewer_id) FROM change_approvals a WHERE a.change_id=c.id AND a.decision='approve' AND a.reviewer_id<>c.author_id)
+ FROM router_plans p JOIN routing_plan_specs ps ON ps.plan_id=p.id JOIN change_sets c ON c.id=ps.change_id
+ WHERE p.id=? FOR UPDATE`, plan).Scan(&machine, &enabled, &bgp, &state, &approvals)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !enabled || !bgp || state != "approved" || approvals < 2 {
+		return nil, ErrConflict
+	}
+	return machine, nil
+}
+
+func (s *Service) ListTopology(ctx context.Context, actor string) ([]Link, error) {
+	if !validID(actor) {
+		return nil, ErrInvalid
+	}
+	tx, err := s.begin(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err = authorizeNetwork(ctx, tx, actor); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(b.id)),b.key_generation,b.mtu,
+ LOWER(HEX(l.plan_id)),l.endpoint_ip,l.port,l.tunnel_ip,l.allowed_prefixes,l.public_key,
+ LOWER(HEX(r.plan_id)),r.endpoint_ip,r.port,r.tunnel_ip,r.allowed_prefixes,r.public_key
+ FROM backbone_links b JOIN wireguard_ends l ON l.link_id=b.id AND l.plan_id=b.left_plan
+ JOIN wireguard_ends r ON r.link_id=b.id AND r.plan_id=b.right_plan ORDER BY b.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var links []Link
+	for rows.Next() {
+		var link Link
+		var id []byte
+		var generation uint64
+		var legs [2]struct {
+			plan, ip, tunnel, prefixRaw, public []byte
+			port                                uint32
+		}
+		if err := rows.Scan(&id, &generation, &link.MTU,
+			&legs[0].plan, &legs[0].ip, &legs[0].port, &legs[0].tunnel, &legs[0].prefixRaw, &legs[0].public,
+			&legs[1].plan, &legs[1].ip, &legs[1].port, &legs[1].tunnel, &legs[1].prefixRaw, &legs[1].public); err != nil {
+			return nil, err
+		}
+		link.ID, link.Generation = hex.EncodeToString(id), strconv.FormatUint(generation, 10)
+		parse := func(raw struct {
+			plan, ip, tunnel, prefixRaw, public []byte
+			port                                uint32
+		}) (LinkLeg, error) {
+			ip, ok1 := netip.AddrFromSlice(raw.ip)
+			tunnel, ok2 := netip.AddrFromSlice(raw.tunnel)
+			if !ok1 || !ok2 {
+				return LinkLeg{}, ErrInvalid
+			}
+			var prefixes []string
+			if json.Unmarshal(raw.prefixRaw, &prefixes) != nil || len(raw.public) != 32 {
+				return LinkLeg{}, ErrInvalid
+			}
+			sort.Strings(prefixes)
+			return LinkLeg{PlanID: hex.EncodeToString(raw.plan), EndpointIP: ip.String(), EndpointPort: raw.port,
+				TunnelAddress: tunnel.String(), AllowedPrefixes: prefixes, PublicKey: hex.EncodeToString(raw.public)}, nil
+		}
+		link.Left, err = parse(legs[0])
+		if err != nil {
+			return nil, err
+		}
+		link.Right, err = parse(legs[1])
+		if err != nil {
+			return nil, err
+		}
+		links = append(links, link)
+	}
+	return links, rows.Err()
+}
