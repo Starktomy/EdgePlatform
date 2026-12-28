@@ -22,7 +22,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"edge.local/platform/apps/api/internal/cdn"
 	"edge.local/platform/apps/api/internal/commerce"
@@ -31,6 +30,7 @@ import (
 	"edge.local/platform/apps/api/internal/metering"
 	"edge.local/platform/apps/api/internal/provision"
 	"edge.local/platform/apps/api/internal/routing"
+	"edge.local/platform/apps/api/internal/strictjson"
 	"edge.local/platform/apps/api/internal/subscription"
 )
 
@@ -392,62 +392,12 @@ func (l *limiter) allow(ip string, now time.Time) bool {
 	return true
 }
 
-// All HTTP object keys are lowercase, including nested quote lines.
-func uniqueFields(d *json.Decoder, depth int) error {
-	if depth > 16 {
-		return invalid
-	}
-	token, err := d.Token()
-	if err != nil {
-		return invalid
-	}
-	switch token {
-	case json.Delim('{'):
-		keys := map[string]bool{}
-		for d.More() {
-			k, err := d.Token()
-			str, ok := k.(string)
-			if err != nil || !ok || keys[str] || strings.ToLower(str) != str {
-				return invalid
-			}
-			keys[str] = true
-			if err := uniqueFields(d, depth+1); err != nil {
-				return err
-			}
-		}
-		_, err = d.Token()
-	case json.Delim('['):
-		for d.More() {
-			if err := uniqueFields(d, depth+1); err != nil {
-				return err
-			}
-		}
-		_, err = d.Token()
-	case nil:
-		return invalid
-	}
-	return err
-}
-
 func decode(r *request, out any) error {
 	raw, err := io.ReadAll(http.MaxBytesReader(r.w, r.Body, 64<<10))
 	if err != nil {
 		return problem{413, "body_too_large", "请求体过大"}
 	}
-	if !utf8.Valid(raw) {
-		return invalid
-	}
-	check := json.NewDecoder(bytes.NewReader(raw))
-	check.UseNumber()
-	if uniqueFields(check, 0) != nil {
-		return invalid
-	}
-	if _, err := check.Token(); err != io.EOF {
-		return invalid
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if dec.Decode(out) != nil {
+	if strictjson.Decode(raw, out) != nil {
 		return invalid
 	}
 	return nil
