@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -77,6 +78,47 @@ func (s *controlAPI) Connect(stream pb.MachineControl_ConnectServer) error {
 	return s.streams.Connect(id, digest[:], stream)
 }
 
+// ReportTelemetry authenticates every sample against the current machine
+// credential. The stream has no machine identifier field, so a node cannot
+// claim another machine's inventory by changing a message value.
+func (s *controlAPI) ReportTelemetry(stream pb.MachineControl_ReportTelemetryServer) error {
+	cert, err := verifiedPeer(stream.Context())
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(cert.Raw)
+	var last uint64
+	messages := 0
+	for {
+		msg, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return stream.SendAndClose(&pb.TelemetryAck{LastSeenSequence: last})
+		}
+		if err != nil {
+			return err
+		}
+		messages++
+		if messages > 64 {
+			return status.Error(codes.InvalidArgument, "too many telemetry samples")
+		}
+		ctx, cancel := context.WithTimeout(stream.Context(), 5*time.Second)
+		id, authErr := s.auth.Authenticate(ctx, cert)
+		if authErr == nil {
+			var seen uint64
+			seen, err = s.streams.ReportTelemetry(ctx, id, digest[:], msg)
+			if err == nil {
+				last = max(last, seen)
+			}
+		} else {
+			err = authErr
+		}
+		cancel()
+		if err != nil {
+			return err
+		}
+	}
+}
+
 func (s *controlAPI) Fetch(in *pb.ArtifactRequest, stream pb.MachineControl_FetchServer) error {
 	cert, err := verifiedPeer(stream.Context())
 	if err != nil {
@@ -89,7 +131,11 @@ func (s *controlAPI) Fetch(in *pb.ArtifactRequest, stream pb.MachineControl_Fetc
 		return err
 	}
 	digest := sha256.Sum256(cert.Raw)
-	raw, err := s.streams.ProxyArtifact(ctx, id, digest[:], in)
+	fetch := s.streams.ProxyArtifact
+	if in.GetTarget().GetModule() == pb.Module_CDN {
+		fetch = s.streams.CDNArtifact
+	}
+	raw, err := fetch(ctx, id, digest[:], in)
 	if err != nil {
 		return err
 	}

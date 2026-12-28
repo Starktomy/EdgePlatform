@@ -1,4 +1,5 @@
 """Exercise two real local gRPC servers through the EdgeNode executable."""
+from cdn_smoke import CDN
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
@@ -92,12 +93,20 @@ def test_fleet(directory, console, browser, staff, code):
 
         pending = queue('offline-probe')
         assert operator.request(pending)['state'] == 'queued'
-        proc = subprocess.Popen([node, 'run', '--state', state], stderr=subprocess.DEVNULL)
+        cdn = CDN(directory, work, machine) if os.getenv('EDGE_CDN_BIN') else None
+        cmd = [node, 'run', '--state', state]
+        if cdn:
+            cmd.extend(['--cdn-state', cdn.state])
+        proc = subprocess.Popen(cmd, stderr=None if cdn else subprocess.DEVNULL)
         try:
+            if cdn:
+                cdn.start()
             online = wait_for(read, lambda m: m['lifecycle'] == 'online')
             epoch = online['session_epoch']
             receipt = completed(pending, epoch)
             wait_for(read, lambda m: m.get('lease_until', '') > online['lease_until'])
+            if cdn:
+                cdn.exercise()
             # Stop only the replica launched by this invocation of tools/dev.sh.
             index, = [n for n in (1, 2) if 'owner ' + online['owner_api'] in
                       (directory / f'control-{n}.log').read_text()]
@@ -110,6 +119,9 @@ def test_fleet(directory, console, browser, staff, code):
                                 and m['owner_api'] != online['owner_api'])
             assert int(switched['session_epoch']) > int(epoch)
             assert completed(queue('after-switch'), switched['session_epoch']) != receipt
+            if cdn:
+                cdn.after_switch()
+                cdn.short_lease()
             revoke = resource + '/revocations'
             operator.request(revoke, {'reason': 'local integration test'})
             assert read()['lifecycle'] == 'revoked'
@@ -117,9 +129,15 @@ def test_fleet(directory, console, browser, staff, code):
             operator.request(issue, data, want=409)
             sleep(2.5)
             assert 'owner_api' not in read() and read()['session_epoch'] == switched['session_epoch']
+            if cdn:
+                proc.terminate()
+                proc.wait(timeout=8)
+                cdn.offline_expiry()
         finally:
             proc.terminate()
             proc.wait(timeout=8)
+            if cdn:
+                cdn.close()
         denied = subprocess.run([node, 'renew', '--state', state], capture_output=True, timeout=15)
         assert denied.returncode != 0
     operator.logout()

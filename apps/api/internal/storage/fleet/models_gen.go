@@ -97,6 +97,25 @@ type CapacitySample struct {
 
 func (CapacitySample) TableName() string { return "capacity_samples" }
 
+// MachineInventory stores machine_inventory. 节点最近一次系统身份和资源上报
+type MachineInventory struct {
+	MachineID        []byte    `db:"machine_id" json:"-"`         // 物理或虚拟设备
+	BootID           []byte    `db:"boot_id" json:"-"`            // 节点本次启动标识
+	Sequence         uint64    `db:"sequence" json:"-"`           // 节点上报序号
+	AgentVersion     string    `db:"agent_version" json:"-"`      // 节点代理版本
+	Hostname         string    `db:"hostname" json:"-"`           // 节点主机名
+	Os               string    `db:"os" json:"-"`                 // 操作系统
+	Arch             string    `db:"arch" json:"-"`               // 处理器架构
+	LogicalCpus      uint32    `db:"logical_cpus" json:"-"`       // 逻辑处理器数量
+	CPUModel         string    `db:"cpu_model" json:"-"`          // 处理器型号
+	MemoryTotalBytes uint64    `db:"memory_total_bytes" json:"-"` // 内存总容量字节
+	DiskTotalBytes   uint64    `db:"disk_total_bytes" json:"-"`   // 磁盘总容量字节
+	SampledAt        time.Time `db:"sampled_at" json:"-"`         // 采样时间
+	ReceivedAt       time.Time `db:"received_at" json:"-"`        // 接收时间
+}
+
+func (MachineInventory) TableName() string { return "machine_inventory" }
+
 // Assignment stores assignments. 资源到机器的一次副本部署
 type Assignment struct {
 	ID           []byte     `db:"id" json:"-"`                          // 主键

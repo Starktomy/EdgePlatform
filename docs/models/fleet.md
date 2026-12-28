@@ -138,6 +138,32 @@ UNIQUE(machine_id,sampled_at)
 FOREIGN KEY(machine_id) REFERENCES machines(id)
 ```
 
+## MachineInventory · 节点最近一次系统身份和资源上报
+
+表 `machine_inventory`
+
+| 字段 | 含义 | SQL 定义 | Go 类型 |
+| --- | --- | --- | --- |
+| `machine_id` | 物理或虚拟设备 | `BINARY(16) PRIMARY KEY` | `[]byte` |
+| `boot_id` | 节点本次启动标识 | `BINARY(16) NOT NULL` | `[]byte` |
+| `sequence` | 节点上报序号 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
+| `agent_version` | 节点代理版本 | `VARCHAR(128) NOT NULL` | `string` |
+| `hostname` | 节点主机名 | `VARCHAR(253) NOT NULL` | `string` |
+| `os` | 操作系统 | `VARCHAR(64) NOT NULL` | `string` |
+| `arch` | 处理器架构 | `VARCHAR(64) NOT NULL` | `string` |
+| `logical_cpus` | 逻辑处理器数量 | `INT UNSIGNED NOT NULL` | `uint32` |
+| `cpu_model` | 处理器型号 | `VARCHAR(255) NOT NULL` | `string` |
+| `memory_total_bytes` | 内存总容量字节 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
+| `disk_total_bytes` | 磁盘总容量字节 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
+| `sampled_at` | 采样时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+| `received_at` | 接收时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+
+```sql
+CHECK(sequence>0)
+CHECK(logical_cpus BETWEEN 1 AND 4096)
+FOREIGN KEY(machine_id) REFERENCES machines(id)
+```
+
 ## Assignment · 资源到机器的一次副本部署
 
 表 `assignments`

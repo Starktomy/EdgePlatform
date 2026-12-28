@@ -26,3 +26,5 @@ state.json
 machine-password
 staff-password
 mailbox.jsonl
+
+/apps/cdn/target/

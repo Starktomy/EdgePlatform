@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"edge.local/platform/apps/api/internal/cdn"
 	"edge.local/platform/apps/api/internal/commerce"
 	"edge.local/platform/apps/api/internal/fleet"
 	"edge.local/platform/apps/api/internal/identity"
@@ -41,6 +42,7 @@ type Config struct {
 	ControlEndpoints []string
 	Identity         *identity.Service
 	Commerce         *commerce.Service
+	CDN              *cdn.Service
 	Key              []byte
 	SandboxCheckout  bool
 }
@@ -102,6 +104,11 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "POST /api/v1/admin/machines/{id}/probes", true, machineOnly(s.startProbe))
 			s.route(routes, "GET /api/v1/admin/machines/{id}/probes/{job}", true, machineOnly(s.probeStatus))
 		}
+		if s.CDN != nil {
+			s.route(routes, "GET /api/v1/admin/cdn/sites", true, cdnStaff(s.cdnAdminSites))
+			s.route(routes, "GET /api/v1/admin/cdn/pools", true, cdnStaff(s.cdnAdminPools))
+			s.route(routes, "POST /api/v1/admin/cdn/pools", true, cdnStaff(s.cdnCreatePool))
+		}
 	case Customer:
 		s.cookie = "__Host-portal"
 		s.route(routes, "POST /api/v1/auth/email-challenges", false, s.challenge)
@@ -123,6 +130,16 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "POST /api/v1/projects/{project}/proxy/logins", true, s.createForwardLogin)
 		s.route(routes, "POST /api/v1/projects/{project}/proxy/logins/{id}/rotations", true, s.rotateForwardLogin)
 		s.route(routes, "DELETE /api/v1/projects/{project}/proxy/logins/{id}", true, s.revokeForwardLogin)
+		if s.CDN != nil {
+			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites", true, s.cdnSites)
+			s.route(routes, "POST /api/v1/projects/{project}/cdn/sites", true, s.cdnCreateSite)
+			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites/{site}", true, s.cdnSite)
+			s.route(routes, "PATCH /api/v1/projects/{project}/cdn/sites/{site}", true, s.cdnUpdateSite)
+			s.route(routes, "POST /api/v1/projects/{project}/cdn/sites/{site}/domains", true, s.cdnAddDomain)
+			s.route(routes, "POST /api/v1/projects/{project}/cdn/sites/{site}/verifications", true, s.cdnVerifyDomain)
+			s.route(routes, "PUT /api/v1/projects/{project}/cdn/sites/{site}/origins", true, s.cdnPutOrigins)
+			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites/{site}/versions", true, s.cdnVersions)
+		}
 		if cfg.SandboxCheckout {
 			s.route(routes, "GET /api/v1/organizations/{org}/payment-methods", true, s.paymentMethods)
 			s.route(routes, "POST /api/v1/organizations/{org}/orders/{id}/checkout", true, s.checkout)
@@ -197,10 +214,16 @@ func classify(err error) problem {
 		return problem{401, "invalid_credentials", "身份信息或验证码无效"}
 	case errors.Is(err, identity.ErrInvalid), errors.Is(err, commerce.ErrInvalid), errors.Is(err, fleet.ErrInvalid):
 		return invalid
-	case errors.Is(err, commerce.ErrDenied), errors.Is(err, fleet.ErrDenied):
+	case errors.Is(err, cdn.ErrInvalid):
+		return invalid
+	case errors.Is(err, commerce.ErrDenied), errors.Is(err, fleet.ErrDenied), errors.Is(err, cdn.ErrDenied):
 		return forbidden
-	case errors.Is(err, commerce.ErrNotFound), errors.Is(err, fleet.ErrNotFound):
+	case errors.Is(err, commerce.ErrNotFound), errors.Is(err, fleet.ErrNotFound), errors.Is(err, cdn.ErrNotFound):
 		return problem{404, "not_found", "资源不存在"}
+	case errors.Is(err, cdn.ErrPrecondition):
+		return problem{412, "precondition_failed", "站点版本条件不匹配"}
+	case errors.Is(err, cdn.ErrConflict):
+		return problem{409, "conflict", "记录已存在或请求冲突"}
 	case errors.Is(err, commerce.ErrExpired):
 		return problem{409, "quote_expired", "报价已过期，请重新报价"}
 	case errors.Is(err, identity.ErrConflict), errors.Is(err, commerce.ErrConflict), errors.Is(err, fleet.ErrConflict):

@@ -675,8 +675,20 @@ type Site struct {
 	WafRef               []byte                 `protobuf:"bytes,7,opt,name=waf_ref,json=wafRef,proto3" json:"waf_ref,omitempty"`
 	EntitlementId        []byte                 `protobuf:"bytes,8,opt,name=entitlement_id,json=entitlementId,proto3" json:"entitlement_id,omitempty"`
 	CacheNamespace       []byte                 `protobuf:"bytes,9,opt,name=cache_namespace,json=cacheNamespace,proto3" json:"cache_namespace,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	ProjectId            []byte                 `protobuf:"bytes,10,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	// v1 uses a pinned socket, not a DNS name resolved on the request path.
+	// Only an HTTP origin can be activated. Pages and Wasm require future capabilities.
+	//
+	// Types that are valid to be assigned to Backend:
+	//
+	//	*Site_HttpOrigin
+	Backend isSite_Backend `protobuf_oneof:"backend"`
+	// SHA-256 of the leaf DER in the local private certificate store.
+	CertificateSha256     []byte   `protobuf:"bytes,12,opt,name=certificate_sha256,json=certificateSha256,proto3" json:"certificate_sha256,omitempty"`
+	PublicCacheTtlSeconds uint32   `protobuf:"varint,13,opt,name=public_cache_ttl_seconds,json=publicCacheTtlSeconds,proto3" json:"public_cache_ttl_seconds,omitempty"`
+	DeniedPaths           []string `protobuf:"bytes,14,rep,name=denied_paths,json=deniedPaths,proto3" json:"denied_paths,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *Site) Reset() {
@@ -772,6 +784,129 @@ func (x *Site) GetCacheNamespace() []byte {
 	return nil
 }
 
+func (x *Site) GetProjectId() []byte {
+	if x != nil {
+		return x.ProjectId
+	}
+	return nil
+}
+
+func (x *Site) GetBackend() isSite_Backend {
+	if x != nil {
+		return x.Backend
+	}
+	return nil
+}
+
+func (x *Site) GetHttpOrigin() *CDNOrigin {
+	if x != nil {
+		if x, ok := x.Backend.(*Site_HttpOrigin); ok {
+			return x.HttpOrigin
+		}
+	}
+	return nil
+}
+
+func (x *Site) GetCertificateSha256() []byte {
+	if x != nil {
+		return x.CertificateSha256
+	}
+	return nil
+}
+
+func (x *Site) GetPublicCacheTtlSeconds() uint32 {
+	if x != nil {
+		return x.PublicCacheTtlSeconds
+	}
+	return 0
+}
+
+func (x *Site) GetDeniedPaths() []string {
+	if x != nil {
+		return x.DeniedPaths
+	}
+	return nil
+}
+
+type isSite_Backend interface {
+	isSite_Backend()
+}
+
+type Site_HttpOrigin struct {
+	HttpOrigin *CDNOrigin `protobuf:"bytes,15,opt,name=http_origin,json=httpOrigin,proto3,oneof"`
+}
+
+func (*Site_HttpOrigin) isSite_Backend() {}
+
+type CDNOrigin struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Address []byte                 `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
+	Port    uint32                 `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
+	Host    string                 `protobuf:"bytes,3,opt,name=host,proto3" json:"host,omitempty"`
+	// Empty for plaintext. Otherwise require TLS and verify this server name.
+	TlsName       string `protobuf:"bytes,4,opt,name=tls_name,json=tlsName,proto3" json:"tls_name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CDNOrigin) Reset() {
+	*x = CDNOrigin{}
+	mi := &file_artifact_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CDNOrigin) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CDNOrigin) ProtoMessage() {}
+
+func (x *CDNOrigin) ProtoReflect() protoreflect.Message {
+	mi := &file_artifact_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CDNOrigin.ProtoReflect.Descriptor instead.
+func (*CDNOrigin) Descriptor() ([]byte, []int) {
+	return file_artifact_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *CDNOrigin) GetAddress() []byte {
+	if x != nil {
+		return x.Address
+	}
+	return nil
+}
+
+func (x *CDNOrigin) GetPort() uint32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+func (x *CDNOrigin) GetHost() string {
+	if x != nil {
+		return x.Host
+	}
+	return ""
+}
+
+func (x *CDNOrigin) GetTlsName() string {
+	if x != nil {
+		return x.TlsName
+	}
+	return ""
+}
+
 type ProxyPlan struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Inbounds        []*Inbound             `protobuf:"bytes,1,rep,name=inbounds,proto3" json:"inbounds,omitempty"`
@@ -783,7 +918,7 @@ type ProxyPlan struct {
 
 func (x *ProxyPlan) Reset() {
 	*x = ProxyPlan{}
-	mi := &file_artifact_proto_msgTypes[7]
+	mi := &file_artifact_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -795,7 +930,7 @@ func (x *ProxyPlan) String() string {
 func (*ProxyPlan) ProtoMessage() {}
 
 func (x *ProxyPlan) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[7]
+	mi := &file_artifact_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -808,7 +943,7 @@ func (x *ProxyPlan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProxyPlan.ProtoReflect.Descriptor instead.
 func (*ProxyPlan) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{7}
+	return file_artifact_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ProxyPlan) GetInbounds() []*Inbound {
@@ -852,7 +987,7 @@ type Inbound struct {
 
 func (x *Inbound) Reset() {
 	*x = Inbound{}
-	mi := &file_artifact_proto_msgTypes[8]
+	mi := &file_artifact_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -864,7 +999,7 @@ func (x *Inbound) String() string {
 func (*Inbound) ProtoMessage() {}
 
 func (x *Inbound) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[8]
+	mi := &file_artifact_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -877,7 +1012,7 @@ func (x *Inbound) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Inbound.ProtoReflect.Descriptor instead.
 func (*Inbound) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{8}
+	return file_artifact_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *Inbound) GetEndpointId() []byte {
@@ -1021,7 +1156,7 @@ const file_artifact_proto_rawDesc = "" +
 	"\tlisteners\x18\x01 \x03(\v2\x1a.edge.artifact.v1.ListenerR\tlisteners\x12,\n" +
 	"\x05sites\x18\x02 \x03(\v2\x16.edge.artifact.v1.SiteR\x05sites\x12(\n" +
 	"\x10removed_site_ids\x18\x03 \x03(\fR\x0eremovedSiteIds\x122\n" +
-	"\x15platform_baseline_ref\x18\x04 \x01(\fR\x13platformBaselineRef\"\xb6\x02\n" +
+	"\x15platform_baseline_ref\x18\x04 \x01(\fR\x13platformBaselineRef\"\xab\x04\n" +
 	"\x04Site\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\fR\x02id\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x04R\brevision\x12%\n" +
@@ -1032,7 +1167,21 @@ const file_artifact_proto_rawDesc = "" +
 	"\trules_ref\x18\x06 \x01(\fR\brulesRef\x12\x17\n" +
 	"\awaf_ref\x18\a \x01(\fR\x06wafRef\x12%\n" +
 	"\x0eentitlement_id\x18\b \x01(\fR\rentitlementId\x12'\n" +
-	"\x0fcache_namespace\x18\t \x01(\fR\x0ecacheNamespace\"\xa4\x01\n" +
+	"\x0fcache_namespace\x18\t \x01(\fR\x0ecacheNamespace\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\n" +
+	" \x01(\fR\tprojectId\x12>\n" +
+	"\vhttp_origin\x18\x0f \x01(\v2\x1b.edge.artifact.v1.CDNOriginH\x00R\n" +
+	"httpOrigin\x12-\n" +
+	"\x12certificate_sha256\x18\f \x01(\fR\x11certificateSha256\x127\n" +
+	"\x18public_cache_ttl_seconds\x18\r \x01(\rR\x15publicCacheTtlSeconds\x12!\n" +
+	"\fdenied_paths\x18\x0e \x03(\tR\vdeniedPathsB\t\n" +
+	"\abackend\"h\n" +
+	"\tCDNOrigin\x12\x18\n" +
+	"\aaddress\x18\x01 \x01(\fR\aaddress\x12\x12\n" +
+	"\x04port\x18\x02 \x01(\rR\x04port\x12\x12\n" +
+	"\x04host\x18\x03 \x01(\tR\x04host\x12\x19\n" +
+	"\btls_name\x18\x04 \x01(\tR\atlsName\"\xa4\x01\n" +
 	"\tProxyPlan\x125\n" +
 	"\binbounds\x18\x01 \x03(\v2\x19.edge.artifact.v1.InboundR\binbounds\x124\n" +
 	"\x06access\x18\x02 \x01(\v2\x1c.edge.access.v1.AccessBundleR\x06access\x12*\n" +
@@ -1065,7 +1214,7 @@ func file_artifact_proto_rawDescGZIP() []byte {
 }
 
 var file_artifact_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_artifact_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_artifact_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_artifact_proto_goTypes = []any{
 	(Listener_Transport)(0),  // 0: edge.artifact.v1.Listener.Transport
 	(*Manifest)(nil),         // 1: edge.artifact.v1.Manifest
@@ -1075,33 +1224,35 @@ var file_artifact_proto_goTypes = []any{
 	(*Link)(nil),             // 5: edge.artifact.v1.Link
 	(*CDNPlan)(nil),          // 6: edge.artifact.v1.CDNPlan
 	(*Site)(nil),             // 7: edge.artifact.v1.Site
-	(*ProxyPlan)(nil),        // 8: edge.artifact.v1.ProxyPlan
-	(*Inbound)(nil),          // 9: edge.artifact.v1.Inbound
-	(*v1.Version)(nil),       // 10: edge.control.v1.Version
-	(*v1.RoutingIntent)(nil), // 11: edge.control.v1.RoutingIntent
-	(*v1.BackboneLink)(nil),  // 12: edge.control.v1.BackboneLink
-	(*v11.AccessBundle)(nil), // 13: edge.access.v1.AccessBundle
+	(*CDNOrigin)(nil),        // 8: edge.artifact.v1.CDNOrigin
+	(*ProxyPlan)(nil),        // 9: edge.artifact.v1.ProxyPlan
+	(*Inbound)(nil),          // 10: edge.artifact.v1.Inbound
+	(*v1.Version)(nil),       // 11: edge.control.v1.Version
+	(*v1.RoutingIntent)(nil), // 12: edge.control.v1.RoutingIntent
+	(*v1.BackboneLink)(nil),  // 13: edge.control.v1.BackboneLink
+	(*v11.AccessBundle)(nil), // 14: edge.access.v1.AccessBundle
 }
 var file_artifact_proto_depIdxs = []int32{
-	10, // 0: edge.artifact.v1.Manifest.desired:type_name -> edge.control.v1.Version
+	11, // 0: edge.artifact.v1.Manifest.desired:type_name -> edge.control.v1.Version
 	3,  // 1: edge.artifact.v1.Manifest.routing:type_name -> edge.artifact.v1.RouterPlan
 	6,  // 2: edge.artifact.v1.Manifest.cdn:type_name -> edge.artifact.v1.CDNPlan
-	8,  // 3: edge.artifact.v1.Manifest.proxy:type_name -> edge.artifact.v1.ProxyPlan
+	9,  // 3: edge.artifact.v1.Manifest.proxy:type_name -> edge.artifact.v1.ProxyPlan
 	0,  // 4: edge.artifact.v1.Listener.transport:type_name -> edge.artifact.v1.Listener.Transport
-	11, // 5: edge.artifact.v1.RouterPlan.intent:type_name -> edge.control.v1.RoutingIntent
+	12, // 5: edge.artifact.v1.RouterPlan.intent:type_name -> edge.control.v1.RoutingIntent
 	4,  // 6: edge.artifact.v1.RouterPlan.peers:type_name -> edge.artifact.v1.Peer
 	5,  // 7: edge.artifact.v1.RouterPlan.links:type_name -> edge.artifact.v1.Link
-	12, // 8: edge.artifact.v1.Link.intent:type_name -> edge.control.v1.BackboneLink
+	13, // 8: edge.artifact.v1.Link.intent:type_name -> edge.control.v1.BackboneLink
 	2,  // 9: edge.artifact.v1.CDNPlan.listeners:type_name -> edge.artifact.v1.Listener
 	7,  // 10: edge.artifact.v1.CDNPlan.sites:type_name -> edge.artifact.v1.Site
-	9,  // 11: edge.artifact.v1.ProxyPlan.inbounds:type_name -> edge.artifact.v1.Inbound
-	13, // 12: edge.artifact.v1.ProxyPlan.access:type_name -> edge.access.v1.AccessBundle
-	2,  // 13: edge.artifact.v1.Inbound.listener:type_name -> edge.artifact.v1.Listener
-	14, // [14:14] is the sub-list for method output_type
-	14, // [14:14] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	8,  // 11: edge.artifact.v1.Site.http_origin:type_name -> edge.artifact.v1.CDNOrigin
+	10, // 12: edge.artifact.v1.ProxyPlan.inbounds:type_name -> edge.artifact.v1.Inbound
+	14, // 13: edge.artifact.v1.ProxyPlan.access:type_name -> edge.access.v1.AccessBundle
+	2,  // 14: edge.artifact.v1.Inbound.listener:type_name -> edge.artifact.v1.Listener
+	15, // [15:15] is the sub-list for method output_type
+	15, // [15:15] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_artifact_proto_init() }
@@ -1114,13 +1265,16 @@ func file_artifact_proto_init() {
 		(*Manifest_Cdn)(nil),
 		(*Manifest_Proxy)(nil),
 	}
+	file_artifact_proto_msgTypes[6].OneofWrappers = []any{
+		(*Site_HttpOrigin)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_artifact_proto_rawDesc), len(file_artifact_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   9,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

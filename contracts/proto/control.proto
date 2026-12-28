@@ -219,6 +219,29 @@ message Telemetry {
   uint64 sequence = 2;
   int64 sampled_at_unix_ms = 3;
   repeated Health health = 4;
+  Inventory inventory = 5;
+  ResourceUsage resources = 6;
+}
+message Inventory {
+  string hostname = 1;
+  string os = 2;
+  string arch = 3;
+  string agent_version = 4;
+  uint32 logical_cpus = 5;
+  string cpu_model = 6;
+  uint64 memory_total_bytes = 7;
+  uint64 disk_total_bytes = 8;
+}
+message ResourceUsage {
+  uint64 cpu_millis = 1;
+  uint64 memory_used_bytes = 2;
+  uint64 memory_available_bytes = 3;
+  uint64 disk_used_bytes = 4;
+  uint64 disk_available_bytes = 5;
+  uint64 open_fds = 6;
+  uint32 load1_milli = 7;
+  uint32 load5_milli = 8;
+  uint32 load15_milli = 9;
 }
 message Health {
   Version active = 1;

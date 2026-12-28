@@ -1,5 +1,5 @@
 // Package machinestream owns authenticated machine control sessions and durable
-// dispatch for control-link probes and local forward-proxy releases.
+// dispatch for control-link probes and local worker releases.
 package machinestream
 
 import (
@@ -39,6 +39,9 @@ type session struct {
 	forwardProxy       bool
 	proxyRevision      uint64
 	proxyPending       *pb.Instruction
+	cdn                bool
+	cdnPending         *pb.Instruction
+	cdnRevision        uint64
 }
 
 var (

@@ -3,18 +3,44 @@ package fleet
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"strings"
 )
 
 type Machine struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	FaultDomain  string `json:"fault_domain"`
-	Lifecycle    string `json:"lifecycle"`
-	Epoch        string `json:"session_epoch"`
-	Owner        string `json:"owner_api,omitempty"`
-	LeaseUntil   string `json:"lease_until,omitempty"`
-	ForwardProxy bool   `json:"forward_proxy"`
+	ID           string     `json:"id"`
+	Name         string     `json:"name"`
+	FaultDomain  string     `json:"fault_domain"`
+	Lifecycle    string     `json:"lifecycle"`
+	Epoch        string     `json:"session_epoch"`
+	Owner        string     `json:"owner_api,omitempty"`
+	LeaseUntil   string     `json:"lease_until,omitempty"`
+	ForwardProxy bool       `json:"forward_proxy"`
+	Capabilities []string   `json:"capabilities"`
+	Inventory    *Inventory `json:"inventory,omitempty"`
+	Capacity     *Capacity  `json:"capacity,omitempty"`
+}
+
+type Inventory struct {
+	Hostname         string `json:"hostname"`
+	OS               string `json:"os"`
+	Arch             string `json:"arch"`
+	AgentVersion     string `json:"agent_version"`
+	LogicalCPUs      uint64 `json:"logical_cpus"`
+	CPUModel         string `json:"cpu_model"`
+	MemoryTotalBytes uint64 `json:"memory_total_bytes"`
+	DiskTotalBytes   uint64 `json:"disk_total_bytes"`
+	SampledAt        string `json:"sampled_at"`
+	ReceivedAt       string `json:"received_at"`
+}
+
+type Capacity struct {
+	SampledAt       string `json:"sampled_at"`
+	CPUMillis       uint64 `json:"cpu_millis"`
+	MemoryUsedBytes uint64 `json:"memory_used_bytes"`
+	DiskUsedBytes   uint64 `json:"disk_used_bytes"`
+	OpenFDs         uint64 `json:"open_fds"`
 }
 
 type ProbeStatus struct {
@@ -31,7 +57,7 @@ type ProbeStatus struct {
 const machineQuery = `SELECT LOWER(HEX(m.id)),m.name,m.fault_domain,
  CASE WHEN m.lifecycle='online' AND s.machine_id IS NULL THEN 'unknown' ELSE m.lifecycle END,m.session_epoch,
  COALESCE(LOWER(HEX(s.owner_api)),''),COALESCE(DATE_FORMAT(s.lease_until,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
- EXISTS(SELECT 1 FROM forward_control f WHERE f.id=1 AND f.machine_id=m.id)
+ EXISTS(SELECT 1 FROM forward_control f WHERE f.id=1 AND f.machine_id=m.id),m.capabilities
  FROM machines m LEFT JOIN machine_sessions s ON s.machine_id=m.id AND s.epoch=m.session_epoch
  AND s.lease_until>UTC_TIMESTAMP(6) AND m.lifecycle='online'
  AND EXISTS(SELECT 1 FROM machine_credentials c WHERE c.machine_id=m.id AND c.cert_digest=s.cert_digest
@@ -40,9 +66,16 @@ const machineQuery = `SELECT LOWER(HEX(m.id)),m.name,m.fault_domain,
 
 func readMachine(row interface{ Scan(...any) error }) (Machine, error) {
 	var m Machine
-	err := row.Scan(&m.ID, &m.Name, &m.FaultDomain, &m.Lifecycle, &m.Epoch, &m.Owner, &m.LeaseUntil, &m.ForwardProxy)
+	var capabilities []byte
+	err := row.Scan(&m.ID, &m.Name, &m.FaultDomain, &m.Lifecycle, &m.Epoch, &m.Owner, &m.LeaseUntil, &m.ForwardProxy, &capabilities)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Machine{}, ErrNotFound
+	}
+	if err == nil {
+		err = json.Unmarshal(capabilities, &m.Capabilities)
+	}
+	if m.Capabilities == nil {
+		m.Capabilities = []string{}
 	}
 	return m, err
 }
@@ -64,13 +97,77 @@ func (s *Service) Machines(ctx context.Context, after string, limit int) ([]Mach
 		}
 		items = append(items, m)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, s.attachTelemetry(ctx, items)
 }
 func (s *Service) Machine(ctx context.Context, id string) (Machine, error) {
 	if !validID(id) {
 		return Machine{}, ErrInvalid
 	}
-	return readMachine(s.db.QueryRowContext(ctx, machineQuery+" AND m.id=UNHEX(?)", scope, id))
+	m, err := readMachine(s.db.QueryRowContext(ctx, machineQuery+" AND m.id=UNHEX(?)", scope, id))
+	if err != nil {
+		return m, err
+	}
+	items := []Machine{m}
+	err = s.attachTelemetry(ctx, items)
+	return items[0], err
+}
+
+// attachTelemetry fills bounded, newest-only host data from two indexed
+// tables. It performs one query for a page rather than one per machine.
+func (s *Service) attachTelemetry(ctx context.Context, items []Machine) error {
+	if len(items) == 0 {
+		return nil
+	}
+	index := make(map[string]*Machine, len(items))
+	args := make([]any, 0, len(items)+1)
+	args = append(args, scope)
+	placeholders := make([]string, 0, len(items))
+	for i := range items {
+		index[items[i].ID] = &items[i]
+		args = append(args, items[i].ID)
+		placeholders = append(placeholders, "?")
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT LOWER(HEX(inv.machine_id)),
+ inv.hostname,inv.os,inv.arch,inv.agent_version,inv.logical_cpus,inv.cpu_model,
+ inv.memory_total_bytes,inv.disk_total_bytes,
+ DATE_FORMAT(inv.sampled_at,'%Y-%m-%dT%H:%i:%s.%fZ'),
+ DATE_FORMAT(inv.received_at,'%Y-%m-%dT%H:%i:%s.%fZ'),
+ DATE_FORMAT(cs.sampled_at,'%Y-%m-%dT%H:%i:%s.%fZ'),cs.cpu_millis,cs.ram_bytes,cs.disk_bytes,cs.open_fds
+ FROM machine_inventory inv
+ LEFT JOIN capacity_samples cs ON cs.machine_id=inv.machine_id AND cs.sampled_at=(
+   SELECT MAX(s2.sampled_at) FROM capacity_samples s2 WHERE s2.machine_id=inv.machine_id
+ )
+ WHERE inv.machine_id IN (SELECT id FROM machines WHERE org_id=UNHEX(?))
+ AND LOWER(HEX(inv.machine_id)) IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, sampledAt, receivedAt string
+		var inv Inventory
+		var capacitySampled sql.NullString
+		var cpu, memory, disk, fds sql.NullInt64
+		if err := rows.Scan(&id, &inv.Hostname, &inv.OS, &inv.Arch, &inv.AgentVersion,
+			&inv.LogicalCPUs, &inv.CPUModel, &inv.MemoryTotalBytes, &inv.DiskTotalBytes,
+			&sampledAt, &receivedAt, &capacitySampled, &cpu, &memory, &disk, &fds); err != nil {
+			return err
+		}
+		inv.SampledAt, inv.ReceivedAt = sampledAt, receivedAt
+		m := index[id]
+		if m == nil || cpu.Int64 < 0 || memory.Int64 < 0 || disk.Int64 < 0 || fds.Int64 < 0 {
+			continue
+		}
+		m.Inventory = &inv
+		if capacitySampled.Valid {
+			m.Capacity = &Capacity{SampledAt: capacitySampled.String, CPUMillis: uint64(cpu.Int64),
+				MemoryUsedBytes: uint64(memory.Int64), DiskUsedBytes: uint64(disk.Int64), OpenFDs: uint64(fds.Int64)}
+		}
+	}
+	return rows.Err()
 }
 
 func (s *Service) ProbeStatus(ctx context.Context, machine, job string) (ProbeStatus, error) {

@@ -63,11 +63,40 @@ func TestProxyControlAndWorker(t *testing.T) {
 	a := newTestAPI(t)
 	a.enroll()
 	dir := filepath.Join(filepath.Dir(a.dir), "proxy")
-	check(t, prepareProxy(dir))
+	check(t, prepareWorker(dir))
 	socket := filepath.Join(dir, "worker.sock")
 	listener, err := net.Listen("unix", socket)
 	check(t, err)
 	check(t, os.Chmod(socket, 0600))
+
+	// Keep a real local CDN Execute pending during the proxy deployment.
+	// A lost session cancels that call without manufacturing a failure receipt.
+	cdnDir := filepath.Join(filepath.Dir(a.dir), "cdn")
+	check(t, prepareWorker(cdnDir))
+	cdnSocket := filepath.Join(cdnDir, "worker.sock")
+	cdnListener, err := net.Listen("unix", cdnSocket)
+	check(t, err)
+	check(t, os.Chmod(cdnSocket, 0600))
+	cdnStarted := make(chan struct{})
+	cdnServer := grpc.NewServer()
+	defer cdnServer.Stop()
+	local.RegisterWorkloadServer(cdnServer, testWorker{execute: func(ctx context.Context, req *local.ExecuteRequest) (*pb.Result, error) {
+		close(cdnStarted)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}})
+	go cdnServer.Serve(cdnListener)
+	cdn, _ := snapshot(t, a.id)
+	cdn.Desired.Target = &pb.Target{Module: pb.Module_CDN, AssignmentId: random(16), ResourceId: random(16)}
+	plan := &artifact.CDNPlan{Listeners: []*artifact.Listener{{Transport: artifact.Listener_TCP, Port: 443, Address: []byte{127, 0, 0, 1}}}}
+	planData, err := proto.Marshal(plan)
+	check(t, err)
+	content := sha256.Sum256(planData)
+	cdn.Desired.ContentSha256 = content[:]
+	cdnData, err := proto.Marshal(&artifact.Manifest{MachineId: a.id, Desired: cdn.Desired, SchemaVersion: 1, ExpiresAtMs: cdn.ExecuteBeforeUnix * 1000, Payload: &artifact.Manifest_Cdn{Cdn: plan}})
+	check(t, err)
+	digest := sha256.Sum256(cdnData)
+	cdn.ArtifactSha256 = digest[:]
 
 	i, data := snapshot(t, a.id)
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
@@ -101,6 +130,9 @@ func TestProxyControlAndWorker(t *testing.T) {
 	var address atomic.Value
 	var fetches atomic.Int32
 	a.fetch = func(req *pb.ArtifactRequest, stream pb.MachineControl_FetchServer) error {
+		if proto.Equal(req.Target, cdn.Desired.Target) && bytes.Equal(req.ArtifactId, cdn.ArtifactId) {
+			return stream.Send(&pb.Chunk{Data: cdnData})
+		}
 		fetches.Add(1)
 		p, _ := peer.FromContext(stream.Context())
 		cert := clientCert(stream.Context())
@@ -145,6 +177,14 @@ func TestProxyControlAndWorker(t *testing.T) {
 		}
 		switch epoch {
 		case 1:
+			if conn.Send(&pb.ControlFrame{Session: w.Session, Body: &pb.ControlFrame_Instruction{Instruction: cdn}}) != nil {
+				return fail("CDN instruction failed")
+			}
+			select {
+			case <-cdnStarted:
+			case <-conn.Context().Done():
+				return fail("CDN worker never started")
+			}
 			if conn.Send(&pb.ControlFrame{Session: w.Session, Body: &pb.ControlFrame_Instruction{Instruction: i}}) != nil {
 				return fail("instruction failed")
 			}
@@ -183,7 +223,7 @@ func TestProxyControlAndWorker(t *testing.T) {
 			close(proceed)
 			f, err = conn.Recv()
 			previous = f.GetResult()
-			if err != nil || !validProxyResult(previous, i, 1) || previous.State != pb.ResultState_VERIFIED {
+			if err != nil || !validWorkerResult(previous, i, 1) || previous.State != pb.ResultState_VERIFIED {
 				return fail("missing verified result")
 			}
 			return nil // lost acknowledgement
@@ -208,7 +248,7 @@ func TestProxyControlAndWorker(t *testing.T) {
 			return fail("unexpected third session")
 		}
 	}
-	err = RunWithProxy(ctx, a.dir, dir)
+	err = RunWithWorkers(ctx, a.dir, dir, cdnDir)
 	mu.Lock()
 	defer mu.Unlock()
 	check(t, streamErr)
@@ -218,6 +258,9 @@ func TestProxyControlAndWorker(t *testing.T) {
 	st, err := openStore(a.dir, false)
 	check(t, err)
 	defer st.dir.Close()
+	if st.CDN == nil || len(st.CDN.Outbox) != 0 || !proto.Equal(st.CDN.Latest, cdn) {
+		t.Fatal("uncertain CDN execution reported as completed or high-water mark lost")
+	}
 	if st.Proxy == nil || len(st.Proxy.Outbox) != 0 || !proto.Equal(st.Proxy.Latest, i) {
 		t.Fatal("ACK or high-water mark not persisted")
 	}

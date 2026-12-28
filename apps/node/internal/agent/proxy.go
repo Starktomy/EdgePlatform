@@ -9,28 +9,30 @@ import (
 	"time"
 
 	pb "edge.local/platform/contracts/gen/control/v1"
+	"edge.local/platform/contracts/policy"
 	"google.golang.org/protobuf/proto"
 )
 
 // Keep control state bounded even if an API never acknowledges results.
 // Serialized protobufs retain the exact receipt, evidence and execution epoch.
 const (
-	maxProxyReceipts = 2
-	maxResult        = (256 << 10) - 256
+	maxWorkerReceipts = 2
+	maxResult         = (256 << 10) - 256
 )
 
-type proxyState struct {
+type workerState struct {
 	Latest *pb.Instruction
 	Outbox [][]byte `json:",omitempty"`
 }
 
-type proxyJob struct {
+type workerJob struct {
 	instruction   *pb.Instruction
 	session       *pb.Session
 	dir           string
 	machine, seed []byte
 }
-type proxyOutcome struct {
+type workerOutcome struct {
+	module pb.Module
 	result *pb.Result
 	err    error
 }
@@ -41,8 +43,8 @@ func validCommand(i *pb.Instruction, machine []byte) bool {
 	}
 	v := i.GetDesired()
 	t := v.GetTarget()
-	return len(machine) == 16 && t.GetModule() == pb.Module_PROXY &&
-		bytes.Equal(t.ResourceId, machine) && bytes.Equal(t.AssignmentId, machine) &&
+	proxy := t.GetModule() == pb.Module_PROXY && bytes.Equal(t.ResourceId, machine) && bytes.Equal(t.AssignmentId, machine)
+	return len(machine) == 16 && (proxy || policy.CDNTarget(t)) &&
 		i.Phase == pb.Phase_APPLY && i.Routing == nil && i.FullSnapshot && i.BaseRevision == 0 &&
 		i.CoordinatorEpoch != 0 && v.Revision != 0 && len(v.ContentSha256) == sha256.Size &&
 		len(i.ArtifactSha256) == sha256.Size && len(i.ArtifactId) == 16 &&
@@ -50,11 +52,14 @@ func validCommand(i *pb.Instruction, machine []byte) bool {
 		len(i.ProtoReflect().GetUnknown()) == 0 && len(v.ProtoReflect().GetUnknown()) == 0 && len(t.ProtoReflect().GetUnknown()) == 0
 }
 
-func validProxyResult(r *pb.Result, i *pb.Instruction, epoch uint64) bool {
+func validWorkerResult(r *pb.Result, i *pb.Instruction, epoch uint64) bool {
 	if i == nil || r == nil || len(r.ReceiptId) != 16 || !bytes.Equal(r.OperationId, i.OperationId) ||
 		!proto.Equal(r.Requested, i.Desired) || len(r.BackboneKeys) > 0 ||
 		r.ExecutedUnderEpoch != epoch || r.CoordinatorEpoch != i.CoordinatorEpoch {
 		return false
+	}
+	if policy.CDNTarget(i.GetDesired().GetTarget()) {
+		return policy.ValidCDNReceipt(r, i)
 	}
 	switch r.State {
 	case pb.ResultState_VERIFIED:
@@ -67,7 +72,7 @@ func validProxyResult(r *pb.Result, i *pb.Instruction, epoch uint64) bool {
 	return false
 }
 
-func (p *proxyState) results() ([]*pb.Result, error) {
+func (p *workerState) results() ([]*pb.Result, error) {
 	results := make([]*pb.Result, 0, len(p.Outbox))
 	for _, raw := range p.Outbox {
 		r := new(pb.Result)
@@ -79,8 +84,8 @@ func (p *proxyState) results() ([]*pb.Result, error) {
 	return results, nil
 }
 
-func (p *proxyState) valid(id []byte, epoch uint64) bool {
-	if !validCommand(p.Latest, id) || len(p.Outbox) > maxProxyReceipts {
+func (p *workerState) valid(id []byte, epoch uint64, module pb.Module) bool {
+	if !validCommand(p.Latest, id) || p.Latest.Desired.Target.Module != module || len(p.Outbox) > maxWorkerReceipts {
 		return false
 	}
 	results, err := p.results()
@@ -99,25 +104,32 @@ func (p *proxyState) valid(id []byte, epoch uint64) bool {
 	return true
 }
 
-func (s *store) proxyAck(id []byte) (bool, error) {
-	if s.Proxy == nil {
+func (s *store) workerAck(p *workerState, id []byte) (bool, error) {
+	if p == nil {
 		return false, nil
 	}
-	results, err := s.Proxy.results()
+	results, err := p.results()
 	if err != nil {
 		return false, err
 	}
 	for n, r := range results {
 		if bytes.Equal(r.ReceiptId, id) {
-			s.Proxy.Outbox = slices.Delete(s.Proxy.Outbox, n, n+1)
+			p.Outbox = slices.Delete(p.Outbox, n, n+1)
 			return true, s.save()
 		}
 	}
 	return false, nil
 }
 
-func (s *store) queueProxyResult(r *pb.Result) error {
-	if !validProxyResult(r, s.Proxy.Latest, s.Epoch) || len(s.Proxy.Outbox) >= maxProxyReceipts {
+func (s *store) queueWorkerResult(r *pb.Result) error {
+	p := s.Proxy
+	if r.GetRequested().GetTarget().GetModule() == pb.Module_CDN {
+		p = s.CDN
+	}
+	if p == nil {
+		return errFrame
+	}
+	if !validWorkerResult(r, p.Latest, s.Epoch) || len(p.Outbox) >= maxWorkerReceipts {
 		return errFrame
 	}
 	for _, probe := range s.Receipts {
@@ -125,70 +137,84 @@ func (s *store) queueProxyResult(r *pb.Result) error {
 			return errFrame
 		}
 	}
-	results, err := s.Proxy.results()
-	if err != nil {
-		return err
-	}
-	for _, old := range results {
-		if bytes.Equal(old.ReceiptId, r.ReceiptId) {
-			return errFrame
+	for _, worker := range []*workerState{s.Proxy, s.CDN} {
+		if worker == nil {
+			continue
+		}
+		results, err := worker.results()
+		if err != nil {
+			return err
+		}
+		for _, old := range results {
+			if bytes.Equal(old.ReceiptId, r.ReceiptId) {
+				return errFrame
+			}
 		}
 	}
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(r)
 	if err != nil || len(raw) > maxResult {
 		return errFrame
 	}
-	s.Proxy.Outbox = append(s.Proxy.Outbox, raw)
+	p.Outbox = append(p.Outbox, raw)
 	return s.save()
 }
 
-func (s *store) startProxy(ctx context.Context, client pb.MachineControlClient, session *pb.Session, i *pb.Instruction) (<-chan proxyOutcome, error) {
-	if s.proxyDir == "" || !validCommand(i, s.MachineID) || i.ExecuteBeforeUnix <= time.Now().Unix() {
-		return nil, errRejected
+func (s *store) startWorker(ctx context.Context, client pb.MachineControlClient, session *pb.Session, i *pb.Instruction, done chan<- workerOutcome) (bool, error) {
+	slot, dir := &s.Proxy, s.proxyDir
+	cdn := i.GetDesired().GetTarget().GetModule() == pb.Module_CDN
+	if cdn {
+		slot, dir = &s.CDN, s.cdnDir
 	}
-	if s.Proxy == nil {
-		s.Proxy = new(proxyState)
+	if dir == "" || !validCommand(i, s.MachineID) || i.ExecuteBeforeUnix <= time.Now().Unix() {
+		return false, errRejected
 	}
-	if prev := s.Proxy.Latest; prev != nil {
-		if i.Desired.Revision < prev.Desired.Revision ||
+	if *slot == nil {
+		*slot = new(workerState)
+	}
+	p := *slot
+	if prev := p.Latest; prev != nil {
+		if !proto.Equal(i.Desired.Target, prev.Desired.Target) || i.Desired.Revision < prev.Desired.Revision ||
 			(i.Desired.Revision == prev.Desired.Revision && (!proto.Equal(i.Desired, prev.Desired) || !bytes.Equal(i.ArtifactSha256, prev.ArtifactSha256))) ||
 			(bytes.Equal(i.OperationId, prev.OperationId) && !proto.Equal(i.Desired, prev.Desired)) {
-			return nil, errRejected
+			return false, errRejected
 		}
 	}
-	results, err := s.Proxy.results()
+	results, err := p.results()
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	for _, old := range results {
 		if bytes.Equal(old.OperationId, i.OperationId) {
 			if !proto.Equal(old.Requested, i.Desired) {
-				return nil, errRejected
+				return false, errRejected
 			}
 			// Already replayed immediately after Welcome.
-			return nil, nil
+			return false, nil
 		}
 	}
-	if len(results) >= maxProxyReceipts {
-		return nil, errDisconnected
+	if len(results) >= maxWorkerReceipts {
+		return false, errDisconnected
 	}
 	// Persist the high-water mark before any worker call. A subsequent API
 	// must reauthorize this operation on its own live session after a crash.
-	s.Proxy.Latest = i
+	p.Latest = i
 	if err := s.save(); err != nil {
-		return nil, err
+		return false, err
 	}
-	job := proxyJob{i, session, s.proxyDir, s.MachineID, s.Seed}
-	done := make(chan proxyOutcome, 1)
+	job := workerJob{i, session, dir, s.MachineID, s.Seed}
 	go func() {
-		result, err := applyProxy(ctx, client, job)
+		result, err := applyWorker(ctx, client, job)
 		if errors.Is(err, errArtifact) {
+			code := "invalid_proxy_artifact"
+			if cdn {
+				code = "invalid_cdn_artifact"
+			}
 			result = &pb.Result{ReceiptId: random(16), OperationId: i.OperationId, Requested: i.Desired,
-				State: pb.ResultState_FAILED, ErrorCode: "invalid_proxy_artifact",
+				State: pb.ResultState_FAILED, ErrorCode: code,
 				ExecutedUnderEpoch: job.session.Epoch, CoordinatorEpoch: i.CoordinatorEpoch}
 			err = nil
 		}
-		done <- proxyOutcome{result, err}
+		done <- workerOutcome{i.Desired.Target.Module, result, err}
 	}()
-	return done, nil
+	return true, nil
 }

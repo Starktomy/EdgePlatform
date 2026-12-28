@@ -5953,7 +5953,8 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       },
       "post": {
         "operationId": "post_api_v1_projects_project_cdn_sites",
@@ -5982,22 +5983,22 @@
           }
         },
         "responses": {
-          "202": {
-            "description": "已接收异步任务",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Job"
-                }
-              }
-            }
-          },
           "default": {
             "description": "错误信息",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "站点已创建；首次响应返回一次性 TXT 挑战",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteCreated"
                 }
               }
             }
@@ -6028,7 +6029,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/projects/{project}/cdn/sites/{site}": {
@@ -6087,7 +6089,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       },
       "patch": {
         "operationId": "patch_api_v1_projects_project_cdn_sites_site",
@@ -6178,7 +6181,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       },
       "delete": {
         "operationId": "delete_api_v1_projects_project_cdn_sites_site",
@@ -6654,7 +6658,8 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/projects/{project}/cdn/sites/{site}/domains": {
@@ -6686,11 +6691,11 @@
         },
         "responses": {
           "200": {
-            "description": "成功",
+            "description": "域名认领与一次性 TXT 挑战",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Receipt"
+                  "$ref": "#/components/schemas/DomainChallenge"
                 }
               }
             }
@@ -6739,7 +6744,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/projects/{project}/cdn/sites/{site}/verifications": {
@@ -6770,22 +6776,22 @@
           }
         },
         "responses": {
-          "202": {
-            "description": "已接收异步任务",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Job"
-                }
-              }
-            }
-          },
           "default": {
             "description": "错误信息",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "TXT 验证结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DomainVerification"
                 }
               }
             }
@@ -6824,7 +6830,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/projects/{project}/cdn/sites/{site}/origins": {
@@ -6917,7 +6924,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/projects/{project}/cdn/sites/{site}/waf": {
@@ -10769,7 +10777,8 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/admin/cdn/pools": {
@@ -10828,7 +10837,8 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       },
       "post": {
         "operationId": "post_api_v1_admin_cdn_pools",
@@ -10855,11 +10865,11 @@
         },
         "responses": {
           "200": {
-            "description": "成功",
+            "description": "CDN 资源池",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Receipt"
+                  "$ref": "#/components/schemas/Pool"
                 }
               }
             }
@@ -10892,7 +10902,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/admin/cdn/waf-templates": {
@@ -14947,7 +14958,6 @@
           },
           "domain": {
             "type": "string",
-            "minLength": 1,
             "maxLength": 256
           },
           "state": {
@@ -14958,13 +14968,42 @@
           "revision": {
             "type": "string",
             "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "project_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "entitlement_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "domains": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Domain"
+            }
+          },
+          "origins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Origin"
+            },
+            "maxItems": 512
+          },
+          "enabled": {
+            "type": "boolean"
           }
         },
         "required": [
           "id",
           "domain",
           "state",
-          "revision"
+          "revision",
+          "enabled"
         ]
       },
       "AccessLog": {
@@ -15487,6 +15526,21 @@
           "forward_proxy": {
             "type": "boolean",
             "description": "该节点持有本地正向代理分配。"
+          },
+          "capabilities": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/MachineInventory"
+          },
+          "capacity": {
+            "$ref": "#/components/schemas/MachineCapacity"
           }
         },
         "required": [
@@ -15496,6 +15550,109 @@
           "lifecycle",
           "session_epoch",
           "forward_proxy"
+        ]
+      },
+      "MachineInventory": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "hostname": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          },
+          "os": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "arch": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "agent_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "logical_cpus": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4096
+          },
+          "cpu_model": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "memory_total_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1125899906842624
+          },
+          "disk_total_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1125899906842624
+          },
+          "sampled_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "hostname",
+          "os",
+          "arch",
+          "agent_version",
+          "logical_cpus",
+          "cpu_model",
+          "memory_total_bytes",
+          "disk_total_bytes",
+          "sampled_at",
+          "received_at"
+        ]
+      },
+      "MachineCapacity": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sampled_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cpu_millis": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4096000
+          },
+          "memory_used_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1125899906842624
+          },
+          "disk_used_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1125899906842624
+          },
+          "open_fds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000000
+          }
+        },
+        "required": [
+          "sampled_at",
+          "cpu_millis",
+          "memory_used_bytes",
+          "disk_used_bytes",
+          "open_fds"
         ]
       },
       "Deployment": {
@@ -15643,8 +15800,8 @@
           },
           "port": {
             "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
+            "minimum": 1,
+            "maximum": 65535
           },
           "weight": {
             "type": "integer",
@@ -18876,6 +19033,174 @@
         "type": "object",
         "properties": {},
         "additionalProperties": false
+      },
+      "Domain": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "domain": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "verified_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "domain",
+          "verified",
+          "expires_at"
+        ]
+      },
+      "Origin": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "scheme": {
+            "type": "string",
+            "enum": [
+              "http",
+              "https"
+            ]
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "weight": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "tls_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          }
+        },
+        "required": [
+          "scheme",
+          "host",
+          "port",
+          "weight"
+        ]
+      },
+      "DomainChallenge": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "claim_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "domain": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          },
+          "record_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 280
+          },
+          "record_type": {
+            "type": "string",
+            "enum": [
+              "TXT"
+            ]
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "claim_id",
+          "domain",
+          "record_name",
+          "record_type",
+          "expires_at"
+        ]
+      },
+      "SiteCreated": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "site": {
+            "$ref": "#/components/schemas/Site"
+          },
+          "challenge": {
+            "$ref": "#/components/schemas/DomainChallenge"
+          }
+        },
+        "required": [
+          "site"
+        ]
+      },
+      "DomainVerification": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "claim_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "domain": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "pending",
+              "expired"
+            ]
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "claim_id",
+          "domain",
+          "verified",
+          "state",
+          "checked_at"
+        ]
       }
     },
     "securitySchemes": {

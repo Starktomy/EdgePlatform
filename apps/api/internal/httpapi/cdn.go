@@ -1,0 +1,167 @@
+package httpapi
+
+import (
+	"slices"
+	"strconv"
+
+	"edge.local/platform/apps/api/internal/cdn"
+)
+
+func (s *server) cdnSites(r *request) (any, error) {
+	return rowPage(s, r, func(after string, limit int) ([]cdn.Site, error) {
+		return s.CDN.SitesPage(r.Context(), r.principal.ID, r.PathValue("project"), after, limit)
+	}, func(site cdn.Site) string { return site.ID })
+}
+
+func (s *server) cdnCreateSite(r *request) (any, error) {
+	var body struct {
+		EntitlementID string `json:"entitlement_id"`
+		Domain        string `json:"domain"`
+		Origins       []struct {
+			Scheme  string `json:"scheme"`
+			Host    string `json:"host"`
+			Port    uint32 `json:"port"`
+			Weight  uint32 `json:"weight"`
+			TLSName string `json:"tls_name"`
+		} `json:"origins"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	origins := make([]cdn.OriginInput, len(body.Origins))
+	for i, origin := range body.Origins {
+		origins[i] = cdn.OriginInput{Scheme: origin.Scheme, Host: origin.Host, Port: origin.Port, Weight: origin.Weight, TLSName: origin.TLSName}
+	}
+	return s.CDN.CreateSite(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.PathValue("project"), r.Header.Get("Idempotency-Key"), cdn.CreateSiteInput{
+			EntitlementID: body.EntitlementID, Domain: body.Domain, Origins: origins,
+		})
+}
+
+func (s *server) cdnSite(r *request) (any, error) {
+	return s.CDN.GetSite(r.Context(), r.principal.ID, r.PathValue("project"), r.PathValue("site"))
+}
+
+func cdnIfMatch(r *request) (string, error) {
+	if len(r.Header.Values("If-Match")) != 1 || r.Header.Get("If-Match") == "" {
+		return "", problem{428, "precondition_required", "缺少站点版本条件"}
+	}
+	return r.Header.Get("If-Match"), nil
+}
+
+func cdnChange(r *request, change cdn.Change) map[string]string {
+	return map[string]string{
+		"request_id": r.requestID, "status": "updated", "resource_id": change.SiteID,
+		"revision": strconv.FormatUint(change.Revision, 10),
+	}
+}
+
+func (s *server) cdnUpdateSite(r *request) (any, error) {
+	ifMatch, err := cdnIfMatch(r)
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		Label   *string `json:"label"`
+		Enabled *bool   `json:"enabled"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	change, err := s.CDN.UpdateSite(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), ifMatch,
+		cdn.UpdateSiteInput{Label: body.Label, Enabled: body.Enabled})
+	if err != nil {
+		return nil, err
+	}
+	return cdnChange(r, change), nil
+}
+
+func (s *server) cdnAddDomain(r *request) (any, error) {
+	var body struct {
+		Domain string `json:"domain"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	return s.CDN.AddDomain(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.Domain)
+}
+
+func (s *server) cdnVerifyDomain(r *request) (any, error) {
+	var body struct {
+		ClaimID string `json:"claim_id"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	return s.CDN.VerifyDomain(r.Context(), r.principal.ID, r.PathValue("project"), r.PathValue("site"), body.ClaimID)
+}
+
+func (s *server) cdnPutOrigins(r *request) (any, error) {
+	ifMatch, err := cdnIfMatch(r)
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		Origins []struct {
+			Scheme  string `json:"scheme"`
+			Host    string `json:"host"`
+			Port    uint32 `json:"port"`
+			Weight  uint32 `json:"weight"`
+			TLSName string `json:"tls_name"`
+		} `json:"origins"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	origins := make([]cdn.OriginInput, len(body.Origins))
+	for i, origin := range body.Origins {
+		origins[i] = cdn.OriginInput{Scheme: origin.Scheme, Host: origin.Host, Port: origin.Port, Weight: origin.Weight, TLSName: origin.TLSName}
+	}
+	change, err := s.CDN.UpdateOrigins(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), ifMatch, origins)
+	if err != nil {
+		return nil, err
+	}
+	return cdnChange(r, change), nil
+}
+
+func (s *server) cdnVersions(r *request) (any, error) {
+	return rowPage(s, r, func(after string, limit int) ([]cdn.Version, error) {
+		return s.CDN.VersionsPage(r.Context(), r.principal.ID, r.PathValue("project"), r.PathValue("site"), after, limit)
+	}, func(v cdn.Version) string { return v.Revision })
+}
+
+func cdnStaff(fn operation) operation {
+	return func(r *request) (any, error) {
+		if !slices.Contains(r.principal.Roles, "cdn") {
+			return nil, forbidden
+		}
+		return fn(r)
+	}
+}
+
+func (s *server) cdnAdminSites(r *request) (any, error) {
+	return rowPage(s, r, func(after string, limit int) ([]cdn.Site, error) {
+		return s.CDN.AdminSitesPage(r.Context(), r.principal.ID, after, limit)
+	}, func(site cdn.Site) string { return site.ID })
+}
+
+func (s *server) cdnAdminPools(r *request) (any, error) {
+	return rowPage(s, r, func(after string, limit int) ([]cdn.Pool, error) {
+		return s.CDN.AdminPoolsPage(r.Context(), r.principal.ID, after, limit)
+	}, func(pool cdn.Pool) string { return pool.ID })
+}
+
+func (s *server) cdnCreatePool(r *request) (any, error) {
+	var body struct {
+		Name   string `json:"name"`
+		Region string `json:"region"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	return s.CDN.CreatePool(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.Header.Get("Idempotency-Key"), body.Name, body.Region)
+}

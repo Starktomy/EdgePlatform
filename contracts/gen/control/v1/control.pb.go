@@ -2341,6 +2341,8 @@ type Telemetry struct {
 	Sequence        uint64                 `protobuf:"varint,2,opt,name=sequence,proto3" json:"sequence,omitempty"`
 	SampledAtUnixMs int64                  `protobuf:"varint,3,opt,name=sampled_at_unix_ms,json=sampledAtUnixMs,proto3" json:"sampled_at_unix_ms,omitempty"`
 	Health          []*Health              `protobuf:"bytes,4,rep,name=health,proto3" json:"health,omitempty"`
+	Inventory       *Inventory             `protobuf:"bytes,5,opt,name=inventory,proto3" json:"inventory,omitempty"`
+	Resources       *ResourceUsage         `protobuf:"bytes,6,opt,name=resources,proto3" json:"resources,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -2403,6 +2405,228 @@ func (x *Telemetry) GetHealth() []*Health {
 	return nil
 }
 
+func (x *Telemetry) GetInventory() *Inventory {
+	if x != nil {
+		return x.Inventory
+	}
+	return nil
+}
+
+func (x *Telemetry) GetResources() *ResourceUsage {
+	if x != nil {
+		return x.Resources
+	}
+	return nil
+}
+
+type Inventory struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Hostname         string                 `protobuf:"bytes,1,opt,name=hostname,proto3" json:"hostname,omitempty"`
+	Os               string                 `protobuf:"bytes,2,opt,name=os,proto3" json:"os,omitempty"`
+	Arch             string                 `protobuf:"bytes,3,opt,name=arch,proto3" json:"arch,omitempty"`
+	AgentVersion     string                 `protobuf:"bytes,4,opt,name=agent_version,json=agentVersion,proto3" json:"agent_version,omitempty"`
+	LogicalCpus      uint32                 `protobuf:"varint,5,opt,name=logical_cpus,json=logicalCpus,proto3" json:"logical_cpus,omitempty"`
+	CpuModel         string                 `protobuf:"bytes,6,opt,name=cpu_model,json=cpuModel,proto3" json:"cpu_model,omitempty"`
+	MemoryTotalBytes uint64                 `protobuf:"varint,7,opt,name=memory_total_bytes,json=memoryTotalBytes,proto3" json:"memory_total_bytes,omitempty"`
+	DiskTotalBytes   uint64                 `protobuf:"varint,8,opt,name=disk_total_bytes,json=diskTotalBytes,proto3" json:"disk_total_bytes,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *Inventory) Reset() {
+	*x = Inventory{}
+	mi := &file_control_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Inventory) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Inventory) ProtoMessage() {}
+
+func (x *Inventory) ProtoReflect() protoreflect.Message {
+	mi := &file_control_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Inventory.ProtoReflect.Descriptor instead.
+func (*Inventory) Descriptor() ([]byte, []int) {
+	return file_control_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *Inventory) GetHostname() string {
+	if x != nil {
+		return x.Hostname
+	}
+	return ""
+}
+
+func (x *Inventory) GetOs() string {
+	if x != nil {
+		return x.Os
+	}
+	return ""
+}
+
+func (x *Inventory) GetArch() string {
+	if x != nil {
+		return x.Arch
+	}
+	return ""
+}
+
+func (x *Inventory) GetAgentVersion() string {
+	if x != nil {
+		return x.AgentVersion
+	}
+	return ""
+}
+
+func (x *Inventory) GetLogicalCpus() uint32 {
+	if x != nil {
+		return x.LogicalCpus
+	}
+	return 0
+}
+
+func (x *Inventory) GetCpuModel() string {
+	if x != nil {
+		return x.CpuModel
+	}
+	return ""
+}
+
+func (x *Inventory) GetMemoryTotalBytes() uint64 {
+	if x != nil {
+		return x.MemoryTotalBytes
+	}
+	return 0
+}
+
+func (x *Inventory) GetDiskTotalBytes() uint64 {
+	if x != nil {
+		return x.DiskTotalBytes
+	}
+	return 0
+}
+
+type ResourceUsage struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	CpuMillis            uint64                 `protobuf:"varint,1,opt,name=cpu_millis,json=cpuMillis,proto3" json:"cpu_millis,omitempty"`
+	MemoryUsedBytes      uint64                 `protobuf:"varint,2,opt,name=memory_used_bytes,json=memoryUsedBytes,proto3" json:"memory_used_bytes,omitempty"`
+	MemoryAvailableBytes uint64                 `protobuf:"varint,3,opt,name=memory_available_bytes,json=memoryAvailableBytes,proto3" json:"memory_available_bytes,omitempty"`
+	DiskUsedBytes        uint64                 `protobuf:"varint,4,opt,name=disk_used_bytes,json=diskUsedBytes,proto3" json:"disk_used_bytes,omitempty"`
+	DiskAvailableBytes   uint64                 `protobuf:"varint,5,opt,name=disk_available_bytes,json=diskAvailableBytes,proto3" json:"disk_available_bytes,omitempty"`
+	OpenFds              uint64                 `protobuf:"varint,6,opt,name=open_fds,json=openFds,proto3" json:"open_fds,omitempty"`
+	Load1Milli           uint32                 `protobuf:"varint,7,opt,name=load1_milli,json=load1Milli,proto3" json:"load1_milli,omitempty"`
+	Load5Milli           uint32                 `protobuf:"varint,8,opt,name=load5_milli,json=load5Milli,proto3" json:"load5_milli,omitempty"`
+	Load15Milli          uint32                 `protobuf:"varint,9,opt,name=load15_milli,json=load15Milli,proto3" json:"load15_milli,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *ResourceUsage) Reset() {
+	*x = ResourceUsage{}
+	mi := &file_control_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResourceUsage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResourceUsage) ProtoMessage() {}
+
+func (x *ResourceUsage) ProtoReflect() protoreflect.Message {
+	mi := &file_control_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResourceUsage.ProtoReflect.Descriptor instead.
+func (*ResourceUsage) Descriptor() ([]byte, []int) {
+	return file_control_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *ResourceUsage) GetCpuMillis() uint64 {
+	if x != nil {
+		return x.CpuMillis
+	}
+	return 0
+}
+
+func (x *ResourceUsage) GetMemoryUsedBytes() uint64 {
+	if x != nil {
+		return x.MemoryUsedBytes
+	}
+	return 0
+}
+
+func (x *ResourceUsage) GetMemoryAvailableBytes() uint64 {
+	if x != nil {
+		return x.MemoryAvailableBytes
+	}
+	return 0
+}
+
+func (x *ResourceUsage) GetDiskUsedBytes() uint64 {
+	if x != nil {
+		return x.DiskUsedBytes
+	}
+	return 0
+}
+
+func (x *ResourceUsage) GetDiskAvailableBytes() uint64 {
+	if x != nil {
+		return x.DiskAvailableBytes
+	}
+	return 0
+}
+
+func (x *ResourceUsage) GetOpenFds() uint64 {
+	if x != nil {
+		return x.OpenFds
+	}
+	return 0
+}
+
+func (x *ResourceUsage) GetLoad1Milli() uint32 {
+	if x != nil {
+		return x.Load1Milli
+	}
+	return 0
+}
+
+func (x *ResourceUsage) GetLoad5Milli() uint32 {
+	if x != nil {
+		return x.Load5Milli
+	}
+	return 0
+}
+
+func (x *ResourceUsage) GetLoad15Milli() uint32 {
+	if x != nil {
+		return x.Load15Milli
+	}
+	return 0
+}
+
 type Health struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Active          *Version               `protobuf:"bytes,1,opt,name=active,proto3" json:"active,omitempty"`
@@ -2415,7 +2639,7 @@ type Health struct {
 
 func (x *Health) Reset() {
 	*x = Health{}
-	mi := &file_control_proto_msgTypes[28]
+	mi := &file_control_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2427,7 +2651,7 @@ func (x *Health) String() string {
 func (*Health) ProtoMessage() {}
 
 func (x *Health) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[28]
+	mi := &file_control_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2440,7 +2664,7 @@ func (x *Health) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Health.ProtoReflect.Descriptor instead.
 func (*Health) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{28}
+	return file_control_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *Health) GetActive() *Version {
@@ -2480,7 +2704,7 @@ type TelemetryAck struct {
 
 func (x *TelemetryAck) Reset() {
 	*x = TelemetryAck{}
-	mi := &file_control_proto_msgTypes[29]
+	mi := &file_control_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2492,7 +2716,7 @@ func (x *TelemetryAck) String() string {
 func (*TelemetryAck) ProtoMessage() {}
 
 func (x *TelemetryAck) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[29]
+	mi := &file_control_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2505,7 +2729,7 @@ func (x *TelemetryAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TelemetryAck.ProtoReflect.Descriptor instead.
 func (*TelemetryAck) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{29}
+	return file_control_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *TelemetryAck) GetLastSeenSequence() uint64 {
@@ -2695,12 +2919,36 @@ const file_control_proto_rawDesc = "" +
 	"endpointId\"e\n" +
 	"\bUsageAck\x12\x19\n" +
 	"\bbatch_id\x18\x01 \x01(\fR\abatchId\x12>\n" +
-	"\vdisposition\x18\x02 \x01(\x0e2\x1c.edge.control.v1.DispositionR\vdisposition\"\x9e\x01\n" +
+	"\vdisposition\x18\x02 \x01(\x0e2\x1c.edge.control.v1.DispositionR\vdisposition\"\x96\x02\n" +
 	"\tTelemetry\x12\x17\n" +
 	"\aboot_id\x18\x01 \x01(\fR\x06bootId\x12\x1a\n" +
 	"\bsequence\x18\x02 \x01(\x04R\bsequence\x12+\n" +
 	"\x12sampled_at_unix_ms\x18\x03 \x01(\x03R\x0fsampledAtUnixMs\x12/\n" +
-	"\x06health\x18\x04 \x03(\v2\x17.edge.control.v1.HealthR\x06health\"\x9e\x01\n" +
+	"\x06health\x18\x04 \x03(\v2\x17.edge.control.v1.HealthR\x06health\x128\n" +
+	"\tinventory\x18\x05 \x01(\v2\x1a.edge.control.v1.InventoryR\tinventory\x12<\n" +
+	"\tresources\x18\x06 \x01(\v2\x1e.edge.control.v1.ResourceUsageR\tresources\"\x88\x02\n" +
+	"\tInventory\x12\x1a\n" +
+	"\bhostname\x18\x01 \x01(\tR\bhostname\x12\x0e\n" +
+	"\x02os\x18\x02 \x01(\tR\x02os\x12\x12\n" +
+	"\x04arch\x18\x03 \x01(\tR\x04arch\x12#\n" +
+	"\ragent_version\x18\x04 \x01(\tR\fagentVersion\x12!\n" +
+	"\flogical_cpus\x18\x05 \x01(\rR\vlogicalCpus\x12\x1b\n" +
+	"\tcpu_model\x18\x06 \x01(\tR\bcpuModel\x12,\n" +
+	"\x12memory_total_bytes\x18\a \x01(\x04R\x10memoryTotalBytes\x12(\n" +
+	"\x10disk_total_bytes\x18\b \x01(\x04R\x0ediskTotalBytes\"\xea\x02\n" +
+	"\rResourceUsage\x12\x1d\n" +
+	"\n" +
+	"cpu_millis\x18\x01 \x01(\x04R\tcpuMillis\x12*\n" +
+	"\x11memory_used_bytes\x18\x02 \x01(\x04R\x0fmemoryUsedBytes\x124\n" +
+	"\x16memory_available_bytes\x18\x03 \x01(\x04R\x14memoryAvailableBytes\x12&\n" +
+	"\x0fdisk_used_bytes\x18\x04 \x01(\x04R\rdiskUsedBytes\x120\n" +
+	"\x14disk_available_bytes\x18\x05 \x01(\x04R\x12diskAvailableBytes\x12\x19\n" +
+	"\bopen_fds\x18\x06 \x01(\x04R\aopenFds\x12\x1f\n" +
+	"\vload1_milli\x18\a \x01(\rR\n" +
+	"load1Milli\x12\x1f\n" +
+	"\vload5_milli\x18\b \x01(\rR\n" +
+	"load5Milli\x12!\n" +
+	"\fload15_milli\x18\t \x01(\rR\vload15Milli\"\x9e\x01\n" +
 	"\x06Health\x120\n" +
 	"\x06active\x18\x01 \x01(\v2\x18.edge.control.v1.VersionR\x06active\x12\x14\n" +
 	"\x05ready\x18\x02 \x01(\bR\x05ready\x12\x1f\n" +
@@ -2770,7 +3018,7 @@ func file_control_proto_rawDescGZIP() []byte {
 }
 
 var file_control_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_control_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
+var file_control_proto_msgTypes = make([]protoimpl.MessageInfo, 32)
 var file_control_proto_goTypes = []any{
 	(Module)(0),               // 0: edge.control.v1.Module
 	(Phase)(0),                // 1: edge.control.v1.Phase
@@ -2805,9 +3053,11 @@ var file_control_proto_goTypes = []any{
 	(*UsageLine)(nil),         // 30: edge.control.v1.UsageLine
 	(*UsageAck)(nil),          // 31: edge.control.v1.UsageAck
 	(*Telemetry)(nil),         // 32: edge.control.v1.Telemetry
-	(*Health)(nil),            // 33: edge.control.v1.Health
-	(*TelemetryAck)(nil),      // 34: edge.control.v1.TelemetryAck
-	(*v1.AccessEvidence)(nil), // 35: edge.access.v1.AccessEvidence
+	(*Inventory)(nil),         // 33: edge.control.v1.Inventory
+	(*ResourceUsage)(nil),     // 34: edge.control.v1.ResourceUsage
+	(*Health)(nil),            // 35: edge.control.v1.Health
+	(*TelemetryAck)(nil),      // 36: edge.control.v1.TelemetryAck
+	(*v1.AccessEvidence)(nil), // 37: edge.access.v1.AccessEvidence
 }
 var file_control_proto_depIdxs = []int32{
 	0,  // 0: edge.control.v1.Target.module:type_name -> edge.control.v1.Module
@@ -2838,31 +3088,33 @@ var file_control_proto_depIdxs = []int32{
 	9,  // 25: edge.control.v1.Result.active:type_name -> edge.control.v1.Version
 	2,  // 26: edge.control.v1.Result.state:type_name -> edge.control.v1.ResultState
 	22, // 27: edge.control.v1.Result.backbone_keys:type_name -> edge.control.v1.BackboneKey
-	35, // 28: edge.control.v1.Result.access:type_name -> edge.access.v1.AccessEvidence
+	37, // 28: edge.control.v1.Result.access:type_name -> edge.access.v1.AccessEvidence
 	3,  // 29: edge.control.v1.ReceiptAck.disposition:type_name -> edge.control.v1.Disposition
 	8,  // 30: edge.control.v1.ArtifactRequest.target:type_name -> edge.control.v1.Target
 	10, // 31: edge.control.v1.ArtifactRequest.session:type_name -> edge.control.v1.Session
 	30, // 32: edge.control.v1.UsageLines.lines:type_name -> edge.control.v1.UsageLine
 	3,  // 33: edge.control.v1.UsageAck.disposition:type_name -> edge.control.v1.Disposition
-	33, // 34: edge.control.v1.Telemetry.health:type_name -> edge.control.v1.Health
-	9,  // 35: edge.control.v1.Health.active:type_name -> edge.control.v1.Version
-	5,  // 36: edge.control.v1.MachineControl.Enroll:input_type -> edge.control.v1.Enrollment
-	6,  // 37: edge.control.v1.MachineControl.Renew:input_type -> edge.control.v1.Renewal
-	13, // 38: edge.control.v1.MachineControl.Connect:input_type -> edge.control.v1.NodeFrame
-	26, // 39: edge.control.v1.MachineControl.Fetch:input_type -> edge.control.v1.ArtifactRequest
-	28, // 40: edge.control.v1.MachineControl.ReportUsage:input_type -> edge.control.v1.UsageBatch
-	32, // 41: edge.control.v1.MachineControl.ReportTelemetry:input_type -> edge.control.v1.Telemetry
-	7,  // 42: edge.control.v1.MachineControl.Enroll:output_type -> edge.control.v1.Certificate
-	7,  // 43: edge.control.v1.MachineControl.Renew:output_type -> edge.control.v1.Certificate
-	14, // 44: edge.control.v1.MachineControl.Connect:output_type -> edge.control.v1.ControlFrame
-	27, // 45: edge.control.v1.MachineControl.Fetch:output_type -> edge.control.v1.Chunk
-	31, // 46: edge.control.v1.MachineControl.ReportUsage:output_type -> edge.control.v1.UsageAck
-	34, // 47: edge.control.v1.MachineControl.ReportTelemetry:output_type -> edge.control.v1.TelemetryAck
-	42, // [42:48] is the sub-list for method output_type
-	36, // [36:42] is the sub-list for method input_type
-	36, // [36:36] is the sub-list for extension type_name
-	36, // [36:36] is the sub-list for extension extendee
-	0,  // [0:36] is the sub-list for field type_name
+	35, // 34: edge.control.v1.Telemetry.health:type_name -> edge.control.v1.Health
+	33, // 35: edge.control.v1.Telemetry.inventory:type_name -> edge.control.v1.Inventory
+	34, // 36: edge.control.v1.Telemetry.resources:type_name -> edge.control.v1.ResourceUsage
+	9,  // 37: edge.control.v1.Health.active:type_name -> edge.control.v1.Version
+	5,  // 38: edge.control.v1.MachineControl.Enroll:input_type -> edge.control.v1.Enrollment
+	6,  // 39: edge.control.v1.MachineControl.Renew:input_type -> edge.control.v1.Renewal
+	13, // 40: edge.control.v1.MachineControl.Connect:input_type -> edge.control.v1.NodeFrame
+	26, // 41: edge.control.v1.MachineControl.Fetch:input_type -> edge.control.v1.ArtifactRequest
+	28, // 42: edge.control.v1.MachineControl.ReportUsage:input_type -> edge.control.v1.UsageBatch
+	32, // 43: edge.control.v1.MachineControl.ReportTelemetry:input_type -> edge.control.v1.Telemetry
+	7,  // 44: edge.control.v1.MachineControl.Enroll:output_type -> edge.control.v1.Certificate
+	7,  // 45: edge.control.v1.MachineControl.Renew:output_type -> edge.control.v1.Certificate
+	14, // 46: edge.control.v1.MachineControl.Connect:output_type -> edge.control.v1.ControlFrame
+	27, // 47: edge.control.v1.MachineControl.Fetch:output_type -> edge.control.v1.Chunk
+	31, // 48: edge.control.v1.MachineControl.ReportUsage:output_type -> edge.control.v1.UsageAck
+	36, // 49: edge.control.v1.MachineControl.ReportTelemetry:output_type -> edge.control.v1.TelemetryAck
+	44, // [44:50] is the sub-list for method output_type
+	38, // [38:44] is the sub-list for method input_type
+	38, // [38:38] is the sub-list for extension type_name
+	38, // [38:38] is the sub-list for extension extendee
+	0,  // [0:38] is the sub-list for field type_name
 }
 
 func init() { file_control_proto_init() }
@@ -2891,7 +3143,7 @@ func file_control_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_control_proto_rawDesc), len(file_control_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   30,
+			NumMessages:   32,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

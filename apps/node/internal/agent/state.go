@@ -12,7 +12,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
+
+	pb "edge.local/platform/contracts/gen/control/v1"
 )
 
 type application struct {
@@ -37,12 +40,15 @@ type state struct {
 	Epoch      uint64
 	Receipts   []receipt    `json:",omitempty"`
 	Pending    *application `json:",omitempty"`
-	Proxy      *proxyState  `json:",omitempty"`
+	CDN        *workerState `json:",omitempty"`
+	Proxy      *workerState `json:",omitempty"`
 }
 
 type store struct {
-	dir      *os.File
-	proxyDir string
+	dir               *os.File
+	proxyDir          string
+	cdnDir            string
+	telemetrySequence atomic.Uint64
 	state
 }
 
@@ -107,7 +113,7 @@ func (s *store) load(create bool) error {
 	if s.Pending != nil && !s.Pending.valid() {
 		return errState
 	}
-	if s.Proxy != nil && !s.Proxy.valid(s.MachineID, s.Epoch) {
+	if s.Proxy != nil && !s.Proxy.valid(s.MachineID, s.Epoch, pb.Module_PROXY) || s.CDN != nil && !s.CDN.valid(s.MachineID, s.Epoch, pb.Module_CDN) {
 		return errState
 	}
 	if len(s.MachineID) == 0 {

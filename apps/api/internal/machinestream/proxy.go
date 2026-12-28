@@ -134,9 +134,9 @@ func compileProxyRelease(ctx context.Context, tx *sql.Tx, c *session, revision u
 		return nil, err
 	}
 	instruction := &pb.Instruction{
-		JobId: proxyReleaseID(), OperationId: proxyReleaseID(), CoordinatorEpoch: c.wire.Epoch,
+		JobId: releaseID(), OperationId: releaseID(), CoordinatorEpoch: c.wire.Epoch,
 		Phase: pb.Phase_APPLY, Desired: version, FullSnapshot: true,
-		ArtifactId: proxyReleaseID(), ArtifactSha256: digest[:], ExecuteBeforeUnix: expires.Unix(),
+		ArtifactId: releaseID(), ArtifactSha256: digest[:], ExecuteBeforeUnix: expires.Unix(),
 	}
 	encoded, err := proxyMarshal.Marshal(instruction)
 	if err != nil {
@@ -156,7 +156,7 @@ func compileProxyRelease(ctx context.Context, tx *sql.Tx, c *session, revision u
 	return instruction, err
 }
 
-func proxyReleaseID() []byte {
+func releaseID() []byte {
 	id := make([]byte, 16)
 	rand.Read(id)
 	return id

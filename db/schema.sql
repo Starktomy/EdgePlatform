@@ -816,6 +816,8 @@ CREATE TABLE cdn_sites (
   kind VARCHAR(24) NOT NULL DEFAULT 'cdn' CHECK(kind='cdn'),
   revision BIGINT UNSIGNED NOT NULL,
   config_ref VARBINARY(512) NOT NULL,
+  label VARCHAR(256) NOT NULL DEFAULT '',
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
   UNIQUE(project_id,id),
   FOREIGN KEY(project_id,entitlement_id,kind) REFERENCES entitlements(project_id,id,kind),
   UNIQUE(id,project_id)
@@ -1127,6 +1129,26 @@ CREATE TABLE capacity_samples (
   disk_bytes BIGINT UNSIGNED NOT NULL,
   open_fds BIGINT UNSIGNED NOT NULL,
   UNIQUE(machine_id,sampled_at),
+  FOREIGN KEY(machine_id) REFERENCES machines(id)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- @model fleet MachineInventory 节点最近一次系统身份和资源上报
+CREATE TABLE machine_inventory (
+  machine_id BINARY(16) PRIMARY KEY,
+  boot_id BINARY(16) NOT NULL,
+  sequence BIGINT UNSIGNED NOT NULL,
+  agent_version VARCHAR(128) NOT NULL,
+  hostname VARCHAR(253) NOT NULL,
+  os VARCHAR(64) NOT NULL,
+  arch VARCHAR(64) NOT NULL,
+  logical_cpus INT UNSIGNED NOT NULL,
+  cpu_model VARCHAR(255) NOT NULL,
+  memory_total_bytes BIGINT UNSIGNED NOT NULL,
+  disk_total_bytes BIGINT UNSIGNED NOT NULL,
+  sampled_at DATETIME(6) NOT NULL,
+  received_at DATETIME(6) NOT NULL,
+  CHECK(sequence>0),
+  CHECK(logical_cpus BETWEEN 1 AND 4096),
   FOREIGN KEY(machine_id) REFERENCES machines(id)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
@@ -2166,4 +2188,29 @@ CREATE TABLE forward_releases (
   UNIQUE(machine_id,revision),
   CHECK(first_epoch<=last_dispatch_epoch),
   FOREIGN KEY(machine_id) REFERENCES machines(id)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- @model cdn CDNRelease 绑定实例的 HTTPS 清单和探测回执
+CREATE TABLE cdn_releases (
+  operation_id BINARY(16) PRIMARY KEY,
+  machine_id BINARY(16) NOT NULL,
+  assignment_id BINARY(16) NOT NULL,
+  module SMALLINT UNSIGNED NOT NULL DEFAULT 3 CHECK(module=3),
+  revision BIGINT UNSIGNED NOT NULL,
+  artifact_id BINARY(16) NOT NULL UNIQUE,
+  instruction VARBINARY(1024) NOT NULL,
+  cdn_manifest MEDIUMBLOB,
+  expires_at DATETIME(6) NOT NULL,
+  first_epoch BIGINT UNSIGNED,
+  last_dispatch_epoch BIGINT UNSIGNED,
+  receipt_id BINARY(16) UNIQUE,
+  result_digest BINARY(32),
+  verified BOOLEAN,
+  error_code VARCHAR(64),
+  executed_under_epoch BIGINT UNSIGNED,
+  received_at DATETIME(6),
+  UNIQUE(machine_id,revision),
+  CHECK(first_epoch<=last_dispatch_epoch),
+  FOREIGN KEY(machine_id,assignment_id) REFERENCES assignments(machine_id,id),
+  FOREIGN KEY(assignment_id,module) REFERENCES assignments(id,module)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

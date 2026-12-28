@@ -1,0 +1,3 @@
+#!/bin/sh
+# Cargo build fallback for the same grpcio-tools used by make proto.
+exec python3 -m grpc_tools.protoc "$@"

@@ -181,6 +181,7 @@ job_id	任务
 key_digest	密钥摘要
 key_generation	密钥代次
 kind	业务类型
+label	显示名称
 last_fire_at	上次调度时间
 last_seen_at	最近活动时间
 last_used_at	最后使用时间
@@ -424,3 +425,14 @@ instruction	序列化的版本指令
 sealed_artifact	仅目标机器可解密的配置制品
 verified	执行并通过验证
 result_digest	执行回执摘要
+cdn_manifest	HTTPS 站点配置及证书指纹，不含私钥
+agent_version	节点代理版本
+arch	处理器架构
+boot_id	节点本次启动标识
+cpu_model	处理器型号
+disk_total_bytes	磁盘总容量字节
+hostname	节点主机名
+logical_cpus	逻辑处理器数量
+memory_total_bytes	内存总容量字节
+os	操作系统
+sequence	节点上报序号

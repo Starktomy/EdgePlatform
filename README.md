@@ -2,7 +2,9 @@
 
 Edge 使用一个 Git 仓库管理平台控制面、节点、两个前端与接口规范。各应用拥有独立构建和发布边界。客户可以购买订阅代理、HTTP 或 SOCKS5 正向代理和 CDN。BGP 只面向平台网络管理员。所有设备共用 EdgeNode 和设备 mTLS 身份。订阅核心仅允许 sing-box。客户与员工分别登录，AI 默认关闭。
 
-**本地开发版已跑通正向代理交付。** 客户模拟付款后，可以创建 HTTP / SOCKS5 账号、查看发布状态、换密和撤销。EdgeAPI 签发加密快照，EdgeNode 通过双向 gRPC 接收并交给独立的 EdgeProxy，收到验证回执后页面显示可用。设备管理员可注册和撤销节点，财务人员可核对订单与入账。200 个 HTTP 设计操作中有 34 个本地可用。
+**本地开发版已跑通正向代理交付。** 客户模拟付款后，可以创建 HTTP / SOCKS5 账号、查看发布状态、换密和撤销。EdgeAPI 签发加密快照，EdgeNode 通过双向 gRPC 接收并交给独立的 EdgeProxy，收到验证回执后页面显示可用。设备管理员可注册和撤销节点，财务人员可核对订单与入账。200 个 HTTP 设计操作中有 45 个本地可用。
+
+**CDN 开发版已接入同一套机器控制。** 独立 Rust / Pingora 进程支持多站点 HTTPS、HTTP/2、指定源站、内存缓存、配置切换和恢复。客户可通过 HTTP 接口创建站点、提交源站、验证域名 TXT 记录并查看版本，员工可管理 CDN 资源池。自动证书、站点配置到边缘进程的自动发布、客户界面和磁盘缓存仍在开发中。见 [CDN 构建和验收](apps/cdn/README.md)。
 
 ## 快速启动
 
@@ -25,6 +27,7 @@ make dev
 | 业务模型、字段、外键和约束 | [15 个业务域的模型字典](docs/models/README.md) · [空库 DDL](db/schema.sql) |
 | 订单、收款、审核、控制任务等状态转换 | [状态图机器定义](apps/api/internal/lifecycle/states.json) |
 | 代理核心如何运行、选择依据及实测 | [EdgeProxy 设计](docs/spec/proxy.md) |
+| CDN 构建、验收和后续工作 | [运行手册](apps/cdn/README.md) · [OpenFlare 全链路对照](docs/spec/cdn-openflare.md) · [Rust / Pingora 引擎与性能验证](docs/spec/cdn.md) |
 | 数据、代码、接口与可靠性规则 | [工程与事务规范](docs/spec/standards.md) |
 | 编码依赖、运营指标、交付验收 | [实施顺序](docs/spec/implementation.md) |
 | HTTP 请求响应和受众 | [OpenAPI](contracts/http/openapi.json) · [权限索引](contracts/http/routes.csv) |
@@ -51,4 +54,4 @@ make docs
 
 在隔离 MariaDB 测试实例设置 `TEST_DB_SOCKET`，可通过 `MARIADB_BIN` 指定客户端，运行 `make schema`。测试建临时随机库并在结束时清理该库，要求测试账户拥有相应权限。禁止指向实际业务库。测试覆盖唯一键、外键和部分 CHECK。安装两站依赖后使用 `make integration` 运行约束校验、真实 HTTPS 测试和数据库竞态测试。另可按[本地开发指引](docs/development.md)运行 `make browser`。
 
-`docs/reference/proxybench` 保留对照实验，不参与产品构建。对照使用上游的独立工具链。仓库内的运行时只为 sing-box 与 Go 正向代理保留执行接口。
+`docs/reference/proxybench` 保留对照实验，不参与产品构建。对照使用上游的独立工具链。代理运行时只为 sing-box 与 Go 正向代理保留执行接口。CDN 单独运行 `make cdn-check` 和 `make cdn-smoke` 校验。

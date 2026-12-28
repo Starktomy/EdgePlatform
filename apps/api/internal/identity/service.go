@@ -126,6 +126,10 @@ func (s *Service) CreateMachineOperator(ctx context.Context, email, password str
 	return s.createStaff(ctx, email, password, "machine")
 }
 
+func (s *Service) CreateCDNOperator(ctx context.Context, email, password string) error {
+	return s.createStaff(ctx, email, password, "cdn")
+}
+
 func (s *Service) createStaff(ctx context.Context, email, password, role string) error {
 	normalized, err := normalizeEmail(email)
 	if err != nil || !validPassword(password) {

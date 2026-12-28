@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	cdnapi "edge.local/platform/apps/api/internal/cdn"
 	"edge.local/platform/apps/api/internal/commerce"
 	"edge.local/platform/apps/api/internal/fleet"
 	"edge.local/platform/apps/api/internal/httpapi"
@@ -41,7 +42,8 @@ func randomKey() []byte {
 
 func run() error {
 	control := len(os.Args) == 3 && os.Args[1] == "control-dev"
-	if !control && (len(os.Args) != 2 || os.Args[1] != "dev") {
+	cdn := len(os.Args) == 3 && (os.Args[1] == "cdn-publish-dev" || os.Args[1] == "cdn-status-dev")
+	if !control && !cdn && (len(os.Args) != 2 || os.Args[1] != "dev") {
 		return errors.New("usage: edge-api dev (see tools/dev.sh)")
 	}
 	socket, name, dir := os.Getenv("TEST_DB_SOCKET"), os.Getenv("EDGE_DEV_DB"), os.Getenv("EDGE_DEV_DIR")
@@ -71,6 +73,9 @@ func run() error {
 	if err := db.PingContext(ctx); err != nil {
 		return fmt.Errorf("test database: %w", err)
 	}
+	if cdn {
+		return runCDNDev(ctx, db, os.Args[1], os.Args[2])
+	}
 	if control {
 		return runControl(ctx, db, dir, os.Args[2])
 	}
@@ -79,6 +84,7 @@ func run() error {
 		return err
 	}
 	log.Printf("Node endpoints %s", strings.Join(endpointsRPC, ","))
+	log.Printf("Development database %s", name)
 	mail, err := os.OpenFile(filepath.Join(dir, "mailbox.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
@@ -104,6 +110,7 @@ func run() error {
 	if err := shop.SeedSandbox(ctx); err != nil {
 		return fmt.Errorf("seed development payment method: %w", err)
 	}
+	cdnSites := cdnapi.New(db, nil)
 	password, err := os.ReadFile(filepath.Join(dir, "staff-password"))
 	if err != nil {
 		return err
@@ -117,6 +124,9 @@ func run() error {
 	}
 	if err := staff.CreateMachineOperator(ctx, "machine@example.test", strings.TrimSpace(string(machinePassword))); err != nil {
 		return fmt.Errorf("create machine operator: %w", err)
+	}
+	if err := staff.CreateCDNOperator(ctx, "cdn@example.test", strings.TrimSpace(string(password))); err != nil {
+		return fmt.Errorf("create CDN operator: %w", err)
 	}
 	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"))
 	if err != nil {
@@ -153,7 +163,7 @@ func run() error {
 		h, err := httpapi.New(httpapi.Config{
 			Audience: ep.audience, Origin: origin, Static: os.DirFS(ep.dist),
 			Identity: ep.identity, Commerce: shop, Key: randomKey(),
-			SandboxCheckout: ep.audience == httpapi.Customer, Fleet: inventory, ControlEndpoints: endpointsRPC,
+			SandboxCheckout: ep.audience == httpapi.Customer, Fleet: inventory, CDN: cdnSites, ControlEndpoints: endpointsRPC,
 		})
 		if err != nil {
 			return err

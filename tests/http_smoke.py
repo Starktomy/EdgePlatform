@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from jsonschema import Draft4Validator
 from fleet_smoke import test_fleet
 from forward_smoke import exercise_forward
+from cdn_service_smoke import exercise_cdn
 
 if not __debug__:
     raise SystemExit("Run this test with assertions enabled")
@@ -34,6 +35,7 @@ def verify_contract(method, path, reply, status):
     route = route.replace('/organizations/{id}', '/organizations/{org}')
     route = route.replace('/projects/{id}', '/projects/{project}')
     route = route.replace('/probes/{id}', '/probes/{job}')
+    route = route.replace('/cdn/sites/{id}', '/cdn/sites/{site}')
     key = (method.lower(), '/api/v1' + route)
     op = operations[key]
     response = op['responses']['200' if status == 200 else 'default']
@@ -287,7 +289,15 @@ machine.request('/admin/auth/mfa', {
 assert machine.profile()['roles'] == ['machine']
 endpoints = [(directory / f'control-{index}.addr').read_text().strip() for index in (1, 2)]
 exercise_forward(directory, machine, a, b, grants, endpoints)
-for browser in (a, b, staff, machine):
+cdn_staff = Browser(console)
+cdn_email = 'cdn@example.test'
+cdn_login = cdn_staff.request('/admin/auth/sessions', {
+    'email': cdn_email, 'password': (directory / 'staff-password').read_text().strip()})
+cdn_staff.request('/admin/auth/mfa', {
+    'challenge_id': cdn_login['challenge_id'], 'code': code(cdn_email, 'staff_mfa')})
+assert cdn_staff.profile()['roles'] == ['cdn']
+exercise_cdn(a, b, grants, cdn_staff, staff)
+for browser in (a, b, staff, machine, cdn_staff):
     browser.logout()
 assert visited == set(operations), set(operations) - visited
 print(f"OK  Staff MFA, session isolation, logout, contract responses for {len(visited)} operations")

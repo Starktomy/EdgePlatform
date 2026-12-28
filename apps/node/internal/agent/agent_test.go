@@ -12,9 +12,12 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -41,6 +44,7 @@ type testAPI struct {
 	renewCount                   int
 	stream                       func(pb.MachineControl_ConnectServer) error
 	fetch                        func(*pb.ArtifactRequest, pb.MachineControl_FetchServer) error
+	telemetry                    func(*pb.Telemetry)
 }
 
 func check(t *testing.T, err error) {
@@ -138,6 +142,26 @@ func (a *testAPI) Connect(stream pb.MachineControl_ConnectServer) error {
 	return a.stream(stream)
 }
 
+func (a *testAPI) ReportTelemetry(stream pb.MachineControl_ReportTelemetryServer) error {
+	var last uint64
+	for {
+		msg, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return stream.SendAndClose(&pb.TelemetryAck{LastSeenSequence: last})
+		}
+		if err != nil {
+			return err
+		}
+		last = max(last, msg.Sequence)
+		a.mu.Lock()
+		callback := a.telemetry
+		a.mu.Unlock()
+		if callback != nil {
+			callback(proto.Clone(msg).(*pb.Telemetry))
+		}
+	}
+}
+
 func (a *testAPI) enroll() {
 	a.t.Helper()
 	id, err := Enroll(a.t.Context(), a.dir, []string{a.addr}, a.caPath, a.tokenPath)
@@ -203,6 +227,57 @@ func TestEnrollmentRecoveryAndRotation(t *testing.T) {
 	}
 	if _, err := st.identity(x509.NewCertPool()); err == nil {
 		t.Fatal("untrusted leaf accepted")
+	}
+}
+
+func TestTelemetryInventoryReport(t *testing.T) {
+	a := newTestAPI(t)
+	a.enroll()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	received := make(chan *pb.Telemetry, 1)
+	a.mu.Lock()
+	a.telemetry = func(msg *pb.Telemetry) {
+		select {
+		case received <- msg:
+		default:
+		}
+	}
+	a.mu.Unlock()
+	bootSeen := make(chan []byte, 1)
+	a.stream = func(conn pb.MachineControl_ConnectServer) error {
+		frame, err := conn.Recv()
+		if err != nil {
+			return err
+		}
+		hello := frame.GetHello()
+		if hello == nil || !slices.Contains(hello.Capabilities, telemetryCapability) {
+			return errors.New("missing telemetry capability")
+		}
+		bootSeen <- bytes.Clone(hello.BootId)
+		if conn.Send(welcome(1)) != nil {
+			return errors.New("welcome failed")
+		}
+		<-conn.Context().Done()
+		return conn.Context().Err()
+	}
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, a.dir) }()
+	var msg *pb.Telemetry
+	select {
+	case msg = <-received:
+	case <-time.After(5 * time.Second):
+		t.Fatal("telemetry sample was not reported")
+	}
+	boot := <-bootSeen
+	if !bytes.Equal(msg.BootId, boot) || msg.Sequence != 1 || msg.Inventory == nil || msg.Resources == nil ||
+		msg.Inventory.Hostname == "" || msg.Inventory.Os != runtime.GOOS || msg.Inventory.Arch != runtime.GOARCH ||
+		msg.Inventory.LogicalCpus == 0 || msg.Resources.MemoryUsedBytes > msg.Inventory.MemoryTotalBytes {
+		t.Fatalf("invalid sample: %+v", msg)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("run result: %v", err)
 	}
 }
 

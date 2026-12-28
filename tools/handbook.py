@@ -20,11 +20,14 @@ add('home', '架构总览', '''# EdgePlatform 技术手册
 
 <div class="metrics"><a href="#models"><strong>{{NUM_TABLES}}</strong>数据模型</a><a href="#models"><strong>{{NUM_FIELDS}}</strong>字段</a><a href="#http"><strong>{{NUM_HTTP}}</strong>接口操作</a><a href="#states"><strong>{{NUM_STATES}}</strong>状态图</a></div>
 
-<div class="diagram"><div class="twocol"><b>EdgePortal · 客户域名</b><b>EdgeConsole · 员工域名</b></div><small>独立身份与会话 · HTTPS</small><b class="control">EdgeAPI 集群 · 业务与控制</b><small>设备主动建立双向 gRPC · mTLS</small><b class="agent">edge-node · 设备管理</b><div class="three"><b>BIRD + 内核 WG</b><b>edge-cdn</b><b>edge-proxy</b></div></div>
+<div class="diagram"><div class="twocol"><b>EdgePortal · 客户域名</b><b>EdgeConsole · 员工域名</b></div><small>独立身份与会话 · HTTPS</small><b class="control">EdgeAPI 集群 · 业务与控制</b><small>设备主动建立双向 gRPC · mTLS</small><b class="agent">edge-node · 设备管理</b><div class="three"><b>BIRD + 内核 WG</b><b>edge-cdn · Rust</b><b>edge-proxy</b></div></div>
 
 ## 从哪里开始
 
 - [查看代理调用与性能对照](#proxy)。订阅只使用 sing-box，HTTP 与 SOCKS5 使用 Go 正向代理处理器。
+- [看 OpenFlare 全链路对照](#cdn-openflare)，核对现有差距、站点发布、计量和故障恢复。
+- [构建和验证 CDN 开发版](#cdn-dev)，查看证书目录、命令和完整快照示例。
+- [阅读 CDN 引擎设计](#cdn)，查看 Rust / Pingora 请求处理、缓存清理和对照测试。
 - [查找全部数据模型](#models)。选择业务域可查看字段类型、中文含义、约束和索引。
 - [查接口与权限](#http)。支持按受众、动作、路径或权限搜索，并可展开请求响应结构。
 - [查看工程规范](#standards)和[实施顺序](#build)。
@@ -35,6 +38,9 @@ for section in re.split(r'(?m)^## (?=\d\d )', arch)[1:]:
 for key,title,path in [
         ('development','本地运行与验收','docs/development.md'),
         ('proxy','代理调用与性能','docs/spec/proxy.md'),
+        ('cdn-dev','CDN 开发版运行手册','apps/cdn/README.md'),
+        ('cdn-openflare','CDN 全链路与缺口','docs/spec/cdn-openflare.md'),
+        ('cdn','Rust CDN 引擎设计','docs/spec/cdn.md'),
         ('standards','工程与事务规范','docs/spec/standards.md'),
         ('build','实施与验收','docs/spec/implementation.md')]:
     add(key,title,(root/path).read_text(),'开发规范',path)

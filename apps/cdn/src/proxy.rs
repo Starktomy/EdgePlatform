@@ -1,0 +1,322 @@
+use crate::{
+    cache::{self, Cache, Fill, Key},
+    snapshot::{Binding, Route, Runtime, dns_name, valid_path},
+};
+use async_trait::async_trait;
+use bytes::Bytes;
+use http::{Method, uri::Authority};
+use openssl::{
+    ex_data::Index,
+    ssl::{NameType, Ssl, SslRef},
+};
+use pingora::{
+    Error, Result,
+    http::{RequestHeader, ResponseHeader},
+    listeners::TlsAccept,
+    proxy::{ProxyHttp, Session},
+    upstreams::peer::HttpPeer,
+};
+use std::{
+    any::Any,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
+
+#[derive(Clone)]
+pub struct Identity {
+    host: String,
+    binding: Binding,
+}
+pub struct Certificates {
+    pub state: Arc<Runtime>,
+    pub index: Index<Ssl, Identity>,
+}
+#[async_trait]
+impl TlsAccept for Certificates {
+    async fn certificate_callback(&self, ssl: &mut SslRef) {
+        if self.state.draining.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(host) = ssl
+            .servername(NameType::HOST_NAME)
+            .map(str::to_ascii_lowercase)
+        else {
+            return;
+        };
+        let Some(route) = self
+            .state
+            .current
+            .load()
+            .as_ref()
+            .and_then(|s| s.route(&host))
+        else {
+            return;
+        };
+        for ca in route.chain.iter().skip(1) {
+            if ssl.add_chain_cert(ca.clone()).is_err() {
+                return;
+            }
+        }
+        if ssl.set_certificate(&route.chain[0]).is_err() || ssl.set_private_key(&route.key).is_err()
+        {
+            return;
+        }
+        ssl.set_ex_data(
+            self.index,
+            Identity {
+                host,
+                binding: route.binding.clone(),
+            },
+        );
+    }
+    async fn handshake_complete_callback(
+        &self,
+        ssl: &SslRef,
+    ) -> Option<Arc<dyn Any + Send + Sync>> {
+        Some(Arc::new(ssl.ex_data(self.index)?.clone()))
+    }
+}
+pub struct Cdn {
+    state: Arc<Runtime>,
+    cache: Cache,
+}
+impl Cdn {
+    pub fn new(state: Arc<Runtime>, cache: Cache) -> Self {
+        Self { state, cache }
+    }
+}
+#[derive(Default)]
+pub struct Request {
+    route: Option<Arc<Route>>,
+    key: Option<Key>,
+    fill: Option<Fill>,
+    hit: bool,
+    counted: Option<Arc<Runtime>>,
+}
+impl Drop for Request {
+    fn drop(&mut self) {
+        if let Some(state) = &self.counted {
+            state.inflight.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+fn host(req: &RequestHeader, port: u16) -> Option<String> {
+    let mut headers = req.headers.get_all("host").iter();
+    let authority = req.uri.authority().map(|a| a.as_str());
+    let header = match headers.next() {
+        Some(h) => Some(h.to_str().ok()?),
+        None => None,
+    };
+    if headers.next().is_some()
+        || matches!((authority,header),(Some(a),Some(h)) if !a.eq_ignore_ascii_case(h))
+    {
+        return None;
+    }
+    let raw = authority.or(header)?;
+    let a = raw.parse::<Authority>().ok()?;
+    let name = a.host().to_ascii_lowercase();
+    if !dns_name(&name)
+        || !(raw.eq_ignore_ascii_case(&name) || raw.eq_ignore_ascii_case(&format!("{name}:{port}")))
+    {
+        return None;
+    }
+    Some(name)
+}
+async fn reject(s: &mut Session, code: u16) -> Result<bool> {
+    s.set_keepalive(None);
+    s.respond_error(code).await?;
+    Ok(true)
+}
+#[async_trait]
+impl ProxyHttp for Cdn {
+    type CTX = Request;
+    fn new_ctx(&self) -> Request {
+        Request::default()
+    }
+    async fn request_filter(&self, s: &mut Session, c: &mut Request) -> Result<bool> {
+        if self.state.draining.load(Ordering::Acquire) {
+            return reject(s, 503).await;
+        }
+        let Some(snap) = self.state.current.load_full().filter(|x| x.live()) else {
+            return reject(s, 503).await;
+        };
+        let req = s.req_header();
+        let Some(name) = host(req, self.state.cfg.listen.port()) else {
+            return reject(s, 400).await;
+        };
+        let Some(route) = snap.route(&name) else {
+            return reject(s, 421).await;
+        };
+        let identity = s
+            .digest()
+            .and_then(|d| d.ssl_digest.as_ref())
+            .and_then(|ssl| ssl.extension.get::<Identity>());
+        if !matches!(identity,Some(id) if id.host==name && id.binding==route.binding) {
+            return reject(s, 421).await;
+        }
+        if req.method == Method::CONNECT
+            || req.method == Method::TRACE
+            || req.headers.contains_key("upgrade")
+        {
+            return reject(s, 405).await;
+        }
+        let path = req.uri.path();
+        if !req.raw_path_is_utf8()
+            || req.uri.scheme_str().is_some_and(|scheme| scheme != "https")
+            || !path.starts_with('/')
+            || path.contains('\\')
+            || (!route.denied.is_empty() && !valid_path(path))
+        {
+            return reject(s, 400).await;
+        }
+        if route.denied.iter().any(|prefix| path.starts_with(prefix)) {
+            return reject(s, 403).await;
+        }
+        self.state.inflight.fetch_add(1, Ordering::Relaxed);
+        c.counted = Some(self.state.clone());
+        s.set_read_timeout(Some(Duration::from_secs(30)));
+        s.set_write_timeout(Some(Duration::from_secs(30)));
+        if route.ttl > 0 && s.is_body_empty() {
+            c.key = cache::key(s.req_header(), route.namespace, &name);
+        }
+        c.route = Some(route);
+        let hit = match c.key {
+            Some(key) => self.cache.lookup_async(&key).await,
+            None => None,
+        };
+        if let Some(mut hit) = hit {
+            c.hit = true;
+            let age = hit.age().to_string();
+            hit.header.insert_header("Age", age)?;
+            hit.header.insert_header("X-Edge-Cache", "HIT")?;
+            s.write_response_header(Box::new(hit.header), false).await?;
+            s.write_response_body(Some(hit.body), true).await?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    async fn upstream_peer(&self, _: &mut Session, c: &mut Request) -> Result<Box<HttpPeer>> {
+        let r = c.route.as_ref().ok_or_else(|| {
+            Error::explain(pingora::ErrorType::InternalError, "route unavailable")
+        })?;
+        let mut p = HttpPeer::new(r.origin, !r.tls_name.is_empty(), r.tls_name.clone());
+        p.group_key = r.group;
+        p.options.verify_cert = true;
+        p.options.verify_hostname = true;
+        p.options.connection_timeout = Some(Duration::from_secs(4));
+        p.options.total_connection_timeout = Some(Duration::from_secs(6));
+        p.options.read_timeout = Some(Duration::from_secs(30));
+        p.options.write_timeout = Some(Duration::from_secs(30));
+        p.options.idle_timeout = Some(Duration::from_secs(45));
+        Ok(Box::new(p))
+    }
+    async fn upstream_request_filter(
+        &self,
+        s: &mut Session,
+        req: &mut RequestHeader,
+        c: &mut Request,
+    ) -> Result<()> {
+        let r = c.route.as_ref().expect("selected upstream");
+        for h in [
+            "forwarded",
+            "x-forwarded-for",
+            "x-forwarded-host",
+            "x-forwarded-port",
+            "x-forwarded-proto",
+            "x-real-ip",
+            "proxy-authorization",
+            "proxy-connection",
+            "cf-connecting-ip",
+            "x-original-url",
+            "x-rewrite-url",
+            "connection",
+            "keep-alive",
+            "upgrade",
+        ] {
+            req.remove_header(h);
+        }
+        req.insert_header("Host", r.host.clone())?;
+        req.insert_header("X-Forwarded-Proto", "https")?;
+        if let Some(a) = s.client_addr().and_then(|addr| addr.as_inet()) {
+            req.insert_header("X-Forwarded-For", a.ip().to_string())?;
+        }
+        Ok(())
+    }
+    async fn response_filter(
+        &self,
+        _: &mut Session,
+        h: &mut ResponseHeader,
+        c: &mut Request,
+    ) -> Result<()> {
+        h.remove_header("alt-svc");
+        if let (Some(key), Some(route)) = (c.key, c.route.as_ref()) {
+            c.fill = self.cache.begin(key, h, route.ttl);
+        }
+        h.insert_header(
+            "X-Edge-Cache",
+            if c.fill.is_some() { "MISS" } else { "BYPASS" },
+        )?;
+        Ok(())
+    }
+    fn response_body_filter(
+        &self,
+        _: &mut Session,
+        body: &mut Option<Bytes>,
+        _: bool,
+        c: &mut Request,
+    ) -> Result<Option<Duration>> {
+        if let (Some(fill), Some(data)) = (&mut c.fill, body.as_ref())
+            && !fill.push(data)
+        {
+            c.fill = None;
+        }
+        Ok(None)
+    }
+    async fn logging(&self, s: &mut Session, e: Option<&Error>, c: &mut Request) {
+        if e.is_none()
+            && let Some(fill) = c.fill.take()
+        {
+            self.cache.finish_async(fill).await;
+        }
+        if self.state.cfg.access_log
+            && let Some(r) = &c.route
+        {
+            eprintln!(
+                "site={} status={} bytes={} hit={}",
+                hex::encode(r.binding.site),
+                s.response_written().map_or(0, |h| h.status.as_u16()),
+                s.body_bytes_sent(),
+                c.hit
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn require_unambiguous_authority() {
+        let mut h = RequestHeader::build("GET", b"/test", None).unwrap();
+        assert_eq!(host(&h, 8443), None);
+        for raw in [
+            "a.test:443",
+            "user@a.test",
+            "a.test.",
+            "127.0.0.1",
+            "bad..test",
+        ] {
+            h.insert_header("host", raw).unwrap();
+            assert_eq!(host(&h, 8443), None);
+        }
+        h.insert_header("host", "A.TEST:8443").unwrap();
+        assert_eq!(host(&h, 8443).as_deref(), Some("a.test"));
+        h.set_uri("https://b.test:8443/test".parse().unwrap());
+        assert_eq!(host(&h, 8443), None);
+        h.remove_header("host");
+        assert_eq!(host(&h, 8443).as_deref(), Some("b.test"));
+        h.append_header("host", "b.test:8443").unwrap();
+        h.append_header("host", "b.test:8443").unwrap();
+        assert_eq!(host(&h, 8443), None);
+    }
+}

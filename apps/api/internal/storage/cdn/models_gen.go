@@ -15,6 +15,8 @@ type CDNSite struct {
 	Kind          string `db:"kind" json:"-"`           // 业务类型
 	Revision      uint64 `db:"revision" json:"-"`       // 版本
 	ConfigRef     []byte `db:"config_ref" json:"-"`     // 配置引用
+	Label         string `db:"label" json:"-"`          // 显示名称
+	Enabled       bool   `db:"enabled" json:"-"`        // 运行开关
 }
 
 func (CDNSite) TableName() string { return "cdn_sites" }
@@ -170,3 +172,26 @@ type CacheJob struct {
 }
 
 func (CacheJob) TableName() string { return "cache_jobs" }
+
+// CDNRelease stores cdn_releases. 绑定实例的 HTTPS 清单和探测回执
+type CDNRelease struct {
+	OperationID        []byte     `db:"operation_id" json:"-"`         // 部署操作
+	MachineID          []byte     `db:"machine_id" json:"-"`           // 物理或虚拟设备
+	AssignmentID       []byte     `db:"assignment_id" json:"-"`        // 副本部署
+	Module             uint16     `db:"module" json:"-"`               // 执行模块
+	Revision           uint64     `db:"revision" json:"-"`             // 版本
+	ArtifactID         []byte     `db:"artifact_id" json:"-"`          // 制品
+	Instruction        []byte     `db:"instruction" json:"-"`          // 序列化的版本指令
+	CdnManifest        []byte     `db:"cdn_manifest" json:"-"`         // HTTPS 站点配置及证书指纹，不含私钥
+	ExpiresAt          time.Time  `db:"expires_at" json:"-"`           // 到期时间
+	FirstEpoch         *uint64    `db:"first_epoch" json:"-"`          // 首次下发时的设备会话代次
+	LastDispatchEpoch  *uint64    `db:"last_dispatch_epoch" json:"-"`  // 最近下发时的设备会话代次
+	ReceiptID          []byte     `db:"receipt_id" json:"-"`           // 回执
+	ResultDigest       []byte     `db:"result_digest" json:"-"`        // 执行回执摘要
+	Verified           *bool      `db:"verified" json:"-"`             // 执行并通过验证
+	ErrorCode          *string    `db:"error_code" json:"-"`           // 错误代码
+	ExecutedUnderEpoch *uint64    `db:"executed_under_epoch" json:"-"` // 执行会话代次
+	ReceivedAt         *time.Time `db:"received_at" json:"-"`          // 接收时间
+}
+
+func (CDNRelease) TableName() string { return "cdn_releases" }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	pb "edge.local/platform/contracts/gen/control/v1"
+	"edge.local/platform/contracts/policy"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -161,7 +162,12 @@ func (s *Service) handshake(ctx context.Context, p *transport, machineID, certDi
 		if err != nil {
 			return nil, err
 		}
+		if err := s.saveCapabilities(ctx, machineID, h.Capabilities); err != nil {
+			s.release(c)
+			return nil, err
+		}
 		c.recovering = len(h.PendingReceipts) > 0
+		c.cdn = slices.Contains(h.Capabilities, policy.CDNCapability)
 		c.forwardProxy = slices.Contains(h.Capabilities, "proxy_forward_v1")
 		return c, nil
 	}
@@ -194,6 +200,9 @@ func (s *Service) step(ctx context.Context, p *transport, c *session, tick <-cha
 		case m.frame.GetLinkReport() != nil:
 			return s.acknowledge(ctx, c, m.frame.GetLinkReport())
 		case m.frame.GetResult() != nil:
+			if m.frame.GetResult().GetRequested().GetTarget().GetModule() == pb.Module_CDN {
+				return s.cdnReceipt(ctx, c, m.frame.GetResult())
+			}
 			return s.proxyReceipt(ctx, c, m.frame.GetResult())
 		default:
 			return nil, status.Error(codes.InvalidArgument, "unsupported control frame")
@@ -202,6 +211,11 @@ func (s *Service) step(ctx context.Context, p *transport, c *session, tick <-cha
 }
 
 func (s *Service) nextTask(ctx context.Context, c *session) (*pb.ControlFrame, error) {
+	// Only one release per module can be outstanding. A slow CDN deployment
+	// must not delay proxy credential revocation on the same machine.
+	if c.cdnPending != nil && c.cdnPending.ExecuteBeforeUnix <= time.Now().Unix() {
+		return nil, errExpired
+	}
 	if c.forwardProxy {
 		instruction, err := s.nextProxyRelease(ctx, c)
 		if err != nil {
@@ -209,6 +223,15 @@ func (s *Service) nextTask(ctx context.Context, c *session) (*pb.ControlFrame, e
 		}
 		if instruction != nil {
 			return &pb.ControlFrame{Body: &pb.ControlFrame_Instruction{Instruction: instruction}}, nil
+		}
+	}
+	if c.cdn && c.cdnPending == nil {
+		i, err := s.nextCDNRelease(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		if i != nil {
+			return &pb.ControlFrame{Body: &pb.ControlFrame_Instruction{Instruction: i}}, nil
 		}
 	}
 	return s.dispatch(ctx, c)

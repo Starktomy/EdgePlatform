@@ -73,6 +73,23 @@ message Site {
   bytes waf_ref = 7;
   bytes entitlement_id = 8;
   bytes cache_namespace = 9;
+  bytes project_id = 10;
+  // v1 uses a pinned socket, not a DNS name resolved on the request path.
+  // Only an HTTP origin can be activated. Pages and Wasm require future capabilities.
+  oneof backend {
+    CDNOrigin http_origin = 15;
+  }
+  // SHA-256 of the leaf DER in the local private certificate store.
+  bytes certificate_sha256 = 12;
+  uint32 public_cache_ttl_seconds = 13;
+  repeated string denied_paths = 14;
+}
+message CDNOrigin {
+  bytes address = 1;
+  uint32 port = 2;
+  string host = 3;
+  // Empty for plaintext. Otherwise require TLS and verify this server name.
+  string tls_name = 4;
 }
 message ProxyPlan {
   repeated Inbound inbounds = 1;

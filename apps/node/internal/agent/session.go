@@ -6,10 +6,12 @@ import (
 	"errors"
 	"log"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"time"
 
 	pb "edge.local/platform/contracts/gen/control/v1"
+	"edge.local/platform/contracts/policy"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -29,6 +31,11 @@ func Run(ctx context.Context, dir string) error {
 
 // RunWithProxy enables the local forward-proxy worker only on explicit opt-in.
 func RunWithProxy(ctx context.Context, dir, proxyDir string) error {
+	return RunWithWorkers(ctx, dir, proxyDir, "")
+}
+
+// RunWithWorkers enables only the local modules explicitly selected at startup.
+func RunWithWorkers(ctx context.Context, dir, proxyDir, cdnDir string) error {
 	s, err := openStore(dir, false)
 	if err != nil {
 		return err
@@ -38,10 +45,35 @@ func RunWithProxy(ctx context.Context, dir, proxyDir string) error {
 		return errors.New("proxy state requires --proxy-state")
 	}
 	if proxyDir != "" {
-		if err := prepareProxy(proxyDir); err != nil {
+		if err := prepareWorker(proxyDir); err != nil {
 			return err
 		}
 		s.proxyDir = proxyDir
+	}
+	if cdnDir == "" && s.CDN != nil {
+		return errors.New("CDN state requires --cdn-state")
+	}
+	if cdnDir != "" {
+		if err := prepareWorker(cdnDir); err != nil {
+			return err
+		}
+		info, err := os.Stat(cdnDir)
+		if err != nil {
+			return err
+		}
+		for _, other := range []string{dir, proxyDir} {
+			if other == "" {
+				continue
+			}
+			otherInfo, err := os.Stat(other)
+			if err != nil {
+				return err
+			}
+			if os.SameFile(info, otherInfo) {
+				return errors.New("workers need separate state directories")
+			}
+		}
+		s.cdnDir = cdnDir
 	}
 	boot := random(16)
 	var index, failures int
@@ -131,17 +163,25 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 		return errDisconnected
 	}
 	hello := &pb.Hello{BootId: boot, AgentVersion: "edge-node/0.1", Capabilities: []string{"link_probe"}}
+	hello.Capabilities = append(hello.Capabilities, telemetryCapability)
 	var replay []*pb.Result
 	if s.proxyDir != "" {
 		hello.Capabilities = append(hello.Capabilities, proxyCapability)
-		if s.Proxy != nil {
-			replay, err = s.Proxy.results()
-			if err != nil {
-				return err
-			}
-			for _, r := range replay {
-				hello.PendingReceipts = append(hello.PendingReceipts, r.ReceiptId)
-			}
+	}
+	if s.cdnDir != "" {
+		hello.Capabilities = append(hello.Capabilities, policy.CDNCapability)
+	}
+	for _, worker := range []*workerState{s.Proxy, s.CDN} {
+		if worker == nil {
+			continue
+		}
+		results, err := worker.results()
+		if err != nil {
+			return err
+		}
+		replay = append(replay, results...)
+		for _, r := range results {
+			hello.PendingReceipts = append(hello.PendingReceipts, r.ReceiptId)
 		}
 	}
 	for _, r := range s.Receipts {
@@ -163,6 +203,9 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 	until := start.Add(lease)
 	watchdog.Reset(time.Until(until))
 	log.Printf("control connected epoch=%d", s.Epoch)
+	telemetryCtx, stopTelemetry := context.WithCancel(ctx)
+	defer stopTelemetry()
+	go s.reportTelemetry(telemetryCtx, client, boot)
 	// Exactly one reader; this goroutine remains the only sender and writer
 	// of persistent state. Bound the receive queue to a single control frame.
 	frames := make(chan *pb.ControlFrame, 1)
@@ -211,16 +254,18 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 			return err
 		}
 	}
-	// One background Fetch / Execute at a time, with the control loop still
-	// renewing leases, answering probes and owning all writes to state.json.
-	var applying <-chan proxyOutcome
+	// One background Fetch / Execute per module. The control loop owns
+	// all writes to state.json and the authenticated stream.
+	current := make(map[pb.Module]*pb.Instruction)
+	completed := make(chan workerOutcome, 2)
 	defer func() {
 		cancel()
-		if applying != nil {
+		for len(current) > 0 {
 			// The RPC may already have completed when the stream broke.
-			out := <-applying
+			out := <-completed
+			delete(current, out.module)
 			if out.result != nil {
-				if err := s.queueProxyResult(out.result); err != nil {
+				if err := s.queueWorkerResult(out.result); err != nil {
 					sessionErr = err
 				}
 			}
@@ -232,12 +277,12 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 		select {
 		case <-ctx.Done():
 			return errDisconnected
-		case out := <-applying:
-			applying = nil
+		case out := <-completed:
+			delete(current, out.module)
 			if out.err != nil {
 				return out.err
 			}
-			if err := s.queueProxyResult(out.result); err != nil {
+			if err := s.queueWorkerResult(out.result); err != nil {
 				return err
 			}
 			if err := sendResult(out.result); err != nil {
@@ -288,15 +333,19 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 			case *pb.ControlFrame_Drain:
 				return errDisconnected
 			case *pb.ControlFrame_Instruction:
-				if applying != nil {
-					if !proto.Equal(body.Instruction, s.Proxy.Latest) {
+				module := body.Instruction.GetDesired().GetTarget().GetModule()
+				if prev := current[module]; prev != nil {
+					if !proto.Equal(body.Instruction, prev) {
 						return errRejected
 					}
 					continue
 				}
-				applying, err = s.startProxy(ctx, client, w.Session, body.Instruction)
+				started, err := s.startWorker(ctx, client, w.Session, body.Instruction, completed)
 				if err != nil {
 					return err
+				}
+				if started {
+					current[module] = body.Instruction
 				}
 			default:
 				return errFrame
@@ -338,8 +387,8 @@ func (s *store) ack(a *pb.ReceiptAck) error {
 	default:
 		return errFrame
 	}
-	if s.proxyDir != "" {
-		if ok, err := s.proxyAck(a.ReceiptId); ok || err != nil {
+	for _, w := range []*workerState{s.Proxy, s.CDN} {
+		if ok, err := s.workerAck(w, a.ReceiptId); ok || err != nil {
 			return err
 		}
 	}

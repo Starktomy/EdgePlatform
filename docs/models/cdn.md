@@ -16,6 +16,8 @@
 | `kind` | 业务类型 | `VARCHAR(24) NOT NULL DEFAULT 'cdn' CHECK(kind='cdn')` | `string` |
 | `revision` | 版本 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
 | `config_ref` | 配置引用 | `VARBINARY(512) NOT NULL` | `[]byte` |
+| `label` | 显示名称 | `VARCHAR(256) NOT NULL DEFAULT ''` | `string` |
+| `enabled` | 运行开关 | `BOOLEAN NOT NULL DEFAULT TRUE` | `bool` |
 
 ```sql
 UNIQUE(project_id,id)
@@ -255,4 +257,35 @@ UNIQUE(job_id)
 CHECK(action_key IN ('purge','prefetch'))
 FOREIGN KEY(site_id) REFERENCES cdn_sites(id)
 FOREIGN KEY(job_id) REFERENCES jobs(id)
+```
+
+## CDNRelease · 绑定实例的 HTTPS 清单和探测回执
+
+表 `cdn_releases`
+
+| 字段 | 含义 | SQL 定义 | Go 类型 |
+| --- | --- | --- | --- |
+| `operation_id` | 部署操作 | `BINARY(16) PRIMARY KEY` | `[]byte` |
+| `machine_id` | 物理或虚拟设备 | `BINARY(16) NOT NULL` | `[]byte` |
+| `assignment_id` | 副本部署 | `BINARY(16) NOT NULL` | `[]byte` |
+| `module` | 执行模块 | `SMALLINT UNSIGNED NOT NULL DEFAULT 3 CHECK(module=3)` | `uint16` |
+| `revision` | 版本 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
+| `artifact_id` | 制品 | `BINARY(16) NOT NULL UNIQUE` | `[]byte` |
+| `instruction` | 序列化的版本指令 | `VARBINARY(1024) NOT NULL` | `[]byte` |
+| `cdn_manifest` | HTTPS 站点配置及证书指纹，不含私钥 | `MEDIUMBLOB` | `[]byte` |
+| `expires_at` | 到期时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+| `first_epoch` | 首次下发时的设备会话代次 | `BIGINT UNSIGNED` | `*uint64` |
+| `last_dispatch_epoch` | 最近下发时的设备会话代次 | `BIGINT UNSIGNED` | `*uint64` |
+| `receipt_id` | 回执 | `BINARY(16) UNIQUE` | `[]byte` |
+| `result_digest` | 执行回执摘要 | `BINARY(32)` | `[]byte` |
+| `verified` | 执行并通过验证 | `BOOLEAN` | `*bool` |
+| `error_code` | 错误代码 | `VARCHAR(64)` | `*string` |
+| `executed_under_epoch` | 执行会话代次 | `BIGINT UNSIGNED` | `*uint64` |
+| `received_at` | 接收时间 | `DATETIME(6)` | `*time.Time` |
+
+```sql
+UNIQUE(machine_id,revision)
+CHECK(first_epoch<=last_dispatch_epoch)
+FOREIGN KEY(machine_id,assignment_id) REFERENCES assignments(machine_id,id)
+FOREIGN KEY(assignment_id,module) REFERENCES assignments(id,module)
 ```

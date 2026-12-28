@@ -1,0 +1,277 @@
+use crate::{
+    local::{
+        self,
+        workload_server::{Workload, WorkloadServer},
+    },
+    pb,
+    snapshot::{Runtime, SCHEMA, Snapshot, now_ms},
+};
+use anyhow::{Result, ensure};
+use async_trait::async_trait;
+use openssl::{
+    hash::MessageDigest,
+    ssl::{SslConnector, SslMethod},
+    x509::verify::X509VerifyFlags,
+};
+use pingora::{server::ShutdownWatch, services::background::BackgroundService};
+use std::{
+    net::TcpStream,
+    sync::{Arc, atomic::Ordering},
+    time::{Duration, Instant},
+};
+use tokio_stream::wrappers::UnixListenerStream;
+use tonic::{
+    Request, Response, Status,
+    transport::{Server, server::UdsConnectInfo},
+};
+
+pub struct Control {
+    pub state: Arc<Runtime>,
+    pub socket: std::os::unix::net::UnixListener,
+}
+#[async_trait]
+impl BackgroundService for Control {
+    async fn start(&self, mut stop: ShutdownWatch) {
+        let socket =
+            tokio::net::UnixListener::from_std(self.socket.try_clone().expect("control listener"))
+                .expect("tokio listener");
+        let worker = WorkloadServer::new(self.state.clone()).max_decoding_message_size(8192);
+        if Server::builder()
+            .concurrency_limit_per_connection(8)
+            .add_service(worker)
+            .serve_with_incoming_shutdown(UnixListenerStream::new(socket), async move {
+                let _ = stop.changed().await;
+            })
+            .await
+            .is_err()
+        {
+            eprintln!("edge-cdn control server stopped");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn local_request<T>(r: Request<T>) -> Result<T, Status> {
+    let uid = r
+        .extensions()
+        .get::<UdsConnectInfo>()
+        .and_then(|c| c.peer_cred.as_ref())
+        .map(|peer| peer.uid());
+    if uid != Some(rustix::process::geteuid().as_raw()) {
+        return Err(Status::permission_denied("untrusted local peer"));
+    }
+    Ok(r.into_inner())
+}
+
+// Pin every host to the exact provisioned leaf. No request is forwarded to
+// the origin by a control probe, and the probe cannot dial a remote address.
+fn check_tls(state: &Runtime, snap: &Snapshot) -> Result<()> {
+    let until = Instant::now() + Duration::from_secs(10);
+    for (name, route) in &snap.routes {
+        ensure!(Instant::now() < until, "probe deadline");
+        let timeout = Duration::from_secs(2);
+        let tcp = TcpStream::connect_timeout(&state.cfg.listen, timeout)?;
+        tcp.set_read_timeout(Some(timeout))?;
+        tcp.set_write_timeout(Some(timeout))?;
+        let mut ctx = SslConnector::builder(SslMethod::tls())?;
+        ctx.cert_store_mut().add_cert(route.chain[0].clone())?;
+        ctx.cert_store_mut()
+            .set_flags(X509VerifyFlags::PARTIAL_CHAIN)?;
+        let stream = ctx.build().connect(name, tcp)?;
+        let cert = stream
+            .ssl()
+            .peer_certificate()
+            .ok_or_else(|| anyhow::anyhow!("no leaf"))?;
+        ensure!(
+            cert.digest(MessageDigest::sha256())?.as_ref() == route.fingerprint,
+            "unexpected certificate"
+        );
+    }
+    Ok(())
+}
+
+impl Runtime {
+    fn apply(&self, r: local::ExecuteRequest) -> Result<(), &'static str> {
+        let mut guard = self.last.lock().map_err(|_| "state_unavailable")?;
+        let i = r.instruction.as_ref().ok_or("missing_instruction")?;
+        let v = i.desired.as_ref().ok_or("missing_version")?;
+        if let Some(previous) = guard.as_ref() {
+            let old = previous.instruction.as_ref().ok_or("bad_checkpoint")?;
+            let prior = old.desired.as_ref().ok_or("bad_checkpoint")?;
+            if r.session_epoch < previous.session_epoch
+                || v.target != prior.target
+                || v.revision < prior.revision
+                || (v.revision == prior.revision
+                    && (v != prior || i.artifact_sha256 != old.artifact_sha256))
+                || (i.operation_id == old.operation_id && i != old)
+            {
+                return Err("stale_or_conflicting_version");
+            }
+        }
+        let next = Arc::new(
+            Self::load(&self.cfg, &r, false, self.current.load_full().as_deref())
+                .map_err(|_| "invalid_cdn_snapshot")?,
+        );
+        if now_ms() / 1000 >= i.execute_before_unix || !next.live() {
+            return Err("expired_snapshot");
+        }
+        let previous = self.current.swap(Some(next.clone()));
+        let draining = self.draining.swap(false, Ordering::AcqRel);
+        let outcome = check_tls(self, &next)
+            .map_err(|_| "tls_probe_failed")
+            .and_then(|_| {
+                if now_ms() / 1000 >= i.execute_before_unix || !next.live() {
+                    return Err("expired_snapshot");
+                }
+                self.persist(&r).map_err(|_| "checkpoint_failed")
+            });
+        if outcome.is_err() {
+            self.current.store(previous);
+            self.draining.store(draining, Ordering::Release);
+        } else {
+            *guard = Some(r);
+        }
+        outcome
+    }
+    fn health(&self) -> pb::Health {
+        let snapshot = self.current.load_full();
+        let ready = snapshot.as_ref().is_some_and(|s| {
+            !s.degraded
+                && s.live()
+                && !s.routes.is_empty()
+                && s.routes.values().all(|r| r.expires > now_ms())
+        }) && !self.draining.load(Ordering::Acquire);
+        pb::Health {
+            active: snapshot.map(|s| s.version.clone()),
+            ready,
+            reason_code: if ready {
+                String::new()
+            } else {
+                "not_serving".into()
+            },
+            last_probe_unix_ms: 0,
+        }
+    }
+}
+
+#[tonic::async_trait]
+impl Workload for Arc<Runtime> {
+    async fn describe(
+        &self,
+        r: Request<local::DescribeRequest>,
+    ) -> Result<Response<local::Capabilities>, Status> {
+        local_request(r)?;
+        Ok(Response::new(local::Capabilities {
+            module: pb::Module::Cdn as i32,
+            build_id: env!("CARGO_PKG_VERSION").into(),
+            features: vec!["cdn_https_v1".into()],
+            schema_versions: vec![SCHEMA],
+        }))
+    }
+    async fn execute(
+        &self,
+        r: Request<local::ExecuteRequest>,
+    ) -> Result<Response<pb::Result>, Status> {
+        let r = local_request(r)?;
+        let i = r
+            .instruction
+            .clone()
+            .ok_or_else(|| Status::invalid_argument("missing instruction"))?;
+        let mut receipt = vec![0; 16];
+        openssl::rand::rand_bytes(&mut receipt)
+            .map_err(|_| Status::internal("receipt generation failed"))?;
+        let epoch = r.session_epoch;
+        let state = self.clone();
+        let outcome = tokio::task::spawn_blocking(move || state.apply(r))
+            .await
+            .map_err(|_| Status::internal("apply failed"))?;
+        let mut result = pb::Result {
+            receipt_id: receipt,
+            operation_id: i.operation_id,
+            requested: i.desired.clone(),
+            active: self.health().active,
+            executed_under_epoch: epoch,
+            coordinator_epoch: i.coordinator_epoch,
+            ..Default::default()
+        };
+        match outcome {
+            Ok(()) => {
+                result.state = pb::ResultState::Verified as i32;
+                result.evidence_sha256 = i.desired.unwrap().content_sha256;
+            }
+            Err(code) => {
+                result.state = pb::ResultState::Failed as i32;
+                result.error_code = code.to_owned();
+            }
+        }
+        Ok(Response::new(result))
+    }
+    async fn status(
+        &self,
+        r: Request<local::StatusRequest>,
+    ) -> Result<Response<local::StatusResponse>, Status> {
+        let r = local_request(r)?;
+        let health = self.health();
+        if health.active.as_ref().is_some_and(|a| a.target != r.target) {
+            return Err(Status::not_found("target"));
+        }
+        Ok(Response::new(local::StatusResponse {
+            health: Some(health),
+            active_connections: self.inflight.load(Ordering::Relaxed),
+            ..Default::default()
+        }))
+    }
+    async fn probe(
+        &self,
+        r: Request<local::ProbeRequest>,
+    ) -> Result<Response<local::ProbeResult>, Status> {
+        let r = local_request(r)?;
+        let mut health = self.health();
+        let snap = self
+            .current
+            .load_full()
+            .filter(|s| Some(&s.version) == r.expected.as_ref())
+            .ok_or_else(|| Status::failed_precondition("version mismatch"))?;
+        let state = self.clone();
+        let probe = snap.clone();
+        if !health.ready
+            || tokio::task::spawn_blocking(move || check_tls(&state, &probe))
+                .await
+                .map_err(|_| Status::internal("probe failed"))?
+                .is_err()
+        {
+            return Err(Status::unavailable("listener not ready"));
+        }
+        health.last_probe_unix_ms = now_ms();
+        Ok(Response::new(local::ProbeResult {
+            health: Some(health),
+            evidence_sha256: snap.version.content_sha256.clone(),
+            ..Default::default()
+        }))
+    }
+    async fn drain(
+        &self,
+        r: Request<local::DrainRequest>,
+    ) -> Result<Response<local::DrainState>, Status> {
+        let r = local_request(r)?;
+        let _lock = self
+            .last
+            .lock()
+            .map_err(|_| Status::internal("state unavailable"))?;
+        if r.operation_id.len() != 16
+            || !self
+                .current
+                .load()
+                .as_ref()
+                .is_some_and(|s| s.version.target == r.target)
+        {
+            return Err(Status::invalid_argument("unknown target"));
+        }
+        self.draining.store(true, Ordering::Release);
+        Ok(Response::new(local::DrainState {
+            accepting: false,
+            remaining_connections: self.inflight.load(Ordering::Relaxed),
+            usage_flushed: false,
+        }))
+    }
+}

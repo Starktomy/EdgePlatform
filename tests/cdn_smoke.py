@@ -1,0 +1,245 @@
+"""Optional Rust worker exercise on the disposable enrolled machine."""
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+import socket
+import ssl
+import subprocess
+import threading
+from time import monotonic, sleep
+
+
+class Origin(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        if self.headers.get('X-Forwarded-Proto') != 'https' or self.headers.get('Host') != 'origin.test':
+            self.send_error(400)
+            return
+        body = (self.server.label + self.path).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "public,max-age=120")
+        if self.path == '/personal':
+            self.send_header("Set-Cookie", "private=1")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+def provision(directory, host):
+    key = directory / 'incoming.key'
+    chain = directory / 'incoming.crt'
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                    '-subj', '/CN=' + host, '-addext', 'subjectAltName=DNS:' + host,
+                    '-keyout', key, '-out', chain], check=True, stderr=subprocess.DEVNULL)
+    fingerprint = sha256(ssl.PEM_cert_to_DER_cert(chain.read_text())).hexdigest()
+    for path in (key, chain):
+        path.chmod(0o600)
+        path.rename(directory / (fingerprint + path.suffix))
+    return fingerprint
+
+
+class CDN:
+    def __init__(self, directory, work, machine):
+        self.directory = directory
+        self.machine = machine
+        self.state = work / 'cdn'
+        self.certs = self.state / 'certs'
+        self.state.mkdir(mode=0o700)
+        self.certs.mkdir(mode=0o700)
+        self.origins = []
+        self.process = None
+        self.revision = 0
+        self.keys = {name: provision(self.certs, name) for name in ('a.test', 'b.test')}
+        upstream_key = provision(self.state, 'origin.test')
+        self.upstream_ca = self.state / (upstream_key + '.crt')
+        upstream_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        upstream_tls.load_cert_chain(self.upstream_ca, self.state / (upstream_key + '.key'))
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            self.port = listener.getsockname()[1]
+            self.listen = '127.0.0.1:' + str(self.port)
+            for letter in ['alpha', 'beta', 'new']:
+                origin = ThreadingHTTPServer(('127.0.0.1', 0), Origin)
+                origin.label = letter
+                if letter == 'new':
+                    origin.socket = upstream_tls.wrap_socket(origin.socket, server_side=True)
+                threading.Thread(target=origin.serve_forever, daemon=True).start()
+                self.origins.append(origin)
+        self.sites = [
+            dict(id=('%02x' % i) * 16, project=('%02x' % (i + 10)) * 16,
+                 entitlement=('%02x' % (i + 20)) * 16, hosts=[h], certificate_sha256=self.keys[h],
+                 origin=self.address(i - 1), host='origin.test', public_cache_ttl_seconds=60,
+                 cache_namespace='ac' * 16, denied_paths=['/denied'])
+            for i, h in enumerate(self.keys, 1)
+        ]
+
+    def address(self, i):
+        return '127.0.0.1:' + str(self.origins[i].server_port)
+
+    def start(self):
+        args = [os.environ['EDGE_CDN_BIN'], '--state', self.state, '--listen', self.listen,
+                '--machine', self.machine]
+        for i in range(len(self.origins)):
+            args.extend(['--allow-origin', self.address(i)])
+        self.process = subprocess.Popen(args, env=dict(os.environ, SSL_CERT_FILE=str(self.upstream_ca)))
+        until = monotonic() + 10
+        while monotonic() < until:
+            assert self.process.poll() is None, 'edge-cdn exited'
+            if (self.state / 'worker.sock').exists():
+                try:
+                    with socket.create_connection(('127.0.0.1', self.port), timeout=.2):
+                        return
+                except OSError:
+                    pass
+            sleep(.05)
+        raise AssertionError('edge-cdn failed to listen')
+
+    def stop(self):
+        if self.process:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+                raise
+
+    def close(self):
+        self.stop()
+        for origin in self.origins:
+            origin.shutdown()
+            origin.server_close()
+
+    def publish(self, sites, success=True, lifetime=600):
+        expires = datetime.now(timezone.utc) + timedelta(seconds=lifetime)
+        plan = dict(machine=self.machine, listen=self.listen, sites=sites, base_revision=self.revision,
+                    expires_at=expires.isoformat())
+        path = self.state / 'plan.json'
+        path.write_text(json.dumps(plan))
+        api = self.directory / 'edge-api'
+        rev = int(subprocess.check_output([api, 'cdn-publish-dev', path], timeout=8))
+        assert rev == self.revision + 1
+        self.revision = rev
+        assert subprocess.run([api, 'cdn-publish-dev', path], timeout=8, capture_output=True).returncode != 0
+        until = monotonic() + 22
+        while monotonic() < until:
+            assert self.process.poll() is None
+            status = json.loads(subprocess.check_output([api, 'cdn-status-dev', self.machine], timeout=5))
+            if status['revision'] == rev and not status['pending']:
+                assert status['verified'] == success, status
+                if success:
+                    assert status['last_verified_revision'] == rev
+                else:
+                    assert status['error'] and status['last_verified_revision'] < rev
+                return expires
+            sleep(.15)
+        raise AssertionError(('missing CDN receipt', status))
+
+    def get(self, host='a.test', path='/', header=None, http2=False, status=200):
+        cert = self.certs / (self.keys[host] + '.crt')
+        args = ['curl', '--noproxy', '*', '--http2' if http2 else '--http1.1',
+                '--silent', '--show-error', '--max-time', '5', '--include', '--cacert', cert,
+                '--resolve', f'{host}:{self.port}:127.0.0.1', f'https://{host}:{self.port}{path}']
+        if header:
+            args.extend(['-H', header])
+        result = subprocess.check_output(args, timeout=8)
+        head, body = result.split(b'\r\n\r\n', 1)
+        assert int(head.split()[1]) == status, head
+        if http2:
+            assert head.startswith(b'HTTP/2 '), head
+        fields = dict(line.lower().split(b': ', 1) for line in head.split(b'\r\n')[1:] if b': ' in line)
+        return body, fields.get(b'x-edge-cache')
+
+    def assert_no_tls(self, host):
+        context = ssl.create_default_context(cafile=str(self.certs / (self.keys[host] + '.crt')))
+        try:
+            with socket.create_connection(('127.0.0.1', self.port), timeout=3) as sock:
+                with context.wrap_socket(sock, server_hostname=host):
+                    raise AssertionError("unavailable host still accepting TLS")
+        except ssl.SSLError:
+            pass
+
+    def exercise(self):
+        self.publish(self.sites)
+        assert self.get() == (b'alpha/', b'miss')
+        assert self.get() == (b'alpha/', b'hit')
+        assert self.get('b.test') == (b'beta/', b'miss')
+        assert self.get('b.test', http2=True)[0] == b'beta/'
+        self.get(header='Host: b.test', status=421)
+        self.get(path='/denied/file', status=403)
+        assert self.get(header='Cookie: private=1')[1] == b'bypass'
+        assert self.get(header='Authorization: Bearer test')[1] == b'bypass'
+        assert self.get(path='/personal')[1] == b'bypass'
+        assert self.get(path='/q?a=1&a=2')[0] == b'alpha/q?a=1&a=2'
+        assert self.get(path='/q?a=2&a=1')[0] == b'alpha/q?a=2&a=1'
+        self.sites[0].update(origin=self.address(2), tls_name='origin.test')
+        self.publish(self.sites)
+        assert self.get() == (b'new/', b'miss')
+        assert self.get('b.test') == (b'beta/', b'hit')
+        bad = dict(self.sites[0], certificate_sha256=self.keys['b.test'])
+        self.publish([bad, self.sites[1]], False)
+        assert self.get()[0] == b'new/'
+        self.publish([dict(self.sites[0], origin='127.0.0.1:1')], False)
+        assert self.get('b.test')[0] == b'beta/'
+        self.stop()
+        self.start()
+        assert self.get()[0] == b'new/'
+        # An unsafe key blocks only its own site during cold recovery. A new
+        # bad release still gets rejected as a whole.
+        self.stop()
+        key = self.certs / (self.keys['a.test'] + '.key')
+        key.chmod(0o640)
+        self.start()
+        self.assert_no_tls('a.test')
+        assert self.get('b.test')[0] == b'beta/'
+        self.publish(self.sites, False)
+        self.assert_no_tls('a.test')
+        assert self.get('b.test')[0] == b'beta/'
+        key.chmod(0o600)
+        self.publish(self.sites)
+        assert self.get()[0] == b'new/'
+        print('OK  Rust/Pingora two-site HTTPS, HTTP/2, cache isolation, origin switch, rejection and restart')
+
+    def after_switch(self):
+        assert self.get()[0] == b'new/'
+        assert self.get() == (b'new/', b'hit')
+        self.sites[0]['cache_namespace'] = 'cd' * 16
+        self.publish(self.sites)
+        assert self.get() == (b'new/', b'miss')
+        assert self.get() == (b'new/', b'hit')
+        # A later configuration rollback must not resurrect the first namespace.
+        self.sites[0]['cache_namespace'] = 'ac' * 16
+        self.publish(self.sites)
+        assert self.get() == (b'new/', b'miss')
+        # The release checks the edge TLS endpoint. A wrong origin identity
+        # must still fail on the data path even if an old pool is warm.
+        self.publish([dict(self.sites[0], tls_name='wrong.test'), self.sites[1]])
+        self.get(status=502)
+        assert self.get('b.test')[0] == b'beta/'
+        self.publish([])
+        self.assert_no_tls('a.test')
+        self.assert_no_tls('b.test')
+        print('OK  New control owner, namespace change and host retirement')
+
+    def short_lease(self):
+        self.expires = self.publish(self.sites, lifetime=18)
+
+    def offline_expiry(self):
+        # The agent is stopped. Existing local authorization is finite and
+        # cannot be extended by restarting the data plane.
+        assert self.get()[0] == b'new/'
+        assert self.get() == (b'new/', b'hit')
+        sleep(max(0, (self.expires - datetime.now(timezone.utc)).total_seconds()) + .1)
+        self.assert_no_tls('a.test')
+        self.assert_no_tls('b.test')
+        self.stop()
+        self.start()
+        self.assert_no_tls('a.test')
+        self.assert_no_tls('b.test')
+        print('OK  Offline service before expiry, no access after expiry or cold restart')
