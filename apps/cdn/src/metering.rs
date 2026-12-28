@@ -69,6 +69,7 @@ impl Counts {
 struct State {
     counters: HashMap<Key, Counts>,
     next_sequence: HashMap<[u8; 16], u64>,
+    dirty: bool,
 }
 
 pub struct Metering {
@@ -107,6 +108,7 @@ impl Metering {
             state: Mutex::new(State {
                 counters: HashMap::new(),
                 next_sequence,
+                dirty: true,
             }),
         }))
     }
@@ -145,6 +147,12 @@ impl Metering {
             .state
             .lock()
             .map_err(|_| anyhow!("metering state poisoned"))?;
+        // Acknowledged files may be removed only after their high-water mark
+        // survives a restart, including files recovered by open().
+        if state.dirty {
+            save_sequences(&self.dir, &state.next_sequence)?;
+            state.dirty = false;
+        }
         if state.counters.is_empty() {
             return Ok(0);
         }
@@ -155,29 +163,33 @@ impl Metering {
                 .or_default()
                 .push((*key, *counts));
         }
-        let previous_sequences = state.next_sequence.clone();
-        let mut batches = Vec::with_capacity(grouped.len());
+        let mut written = 0;
         for (context, entries) in grouped {
-            let sequence = state.next_sequence.entry(context.meter_epoch).or_insert(0);
-            *sequence = sequence
-                .checked_add(1)
-                .ok_or_else(|| anyhow!("usage sequence exhausted"))?;
-            let batch = build_batch(context, *sequence, entries)
-                .context("build immutable CDN usage batch")?;
-            batches.push(batch);
-        }
-        for batch in &batches {
-            persist_batch(&self.dir, batch)?;
-        }
-        if let Err(error) = save_sequences(&self.dir, &state.next_sequence) {
-            for batch in &batches {
-                let _ = fs::remove_file(batch_path(&self.dir, &batch.batch_id));
+            // Each site contributes at most three usage lines.
+            for chunk in entries.chunks(4096 / 3) {
+                let sequence = state
+                    .next_sequence
+                    .get(&context.meter_epoch)
+                    .copied()
+                    .unwrap_or(0)
+                    .checked_add(1)
+                    .ok_or_else(|| anyhow!("usage sequence exhausted"))?;
+                let batch = build_batch(context, sequence, chunk.to_vec())
+                    .context("build immutable CDN usage batch")?;
+                persist_batch(&self.dir, &batch)?;
+                // A renamed batch is the source of truth even if checkpointing
+                // fails. Never turn the same counters into another batch.
+                state.next_sequence.insert(context.meter_epoch, sequence);
+                state.dirty = true;
+                for (key, _) in chunk {
+                    state.counters.remove(key);
+                }
+                save_sequences(&self.dir, &state.next_sequence)?;
+                state.dirty = false;
+                written += 1;
             }
-            state.next_sequence = previous_sequences;
-            return Err(error);
         }
-        state.counters.clear();
-        Ok(batches.len())
+        Ok(written)
     }
 
     async fn upload_pending(&self) {
@@ -240,11 +252,13 @@ impl BackgroundService for MeteringService {
             }
             if let Err(error) = self.meter.flush() {
                 eprintln!("CDN usage batch failed: {error}");
+                continue;
             }
             self.meter.upload_pending().await;
         }
-        let _ = self.meter.flush();
-        self.meter.upload_pending().await;
+        if self.meter.flush().is_ok() {
+            self.meter.upload_pending().await;
+        }
     }
 }
 
@@ -413,8 +427,8 @@ fn persist_batch(dir: &Path, batch: &pb::UsageBatch) -> Result<()> {
     file.write_all(&raw)?;
     file.sync_all()?;
     drop(file);
+    // save_sequences syncs the directory for both renames before upload.
     fs::rename(&temporary, &target)?;
-    File::open(dir)?.sync_all()?;
     Ok(())
 }
 
@@ -436,6 +450,9 @@ fn pending_batches(dir: &Path) -> Result<Vec<pb::UsageBatch>> {
         let batch = pb::UsageBatch::decode(fs::read(entry.path())?.as_slice())?;
         ensure!(
             batch.batch_id.len() == 16
+                && batch.meter_epoch.len() == 16
+                && batch.sequence > 0
+                && batch.payload_sha256 == Sha256::digest(&batch.payload).as_slice()
                 && entry.file_name().to_string_lossy() == file_name(&batch.batch_id),
             "invalid usage batch name"
         );
@@ -530,6 +547,24 @@ mod tests {
         reopened.record(context, [3; 16], [4; 16], true, 10);
         assert_eq!(reopened.flush().unwrap(), 1);
         assert_eq!(pending_batches(&reopened.dir).unwrap()[0].sequence, 2);
+        // An error after the first group must not duplicate persisted traffic.
+        let other = MeterContext {
+            policy_revision: 8,
+            ..context
+        };
+        reopened.record(context, [3; 16], [4; 16], true, 25);
+        reopened.record(other, [3; 16], [4; 16], true, 30);
+        let blocker = reopened.dir.join(".sequences.tmp");
+        fs::create_dir(&blocker).unwrap();
+        assert!(reopened.flush().is_err());
+        fs::remove_dir(blocker).unwrap();
+        assert_eq!(reopened.flush().unwrap(), 1);
+        let batches = pending_batches(&reopened.dir).unwrap();
+        assert_eq!(
+            batches.iter().map(|b| b.sequence).collect::<Vec<_>>(),
+            vec![2, 3, 4]
+        );
+        assert_eq!(batches[2].policy_revision, 8);
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -80,7 +80,7 @@ func (s *Service) queryUsage(ctx context.Context, where string, args []any, pref
  JOIN quota_pools q ON q.id=qp.pool_id
  WHERE `+where+`
  GROUP BY ub.id, ul.metric, q.unit_key
- ORDER BY MAX(ub.end_ms) DESC, ub.id DESC
+ ORDER BY MAX(ub.end_ms) DESC, ub.id DESC, ul.metric ASC
  LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, err

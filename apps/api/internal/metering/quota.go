@@ -29,18 +29,17 @@ type quotaPeriod struct {
 	outstanding uint64
 	endAt       time.Time
 	billed      uint64
-	grant       []byte
 }
 
-func (p *quotaPeriod) rate(quantity uint64) uint64 {
-	if p.ratioNum == 0 {
-		return quantity
+func unitFor(metric string) string {
+	switch metric {
+	case "cdn_request":
+		return "requests"
+	case "cdn_bandwidth_sample":
+		return "bytes_per_second"
+	default:
+		return "bytes"
 	}
-	billed, err := scaledUnits(quantity, p.ratioNum, p.ratioDen)
-	if err != nil {
-		return quantity
-	}
-	return billed
 }
 
 func ensureQuota(ctx context.Context, tx *sql.Tx, project, entitlement []byte, metric string, at time.Time) (*quotaPeriod, error) {
@@ -63,8 +62,8 @@ func ensureQuota(ctx context.Context, tx *sql.Tx, project, entitlement []byte, m
 	ceiling := quotaBytes(policyRaw, metric)
 
 	if _, err = tx.ExecContext(ctx, `INSERT INTO quota_pools(id,project_id,metric,unit_key,policy_digest)
- VALUES(?,?,?,'bytes',?) ON DUPLICATE KEY UPDATE policy_digest=VALUES(policy_digest)`,
-		poolID, project, metric, policyDigest[:]); err != nil {
+ VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE unit_key=VALUES(unit_key),policy_digest=VALUES(policy_digest)`,
+		poolID, project, metric, unitFor(metric), policyDigest[:]); err != nil {
 		return nil, err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO quota_periods
@@ -94,16 +93,6 @@ func ensureQuota(ctx context.Context, tx *sql.Tx, project, entitlement []byte, m
 	}
 	period.ratioNum, period.ratioDen = ratioNum, ratioDen
 	return period, nil
-}
-
-func quotaPeriodID(project, metric string, at time.Time) ([]byte, error) {
-	raw, err := hex.DecodeString(project)
-	if err != nil || len(raw) != 16 {
-		return nil, ErrInvalid
-	}
-	poolID := stableID("quota/pool", strings.ToLower(project), metric)
-	start := time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, time.UTC)
-	return stablePeriodID(poolID, start), nil
 }
 
 func stableID(parts ...string) []byte {

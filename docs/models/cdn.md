@@ -358,3 +358,19 @@ CHECK(first_epoch<=last_dispatch_epoch)
 FOREIGN KEY(machine_id,assignment_id) REFERENCES assignments(machine_id,id)
 FOREIGN KEY(assignment_id,module) REFERENCES assignments(id,module)
 ```
+
+## CDNReleaseSite · 保留已发布站点的计量归属，清单清理后仍可核验
+
+表 `cdn_release_sites`
+
+| 字段 | 含义 | SQL 定义 | Go 类型 |
+| --- | --- | --- | --- |
+| `operation_id` | 部署操作 | `BINARY(16) NOT NULL` | `[]byte` |
+| `site_id` | 站点 | `BINARY(16) NOT NULL` | `[]byte` |
+| `project_id` | 项目 | `BINARY(16) NOT NULL` | `[]byte` |
+| `entitlement_id` | 服务权益 | `BINARY(16) NOT NULL` | `[]byte` |
+
+```sql
+PRIMARY KEY(operation_id,site_id)
+FOREIGN KEY(operation_id) REFERENCES cdn_releases(operation_id)
+```

@@ -110,6 +110,16 @@ func PublishCDNPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, base uint
 	if err != nil {
 		return PublishedCDN{}, err
 	}
+	// Keep a non-secret ownership index for delayed usage after the manifest is retired.
+	for _, site := range plan.Sites {
+		if len(site.GetId()) != 16 || len(site.GetEntitlementId()) != 16 || len(site.GetProjectId()) != 16 {
+			return PublishedCDN{}, ErrCDNInvalid
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO cdn_release_sites(operation_id,site_id,project_id,entitlement_id)
+ VALUES(?,?,?,?)`, i.OperationId, site.Id, site.ProjectId, site.EntitlementId); err != nil {
+			return PublishedCDN{}, err
+		}
+	}
 	if _, err = tx.ExecContext(ctx, `UPDATE cdn_releases SET cdn_manifest=NULL WHERE machine_id=? AND revision<? AND cdn_manifest IS NOT NULL`, machine, revision); err != nil {
 		return PublishedCDN{}, err
 	}

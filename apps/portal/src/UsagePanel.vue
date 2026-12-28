@@ -20,7 +20,8 @@ defineExpose({ refresh: usage.refresh })
 
 function quantity(value: string, unit: string) {
   const n = BigInt(value)
-  if (unit !== 'bytes') return n.toLocaleString('zh-CN') + ' ' + unit
+  if (unit === 'requests') return n.toLocaleString('zh-CN') + ' 次'
+  if (unit !== 'bytes' && unit !== 'bytes_per_second') return n.toLocaleString('zh-CN') + ' ' + unit
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
   let scaled = n
   let index = 0
@@ -28,7 +29,7 @@ function quantity(value: string, unit: string) {
     scaled = (scaled + 512n) / 1024n
     index++
   }
-  return scaled.toLocaleString('zh-CN') + ' ' + units[index]
+  return scaled.toLocaleString('zh-CN') + ' ' + units[index] + (unit === 'bytes_per_second' ? '/s' : '')
 }
 </script>
 

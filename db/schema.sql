@@ -2383,3 +2383,13 @@ CREATE TABLE cdn_releases (
   FOREIGN KEY(machine_id,assignment_id) REFERENCES assignments(machine_id,id),
   FOREIGN KEY(assignment_id,module) REFERENCES assignments(id,module)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- @model cdn CDNReleaseSite 保留已发布站点的计量归属，清单清理后仍可核验
+CREATE TABLE cdn_release_sites (
+  operation_id BINARY(16) NOT NULL,
+  site_id BINARY(16) NOT NULL,
+  project_id BINARY(16) NOT NULL,
+  entitlement_id BINARY(16) NOT NULL,
+  PRIMARY KEY(operation_id,site_id),
+  FOREIGN KEY(operation_id) REFERENCES cdn_releases(operation_id)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

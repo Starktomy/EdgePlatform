@@ -104,10 +104,16 @@ func (f *fixture) exec(query string, args ...any) {
 
 func (f *fixture) batch(seq uint64, quantity uint64) *control.UsageBatch {
 	f.t.Helper()
-	now := time.Now()
+	now := time.Now().UTC()
+	tx, err := f.db.BeginTx(f.ctx, nil)
+	must(f.t, err)
+	defer tx.Rollback()
+	grant, err := AllocateGrantTx(f.ctx, tx, f.assignment, f.entitlement, now, now.Add(time.Hour))
+	must(f.t, err)
+	must(f.t, tx.Commit())
 	payload, err := proto.Marshal(&control.UsageLines{Lines: []*control.UsageLine{{
 		PrincipalId: f.principal, EntitlementId: f.entitlement, CredentialId: f.credential,
-		CredentialGeneration: 1, ResourceId: f.assignment, Metric: "proxy_transfer",
+		QuotaGrantId: grant.Id, CredentialGeneration: 1, ResourceId: f.assignment, Metric: "proxy_transfer",
 		UploadBytes: quantity / 2, DownloadBytes: quantity - quantity/2, Quantity: quantity,
 	}}})
 	must(f.t, err)
@@ -274,4 +280,67 @@ func TestAllocateGrantReservesOnceAndSharesPeriod(t *testing.T) {
 	if count != 1 || outstanding != 200 {
 		t.Fatalf("grants=%d outstanding=%d", count, outstanding)
 	}
+}
+
+func TestGrantRecoveryAndMeteringIsolation(t *testing.T) {
+	f := newFixture(t)
+	batch := f.batch(1, 10)
+	var lines control.UsageLines
+	must(t, proto.Unmarshal(batch.Payload, &lines))
+	line := lines.Lines[0]
+	grant := line.QuotaGrantId
+	f.exec("UPDATE quota_grants SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE")
+	renewed := f.batch(2, 10)
+	for _, bad := range []func(*control.UsageLine){
+		func(l *control.UsageLine) { l.QuotaGrantId = nil },
+		func(l *control.UsageLine) { l.CredentialId = nil },
+		func(l *control.UsageLine) { l.ResourceId = random(16) },
+		func(l *control.UsageLine) { l.PrincipalId = nil },
+	} {
+		l := proto.Clone(line).(*control.UsageLine)
+		bad(l)
+		raw, err := proto.Marshal(&control.UsageLines{Lines: []*control.UsageLine{l}})
+		must(t, err)
+		sum := sha256.Sum256(raw)
+		batch.Payload, batch.PayloadSha256 = raw, sum[:]
+		ack, err := New(f.db).Ingest(f.ctx, f.machine, batch)
+		must(t, err)
+		if ack.Disposition != control.Disposition_QUARANTINE {
+			t.Fatal(ack)
+		}
+	}
+	ack, err := New(f.db).Ingest(f.ctx, f.machine, renewed)
+	must(t, err)
+	if ack.Disposition != control.Disposition_STORED {
+		t.Fatal(ack)
+	}
+	var consumed, outstanding uint64
+	must(t, f.db.QueryRow("SELECT g.consumed,p.outstanding FROM quota_grants g JOIN quota_periods p ON g.period_id=p.id WHERE g.id=?", grant).Scan(&consumed, &outstanding))
+	if consumed != 10 || outstanding != 190 {
+		t.Fatalf("consumed=%d outstanding=%d", consumed, outstanding)
+	}
+}
+
+func TestCDNRequiresDispatchedSiteRevision(t *testing.T) {
+	f := newFixture(t)
+	f.exec("UPDATE assignments SET module=3 WHERE id=?", f.assignment)
+	op, site := random(16), random(16)
+	f.exec(`INSERT INTO cdn_releases(operation_id,machine_id,assignment_id,revision,artifact_id,instruction,expires_at,first_epoch)
+	VALUES(?,?,?,1,?,X'01',UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,1)`, op, f.machine, f.assignment, random(16))
+	f.exec("INSERT INTO cdn_release_sites VALUES(?,?,?,?)", op, site, f.project, f.entitlement)
+	now := time.Now()
+	report := func(resource []byte, revision uint64, want control.Disposition) {
+		raw, err := proto.Marshal(&control.UsageLines{Lines: []*control.UsageLine{{EntitlementId: f.entitlement, ResourceId: resource, Metric: "cdn_request", Quantity: 1}}})
+		must(t, err)
+		sum := sha256.Sum256(raw)
+		ack, err := New(f.db).Ingest(f.ctx, f.machine, &control.UsageBatch{BatchId: random(16), AssignmentId: f.assignment, MeterEpoch: f.assignment, Sequence: 1,
+			FromUnixMs: now.Add(-time.Second).UnixMilli(), ToUnixMs: now.UnixMilli(), Payload: raw, PayloadSha256: sum[:], PolicyRevision: revision})
+		must(t, err)
+		if ack.Disposition != want {
+			t.Fatal(ack)
+		}
+	}
+	report(random(16), 1, control.Disposition_QUARANTINE)
+	report(site, 2, control.Disposition_QUARANTINE)
+	report(site, 1, control.Disposition_STORED)
 }

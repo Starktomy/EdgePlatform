@@ -281,6 +281,14 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         assert _curl(cert, domain, listen_port) == (200, b"alpha/", b"hit")
 
         assert _curl(cert, domain, listen_port, path="/other") == (200, b"alpha/other", b"miss")
+        expected_units = {"cdn_request": "requests", "cdn_delivery": "bytes",
+                          "cdn_bandwidth_sample": "bytes_per_second"}
+        _wait_for("CDN delivery metering",
+                  lambda: customer.request(f"/projects/{customer.project}/usage")["items"],
+                  lambda items: all(any(row["metric"] == metric and row["unit"] == unit
+                                        and int(row["raw"]) > 0 for row in items)
+                                    for metric, unit in expected_units.items()))
+        print("OK  HTTPS traffic produces requests, delivered bytes and bandwidth samples")
         purge_key = f"cdn-targeted-{suffix}"
         def purge():
             return customer.request(site_path + "/purges", {"paths": ["/"]}, key=purge_key)

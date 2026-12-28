@@ -43,7 +43,7 @@ func AllocateGrantTx(ctx context.Context, tx *sql.Tx, assignment, entitlement []
  WHERE id=? AND assignment_id=? FOR UPDATE`, grantID, assignment).Scan(&reserved, &consumed, &grantExpiryMs, &state)
 	grantExpiry := time.UnixMilli(grantExpiryMs).UTC()
 	if err == nil {
-		if state != "active" || consumed >= reserved || !grantExpiry.After(at) {
+		if state != "active" || consumed >= reserved {
 			return nil, nil
 		}
 		if expires.After(grantExpiry) {
