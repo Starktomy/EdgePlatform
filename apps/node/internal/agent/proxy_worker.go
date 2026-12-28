@@ -1,0 +1,197 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"edge.local/platform/contracts/device"
+	artifact "edge.local/platform/contracts/gen/artifact/v1"
+	pb "edge.local/platform/contracts/gen/control/v1"
+	local "edge.local/platform/contracts/gen/local/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
+)
+
+const (
+	maxManifest     = 4 << 20
+	maxEnvelope     = maxManifest + 64<<10
+	proxyCapability = "proxy_forward_v1"
+)
+
+var (
+	errArtifact   = errors.New("invalid proxy artifact")
+	errWorker     = errors.New("proxy worker unavailable")
+	errWorkerPath = errors.New("unsafe proxy worker path")
+)
+
+// The worker socket and artifact store are never supplied by the controller.
+func privatePath(path string, mode os.FileMode) error {
+	st, err := os.Lstat(path)
+	if err != nil || st.Mode() != mode || int(st.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+		return errWorkerPath
+	}
+	return nil
+}
+
+func prepareProxy(dir string) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return errWorkerPath
+	}
+	if err := privatePath(dir, os.ModeDir|0700); err != nil {
+		return err
+	}
+	sub := filepath.Join(dir, "artifacts")
+	if err := os.Mkdir(sub, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return errWorkerPath
+	}
+	return privatePath(sub, os.ModeDir|0700)
+}
+
+func storeArtifact(dir string, handle, data []byte) error {
+	if len(handle) != sha256.Size {
+		return errArtifact
+	}
+	if err := prepareProxy(dir); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "artifacts"), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return errWorkerPath
+	}
+	defer f.Close()
+	return atomicWrite(f, hex.EncodeToString(handle), data)
+}
+
+// Authenticate every Unix connection before gRPC can write its HTTP/2 preface.
+// Unix file ownership alone does not establish which process accepted the dial.
+func dialWorker(ctx context.Context, path string) (net.Conn, error) {
+	if privatePath(path, os.ModeSocket|0600) != nil {
+		return nil, errWorkerPath
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := conn.(*net.UnixConn).SyscallConn()
+	var peer *syscall.Ucred
+	var sockErr error
+	if err == nil {
+		err = raw.Control(func(fd uintptr) {
+			peer, sockErr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+		})
+	}
+	if err != nil || sockErr != nil || peer == nil || int(peer.Uid) != os.Geteuid() {
+		conn.Close()
+		return nil, errWorkerPath
+	}
+	return conn, nil
+}
+
+func executeProxy(ctx context.Context, dir string, i *pb.Instruction, epoch uint64) (*pb.Result, error) {
+	socket := filepath.Join(dir, "worker.sock")
+	conn, err := grpc.NewClient("passthrough:///edge-proxy",
+		grpc.WithContextDialer(func(c context.Context, _ string) (net.Conn, error) { return dialWorker(c, socket) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDisableRetry(),
+		grpc.WithDisableServiceConfig(), grpc.WithNoProxy())
+	if err != nil {
+		return nil, errWorker
+	}
+	defer conn.Close()
+	req := &local.ExecuteRequest{Instruction: i, SessionEpoch: epoch, SchemaVersion: 1, LocalHandle: i.ArtifactSha256}
+	r, err := local.NewWorkloadClient(conn).Execute(ctx, req, grpc.MaxCallRecvMsgSize(maxResult))
+	if err != nil {
+		return nil, errWorker
+	}
+	if !validProxyResult(r, i, epoch) {
+		return nil, errFrame
+	}
+	return r, nil
+}
+
+func fetchProxy(ctx context.Context, client pb.MachineControlClient, session *pb.Session, i *pb.Instruction) ([]byte, error) {
+	req := &pb.ArtifactRequest{ArtifactId: i.ArtifactId, Target: i.Desired.Target, Session: session}
+	stream, err := client.Fetch(ctx, req, grpc.MaxCallRecvMsgSize((256<<10)+64))
+	if err != nil {
+		return nil, errDisconnected
+	}
+	var sealed []byte
+	for {
+		chunk, err := stream.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, errDisconnected
+		}
+		if chunk.Offset != uint64(len(sealed)) || len(chunk.Data) == 0 || len(chunk.Data) > 256<<10 || len(chunk.Data) > maxEnvelope-len(sealed) {
+			return nil, errArtifact
+		}
+		sealed = append(sealed, chunk.Data...)
+	}
+	return sealed, nil
+}
+
+func validateManifest(data, machine []byte, i *pb.Instruction, now time.Time) (time.Time, error) {
+	var m artifact.Manifest
+	digest := sha256.Sum256(data)
+	if len(data) == 0 || len(data) > maxManifest || !bytes.Equal(i.ArtifactSha256, digest[:]) || proto.Unmarshal(data, &m) != nil ||
+		m.SchemaVersion != 1 || !bytes.Equal(m.MachineId, machine) || !proto.Equal(m.Desired, i.Desired) || m.GetProxy() == nil {
+		return time.Time{}, errArtifact
+	}
+	p := m.GetProxy()
+	a := p.Access
+	if a == nil || !a.FullSnapshot || a.BaseRevision != 0 || a.Revision != i.Desired.Revision || !bytes.Equal(a.AssignmentId, machine) {
+		return time.Time{}, errArtifact
+	}
+	expiry := time.UnixMilli(min(m.ExpiresAtMs, a.ExpiresAtMs))
+	if !expiry.After(now) || i.ExecuteBeforeUnix <= now.Unix() {
+		return time.Time{}, errArtifact
+	}
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(p)
+	content := sha256.Sum256(raw)
+	if err != nil || !bytes.Equal(content[:], i.Desired.ContentSha256) {
+		return time.Time{}, errArtifact
+	}
+	return expiry, nil
+}
+
+func applyProxy(ctx context.Context, client pb.MachineControlClient, job proxyJob) (*pb.Result, error) {
+	i := job.instruction
+	deadline, cancel := context.WithDeadline(ctx, time.Unix(i.ExecuteBeforeUnix, 0))
+	defer cancel()
+	data, err := fetchProxy(deadline, client, job.session, i)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := device.OpenProxy(data, ed25519.NewKeyFromSeed(job.seed), job.machine)
+	if err != nil {
+		return nil, errArtifact
+	}
+	expiry, err := validateManifest(plain, job.machine, i, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if deadline.Err() != nil {
+		return nil, errDisconnected
+	}
+	if err := storeArtifact(job.dir, i.ArtifactSha256, plain); err != nil {
+		return nil, err
+	}
+	execute, stop := context.WithDeadline(deadline, expiry)
+	defer stop()
+	if execute.Err() != nil {
+		return nil, errDisconnected
+	}
+	return executeProxy(execute, job.dir, i, job.session.Epoch)
+}

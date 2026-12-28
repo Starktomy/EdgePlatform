@@ -28,7 +28,7 @@ add('home', '架构总览', '''# EdgePlatform 技术手册
 - [查找全部数据模型](#models)。选择业务域可查看字段类型、中文含义、约束和索引。
 - [查接口与权限](#http)。支持按受众、动作、路径或权限搜索，并可展开请求响应结构。
 - [查看工程规范](#standards)和[实施顺序](#build)。
-- [启动本地开发版](#development)。已支持模拟付款、履约、财务查账、节点注册、证书轮换、双控制进程切换和只读探测。没有实际扣款或下发业务配置。''')
+- [启动本地开发版](#development)。已支持模拟付款、履约、财务查账、节点注册、双控制进程切换，以及 HTTP / SOCKS5 账号的本地发布和转发。''')
 for section in re.split(r'(?m)^## (?=\d\d )', arch)[1:]:
     heading, content = section.split('\n', 1)
     add('ch'+heading[:2], heading, '# '+heading+'\n'+content, '业务与架构', 'docs/architecture.md')

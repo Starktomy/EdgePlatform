@@ -3,6 +3,9 @@ package policy
 
 type Handler string
 
+// MaxForwardAccounts bounds one local forward-proxy snapshot.
+const MaxForwardAccounts = 4096
+
 const (
 	SingBox Handler = "singbox"
 	Forward Handler = "forward"

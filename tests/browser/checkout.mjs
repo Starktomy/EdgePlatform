@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
+import { buyForward } from './forward.mjs'
 import { exerciseMachines } from './machines.mjs'
 
 const read = name => readFileSync(join(process.argv[2], name), 'utf8').trim()
@@ -43,7 +44,11 @@ try {
       await page.evaluate(() => document.fonts.ready)
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
       const file = name + (width > 500 ? '' : '-mobile') + '.png'
-      await page.screenshot({ path: join('dist', 'screenshots', file), fullPage: true })
+      assert.equal(await page.locator('[data-sensitive]').count(), 0)
+      await page.screenshot({
+        path: join('dist', 'screenshots', file), fullPage: true,
+        mask: [page.locator('[data-sensitive], input[type=password]')]
+      })
     }
   }
 
@@ -82,7 +87,7 @@ try {
   await customerOrders.getByText('已完成', { exact: true }).waitFor()
   await section(customer, '交易流水').getByText(order).waitFor()
   await section(customer, '组织合同').getByText(order).waitFor()
-  await section(customer, '项目权益').getByText('订阅代理').waitFor()
+  await section(customer, '项目权益').getByRole('cell', { name: '订阅代理', exact: true }).waitFor()
   assert.equal(await customer.getByRole('button', { name: '模拟付款' }).count(), 0)
   await capture(customer, 'EdgePortal')
 
@@ -105,9 +110,10 @@ try {
   await capture(employee, 'EdgeConsole')
   await click(employee, '退出登录')
   await employee.getByText('员工登录', { exact: true }).waitFor()
+  await buyForward(customer, click)
+  await exerciseMachines({ open, consoleURL, credentials, click, read, capture, code, customer })
   await click(customer, '退出登录')
   await customer.getByText('登录工作台', { exact: true }).waitFor()
-  await exerciseMachines({ open, consoleURL, credentials, click, read, capture, code })
   assert.deepEqual(errors, [])
   console.log('OK  Chromium sandbox payment, grants, contract, receipts, session restore, staff MFA, logout, desktop and mobile')
 } finally {

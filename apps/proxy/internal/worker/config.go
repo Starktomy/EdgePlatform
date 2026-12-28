@@ -1,0 +1,147 @@
+package worker
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net/netip"
+	"strings"
+	"time"
+
+	"edge.local/platform/apps/proxy/internal/engine"
+	artifact "edge.local/platform/contracts/gen/artifact/v1"
+	control "edge.local/platform/contracts/gen/control/v1"
+	local "edge.local/platform/contracts/gen/local/v1"
+	"edge.local/platform/contracts/policy"
+	"golang.org/x/crypto/bcrypt"
+	"google.golang.org/protobuf/proto"
+)
+
+var (
+	errInvalid = errors.New("invalid proxy snapshot")
+	errExpired = errors.New("expired proxy snapshot")
+	errStale   = errors.New("stale proxy snapshot")
+	loopback   = netip.MustParseAddr("127.0.0.1")
+	build      = engine.Build{ID: "forward-local-v1", Handler: policy.Forward, Profiles: []engine.Profile{
+		{Protocol: "http", Transport: "tcp", Security: "none", RequireDisconnect: true},
+		{Protocol: "socks5", Transport: "tcp", Security: "none", RequireDisconnect: true},
+	}}
+)
+
+type account struct {
+	user, principal string
+	credential      []byte
+	generation      uint64
+	verifier        []byte
+	from, until     time.Time
+}
+
+func (a *account) valid(now time.Time) bool { return !now.Before(a.from) && now.Before(a.until) }
+
+func (a *account) same(b *account) bool {
+	return b != nil && b.user == a.user && b.principal == a.principal && b.generation == a.generation &&
+		bytes.Equal(a.credential, b.credential) && bytes.Equal(a.verifier, b.verifier)
+}
+
+type configuration struct {
+	ports       map[string]string
+	users       map[string]*account
+	byPrincipal map[string]*account
+	until       time.Time
+}
+
+func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, error) {
+	i := r.GetInstruction()
+	v := i.GetDesired()
+	t := v.GetTarget()
+	if r.GetSchemaVersion() != 1 || r.GetSessionEpoch() == 0 || i.GetPhase() != control.Phase_APPLY ||
+		!i.FullSnapshot || i.Routing != nil || i.CoordinatorEpoch == 0 ||
+		len(i.OperationId) != 16 || len(i.JobId) != 16 || len(i.ArtifactId) != 16 ||
+		t.GetModule() != control.Module_PROXY || len(t.ResourceId) != 16 || !bytes.Equal(t.ResourceId, t.AssignmentId) ||
+		v.Revision == 0 || i.BaseRevision != 0 || len(r.LocalHandle) != 32 || !bytes.Equal(i.ArtifactSha256, r.LocalHandle) {
+		return nil, errInvalid
+	}
+	if !restore && i.ExecuteBeforeUnix <= time.Now().Unix() {
+		return nil, errExpired
+	}
+	raw, err := readPrivate(w.dir, "artifacts/"+hex.EncodeToString(r.LocalHandle))
+	if err != nil {
+		return nil, errInvalid
+	}
+	digest := sha256.Sum256(raw)
+	m := new(artifact.Manifest)
+	if !bytes.Equal(digest[:], r.LocalHandle) || proto.Unmarshal(raw, m) != nil || m.SchemaVersion != 1 ||
+		!bytes.Equal(m.MachineId, t.ResourceId) || !proto.Equal(m.Desired, v) {
+		return nil, errInvalid
+	}
+	p := m.GetProxy()
+	if p == nil || len(p.Inbounds) != 2 || len(p.EgressPolicyRef) != 0 {
+		return nil, errInvalid
+	}
+	plan, err := proto.MarshalOptions{Deterministic: true}.Marshal(p)
+	hash := sha256.Sum256(plan)
+	if err != nil || !bytes.Equal(hash[:], v.ContentSha256) {
+		return nil, errInvalid
+	}
+	a := p.Access
+	if a == nil || !a.FullSnapshot || a.Revision != v.Revision || !bytes.Equal(a.AssignmentId, t.AssignmentId) ||
+		a.BaseRevision != 0 || len(a.Grants) != 0 || len(a.Revoke) != 0 || len(a.Upsert) > policy.MaxForwardAccounts {
+		return nil, errInvalid
+	}
+	cfg := &configuration{ports: make(map[string]string), users: make(map[string]*account), byPrincipal: make(map[string]*account),
+		until: time.UnixMilli(min(m.ExpiresAtMs, a.ExpiresAtMs))}
+	if !restore && !time.Now().Before(cfg.until) {
+		return nil, errExpired
+	}
+	endpoints := make(map[string]bool)
+	protocols := make(map[string]bool)
+	for _, in := range p.Inbounds {
+		l := in.GetListener()
+		if l == nil || l.Transport != artifact.Listener_TCP || l.Ipv6Only || !bytes.Equal(l.Address, loopback.AsSlice()) ||
+			l.Port == 0 || l.Port > 65535 || len(in.EndpointId) != 16 || endpoints[string(in.EndpointId)] ||
+			!bytes.Equal(in.RealmId, m.MachineId) || protocols[in.Protocol] || len(in.SealedCertificateRef) != 0 {
+			return nil, errInvalid
+		}
+		profile := engine.Profile{Protocol: in.Protocol, Transport: in.LinkTransport, Security: in.SecurityMode, Flow: in.FlowKey,
+			UDP: in.Udp, RequireAccounting: in.RequireAccounting, RequireDisconnect: in.RequireDisconnect}
+		if _, err := engine.Select(profile, []engine.Build{build}); err != nil {
+			return nil, errInvalid
+		}
+		addr := netip.AddrPortFrom(loopback, uint16(l.Port))
+		if w.target == addr || cfg.ports[addr.String()] != "" {
+			return nil, errInvalid
+		}
+		cfg.ports[addr.String()] = in.Protocol
+		endpoints[string(in.EndpointId)] = true
+		protocols[in.Protocol] = true
+	}
+	used := make(map[string]bool)
+	for _, b := range a.Upsert {
+		login := b.GetLogin()
+		if login == nil || len(b.CredentialId) != 16 || !bytes.Equal(b.PrincipalId, b.CredentialId) || len(b.EntitlementId) != 16 ||
+			!bytes.Equal(b.RealmId, m.MachineId) || b.Generation == 0 || used[string(b.CredentialId)] ||
+			len(b.EndpointIds) != 2 || !endpoints[string(b.EndpointIds[0])] || !endpoints[string(b.EndpointIds[1])] ||
+			bytes.Equal(b.EndpointIds[0], b.EndpointIds[1]) || b.ValidUntilMs <= b.ValidFromMs ||
+			len(login.AllowedProtocols) != 2 || login.AllowedProtocols[0] != "http" || login.AllowedProtocols[1] != "socks5" ||
+			!protocols[login.AllowedProtocols[0]] || !protocols[login.AllowedProtocols[1]] || login.Username == "" || len(login.Username) > 255 ||
+			strings.ContainsAny(login.Username, ":\r\n\x00") {
+			return nil, errInvalid
+		}
+		verifier := login.GetSealedVerifier()
+		if cost, err := bcrypt.Cost(verifier); err != nil || cost != bcrypt.DefaultCost || len(verifier) != 60 {
+			return nil, errInvalid
+		}
+		u := &account{user: login.Username, principal: hex.EncodeToString(b.PrincipalId), credential: b.CredentialId,
+			generation: b.Generation, verifier: verifier, from: time.UnixMilli(b.ValidFromMs), until: time.UnixMilli(b.ValidUntilMs)}
+		if cfg.until.Before(u.until) {
+			u.until = cfg.until
+		}
+		if cfg.users[u.user] != nil || cfg.byPrincipal[u.principal] != nil {
+			return nil, errInvalid
+		}
+		cfg.users[u.user], cfg.byPrincipal[u.principal] = u, u
+		used[string(u.credential)] = true
+	}
+	return cfg, nil
+}

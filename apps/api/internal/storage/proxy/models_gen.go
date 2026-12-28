@@ -234,3 +234,37 @@ type ConnectionLease struct {
 }
 
 func (ConnectionLease) TableName() string { return "connection_leases" }
+
+// ForwardControl stores forward_control. 本地正向代理独占绑定与发布版本
+type ForwardControl struct {
+	ID             int8       `db:"id" json:"-"`              // 主键
+	MachineID      []byte     `db:"machine_id" json:"-"`      // 物理或虚拟设备
+	Revision       uint64     `db:"revision" json:"-"`        // 版本
+	ActiveRevision uint64     `db:"active_revision" json:"-"` // 已确认的生效版本
+	HTTPPort       uint32     `db:"http_port" json:"-"`       // 本机 HTTP 代理端口
+	SocksPort      uint32     `db:"socks_port" json:"-"`      // 本机 SOCKS5 代理端口
+	ReadyUntil     *time.Time `db:"ready_until" json:"-"`     // 健康有效期
+}
+
+func (ForwardControl) TableName() string { return "forward_control" }
+
+// ForwardRelease stores forward_releases. 绑定设备证书的正向代理加密快照及执行结果
+type ForwardRelease struct {
+	OperationID        []byte     `db:"operation_id" json:"-"`         // 部署操作
+	MachineID          []byte     `db:"machine_id" json:"-"`           // 物理或虚拟设备
+	Revision           uint64     `db:"revision" json:"-"`             // 版本
+	CertDigest         []byte     `db:"cert_digest" json:"-"`          // 设备证书摘要
+	ArtifactID         []byte     `db:"artifact_id" json:"-"`          // 制品
+	Instruction        []byte     `db:"instruction" json:"-"`          // 序列化的版本指令
+	SealedArtifact     []byte     `db:"sealed_artifact" json:"-"`      // 仅目标机器可解密的配置制品
+	ExpiresAt          time.Time  `db:"expires_at" json:"-"`           // 到期时间
+	FirstEpoch         uint64     `db:"first_epoch" json:"-"`          // 首次下发时的设备会话代次
+	LastDispatchEpoch  uint64     `db:"last_dispatch_epoch" json:"-"`  // 最近下发时的设备会话代次
+	ReceiptID          []byte     `db:"receipt_id" json:"-"`           // 回执
+	ResultDigest       []byte     `db:"result_digest" json:"-"`        // 执行回执摘要
+	Verified           *bool      `db:"verified" json:"-"`             // 执行并通过验证
+	ExecutedUnderEpoch *uint64    `db:"executed_under_epoch" json:"-"` // 执行会话代次
+	ReceivedAt         *time.Time `db:"received_at" json:"-"`          // 接收时间
+}
+
+func (ForwardRelease) TableName() string { return "forward_releases" }

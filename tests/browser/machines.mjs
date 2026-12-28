@@ -5,11 +5,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { promisify } from 'node:util'
+import { createServer } from 'node:net'
+import { exerciseForward } from './forward.mjs'
 
-export async function exerciseMachines({ open, consoleURL, credentials, click, read, capture, code }) {
+export async function exerciseMachines({ open, consoleURL, credentials, click, read, capture, code, customer }) {
   const dir = process.argv[2]
   const work = await mkdtemp(join(tmpdir(), 'edge-browser-'))
-  let proc
+  let proc, worker
+  // Reserve the allowed loopback target without exposing a service. The
+  // independent Python smoke drives HTTP/SOCKS5 traffic through the worker.
+  const target = createServer(socket => socket.destroy())
   try {
     const page = await open(consoleURL)
     const email = 'machine@example.test'
@@ -21,7 +26,12 @@ export async function exerciseMachines({ open, consoleURL, credentials, click, r
     await click(page, '验证并登录')
     await page.locator('input[name=machine]').fill('edge-lab-01')
     await page.locator('input[name=domain]').fill('local-a')
+    const proxyOption = page.getByRole('checkbox', { name: /启用正向代理/ })
+    assert.equal(await proxyOption.isChecked(), false)
+    await proxyOption.check()
     await click(page, '创建节点')
+    await page.locator('tbody tr').getByText('正向代理', { exact: true }).waitFor()
+    assert.equal(await proxyOption.isDisabled(), true)
     await click(page, '签发令牌')
     const downloading = page.waitForEvent('download')
     await click(page, '下载一次性令牌')
@@ -37,13 +47,23 @@ export async function exerciseMachines({ open, consoleURL, credentials, click, r
       '--endpoints', endpoints, '--token-file', token, '--ca', join(dir, 'machine-ca.pem')],
       { timeout: 15000 })
     assert.equal(enrolled.stdout.trim(), id)
-    proc = spawn(node, ['run', '--state', state], { stdio: 'ignore' })
+    target.listen(0, '127.0.0.1')
+    await once(target, 'listening')
+    const proxy = join(work, 'proxy')
+    worker = spawn(join(dir, 'edge-proxy'), [
+      '--state', proxy, '--allow-target', '127.0.0.1:' + target.address().port
+    ], { stdio: 'ignore' })
+    await once(worker, 'spawn')
+    proc = spawn(node, ['run', '--state', state, '--proxy-state', proxy], { stdio: 'ignore' })
+    await once(proc, 'spawn')
     // No manual refresh. The visible page tracks the new control session.
     await page.getByText('在线', { exact: true }).waitFor({ timeout: 12000 })
     await click(page, '链路探测')
     await page.getByText('探测成功').waitFor()
     await page.getByText('回执编号', { exact: false }).waitFor()
     await capture(page, 'EdgeMachines')
+    await exerciseForward(customer, click, capture)
+    await page.bringToFront()
     await click(page, '撤销')
     await page.getByLabel('撤销原因').fill('结束本机测试')
     await click(page, '确认撤销')
@@ -52,11 +72,14 @@ export async function exerciseMachines({ open, consoleURL, credentials, click, r
     await page.getByText('员工登录', { exact: true }).waitFor()
     console.log('OK  Chromium operator, token download, real node enrollment, probe, revoke')
   } finally {
-    if (proc && proc.exitCode === null && proc.signalCode === null) {
-      const exited = once(proc, 'exit')
-      proc.kill('SIGTERM')
-      await exited
+    for (const child of [proc, worker]) {
+      if (!child?.pid || child.exitCode !== null || child.signalCode !== null) continue
+      const exited = once(child, 'exit')
+      child.kill('SIGTERM')
+      const kill = setTimeout(() => child.kill('SIGKILL'), 8000)
+      try { await exited } finally { clearTimeout(kill) }
     }
+    target.close()
     await rm(work, { recursive: true, force: true })
   }
 }

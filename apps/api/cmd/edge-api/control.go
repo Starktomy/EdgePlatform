@@ -77,6 +77,31 @@ func (s *controlAPI) Connect(stream pb.MachineControl_ConnectServer) error {
 	return s.streams.Connect(id, digest[:], stream)
 }
 
+func (s *controlAPI) Fetch(in *pb.ArtifactRequest, stream pb.MachineControl_FetchServer) error {
+	cert, err := verifiedPeer(stream.Context())
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(stream.Context(), 5*time.Second)
+	defer cancel()
+	id, err := s.auth.Authenticate(ctx, cert)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(cert.Raw)
+	raw, err := s.streams.ProxyArtifact(ctx, id, digest[:], in)
+	if err != nil {
+		return err
+	}
+	for off := 0; off < len(raw); off += 64 << 10 {
+		end := min(len(raw), off+64<<10)
+		if err := stream.Send(&pb.Chunk{Offset: uint64(off), Data: raw[off:end]}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func controlEndpoints(ctx context.Context, dir string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -155,10 +180,11 @@ func runControl(ctx context.Context, db *sql.DB, dir, index string) error {
 	owner := randomKey()[:16]
 	rpc := grpc.NewServer(grpc.Creds(credentials.NewTLS(cfg)), grpc.MaxRecvMsgSize(256<<10), grpc.MaxSendMsgSize(256<<10),
 		grpc.MaxConcurrentStreams(64), grpc.ConnectionTimeout(5*time.Second))
-	pb.RegisterMachineControlServer(rpc, &controlAPI{
+	api := &controlAPI{
 		auth:    machineauth.New(db, ca, signer, endpoints),
 		streams: machinestream.New(db, owner, endpoints, 2*time.Second, 8*time.Second),
-	})
+	}
+	pb.RegisterMachineControlServer(rpc, api)
 	done := make(chan error, 1)
 	go func() { done <- rpc.Serve(l) }()
 	log.Printf("Control %s %s owner %s", index, l.Addr(), hex.EncodeToString(owner))

@@ -1,0 +1,273 @@
+// Package worker implements the local-only, single-origin forward proxy.
+package worker
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"maps"
+	"net"
+	"net/netip"
+	"os"
+	"sync"
+	"time"
+
+	access "edge.local/platform/contracts/gen/access/v1"
+	control "edge.local/platform/contracts/gen/control/v1"
+	local "edge.local/platform/contracts/gen/local/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+)
+
+type Worker struct {
+	local.UnimplementedWorkloadServer
+	dir         string
+	target      netip.AddrPort
+	lock        *os.File
+	mu          sync.Mutex
+	stopped     bool
+	hashing     chan struct{}
+	changed     chan struct{}
+	connections map[*connection]struct{}
+	listeners   map[string]net.Listener
+	config      *configuration
+	request     *local.ExecuteRequest
+	result      *control.Result
+	generations map[string]uint64
+}
+
+func (w *Worker) stopLocked() {
+	w.stopped = true
+	for _, l := range w.listeners {
+		l.Close()
+	}
+	for c := range w.connections {
+		c.close()
+	}
+}
+
+func (w *Worker) Close() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.stopLocked()
+	w.lock.Close()
+}
+
+func (w *Worker) protocol(l net.Listener) string {
+	if w.config == nil || w.listeners[l.Addr().String()] != l {
+		return ""
+	}
+	return w.config.ports[l.Addr().String()]
+}
+
+func (w *Worker) discard(listeners map[string]net.Listener) {
+	for addr, l := range listeners {
+		if l != w.listeners[addr] {
+			l.Close()
+		}
+	}
+}
+
+func (w *Worker) prepare(cfg *configuration) (map[string]net.Listener, error) {
+	next := make(map[string]net.Listener)
+	for addr := range cfg.ports {
+		if l := w.listeners[addr]; l != nil {
+			next[addr] = l
+			continue
+		}
+		l, err := net.Listen("tcp4", addr)
+		if err != nil {
+			w.discard(next)
+			return nil, err
+		}
+		next[addr] = l
+	}
+	return next, nil
+}
+
+func (w *Worker) keep(c *connection, cfg *configuration, now time.Time) bool {
+	if c.account == nil {
+		return false
+	}
+	a := cfg.byPrincipal[c.account.principal]
+	return c.account.valid(now) && c.account.same(a) && a.valid(now) && cfg.ports[c.listener.Addr().String()] == w.protocol(c.listener)
+}
+
+func (w *Worker) activate(cfg *configuration, listeners map[string]net.Listener) {
+	for c := range w.connections {
+		if w.keep(c, cfg, time.Now()) {
+			c.account = cfg.byPrincipal[c.account.principal]
+			w.setExpiry(c, c.account)
+		} else {
+			c.close()
+			delete(w.connections, c)
+		}
+	}
+	for addr, l := range w.listeners {
+		if listeners[addr] != l {
+			l.Close()
+		}
+	}
+	for addr, l := range listeners {
+		if l != w.listeners[addr] {
+			go w.accept(l)
+		}
+	}
+	w.config, w.listeners = cfg, listeners
+}
+
+func (w *Worker) Describe(context.Context, *local.DescribeRequest) (*local.Capabilities, error) {
+	return &local.Capabilities{Module: control.Module_PROXY, BuildId: build.ID, SchemaVersions: []uint32{1},
+		Features: []string{"http", "socks5", "tcp", "loopback_only", "disconnect"}}, nil
+}
+
+func (w *Worker) Status(_ context.Context, q *local.StatusRequest) (*local.StatusResponse, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	health := &control.Health{}
+	resp := &local.StatusResponse{Health: health}
+	if w.result == nil {
+		return resp, nil
+	}
+	if q.GetTarget() != nil && !proto.Equal(w.result.Active.Target, q.Target) {
+		return nil, status.Error(codes.NotFound, "unknown assignment")
+	}
+	health.Active = w.result.Active
+	health.Ready = !w.stopped && time.Now().Before(w.config.until) && len(w.listeners) == 2
+	resp.EntitlementRevision = w.result.Active.Revision
+	resp.RecoveryResults = []*control.Result{w.result}
+	for c := range w.connections {
+		if c.account != nil {
+			resp.ActiveConnections++
+		}
+	}
+	return resp, nil
+}
+
+func (w *Worker) Probe(ctx context.Context, q *local.ProbeRequest) (*local.ProbeResult, error) {
+	state, err := w.Status(ctx, &local.StatusRequest{Target: q.GetExpected().GetTarget()})
+	if err != nil {
+		return nil, err
+	}
+	if !proto.Equal(state.Health.Active, q.GetExpected()) {
+		state.Health.Ready = false
+	}
+	state.Health.LastProbeUnixMs = time.Now().UnixMilli()
+	return &local.ProbeResult{Health: state.Health, EntitlementRevision: state.EntitlementRevision, EvidenceSha256: state.Health.Active.GetContentSha256()}, nil
+}
+
+// A full snapshot can skip revisions. Once a principal disappears, only a
+// strictly higher generation may reintroduce it, including after a restart.
+func (w *Worker) checkVersion(req *local.ExecuteRequest, cfg *configuration) error {
+	if w.request == nil {
+		return nil
+	}
+	old, next := w.request.Instruction, req.Instruction
+	if !proto.Equal(old.Desired.Target, next.Desired.Target) || next.Desired.Revision < old.Desired.Revision ||
+		req.SessionEpoch < w.request.SessionEpoch || next.CoordinatorEpoch < old.CoordinatorEpoch {
+		return errStale
+	}
+	if next.Desired.Revision == old.Desired.Revision {
+		if !proto.Equal(next.Desired, old.Desired) || !bytes.Equal(old.ArtifactSha256, next.ArtifactSha256) {
+			return errStale
+		}
+	} else if bytes.Equal(old.OperationId, next.OperationId) {
+		return errStale
+	}
+	for id, a := range cfg.byPrincipal {
+		highest := w.generations[id]
+		if a.generation < highest || a.generation == highest && !a.same(w.config.byPrincipal[id]) {
+			return errStale
+		}
+	}
+	return nil
+}
+
+func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*control.Result, error) {
+	i := req.GetInstruction()
+	result := &control.Result{ReceiptId: make([]byte, 16), Requested: i.GetDesired(), OperationId: i.GetOperationId(),
+		ExecutedUnderEpoch: req.GetSessionEpoch(), CoordinatorEpoch: i.GetCoordinatorEpoch(), State: control.ResultState_FAILED}
+	rand.Read(result.ReceiptId)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	result.Active = w.result.GetActive()
+	if w.stopped {
+		result.ErrorCode = "worker_stopped"
+		return result, nil
+	}
+	cfg, err := w.load(req, false)
+	if err == nil {
+		err = w.checkVersion(req, cfg)
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, errStale):
+			result.ErrorCode = "stale_revision"
+		case errors.Is(err, errExpired):
+			result.ErrorCode = "expired"
+		default:
+			result.ErrorCode = "invalid_artifact"
+		}
+		return result, nil
+	}
+	if proto.Equal(req, w.request) {
+		return w.result, nil
+	}
+	next, err := w.prepare(cfg)
+	if err != nil {
+		result.ErrorCode = "listen_failed"
+		return result, nil
+	}
+	if err := ctx.Err(); err != nil {
+		w.discard(next)
+		return nil, err
+	}
+	now := time.Now()
+	if !now.Before(cfg.until) || now.Unix() >= i.ExecuteBeforeUnix {
+		w.discard(next)
+		result.ErrorCode = "expired"
+		return result, nil
+	}
+	generations := maps.Clone(w.generations)
+	for id, a := range cfg.byPrincipal {
+		generations[id] = a.generation
+	}
+	evidence := &access.AccessEvidence{AccessRevision: i.Desired.Revision, ActiveDigest: i.Desired.ContentSha256}
+	if w.config != nil {
+		for id, a := range w.config.byPrincipal {
+			if b := cfg.byPrincipal[id]; a.same(b) && b.valid(now) {
+				continue
+			}
+			change := &access.CredentialResult{CredentialId: a.credential, Generation: a.generation, NewAdmissionsBlocked: true, Applied: true}
+			for c := range w.connections {
+				if c.account == a {
+					change.ClosedConnections++
+				}
+			}
+			evidence.Changed = append(evidence.Changed, change)
+		}
+	}
+	verified := proto.Clone(result).(*control.Result)
+	verified.State = control.ResultState_VERIFIED
+	verified.Active = i.Desired
+	verified.EvidenceSha256 = i.Desired.ContentSha256
+	verified.Access = evidence
+	rawReq, reqErr := proto.Marshal(req)
+	rawResult, resultErr := proto.Marshal(verified)
+	if reqErr != nil || resultErr != nil || w.persist(checkpoint{Request: rawReq, Result: rawResult, Generations: generations}) != nil {
+		w.discard(next)
+		result.ErrorCode = "persist_failed"
+		return result, nil
+	}
+	// No in-flight authentication can cross this switch. The new receipt is
+	// sent only after the state is durable and obsolete streams are closed.
+	w.request, w.result, w.generations = proto.Clone(req).(*local.ExecuteRequest), verified, generations
+	w.activate(cfg, next)
+	select {
+	case w.changed <- struct{}{}:
+	default:
+	}
+	return verified, nil
+}

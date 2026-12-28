@@ -119,6 +119,10 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "GET /api/v1/organizations/{org}/contracts", true, s.contracts)
 		s.route(routes, "GET /api/v1/organizations/{org}/transactions", true, s.transactions)
 		s.route(routes, "GET /api/v1/projects/{project}/entitlements", true, s.rights)
+		s.route(routes, "GET /api/v1/projects/{project}/proxy/logins", true, s.forwardLogins)
+		s.route(routes, "POST /api/v1/projects/{project}/proxy/logins", true, s.createForwardLogin)
+		s.route(routes, "POST /api/v1/projects/{project}/proxy/logins/{id}/rotations", true, s.rotateForwardLogin)
+		s.route(routes, "DELETE /api/v1/projects/{project}/proxy/logins/{id}", true, s.revokeForwardLogin)
 		if cfg.SandboxCheckout {
 			s.route(routes, "GET /api/v1/organizations/{org}/payment-methods", true, s.paymentMethods)
 			s.route(routes, "POST /api/v1/organizations/{org}/orders/{id}/checkout", true, s.checkout)

@@ -3,12 +3,27 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-dev}" in
-    dev) ;;
-    smoke|browser) export EDGE_PORTAL_PORT=0 EDGE_CONSOLE_PORT=0 EDGE_CONTROL_PORT_1=0 EDGE_CONTROL_PORT_2=0 ;;
+    dev)
+        forward_http=${EDGE_FORWARD_HTTP_PORT:-18080}
+        forward_socks=${EDGE_FORWARD_SOCKS_PORT:-18081}
+        ;;
+    smoke|browser)
+        export EDGE_PORTAL_PORT=0 EDGE_CONSOLE_PORT=0 EDGE_CONTROL_PORT_1=0 EDGE_CONTROL_PORT_2=0
+        read -r forward_http forward_socks < <(python3 -c 'import socket
+with socket.socket() as http, socket.socket() as socks:
+    for listener in (http, socks):
+        listener.bind(("127.0.0.1", 0))
+    print(http.getsockname()[1], socks.getsockname()[1])')
+        ;;
     *) echo "Usage: tools/dev.sh [dev|smoke|browser]" >&2; exit 2 ;;
 esac
+if [[ ! "$forward_http" =~ ^[1-9][0-9]{3,4}$ || ! "$forward_socks" =~ ^[1-9][0-9]{3,4}$ ]] ||
+    ((forward_http < 1024 || forward_socks < 1024 || forward_http > 65535 || forward_socks > 65535 || forward_http == forward_socks)); then
+    echo "Choose distinct forward proxy ports between 1024 and 65535" >&2
+    exit 2
+fi
 : "${TEST_DB_SOCKET:?Set TEST_DB_SOCKET to an isolated MariaDB test socket}"
-export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.24.12}"
+export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.27.5}"
 client=("${MARIADB_BIN:-mariadb}" --no-defaults --socket="$TEST_DB_SOCKET" -u "${EDGE_DEV_DB_USER:-root}" -NB)
 umask 077
 export EDGE_DEV_DB="edge_dev_$(openssl rand -hex 8)"
@@ -31,7 +46,7 @@ cleanup() {
         "${client[@]}" -e "DROP DATABASE $EDGE_DEV_DB" || printf 'Test schema needs cleanup: %s\n' "$EDGE_DEV_DB" >&2
     fi
     rm -f "$dir"/{cert.pem,key.pem,staff-password,edge-api,mailbox.jsonl,api.log}
-    rm -f "$dir"/{control-{1,2}.{addr,addr.tmp,pid,log},control.{csr,key,pem,ext},machine-ca.{pem,key},machine-password,edge-node}
+    rm -f "$dir"/{control-{1,2}.{addr,addr.tmp,pid,log},control.{csr,key,pem,ext},machine-ca.{pem,key},machine-password,edge-node,edge-proxy}
     rmdir "$dir"
 }
 trap cleanup EXIT
@@ -39,6 +54,7 @@ trap 'exit 130' INT TERM
 test -f apps/portal/dist/index.html && test -f apps/console/dist/index.html || { echo "Build both frontends with make web first" >&2; exit 1; }
 go build -o "$dir/edge-api" ./apps/api/cmd/edge-api
 go build -o "$dir/edge-node" ./apps/node/cmd/edge-node
+go build -o "$dir/edge-proxy" ./apps/proxy/cmd/edge-proxy
 openssl rand -hex 18 > "$dir/staff-password"
 openssl rand -hex 18 > "$dir/machine-password"
 openssl req -new -x509 -newkey ed25519 -nodes -days 3 -subj '/CN=Edge Local Machine CA' \
@@ -56,6 +72,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
 "${client[@]}" -e "CREATE DATABASE $EDGE_DEV_DB"
 created=yes
 "${client[@]}" "$EDGE_DEV_DB" < db/schema.sql
+"${client[@]}" "$EDGE_DEV_DB" -e "INSERT INTO forward_control(id,http_port,socks_port) VALUES (1,$forward_http,$forward_socks)"
 for n in 1 2; do
     "$dir/edge-api" control-dev "$n" > "$dir/control-$n.log" 2>&1 &
     controls+=("$!")

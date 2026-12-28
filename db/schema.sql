@@ -2131,3 +2131,39 @@ CREATE TABLE operation_receipts (
   UNIQUE (operation_id,result_state),
   FOREIGN KEY (operation_id) REFERENCES operations(id)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- @model proxy ForwardControl 本地正向代理独占绑定与发布版本
+CREATE TABLE forward_control (
+  id TINYINT PRIMARY KEY CHECK(id=1),
+  machine_id BINARY(16),
+  revision BIGINT UNSIGNED NOT NULL DEFAULT 1,
+  active_revision BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  http_port INT UNSIGNED NOT NULL,
+  socks_port INT UNSIGNED NOT NULL,
+  ready_until DATETIME(6),
+  CHECK(revision>=active_revision),
+  CHECK(http_port BETWEEN 1024 AND 65535 AND socks_port BETWEEN 1024 AND 65535 AND http_port<>socks_port),
+  FOREIGN KEY(machine_id) REFERENCES machines(id)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- @model proxy ForwardRelease 绑定设备证书的正向代理加密快照及执行结果
+CREATE TABLE forward_releases (
+  operation_id BINARY(16) PRIMARY KEY,
+  machine_id BINARY(16) NOT NULL,
+  revision BIGINT UNSIGNED NOT NULL,
+  cert_digest BINARY(32) NOT NULL,
+  artifact_id BINARY(16) NOT NULL UNIQUE,
+  instruction VARBINARY(1024) NOT NULL,
+  sealed_artifact MEDIUMBLOB,
+  expires_at DATETIME(6) NOT NULL,
+  first_epoch BIGINT UNSIGNED NOT NULL,
+  last_dispatch_epoch BIGINT UNSIGNED NOT NULL,
+  receipt_id BINARY(16) UNIQUE,
+  result_digest BINARY(32),
+  verified BOOLEAN,
+  executed_under_epoch BIGINT UNSIGNED,
+  received_at DATETIME(6),
+  UNIQUE(machine_id,revision),
+  CHECK(first_epoch<=last_dispatch_epoch),
+  FOREIGN KEY(machine_id) REFERENCES machines(id)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

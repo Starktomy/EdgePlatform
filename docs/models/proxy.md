@@ -364,3 +364,51 @@ KEY(principal_id,expires_at)
 FOREIGN KEY(principal_id) REFERENCES proxy_principals(id)
 FOREIGN KEY(assignment_id) REFERENCES assignments(id)
 ```
+
+## ForwardControl · 本地正向代理独占绑定与发布版本
+
+表 `forward_control`
+
+| 字段 | 含义 | SQL 定义 | Go 类型 |
+| --- | --- | --- | --- |
+| `id` | 主键 | `TINYINT PRIMARY KEY CHECK(id=1)` | `int8` |
+| `machine_id` | 物理或虚拟设备 | `BINARY(16)` | `[]byte` |
+| `revision` | 版本 | `BIGINT UNSIGNED NOT NULL DEFAULT 1` | `uint64` |
+| `active_revision` | 已确认的生效版本 | `BIGINT UNSIGNED NOT NULL DEFAULT 0` | `uint64` |
+| `http_port` | 本机 HTTP 代理端口 | `INT UNSIGNED NOT NULL` | `uint32` |
+| `socks_port` | 本机 SOCKS5 代理端口 | `INT UNSIGNED NOT NULL` | `uint32` |
+| `ready_until` | 健康有效期 | `DATETIME(6)` | `*time.Time` |
+
+```sql
+CHECK(revision>=active_revision)
+CHECK(http_port BETWEEN 1024 AND 65535 AND socks_port BETWEEN 1024 AND 65535 AND http_port<>socks_port)
+FOREIGN KEY(machine_id) REFERENCES machines(id)
+```
+
+## ForwardRelease · 绑定设备证书的正向代理加密快照及执行结果
+
+表 `forward_releases`
+
+| 字段 | 含义 | SQL 定义 | Go 类型 |
+| --- | --- | --- | --- |
+| `operation_id` | 部署操作 | `BINARY(16) PRIMARY KEY` | `[]byte` |
+| `machine_id` | 物理或虚拟设备 | `BINARY(16) NOT NULL` | `[]byte` |
+| `revision` | 版本 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
+| `cert_digest` | 设备证书摘要 | `BINARY(32) NOT NULL` | `[]byte` |
+| `artifact_id` | 制品 | `BINARY(16) NOT NULL UNIQUE` | `[]byte` |
+| `instruction` | 序列化的版本指令 | `VARBINARY(1024) NOT NULL` | `[]byte` |
+| `sealed_artifact` | 仅目标机器可解密的配置制品 | `MEDIUMBLOB` | `[]byte` |
+| `expires_at` | 到期时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+| `first_epoch` | 首次下发时的设备会话代次 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
+| `last_dispatch_epoch` | 最近下发时的设备会话代次 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
+| `receipt_id` | 回执 | `BINARY(16) UNIQUE` | `[]byte` |
+| `result_digest` | 执行回执摘要 | `BINARY(32)` | `[]byte` |
+| `verified` | 执行并通过验证 | `BOOLEAN` | `*bool` |
+| `executed_under_epoch` | 执行会话代次 | `BIGINT UNSIGNED` | `*uint64` |
+| `received_at` | 接收时间 | `DATETIME(6)` | `*time.Time` |
+
+```sql
+UNIQUE(machine_id,revision)
+CHECK(first_epoch<=last_dispatch_epoch)
+FOREIGN KEY(machine_id) REFERENCES machines(id)
+```

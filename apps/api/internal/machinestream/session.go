@@ -1,5 +1,5 @@
-// Package machinestream owns authenticated machine control sessions. The only
-// supported task is a read-only control-link probe.
+// Package machinestream owns authenticated machine control sessions and durable
+// dispatch for control-link probes and local forward-proxy releases.
 package machinestream
 
 import (
@@ -36,6 +36,9 @@ type session struct {
 	until              time.Time
 	inFlight           []byte
 	recovering         bool
+	forwardProxy       bool
+	proxyRevision      uint64
+	proxyPending       *pb.Instruction
 }
 
 var (

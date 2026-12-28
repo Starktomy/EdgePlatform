@@ -2,11 +2,11 @@
 
 Edge 使用一个 Git 仓库管理平台控制面、节点、两个前端与接口规范。各应用拥有独立构建和发布边界。客户可以购买订阅代理、HTTP 或 SOCKS5 正向代理和 CDN。BGP 只面向平台网络管理员。所有设备共用 EdgeNode 和设备 mTLS 身份。订阅核心仅允许 sing-box。客户与员工分别登录，AI 默认关闭。
 
-**本地开发版已支持客户交易和设备接入。** 客户可以注册、购买三种测试套餐、模拟付款并核对合同、权益和流水。员工二次验证后按角色操作。财务人员可查账，设备管理员可创建节点、签发一次性令牌、查看在线状态、探测控制连接和撤销节点。EdgeNode 支持续签证书及在两个本地 gRPC 进程间自动切换。200 个 HTTP 设计操作中有 30 个本地可用。当前没有真实扣款、邮件投递或业务配置下发。
+**本地开发版已跑通正向代理交付。** 客户模拟付款后，可以创建 HTTP / SOCKS5 账号、查看发布状态、换密和撤销。EdgeAPI 签发加密快照，EdgeNode 通过双向 gRPC 接收并交给独立的 EdgeProxy，收到验证回执后页面显示可用。设备管理员可注册和撤销节点，财务人员可核对订单与入账。200 个 HTTP 设计操作中有 34 个本地可用。
 
 ## 快速启动
 
-使用 Go 1.24.12、Node.js 22.12+、OpenSSL 和独立的 MariaDB 测试实例。将示例路径替换为本地测试库的 socket，确保当前用户可使用 MariaDB 客户端建库和删库。
+使用 Go 1.27.5、Node.js 22.12+、OpenSSL 和独立的 MariaDB 测试实例。将示例路径替换为本地测试库的 socket，确保当前用户可使用 MariaDB 客户端建库和删库。
 
 ~~~bash
 export TEST_DB_SOCKET=/path/to/test-mariadb.sock
@@ -15,7 +15,7 @@ npm --prefix apps/console ci
 make dev
 ~~~
 
-客户站使用 [localhost:28443](https://localhost:28443)，员工站使用 [127.0.0.1:29443](https://127.0.0.1:29443)。两站和两个 gRPC 控制进程只监听本机回环地址。启动日志给出控制地址、临时密码及测试信箱所在目录，退出后清理测试库。参见[本地运行与验收](docs/development.md)。
+客户站使用 [localhost:28443](https://localhost:28443)，员工站使用 [127.0.0.1:29443](https://127.0.0.1:29443)。两站和两个 gRPC 控制进程只监听回环地址。启动日志给出控制地址、临时密码及测试信箱所在目录，退出后清理测试库。正向代理通过单个测试节点转发至指定的回环目标。运行和测试步骤见[本地运行与验收](docs/development.md)。
 
 ## 导航
 
@@ -34,7 +34,7 @@ make dev
 
 ## 本地校验
 
-使用 Go 1.24.12、Python 3.11+、GNU Make 和 gofmt。Python 包版本见 `tools/requirements.txt`。在仓库根执行。
+使用 Go 1.27.5、Python 3.11+、GNU Make 和 gofmt。Python 包版本见 `tools/requirements.txt`。在仓库根执行。
 
 ~~~bash
 python3 -m venv .venv

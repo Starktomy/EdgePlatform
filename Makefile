@@ -1,5 +1,5 @@
 MODULES = ./contracts/... ./apps/api/... ./apps/node/... ./apps/proxy/...
-export GOTOOLCHAIN ?= go1.24.12
+export GOTOOLCHAIN ?= go1.27.5
 
 .PHONY: generate proto check test schema docs web dev smoke integration browser
 generate:

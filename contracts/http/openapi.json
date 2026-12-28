@@ -5045,7 +5045,8 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       },
       "post": {
         "operationId": "post_api_v1_projects_project_proxy_logins",
@@ -5130,7 +5131,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/projects/{project}/proxy/sessions": {
@@ -5707,7 +5709,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/projects/{project}/proxy/logins/{id}/rotations": {
@@ -5802,7 +5805,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/projects/{project}/proxy/disconnects": {
@@ -14872,6 +14876,24 @@
           "expires_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "entitlement_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "generation": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "http_address": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "socks5_address": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
           }
         },
         "required": [
@@ -14879,7 +14901,11 @@
           "username",
           "protocols",
           "region",
-          "state"
+          "state",
+          "entitlement_id",
+          "generation",
+          "http_address",
+          "socks5_address"
         ]
       },
       "SessionView": {
@@ -15457,6 +15483,10 @@
           "lease_until": {
             "type": "string",
             "format": "date-time"
+          },
+          "forward_proxy": {
+            "type": "boolean",
+            "description": "该节点持有本地正向代理分配。"
           }
         },
         "required": [
@@ -15464,7 +15494,8 @@
           "name",
           "fault_domain",
           "lifecycle",
-          "session_epoch"
+          "session_epoch",
+          "forward_proxy"
         ]
       },
       "Deployment": {
@@ -16937,45 +16968,12 @@
           },
           "username": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "protocols": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "maxLength": 2048
-            },
-            "maxItems": 512
-          },
-          "region": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "max_sessions": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
-          },
-          "expires_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "source_cidrs": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "maxLength": 2048
-            },
-            "maxItems": 512
+            "pattern": "^[a-z][a-z0-9_]{3,31}$"
           }
         },
         "required": [
           "entitlement_id",
-          "protocols",
-          "region",
-          "max_sessions"
+          "username"
         ]
       },
       "PatchApiV1ProjectsProjectProxyLoginsIdBody": {
@@ -17014,7 +17012,10 @@
         "additionalProperties": false,
         "properties": {
           "close_existing": {
-            "type": "boolean"
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -18425,6 +18426,11 @@
             "type": "string",
             "pattern": "^[a-f0-9]{32}$",
             "description": "开发环境省略时分配至本地空资源池。"
+          },
+          "forward_proxy": {
+            "type": "boolean",
+            "default": false,
+            "description": "将本地正向代理分配给此节点。"
           }
         },
         "required": [

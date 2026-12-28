@@ -4,7 +4,7 @@
 
 ## 运行
 
-使用 Linux、Go 1.24.12、Node.js 22.12+、npm、Bash、GNU Make、OpenSSL 和隔离的 MariaDB 测试实例。本轮实测数据库版本为 MariaDB 11.8.6。只使用本地 Unix socket。数据库账号需要有创建和删除测试库的权限，默认使用 socket 认证的 root。不要使用业务数据库、真实密码或真实邮箱。
+使用 Linux、Go 1.27.5、Node.js 22.12+、npm、Bash、GNU Make、OpenSSL 和隔离的 MariaDB 测试实例。本轮实测数据库版本为 MariaDB 11.8.6。只使用本地 Unix socket。数据库账号需要有创建和删除测试库的权限，默认使用 socket 认证的 root。不要使用业务数据库、真实密码或真实邮箱。
 
 在仓库根运行以下命令。将示例路径改为本机测试实例的 socket。MariaDB 客户端不在 PATH 中时用 `MARIADB_BIN` 指定其绝对路径。
 
@@ -38,7 +38,7 @@ make dev
 
 在员工站以 `machine@example.test` 登录。使用 `machine-password` 中的临时密码和测试信箱中对应的 `staff_mfa` 验证码。财务账号无权操作设备，设备管理员无权读取账务数据。
 
-1. 填写节点名称与故障域，创建节点。当前仅有一个本地测试池，未启用任何业务模块。
+1. 填写节点名称与故障域，创建节点。如果要验收正向代理，创建时为该节点启用本地正向代理。一个测试栈可分配给一台节点。
 2. 点击“签发令牌”，下载一次性的 `enroll-<节点编号>.token` 文件。界面签发的令牌有效期为 10 分钟，重新签发会使该节点原有的未用令牌失效。服务端仅保存令牌摘要。
 3. 在运行 `make dev` 的同一台机器打开新终端。设置 `DEV_DIR` 为日志中 `Local test files` 后的目录，`TOKEN` 为下载文件的绝对路径。两个控制地址也可在日志的 `Node endpoints` 后查看。
 
@@ -64,6 +64,35 @@ chmod 600 "$TOKEN"
 
 节点主动发起 TLS 1.3 连接，首次注册验证服务端证书、一次性令牌及节点密钥持有证明。续签和控制流要求 mTLS。开发环境每 2 秒心跳一次，租约为 8 秒。连接中断后节点尝试其他控制地址，新会话增加代次，旧会话不能再写入。节点先持久化回执，再发送并等待服务端确认，断线重连时可重发。两进程共享存储和信任根，本地测试只覆盖控制进程故障，未覆盖数据库故障或跨机房容灾。
 
+## 正向代理验收
+
+1. 在控制台为一台新节点启用本地正向代理，再按上一节注册。代理默认入口为 `127.0.0.1:18080` 和 `127.0.0.1:18081`，可在启动前用 `EDGE_FORWARD_HTTP_PORT` 和 `EDGE_FORWARD_SOCKS_PORT` 指定其他端口。
+2. 用临时目录启动本地 HTTP 测试目标。通过独立终端启动 `edge-proxy` 和 `edge-node`，使用同一个私有代理状态目录和同一个本机用户。
+
+~~~bash
+ORIGIN_DIR="$(mktemp -d)"
+printf '%s\n' 'Edge forward proxy check' > "$ORIGIN_DIR/index.html"
+python3 -m http.server 18090 --bind 127.0.0.1 --directory "$ORIGIN_DIR"
+~~~
+
+~~~bash
+PROXY_STATE="$(mktemp -d)"
+"$DEV_DIR/edge-proxy" --state "$PROXY_STATE" --allow-target 127.0.0.1:18090 &
+PROXY_PID=$!
+"$DEV_DIR/edge-node" run --state "$STATE" --proxy-state "$PROXY_STATE"
+~~~
+
+3. 客户购买“HTTP / SOCKS5 代理”套餐并完成模拟付款，随后在项目创建账号。保存一次性密码，等待账号显示“可用”。将 `PROXY_USER` 设置为测试用户名，按提示输入密码。若调整过代理端口，以页面显示为准。
+
+~~~bash
+curl --noproxy '' --proxy http://127.0.0.1:18080 --proxy-user "$PROXY_USER" http://127.0.0.1:18090/
+curl --noproxy '' --proxy socks5://127.0.0.1:18081 --proxy-user "$PROXY_USER" http://127.0.0.1:18090/
+~~~
+
+4. 换密后等待新版本显示可用，验证旧密码和既有连接失效。撤销账号会排队下发，节点收到新快照后拒绝原凭据。验收结束后停止节点、用 `kill -TERM "$PROXY_PID"` 停止本次代理进程，再停止本地测试目标并清理临时目录。
+
+EdgeAPI 在数据库内保存每个版本的加密快照和操作编号。同一版本重连后可继续下载和回执。控制端校验设备证书、会话和请求目标，节点校验摘要并通过 Unix socket 调用代理。代理快照有效期为 2 分钟，控制面提前刷新。失联时已有授权保留至快照或权益到期，撤销需要等下发或到期才会在离线节点生效。
+
 ## 可重复测试
 
 在当前 Python 3.11+ 虚拟环境安装 `tools/requirements.txt`。Go 竞态检测需要 CGO 和 C 编译器。
@@ -74,8 +103,9 @@ make check test
 make integration
 ~~~
 
-- `make check` 同时校验 Go 路由、OpenAPI 的 `x-implementation: local` 和权限清单中的“本地已实现”标记。手册内搜索“本地已实现”即可列出这 30 个操作。
+- `make check` 同时校验 Go 路由、OpenAPI 的 `x-implementation: local` 和权限清单中的“本地已实现”标记。手册内搜索“本地已实现”即可列出这 34 个操作。
 - `make smoke` 在临时端口启动两站，校验证书并对照 OpenAPI 检查响应，覆盖两个客户、两种员工角色、跨租户拒绝、6 个并发下单请求、6 个并发付款请求、组合订单履约、合同、权益、交易流水、分页、会话隔离及注销。设备测试启动实际的 EdgeNode，覆盖令牌重签、注册、换钥、离线探测、心跳、撤销和回执。脚本核对本次进程的路径与参数后终止持有会话的控制进程，验证节点连接到另一进程并成功完成新探测。
+- 同一次验收通过真实的 HTTP 和 SOCKS5 连接检查正向代理。覆盖项目隔离、节点重连、换密后切断旧连接、撤销后拒绝访问。
 - `make integration` 包含建表与约束检查、`make smoke`、身份、订单、设备证书和控制会话的真实数据库竞态测试。测试通过 `TEST_DB_SOCKET` 连接隔离实例，使用可建库的本地 root。每组测试使用独立的随机库并清理。
 - `make browser` 可选。使用本地 Chromium 运行客户注册、下单、取消与确认模拟付款、合同与权益展示、会话恢复、员工二次验证和退出。还会以设备管理员身份在页面下载令牌，用它启动实际节点，等待自动刷新后完成探测和撤销。截图写入 `dist/screenshots/`。只在本次回环测试中允许自签证书。
 
@@ -103,4 +133,4 @@ CHROME_PATH=/path/to/chromium make browser
 
 ## 开发边界
 
-本地“已完成”只表示模拟收款、合同和权益记录已就绪。到期时间在查询时生效。优惠券、余额、续费、退款、真实支付渠道、对账、到期停服、代理与 CDN 实际开通、设备业务配置下发、用量与遥测上报、BIRD 和 WireGuard 下发均未连接。客户没有 BGP 入口。当前采用单进程限流，目录、组织和项目读入后分页。生产部署还需要持久数据库迁移、外部邮件、正式证书与密钥、跨副本限流、细粒度权限和恢复验收。
+订单“已完成”表示合同和权益已就绪。正向代理另外需要节点回执才能显示可用，当前支持单节点的回环 HTTP、HTTP CONNECT 和 SOCKS5 TCP。后续还需接入订阅代理、实际收款与对账、用量上报、BIRD 和 WireGuard 下发。CDN 实现暂缓。生产部署还需要持久数据库迁移、外部邮件、正式证书与密钥、跨副本限流和恢复验收。

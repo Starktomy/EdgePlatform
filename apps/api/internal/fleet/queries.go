@@ -7,13 +7,14 @@ import (
 )
 
 type Machine struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	FaultDomain string `json:"fault_domain"`
-	Lifecycle   string `json:"lifecycle"`
-	Epoch       string `json:"session_epoch"`
-	Owner       string `json:"owner_api,omitempty"`
-	LeaseUntil  string `json:"lease_until,omitempty"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	FaultDomain  string `json:"fault_domain"`
+	Lifecycle    string `json:"lifecycle"`
+	Epoch        string `json:"session_epoch"`
+	Owner        string `json:"owner_api,omitempty"`
+	LeaseUntil   string `json:"lease_until,omitempty"`
+	ForwardProxy bool   `json:"forward_proxy"`
 }
 
 type ProbeStatus struct {
@@ -29,7 +30,8 @@ type ProbeStatus struct {
 // using the database clock even when the stored lifecycle still says online.
 const machineQuery = `SELECT LOWER(HEX(m.id)),m.name,m.fault_domain,
  CASE WHEN m.lifecycle='online' AND s.machine_id IS NULL THEN 'unknown' ELSE m.lifecycle END,m.session_epoch,
- COALESCE(LOWER(HEX(s.owner_api)),''),COALESCE(DATE_FORMAT(s.lease_until,'%Y-%m-%dT%H:%i:%s.%fZ'),'')
+ COALESCE(LOWER(HEX(s.owner_api)),''),COALESCE(DATE_FORMAT(s.lease_until,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
+ EXISTS(SELECT 1 FROM forward_control f WHERE f.id=1 AND f.machine_id=m.id)
  FROM machines m LEFT JOIN machine_sessions s ON s.machine_id=m.id AND s.epoch=m.session_epoch
  AND s.lease_until>UTC_TIMESTAMP(6) AND m.lifecycle='online'
  AND EXISTS(SELECT 1 FROM machine_credentials c WHERE c.machine_id=m.id AND c.cert_digest=s.cert_digest
@@ -38,7 +40,7 @@ const machineQuery = `SELECT LOWER(HEX(m.id)),m.name,m.fault_domain,
 
 func readMachine(row interface{ Scan(...any) error }) (Machine, error) {
 	var m Machine
-	err := row.Scan(&m.ID, &m.Name, &m.FaultDomain, &m.Lifecycle, &m.Epoch, &m.Owner, &m.LeaseUntil)
+	err := row.Scan(&m.ID, &m.Name, &m.FaultDomain, &m.Lifecycle, &m.Epoch, &m.Owner, &m.LeaseUntil, &m.ForwardProxy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Machine{}, ErrNotFound
 	}

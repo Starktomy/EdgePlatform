@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from jsonschema import Draft4Validator
 from fleet_smoke import test_fleet
+from forward_smoke import exercise_forward
 
 if not __debug__:
     raise SystemExit("Run this test with assertions enabled")
@@ -88,7 +89,9 @@ class Browser:
                 assert 'Domain=' not in cookie
                 self.cookie = cookie.split(';', 1)[0]
                 self.csrf = data['csrf_token']
-            elif method == 'DELETE' and data.get('status') == 'revoked':
+            elif (method == 'DELETE' and res.status == 200
+                  and path.startswith(('/admin/auth/sessions/', '/me/sessions/'))):
+                assert data.get('status') == 'revoked'
                 assert cookie.startswith(self.name + '=;') and 'Max-Age=0' in cookie
             else:
                 assert cookie is None
@@ -275,7 +278,16 @@ assert {v['order_id']: v['amount_minor'] for v in payments} == paid
 a.request('/me', headers={'Cookie': staff.cookie.replace(staff.name, a.name)}, want=401)
 staff.request('/admin/orders?cursor=' + cursor, want=400)
 test_fleet(directory, console, Browser, staff, code)
-for browser in (a, b, staff):
+machine = Browser(console)
+machine_email = 'machine@example.test'
+machine_login = machine.request('/admin/auth/sessions', {
+    'email': machine_email, 'password': (directory / 'machine-password').read_text().strip()})
+machine.request('/admin/auth/mfa', {
+    'challenge_id': machine_login['challenge_id'], 'code': code(machine_email, 'staff_mfa')})
+assert machine.profile()['roles'] == ['machine']
+endpoints = [(directory / f'control-{index}.addr').read_text().strip() for index in (1, 2)]
+exercise_forward(directory, machine, a, b, grants, endpoints)
+for browser in (a, b, staff, machine):
     browser.logout()
 assert visited == set(operations), set(operations) - visited
 print(f"OK  Staff MFA, session isolation, logout, contract responses for {len(visited)} operations")

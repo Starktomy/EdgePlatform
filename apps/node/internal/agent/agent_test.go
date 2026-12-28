@@ -40,6 +40,7 @@ type testAPI struct {
 	first, renewal               proto.Message
 	renewCount                   int
 	stream                       func(pb.MachineControl_ConnectServer) error
+	fetch                        func(*pb.ArtifactRequest, pb.MachineControl_FetchServer) error
 }
 
 func check(t *testing.T, err error) {

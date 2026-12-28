@@ -59,6 +59,7 @@ type Command struct {
 	Name, FaultDomain, PoolID string
 	ExpiresAt                 time.Time
 	Reason                    string
+	ForwardProxy              bool `json:",omitempty"`
 }
 
 type Result struct {
@@ -148,14 +149,36 @@ func (c Command) apply(ctx context.Context, tx *sql.Tx, actor, key string, diges
 			return Result{}, ErrInvalid
 		}
 		machine := id()
+		capabilities := "[]"
+		if c.ForwardProxy {
+			capabilities = `["forward_proxy"]`
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO machines(id,org_id,name,fault_domain,lifecycle,auth_epoch,capabilities)
- VALUES(UNHEX(?),UNHEX(?),?,?,'created',1,'[]')`, machine, scope, c.Name, c.FaultDomain)
+ VALUES(UNHEX(?),UNHEX(?),?,?,'created',1,?)`, machine, scope, c.Name, c.FaultDomain, capabilities)
 		if err != nil {
 			return Result{}, err
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO pool_members(id,machine_id,pool_id,drain,weight)
  VALUES(UNHEX(?),UNHEX(?),UNHEX(?),0,1)`, id(), machine, pool)
-		return Result{ID: machine}, err
+		if err != nil {
+			return Result{}, err
+		}
+		if c.ForwardProxy {
+			res, err := tx.ExecContext(ctx, `UPDATE forward_control
+ SET machine_id=UNHEX(?),revision=revision+1,active_revision=0,ready_until=NULL
+ WHERE id=1 AND machine_id IS NULL`, machine)
+			if err != nil {
+				return Result{}, err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return Result{}, err
+			}
+			if n != 1 {
+				return Result{}, ErrConflict
+			}
+		}
+		return Result{ID: machine}, nil
 	}
 	var state string
 	err := tx.QueryRowContext(ctx, "SELECT lifecycle FROM machines WHERE org_id=UNHEX(?) AND id=UNHEX(?) FOR UPDATE", scope, c.MachineID).Scan(&state)
@@ -195,6 +218,8 @@ func (c Command) apply(ctx context.Context, tx *sql.Tx, actor, key string, diges
 			"UPDATE machine_credentials SET revoked_at=UTC_TIMESTAMP(6) WHERE machine_id=UNHEX(?) AND revoked_at IS NULL",
 			"UPDATE enrollments SET expires_at=UTC_TIMESTAMP(6) WHERE machine_id=UNHEX(?) AND expires_at>UTC_TIMESTAMP(6)",
 			"DELETE FROM machine_sessions WHERE machine_id=UNHEX(?)",
+			"UPDATE forward_control SET machine_id=NULL,revision=revision+1,active_revision=0,ready_until=NULL WHERE machine_id=UNHEX(?)",
+			"UPDATE forward_releases SET sealed_artifact=NULL WHERE machine_id=UNHEX(?) AND sealed_artifact IS NOT NULL",
 			"UPDATE jobs j JOIN machine_probes p ON p.job_id=j.id SET j.state=IF(j.state='queued','cancelled','failed') WHERE p.machine_id=UNHEX(?) AND j.state IN ('queued','running')",
 		} {
 			if _, err = tx.ExecContext(ctx, q, c.MachineID); err != nil {

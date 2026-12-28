@@ -10,6 +10,7 @@ import (
 	"time"
 
 	pb "edge.local/platform/contracts/gen/control/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 const maxPending = 256
@@ -23,11 +24,25 @@ var (
 // Run owns the state lock, including when rotating credentials. Neither a
 // transport error nor a server-provided message is logged verbatim.
 func Run(ctx context.Context, dir string) error {
+	return RunWithProxy(ctx, dir, "")
+}
+
+// RunWithProxy enables the local forward-proxy worker only on explicit opt-in.
+func RunWithProxy(ctx context.Context, dir, proxyDir string) error {
 	s, err := openStore(dir, false)
 	if err != nil {
 		return err
 	}
 	defer s.dir.Close()
+	if proxyDir == "" && s.Proxy != nil {
+		return errors.New("proxy state requires --proxy-state")
+	}
+	if proxyDir != "" {
+		if err := prepareProxy(proxyDir); err != nil {
+			return err
+		}
+		s.proxyDir = proxyDir
+	}
 	boot := random(16)
 	var index, failures int
 	for ctx.Err() == nil {
@@ -105,7 +120,7 @@ func (s *store) welcome(frame *pb.ControlFrame) error {
 	return s.save()
 }
 
-func (s *store) serve(parent context.Context, client pb.MachineControlClient, boot []byte) error {
+func (s *store) serve(parent context.Context, client pb.MachineControlClient, boot []byte) (sessionErr error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	// Cancelling the RPC unblocks Send and Recv even when a peer stops reading.
@@ -116,6 +131,19 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 		return errDisconnected
 	}
 	hello := &pb.Hello{BootId: boot, AgentVersion: "edge-node/0.1", Capabilities: []string{"link_probe"}}
+	var replay []*pb.Result
+	if s.proxyDir != "" {
+		hello.Capabilities = append(hello.Capabilities, proxyCapability)
+		if s.Proxy != nil {
+			replay, err = s.Proxy.results()
+			if err != nil {
+				return err
+			}
+			for _, r := range replay {
+				hello.PendingReceipts = append(hello.PendingReceipts, r.ReceiptId)
+			}
+		}
+	}
 	for _, r := range s.Receipts {
 		hello.PendingReceipts = append(hello.PendingReceipts, r.ID)
 	}
@@ -169,12 +197,52 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 			return err
 		}
 	}
+	sendResult := func(r *pb.Result) error {
+		if ctx.Err() != nil || !time.Now().Before(until) {
+			return errDisconnected
+		}
+		if stream.Send(&pb.NodeFrame{Session: w.Session, Body: &pb.NodeFrame_Result{Result: r}}) != nil {
+			return errDisconnected
+		}
+		return nil
+	}
+	for _, r := range replay {
+		if err := sendResult(r); err != nil {
+			return err
+		}
+	}
+	// One background Fetch / Execute at a time, with the control loop still
+	// renewing leases, answering probes and owning all writes to state.json.
+	var applying <-chan proxyOutcome
+	defer func() {
+		cancel()
+		if applying != nil {
+			// The RPC may already have completed when the stream broke.
+			out := <-applying
+			if out.result != nil {
+				if err := s.queueProxyResult(out.result); err != nil {
+					sessionErr = err
+				}
+			}
+		}
+	}()
 	var nonce uint64
 	var sent time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return errDisconnected
+		case out := <-applying:
+			applying = nil
+			if out.err != nil {
+				return out.err
+			}
+			if err := s.queueProxyResult(out.result); err != nil {
+				return err
+			}
+			if err := sendResult(out.result); err != nil {
+				return err
+			}
 		case <-tick.C:
 			if !time.Now().Before(until) {
 				return errDisconnected
@@ -220,7 +288,16 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 			case *pb.ControlFrame_Drain:
 				return errDisconnected
 			case *pb.ControlFrame_Instruction:
-				return errRejected
+				if applying != nil {
+					if !proto.Equal(body.Instruction, s.Proxy.Latest) {
+						return errRejected
+					}
+					continue
+				}
+				applying, err = s.startProxy(ctx, client, w.Session, body.Instruction)
+				if err != nil {
+					return err
+				}
 			default:
 				return errFrame
 			}
@@ -260,6 +337,11 @@ func (s *store) ack(a *pb.ReceiptAck) error {
 	case pb.Disposition_STORED, pb.Disposition_DUPLICATE, pb.Disposition_SUPERSEDED, pb.Disposition_QUARANTINE:
 	default:
 		return errFrame
+	}
+	if s.proxyDir != "" {
+		if ok, err := s.proxyAck(a.ReceiptId); ok || err != nil {
+			return err
+		}
 	}
 	for i, r := range s.Receipts {
 		if bytes.Equal(r.ID, a.ReceiptId) {

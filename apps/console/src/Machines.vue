@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onScopeDispose, ref } from 'vue'
+import { computed, onScopeDispose, ref } from 'vue'
 import { localTime } from '../../../packages/ui/format'
 import { collection } from '../../../packages/ui/pager'
 import { message, request, RequestError } from '../../../packages/ui/http'
@@ -11,6 +11,7 @@ type Machine = {
   fault_domain: string
   lifecycle: string
   session_epoch: string
+  forward_proxy: boolean
   owner_api?: string
   lease_until?: string
 }
@@ -29,6 +30,8 @@ const controller = new AbortController()
 const { signal } = controller
 const name = ref('')
 const domain = ref('')
+const forwardProxy = ref(false)
+const assigned = computed(() => list.items.some(m => m.forward_proxy && m.lifecycle !== 'revoked'))
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -69,7 +72,14 @@ async function submit(action: () => Promise<void>) {
   finally { busy.value = false }
 }
 async function create() {
-  await write<Receipt>('', { name: name.value, fault_domain: domain.value })
+  if (forwardProxy.value && assigned.value) {
+    error.value = '已有正向代理节点，请取消勾选或先撤销原节点。'
+    return
+  }
+  await write<Receipt>('', {
+    name: name.value, fault_domain: domain.value, forward_proxy: forwardProxy.value
+  })
+  forwardProxy.value = false
   notice.value = '已创建 ' + name.value + '，请签发注册令牌。'
   name.value = domain.value = ''
   await list.refresh()
@@ -133,6 +143,13 @@ function confirmRevoke() {
   <form class="panel create" @submit.prevent="submit(create)">
     <label>节点名称<input v-model.trim="name" name="machine" required maxlength="96" placeholder="edge-01" :disabled="busy"/></label>
     <label>故障域<input v-model.trim="domain" name="domain" required maxlength="96" placeholder="local-a" :disabled="busy"/></label>
+    <label class="proxy-toggle">
+      <span class="row">
+        <input type="checkbox" name="forward_proxy" v-model="forwardProxy" :disabled="busy || (assigned && !forwardProxy)"/>
+        启用正向代理
+      </span>
+      <small class="muted">{{ assigned ? '已有代理节点，撤销后可重新分配。' : '仅一台节点可提供本机 HTTP / SOCKS5 入口。' }}</small>
+    </label>
     <button :disabled="busy">创建节点</button>
   </form>
   <p v-if="notice" role="status" class="notice">{{ notice }}</p>
@@ -142,7 +159,8 @@ function confirmRevoke() {
       <thead><tr><th>名称与节点编号</th><th>故障域</th><th>状态</th><th>控制实例与会话代次</th><th>操作</th></tr></thead>
       <tbody>
         <tr v-for="m in list.items" :key="m.id">
-          <td data-label="节点"><div><b>{{ m.name }}</b><br/><code>{{ m.id }}</code></div></td>
+          <td data-label="节点"><div><b>{{ m.name }}</b>
+            <span v-if="m.forward_proxy" class="tag proxy-role">正向代理</span><br/><code>{{ m.id }}</code></div></td>
           <td data-label="故障域">{{ m.fault_domain }}</td>
           <td data-label="状态"><span class="tag" :class="m.lifecycle">{{ states[m.lifecycle] ?? m.lifecycle }}</span></td>
           <td data-label="会话">
@@ -196,6 +214,10 @@ function confirmRevoke() {
 <style scoped>
 .create { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; margin-top: 26px; }
 .create label { flex: 1 1 230px; min-width: 0; }
+.proxy-toggle span { gap: 8px; }
+.proxy-toggle input { width: 18px; min-height: 18px; margin: 0; accent-color: var(--accent); }
+.proxy-toggle small { font-weight: 400; font-size: 12px; }
+.proxy-role { margin-left: 8px; }
 .actions { flex-wrap: wrap; gap: 8px; }
 .actions button { padding-inline: 13px; font-size: 14px; }
 .danger { color: #ad2738; }

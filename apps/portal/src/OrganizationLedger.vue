@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref } from 'vue'
+import ProxyLogins from './ProxyLogins.vue'
 import OrderTable from '../../../packages/ui/OrderTable.vue'
 import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
 import SettlementTable, { type Settlement } from '../../../packages/ui/SettlementTable.vue'
@@ -39,6 +40,7 @@ const contracts = collection<Contract>(() => props.prefix + '/contracts', expire
 const rights = collection<Entitlement>(() =>
   props.project ? '/api/v1/projects/' + encodeURIComponent(props.project) + '/entitlements' : '', expired
 )
+const proxy = ref<InstanceType<typeof ProxyLogins>>()
 const sandbox = computed(() => methods.items.find(v => v.id && v.name === '本地模拟支付'))
 // A dropped response can be retried with the original key. Rotate it only
 // after the API explicitly rejects an expired payment attempt.
@@ -107,7 +109,7 @@ async function checkout() {
       signal.throwIfAborted()
       orders.items = orders.items.map(item => item.id === detail.id ? detail : item)
       if (detail.state === 'completed') {
-        notice.value = '模拟付款成功，订单已完成。未实际扣款或开通服务。'
+        notice.value = '模拟付款成功，订单已完成。正向代理权益可用于创建本机代理账号。'
         break
       }
       if (!['paid', 'fulfilling', 'pending'].includes(detail.state)) {
@@ -136,7 +138,10 @@ async function checkout() {
       void orders.reload()
       void contracts.refresh()
       void transactions.refresh()
-      if (props.project) void rights.refresh()
+      if (props.project) {
+        void rights.refresh()
+        void proxy.value?.refresh()
+      }
     }
   }
 }
@@ -145,7 +150,7 @@ async function checkout() {
 <template>
   <OrderTable :list="orders" :projectNames>
     <template #notice>
-      <p v-if="sandbox && !notice" class="muted">仅供本地模拟，不会实际扣款或开通服务。</p>
+      <p v-if="sandbox && !notice" class="muted">本地模拟支付不扣款。正向代理可通过已启用的节点提供服务。</p>
       <p v-if="notice" class="notice" role="status">{{ notice }}</p>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
     </template>
@@ -164,7 +169,7 @@ async function checkout() {
       <p class="total">{{ projectNames[selected.project_id] ?? selected.project_id }}
         <b>{{ money(selected.amount_minor, selected.currency) }}</b>
       </p>
-      <p>确认后会记录模拟收款并生成合同和权益，不会实际扣款或开通服务。</p>
+      <p>确认后生成合同和项目权益，不会实际扣款。购买正向代理后可创建 HTTP / SOCKS5 账号。</p>
       <div class="row">
         <button class="quiet" type="button" autofocus @click="dialog?.close(); selected = undefined">取消</button>
         <button type="button" @click="checkout">确认模拟付款</button>
@@ -174,7 +179,7 @@ async function checkout() {
 
   <RecordsPanel v-if="project" :list="rights" title="项目权益" name="权益">
     <template #notice>
-      <p class="muted">{{ projectNames[project] }} · 仅展示模拟权益，未实际开通代理或 CDN。</p>
+      <p class="muted">{{ projectNames[project] }} · 正向代理可在下方创建账号，节点发布后生效。订阅代理与 CDN 目前仅生成权益。</p>
     </template>
     <table>
       <thead>
@@ -190,6 +195,7 @@ async function checkout() {
       </tbody>
     </table>
   </RecordsPanel>
+  <ProxyLogins v-if="project" :key="project" ref="proxy" :project :csrf @expired="expired"/>
   <RecordsPanel :list="contracts" title="组织合同" name="合同">
     <table>
       <thead>

@@ -37,10 +37,12 @@ type state struct {
 	Epoch      uint64
 	Receipts   []receipt    `json:",omitempty"`
 	Pending    *application `json:",omitempty"`
+	Proxy      *proxyState  `json:",omitempty"`
 }
 
 type store struct {
-	dir *os.File
+	dir      *os.File
+	proxyDir string
 	state
 }
 
@@ -105,6 +107,9 @@ func (s *store) load(create bool) error {
 	if s.Pending != nil && !s.Pending.valid() {
 		return errState
 	}
+	if s.Proxy != nil && !s.Proxy.valid(s.MachineID, s.Epoch) {
+		return errState
+	}
 	if len(s.MachineID) == 0 {
 		if !create || s.Pending == nil || len(s.Pending.TokenHash) != 32 || len(s.Seed)+len(s.Leaf) != 0 || s.Epoch != 0 || len(s.Receipts) != 0 {
 			return errState
@@ -131,7 +136,11 @@ func (s *store) save() error {
 	if err != nil || len(data) > 1<<20 {
 		return errWrite
 	}
-	tmp, err := os.CreateTemp(s.dir.Name(), ".state-*")
+	return atomicWrite(s.dir, "state.json", data)
+}
+
+func atomicWrite(dir *os.File, name string, data []byte) error {
+	tmp, err := os.CreateTemp(dir.Name(), ".tmp-*")
 	if err != nil {
 		return errWrite
 	}
@@ -142,7 +151,7 @@ func (s *store) save() error {
 	if closeErr := tmp.Close(); err != nil || closeErr != nil {
 		return errWrite
 	}
-	if os.Rename(tmp.Name(), filepath.Join(s.dir.Name(), "state.json")) != nil || s.dir.Sync() != nil {
+	if os.Rename(tmp.Name(), filepath.Join(dir.Name(), name)) != nil || dir.Sync() != nil {
 		return errWrite
 	}
 	return nil

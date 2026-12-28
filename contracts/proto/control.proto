@@ -180,7 +180,12 @@ enum Disposition {
   QUARANTINE = 4;
   RETRY = 5;
 }
-message ArtifactRequest { bytes artifact_id = 1; uint64 offset = 2; Target target = 3; }
+message ArtifactRequest {
+  bytes artifact_id = 1;
+  uint64 offset = 2;
+  Target target = 3;
+  Session session = 4;
+}
 message Chunk { uint64 offset = 1; bytes data = 2; }
 message UsageBatch {
   bytes batch_id = 1;

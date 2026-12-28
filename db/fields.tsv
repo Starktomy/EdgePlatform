@@ -415,3 +415,12 @@ webhook_id	事件回调
 weight	权重
 window_start	采样窗口开始
 zone	区域或时区
+active_revision	已确认的生效版本
+http_port	本机 HTTP 代理端口
+socks_port	本机 SOCKS5 代理端口
+first_epoch	首次下发时的设备会话代次
+last_dispatch_epoch	最近下发时的设备会话代次
+instruction	序列化的版本指令
+sealed_artifact	仅目标机器可解密的配置制品
+verified	执行并通过验证
+result_digest	执行回执摘要

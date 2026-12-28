@@ -32,14 +32,15 @@ func (s *server) command(r *request, cmd fleet.Command) (fleet.Result, error) {
 }
 func (s *server) createMachine(r *request) (any, error) {
 	var body struct {
-		Name        string `json:"name"`
-		FaultDomain string `json:"fault_domain"`
-		PoolID      string `json:"pool_id"`
+		Name         string `json:"name"`
+		FaultDomain  string `json:"fault_domain"`
+		PoolID       string `json:"pool_id"`
+		ForwardProxy bool   `json:"forward_proxy"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	result, err := s.command(r, fleet.Command{Action: fleet.Create, Name: body.Name, FaultDomain: body.FaultDomain, PoolID: body.PoolID})
+	result, err := s.command(r, fleet.Command{Action: fleet.Create, Name: body.Name, FaultDomain: body.FaultDomain, PoolID: body.PoolID, ForwardProxy: body.ForwardProxy})
 	return receipt(r, result.ID, "created"), err
 }
 

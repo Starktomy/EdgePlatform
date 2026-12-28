@@ -10,7 +10,7 @@
 | [订单、收款和履约](commerce.md) | 14 | 97 | `commerce` |
 | [复式账务](ledger.md) | 7 | 49 | `ledger` |
 | [营销与推广](growth.md) | 11 | 61 | `growth` |
-| [代理与凭据](proxy.md) | 20 | 108 | `proxy` |
+| [代理与凭据](proxy.md) | 22 | 130 | `proxy` |
 | [站点与证书](cdn.md) | 13 | 86 | `cdn` |
 | [计量与额度](metering.md) | 11 | 88 | `metering` |
 | [设备与部署](fleet.md) | 14 | 102 | `fleet` |
@@ -20,4 +20,4 @@
 | [平台自动化](operations.md) | 11 | 68 | `operations` |
 | [AI 扩展](assistant.md) | 5 | 42 | `assistant` |
 
-共 15 个业务域，157 个持久化模型，1046 个字段。
+共 15 个业务域，159 个持久化模型，1068 个字段。

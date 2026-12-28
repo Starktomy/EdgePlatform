@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"slices"
 	"time"
 
 	pb "edge.local/platform/contracts/gen/control/v1"
@@ -161,19 +162,20 @@ func (s *Service) handshake(ctx context.Context, p *transport, machineID, certDi
 			return nil, err
 		}
 		c.recovering = len(h.PendingReceipts) > 0
+		c.forwardProxy = slices.Contains(h.Capabilities, "proxy_forward_v1")
 		return c, nil
 	}
 }
 
 func (s *Service) step(ctx context.Context, p *transport, c *session, tick <-chan time.Time, poll bool) (*pb.ControlFrame, error) {
 	if poll {
-		return s.dispatch(ctx, c)
+		return s.nextTask(ctx, c)
 	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-tick:
-		return s.dispatch(ctx, c)
+		return s.nextTask(ctx, c)
 	case m := <-p.input:
 		if m.err != nil {
 			return nil, m.err
@@ -191,8 +193,23 @@ func (s *Service) step(ctx context.Context, p *transport, c *session, tick <-cha
 			return &pb.ControlFrame{Body: &pb.ControlFrame_LeaseRenewed{LeaseRenewed: echo}}, nil
 		case m.frame.GetLinkReport() != nil:
 			return s.acknowledge(ctx, c, m.frame.GetLinkReport())
+		case m.frame.GetResult() != nil:
+			return s.proxyReceipt(ctx, c, m.frame.GetResult())
 		default:
 			return nil, status.Error(codes.InvalidArgument, "unsupported control frame")
 		}
 	}
+}
+
+func (s *Service) nextTask(ctx context.Context, c *session) (*pb.ControlFrame, error) {
+	if c.forwardProxy {
+		instruction, err := s.nextProxyRelease(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		if instruction != nil {
+			return &pb.ControlFrame{Body: &pb.ControlFrame_Instruction{Instruction: instruction}}, nil
+		}
+	}
+	return s.dispatch(ctx, c)
 }

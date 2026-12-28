@@ -29,7 +29,7 @@ if set(grouped) != set(labels):
 def go_type(field):
     kind = field.split()[0].split('(')[0]
     types = dict(CHAR='string', VARCHAR='string', ENUM='string', DATETIME='time.Time',
-                 DATE='time.Time', JSON='json.RawMessage', BINARY='[]byte', VARBINARY='[]byte',
+                 DATE='time.Time', JSON='json.RawMessage', BINARY='[]byte', VARBINARY='[]byte', MEDIUMBLOB='[]byte',
                  TINYINT='int8', SMALLINT='uint16', INT='uint32', BIGINT='uint64', BOOLEAN='bool')
     base = types[kind]
     if kind == 'BIGINT' and 'UNSIGNED' not in field:

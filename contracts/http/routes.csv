@@ -70,17 +70,17 @@
 客户,自助服务,PATCH,/api/v1/projects/{project}/alerts/{id},project.manage,正式设计
 客户,用户代理,GET,/api/v1/projects/{project}/proxy/endpoints,proxy.read,正式设计
 客户,用户代理,GET,/api/v1/projects/{project}/proxy/subscriptions,proxy.read,正式设计
-客户,用户代理,GET,/api/v1/projects/{project}/proxy/logins,proxy.read,正式设计
+客户,用户代理,GET,/api/v1/projects/{project}/proxy/logins,proxy.read,本地已实现
 客户,用户代理,GET,/api/v1/projects/{project}/proxy/sessions,proxy.read,正式设计
 客户,用户代理,GET,/api/v1/projects/{project}/proxy/usage,proxy.read,正式设计
 客户,用户代理,POST,/api/v1/projects/{project}/proxy/subscriptions,proxy.credentials,正式设计
 客户,用户代理,POST,/api/v1/projects/{project}/proxy/subscriptions/{id}/rotations,proxy.credentials,正式设计
 客户,用户代理,DELETE,/api/v1/projects/{project}/proxy/subscriptions/{id},proxy.credentials,正式设计
 客户,用户代理,POST,/api/v1/projects/{project}/proxy/identities/{id}/rotations,proxy.credentials,正式设计
-客户,用户代理,POST,/api/v1/projects/{project}/proxy/logins,proxy.credentials,正式设计
+客户,用户代理,POST,/api/v1/projects/{project}/proxy/logins,proxy.credentials,本地已实现
 客户,用户代理,PATCH,/api/v1/projects/{project}/proxy/logins/{id},proxy.credentials,正式设计
-客户,用户代理,POST,/api/v1/projects/{project}/proxy/logins/{id}/rotations,proxy.credentials,正式设计
-客户,用户代理,DELETE,/api/v1/projects/{project}/proxy/logins/{id},proxy.credentials,正式设计
+客户,用户代理,POST,/api/v1/projects/{project}/proxy/logins/{id}/rotations,proxy.credentials,本地已实现
+客户,用户代理,DELETE,/api/v1/projects/{project}/proxy/logins/{id},proxy.credentials,本地已实现
 客户,用户代理,POST,/api/v1/projects/{project}/proxy/disconnects,proxy.credentials,正式设计
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites,cdn.read,正式设计
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site},cdn.read,正式设计

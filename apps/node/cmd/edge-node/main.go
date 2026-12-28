@@ -15,14 +15,17 @@ import (
 )
 
 func command(ctx context.Context, args []string) error {
-	const usage = "usage: edge-node enroll --endpoints host:port[,host:port] --ca FILE --token-file FILE --state DIR | edge-node run|renew --state DIR"
+	const usage = "usage: edge-node enroll --endpoints host:port[,host:port] --ca FILE --token-file FILE --state DIR | edge-node run --state DIR [--proxy-state PROXY_DIR] | edge-node renew --state DIR"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
 	flags := flag.NewFlagSet("edge-node", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	dir := flags.String("state", "", "private state directory")
-	var targets, ca, token string
+	var targets, ca, token, proxy string
+	if args[0] == "run" {
+		flags.StringVar(&proxy, "proxy-state", "", "private edge-proxy worker directory")
+	}
 	if args[0] == "enroll" {
 		flags.StringVar(&targets, "endpoints", "", "control endpoints")
 		flags.StringVar(&ca, "ca", "", "CA certificate bundle")
@@ -42,7 +45,7 @@ func command(ctx context.Context, args []string) error {
 	case "renew":
 		id, err = agent.Renew(ctx, *dir)
 	case "run":
-		return agent.Run(ctx, *dir)
+		return agent.RunWithProxy(ctx, *dir, proxy)
 	default:
 		return errors.New(usage)
 	}

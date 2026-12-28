@@ -1,0 +1,246 @@
+package worker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	control "edge.local/platform/contracts/gen/control/v1"
+	local "edge.local/platform/contracts/gen/local/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
+)
+
+const stateFile = "active.json"
+
+type checkpoint struct {
+	Request     []byte            `json:"execute"`
+	Result      []byte            `json:"result"`
+	Generations map[string]uint64 `json:"generations"`
+}
+
+func private(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Uid == uint32(os.Geteuid()) && info.Mode().Perm()&0077 == 0
+}
+
+func ensurePrivateDir(path string) error {
+	if err := os.MkdirAll(path, 0700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || !private(info) {
+		return errors.New("worker directory must be private and owned by this user")
+	}
+	return nil
+}
+
+func readPrivate(dir, name string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return readFrom(root, name)
+}
+
+func readFrom(root *os.Root, name string) ([]byte, error) {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || !private(info) {
+		return nil, errInvalid
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) || !private(opened) {
+		return nil, errInvalid
+	}
+	const limit = 4 << 20
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || len(raw) > limit {
+		return nil, errInvalid
+	}
+	return raw, nil
+}
+
+func (w *Worker) persist(cp checkpoint) error {
+	data, err := json.Marshal(cp)
+	if err != nil || len(data) > 4<<20 {
+		return errInvalid
+	}
+	f, err := os.CreateTemp(w.dir, ".pending-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), filepath.Join(w.dir, stateFile)); err != nil {
+		return err
+	}
+	if err := w.lock.Sync(); err != nil {
+		// Rename succeeded. Serving the old state after an uncertain commit
+		// could revive revoked credentials, so shut the data plane down.
+		w.stopLocked()
+		return err
+	}
+	return nil
+}
+
+func (w *Worker) restore() error {
+	data, err := readPrivate(w.dir, stateFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var cp checkpoint
+	req := new(local.ExecuteRequest)
+	result := new(control.Result)
+	if json.Unmarshal(data, &cp) != nil || proto.Unmarshal(cp.Request, req) != nil ||
+		proto.Unmarshal(cp.Result, result) != nil || result.State != control.ResultState_VERIFIED ||
+		!proto.Equal(result.Active, req.GetInstruction().GetDesired()) || len(result.ReceiptId) != 16 ||
+		!bytes.Equal(result.OperationId, req.GetInstruction().GetOperationId()) || cp.Generations == nil {
+		return errInvalid
+	}
+	cfg, err := w.load(req, true)
+	if err != nil {
+		return err
+	}
+	for id, a := range cfg.byPrincipal {
+		if cp.Generations[id] != a.generation {
+			return errInvalid
+		}
+	}
+	w.request, w.result, w.generations = req, result, cp.Generations
+	w.config = cfg
+	if !time.Now().Before(cfg.until) {
+		return nil
+	}
+	listeners, err := w.prepare(cfg)
+	if err != nil {
+		return err
+	}
+	w.activate(cfg, listeners)
+	return nil
+}
+
+// Open pins a single explicit IPv4 loopback origin for this process. No
+// artifact field or remote request can change it.
+func Open(dir, target string) (*Worker, error) {
+	addr, err := netip.ParseAddrPort(target)
+	if err != nil || addr.Addr() != loopback || addr.Port() == 0 || addr.String() != target || dir == "" {
+		return nil, errors.New("expected a private state directory and a literal 127.0.0.1:PORT origin")
+	}
+	if err := ensurePrivateDir(dir); err != nil {
+		return nil, err
+	}
+	if err := ensurePrivateDir(filepath.Join(dir, "artifacts")); err != nil {
+		return nil, err
+	}
+	lock, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lock.Close()
+		return nil, errors.New("worker state already in use")
+	}
+	w := &Worker{dir: dir, lock: lock, target: addr, listeners: make(map[string]net.Listener), hashing: make(chan struct{}, 4), changed: make(chan struct{}, 1),
+		connections: make(map[*connection]struct{}), generations: make(map[string]uint64)}
+	w.mu.Lock()
+	err = w.restore()
+	w.mu.Unlock()
+	if err != nil {
+		w.Close()
+		return nil, err
+	}
+	return w, nil
+}
+
+type privateListener struct{ *net.UnixListener }
+
+func (l privateListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.AcceptUnix()
+		if err != nil {
+			return nil, err
+		}
+		raw, err := c.SyscallConn()
+		var cred *syscall.Ucred
+		if err == nil {
+			err = raw.Control(func(fd uintptr) {
+				cred, _ = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+			})
+		}
+		if err == nil && cred != nil && cred.Uid == uint32(os.Geteuid()) {
+			return c, nil
+		}
+		c.Close()
+	}
+}
+
+func (w *Worker) Serve(ctx context.Context) error {
+	path := filepath.Join(w.dir, "worker.sock")
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSocket == 0 || !private(info) {
+			return errors.New("unsafe socket path")
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	if err := os.Chmod(path, 0600); err != nil {
+		return err
+	}
+	server := grpc.NewServer(grpc.MaxRecvMsgSize(64<<10), grpc.MaxConcurrentStreams(16))
+	local.RegisterWorkloadServer(server, w)
+	stop := context.AfterFunc(ctx, server.Stop)
+	defer stop()
+	maintenance, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.collectLoop(maintenance)
+	}()
+	err = server.Serve(privateListener{l})
+	cancel()
+	<-done
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
