@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
+import { exerciseMachines } from './machines.mjs'
 
 const read = name => readFileSync(join(process.argv[2], name), 'utf8').trim()
 const [, portal, consoleURL] = read('api.log').match(
@@ -106,6 +107,7 @@ try {
   await employee.getByText('员工登录', { exact: true }).waitFor()
   await click(customer, '退出登录')
   await customer.getByText('登录工作台', { exact: true }).waitFor()
+  await exerciseMachines({ open, consoleURL, credentials, click, read, capture, code })
   assert.deepEqual(errors, [])
   console.log('OK  Chromium sandbox payment, grants, contract, receipts, session restore, staff MFA, logout, desktop and mobile')
 } finally {

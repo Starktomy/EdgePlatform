@@ -13,11 +13,11 @@
 | [代理与凭据](proxy.md) | 20 | 108 | `proxy` |
 | [站点与证书](cdn.md) | 13 | 86 | `cdn` |
 | [计量与额度](metering.md) | 11 | 88 | `metering` |
-| [设备与部署](fleet.md) | 13 | 90 | `fleet` |
+| [设备与部署](fleet.md) | 14 | 102 | `fleet` |
 | [协调与审计](release.md) | 10 | 83 | `release` |
 | [运营网络](routing.md) | 12 | 92 | `routing` |
 | [客服和消息](support.md) | 9 | 60 | `support` |
 | [平台自动化](operations.md) | 11 | 68 | `operations` |
 | [AI 扩展](assistant.md) | 5 | 42 | `assistant` |
 
-共 15 个业务域，156 个持久化模型，1034 个字段。
+共 15 个业务域，157 个持久化模型，1046 个字段。

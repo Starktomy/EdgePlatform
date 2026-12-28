@@ -1,0 +1,77 @@
+package httpapi
+
+import (
+	"slices"
+	"time"
+
+	"edge.local/platform/apps/api/internal/fleet"
+)
+
+func machineOnly(fn operation) operation {
+	return func(r *request) (any, error) {
+		if !slices.Contains(r.principal.Roles, "machine") {
+			return nil, forbidden
+		}
+		return fn(r)
+	}
+}
+
+func (s *server) machines(r *request) (any, error) {
+	return rowPage(s, r, func(cursor string, limit int) ([]fleet.Machine, error) {
+		return s.Fleet.Machines(r.Context(), cursor, limit)
+	}, func(v fleet.Machine) string { return v.ID })
+}
+func (s *server) machine(r *request) (any, error) {
+	return s.Fleet.Machine(r.Context(), r.PathValue("id"))
+}
+func (s *server) probeStatus(r *request) (any, error) {
+	return s.Fleet.ProbeStatus(r.Context(), r.PathValue("id"), r.PathValue("job"))
+}
+func (s *server) command(r *request, cmd fleet.Command) (fleet.Result, error) {
+	return s.Fleet.Execute(r.Context(), r.principal.ID, r.Header.Get("Idempotency-Key"), r.requestID, cmd)
+}
+func (s *server) createMachine(r *request) (any, error) {
+	var body struct {
+		Name        string `json:"name"`
+		FaultDomain string `json:"fault_domain"`
+		PoolID      string `json:"pool_id"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	result, err := s.command(r, fleet.Command{Action: fleet.Create, Name: body.Name, FaultDomain: body.FaultDomain, PoolID: body.PoolID})
+	return receipt(r, result.ID, "created"), err
+}
+
+func (s *server) issueEnrollment(r *request) (any, error) {
+	var body struct {
+		ExpiresAt time.Time `json:"expires_at"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	result, err := s.command(r, fleet.Command{Action: fleet.Issue, MachineID: r.PathValue("id"), ExpiresAt: body.ExpiresAt})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"id": result.ID, "value": result.Token, "expires_at": body.ExpiresAt.UTC(), "endpoints": s.ControlEndpoints}, nil
+}
+
+func (s *server) revokeMachine(r *request) (any, error) {
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	result, err := s.command(r, fleet.Command{Action: fleet.Revoke, MachineID: r.PathValue("id"), Reason: body.Reason})
+	return receipt(r, result.ID, "revoked"), err
+}
+
+func (s *server) startProbe(r *request) (any, error) {
+	if err := decode(r, &struct{}{}); err != nil {
+		return nil, err
+	}
+	result, err := s.command(r, fleet.Command{Action: fleet.Probe, MachineID: r.PathValue("id")})
+	return receipt(r, result.ID, "queued"), err
+}

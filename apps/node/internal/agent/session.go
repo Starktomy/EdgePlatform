@@ -1,0 +1,271 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log"
+	"math/rand/v2"
+	"slices"
+	"time"
+
+	pb "edge.local/platform/contracts/gen/control/v1"
+)
+
+const maxPending = 256
+
+var (
+	errFrame        = errors.New("invalid or stale control frame")
+	errDisconnected = errors.New("control stream interrupted")
+	errRejected     = errors.New("unsupported control instruction rejected")
+)
+
+// Run owns the state lock, including when rotating credentials. Neither a
+// transport error nor a server-provided message is logged verbatim.
+func Run(ctx context.Context, dir string) error {
+	s, err := openStore(dir, false)
+	if err != nil {
+		return err
+	}
+	defer s.dir.Close()
+	boot := random(16)
+	var index, failures int
+	for ctx.Err() == nil {
+		if s.Pending != nil || time.Now().Unix() >= s.RenewAfter {
+			if err := s.renew(ctx); err != nil {
+				if errors.Is(err, errWrite) || errors.Is(err, errState) {
+					return err
+				}
+				if ctx.Err() != nil {
+					break
+				}
+				log.Print("certificate renewal unavailable, retrying")
+				wait(ctx, failures)
+				failures++
+				continue
+			}
+			log.Print("node certificate renewed")
+			index, failures = 0, 0
+		}
+		target := s.Endpoints[index]
+		conn, err := s.connect(target, false)
+		if err != nil {
+			return err
+		}
+		start := time.Now()
+		session, cancel := context.WithDeadline(ctx, time.Unix(s.RenewAfter, 0))
+		err = s.serve(session, pb.NewMachineControlClient(conn), boot)
+		cancel()
+		conn.Close()
+		if errors.Is(err, errWrite) {
+			return err
+		}
+		if ctx.Err() != nil || time.Now().Unix() >= s.RenewAfter {
+			continue
+		}
+		if time.Since(start) > 15*time.Second {
+			failures = 0
+		}
+		index = (slices.Index(s.Endpoints, target) + 1) % len(s.Endpoints)
+		failures++
+		log.Printf("control reconnect: %v (endpoint %d)", err, index+1)
+		// Always try all alternatives before delaying the next pass.
+		if failures%len(s.Endpoints) == 0 {
+			wait(ctx, failures/len(s.Endpoints)-1)
+		}
+	}
+	return ctx.Err()
+}
+
+func wait(ctx context.Context, failures int) {
+	// Equal jitter, with a 30 second hard ceiling after repeated outages.
+	delay := min(30*time.Second, 500*time.Millisecond<<min(failures, 6))
+	select {
+	case <-ctx.Done():
+	case <-time.After(delay/2 + rand.N(delay/2)):
+	}
+}
+
+func sameSession(a, b *pb.Session) bool {
+	return a != nil && b != nil && a.Epoch == b.Epoch && bytes.Equal(a.SessionId, b.SessionId)
+}
+
+func (s *store) welcome(frame *pb.ControlFrame) error {
+	w := frame.GetWelcome()
+	if w == nil || !sameSession(frame.Session, w.Session) || len(w.Session.SessionId) != 16 ||
+		w.Session.Epoch <= s.Epoch || w.HeartbeatSeconds == 0 || w.LeaseSeconds <= w.HeartbeatSeconds || w.LeaseSeconds > 3600 {
+		return errFrame
+	}
+	list, err := endpoints(w.Endpoints, s.Endpoints)
+	if err != nil {
+		return errFrame
+	}
+	s.Endpoints = list
+	s.Epoch = w.Session.Epoch
+	return s.save()
+}
+
+func (s *store) serve(parent context.Context, client pb.MachineControlClient, boot []byte) error {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	// Cancelling the RPC unblocks Send and Recv even when a peer stops reading.
+	watchdog := time.AfterFunc(rpcTimeout, cancel)
+	defer watchdog.Stop()
+	stream, err := client.Connect(ctx)
+	if err != nil {
+		return errDisconnected
+	}
+	hello := &pb.Hello{BootId: boot, AgentVersion: "edge-node/0.1", Capabilities: []string{"link_probe"}}
+	for _, r := range s.Receipts {
+		hello.PendingReceipts = append(hello.PendingReceipts, r.ID)
+	}
+	if stream.Send(&pb.NodeFrame{Body: &pb.NodeFrame_Hello{Hello: hello}}) != nil {
+		return errDisconnected
+	}
+	first, err := stream.Recv()
+	if err != nil {
+		return errDisconnected
+	}
+	start := time.Now()
+	if err = s.welcome(first); err != nil {
+		return err
+	}
+	w := first.GetWelcome()
+	lease := time.Duration(w.LeaseSeconds) * time.Second
+	until := start.Add(lease)
+	watchdog.Reset(time.Until(until))
+	log.Printf("control connected epoch=%d", s.Epoch)
+	// Exactly one reader; this goroutine remains the only sender and writer
+	// of persistent state. Bound the receive queue to a single control frame.
+	frames := make(chan *pb.ControlFrame, 1)
+	go func() {
+		defer close(frames)
+		for {
+			f, err := stream.Recv()
+			if err != nil {
+				return
+			}
+			select {
+			case frames <- f:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	tick := time.NewTicker(time.Duration(w.HeartbeatSeconds) * time.Second)
+	defer tick.Stop()
+	send := func(r receipt) error {
+		if ctx.Err() != nil || !time.Now().Before(until) {
+			return errDisconnected
+		}
+		report := &pb.LinkReport{JobId: r.Job, Nonce: r.Nonce, ReceiptId: r.ID, ExecutedUnderEpoch: r.Epoch}
+		if stream.Send(&pb.NodeFrame{Session: w.Session, Body: &pb.NodeFrame_LinkReport{LinkReport: report}}) != nil {
+			return errDisconnected
+		}
+		return nil
+	}
+	for _, r := range s.Receipts {
+		if err := send(r); err != nil {
+			return err
+		}
+	}
+	var nonce uint64
+	var sent time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return errDisconnected
+		case <-tick.C:
+			if !time.Now().Before(until) {
+				return errDisconnected
+			}
+			if !sent.IsZero() {
+				continue
+			}
+			nonce++
+			sent = time.Now()
+			beat := &pb.Heartbeat{Nonce: nonce}
+			if stream.Send(&pb.NodeFrame{Session: w.Session, Body: &pb.NodeFrame_Heartbeat{Heartbeat: beat}}) != nil {
+				return errDisconnected
+			}
+		case frame, ok := <-frames:
+			if !ok || ctx.Err() != nil || !time.Now().Before(until) {
+				return errDisconnected
+			}
+			if !sameSession(w.Session, frame.Session) {
+				return errFrame
+			}
+			switch body := frame.Body.(type) {
+			case *pb.ControlFrame_LeaseRenewed:
+				if sent.IsZero() || body.LeaseRenewed.GetNonce() != nonce {
+					return errFrame
+				}
+				// An arbitrarily delayed echo cannot extend the lease from
+				// its arrival time. Use the local monotonic send timestamp.
+				until = sent.Add(lease)
+				sent = time.Time{}
+				watchdog.Reset(time.Until(until))
+			case *pb.ControlFrame_LinkProbe:
+				r, err := s.probe(body.LinkProbe)
+				if err != nil {
+					return err
+				}
+				if err = send(r); err != nil {
+					return err
+				}
+			case *pb.ControlFrame_ReceiptAck:
+				if err = s.ack(body.ReceiptAck); err != nil {
+					return err
+				}
+			case *pb.ControlFrame_Drain:
+				return errDisconnected
+			case *pb.ControlFrame_Instruction:
+				return errRejected
+			default:
+				return errFrame
+			}
+		}
+	}
+}
+
+// A probe only echoes an opaque challenge. No subprocess, external network
+// lookup, file path, or deployment command is accepted from the control plane.
+func (s *store) probe(p *pb.LinkProbe) (receipt, error) {
+	if p == nil || len(p.JobId) != 16 || len(p.Nonce) != 32 || p.DeadlineUnix <= time.Now().Unix() {
+		return receipt{}, errFrame
+	}
+	for _, r := range s.Receipts {
+		if bytes.Equal(r.Job, p.JobId) {
+			if !bytes.Equal(r.Nonce, p.Nonce) {
+				return receipt{}, errFrame
+			}
+			return r, nil
+		}
+	}
+	if len(s.Receipts) >= maxPending {
+		return receipt{}, errFrame
+	}
+	r := receipt{Job: p.JobId, Nonce: p.Nonce, ID: random(16), Epoch: s.Epoch}
+	s.Receipts = append(s.Receipts, r)
+	return r, s.save()
+}
+
+func (s *store) ack(a *pb.ReceiptAck) error {
+	if a == nil || len(a.ReceiptId) != 16 {
+		return errFrame
+	}
+	switch a.Disposition {
+	case pb.Disposition_RETRY:
+		return errDisconnected
+	case pb.Disposition_STORED, pb.Disposition_DUPLICATE, pb.Disposition_SUPERSEDED, pb.Disposition_QUARANTINE:
+	default:
+		return errFrame
+	}
+	for i, r := range s.Receipts {
+		if bytes.Equal(r.ID, a.ReceiptId) {
+			s.Receipts = slices.Delete(s.Receipts, i, i+1)
+			return s.save()
+		}
+	}
+	return nil // duplicate acknowledgement
+}

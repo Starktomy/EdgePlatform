@@ -184,6 +184,7 @@ kind	业务类型
 last_fire_at	上次调度时间
 last_seen_at	最近活动时间
 last_used_at	最后使用时间
+leaf_der	设备公钥证书 DER 编码
 lease_until	租约截止
 left_plan	隧道左端计划
 level_no	返佣层级
@@ -224,6 +225,7 @@ next_fire_at	下次调度时间
 next_retry_at	下次重试
 next_try	下次投递
 nexthops	下一跳集合
+nonce	探测请求随机值
 not_after	证书失效时间
 not_before	证书生效时间
 numerator	倍率分子
@@ -240,6 +242,7 @@ outcome	执行结果
 outstanding	已发未核销额度
 owner	持有者
 owner_api	持有连接的API实例
+parent_digest	上一代设备证书摘要
 passive	被动模式
 password_hash	用户或员工登录密码哈希
 paths	缓存操作路径

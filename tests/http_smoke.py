@@ -12,6 +12,7 @@ from time import monotonic, sleep
 from urllib.parse import urlsplit
 
 from jsonschema import Draft4Validator
+from fleet_smoke import test_fleet
 
 if not __debug__:
     raise SystemExit("Run this test with assertions enabled")
@@ -31,6 +32,7 @@ def verify_contract(method, path, reply, status):
     route = re.sub(r'/[0-9a-f]{32}(?=/|$)', '/{id}', path.split('?')[0])
     route = route.replace('/organizations/{id}', '/organizations/{org}')
     route = route.replace('/projects/{id}', '/projects/{project}')
+    route = route.replace('/probes/{id}', '/probes/{job}')
     key = (method.lower(), '/api/v1' + route)
     op = operations[key]
     response = op['responses']['200' if status == 200 else 'default']
@@ -86,7 +88,7 @@ class Browser:
                 assert 'Domain=' not in cookie
                 self.cookie = cookie.split(';', 1)[0]
                 self.csrf = data['csrf_token']
-            elif data.get('status') == 'revoked':
+            elif method == 'DELETE' and data.get('status') == 'revoked':
                 assert cookie.startswith(self.name + '=;') and 'Max-Age=0' in cookie
             else:
                 assert cookie is None
@@ -272,6 +274,7 @@ assert len(payments) == 2 and all(v['state'] == 'booked' for v in payments)
 assert {v['order_id']: v['amount_minor'] for v in payments} == paid
 a.request('/me', headers={'Cookie': staff.cookie.replace(staff.name, a.name)}, want=401)
 staff.request('/admin/orders?cursor=' + cursor, want=400)
+test_fleet(directory, console, Browser, staff, code)
 for browser in (a, b, staff):
     browser.logout()
 assert visited == set(operations), set(operations) - visited

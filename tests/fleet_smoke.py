@@ -1,0 +1,126 @@
+"""Exercise two real local gRPC servers through the EdgeNode executable."""
+from datetime import datetime, timedelta, timezone
+import os
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+from time import monotonic, sleep
+
+
+def wait_for(read, condition, timeout=15):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        result = read()
+        if condition(result):
+            return result
+        sleep(0.1)
+    raise AssertionError("timed out waiting for device transition")
+
+
+def test_fleet(directory, console, browser, staff, code):
+    operator = browser(console)
+    email = 'machine@example.test'
+    auth = operator.request('/admin/auth/sessions', {
+        'email': email, 'password': (directory / 'machine-password').read_text().strip()})
+    operator.request('/admin/auth/mfa', {'challenge_id': auth['challenge_id'],
+                                       'code': code(email, 'staff_mfa')})
+    assert operator.profile()['roles'] == ['machine']
+    operator.request('/admin/payments', want=403)
+    base = '/admin/machines'
+    staff.request(base, want=403)
+    body = {'name': 'loopback', 'fault_domain': 'local-a'}
+    staff.request(base, body, want=403)
+    machine = operator.request(base, body, key='new')['resource_id']
+    assert operator.request(base, body, key='new')['resource_id'] == machine
+    operator.request(base, dict(body, name='another'), key='new', want=409)
+    resource = base + '/' + machine
+    assert operator.request(base)['items'][0]['lifecycle'] == 'created'
+    staff.request(resource, want=403)
+    issue = resource + '/enrollments'
+    expiry = datetime.now(timezone.utc) + timedelta(minutes=5)
+    data = {'expires_at': expiry.isoformat()}
+    first = operator.request(issue, data, key='issue')
+    operator.request(issue, data, key='issue', want=409)
+    current = operator.request(issue, data)
+    assert current['value'] != first['value'] and current['id'] == machine
+    endpoints = [(directory / f'control-{i}.addr').read_text().strip() for i in (1, 2)]
+    assert current['endpoints'] == endpoints
+    probe = resource + '/probes'
+    operator.request(probe, {}, want=409)
+    node = directory / 'edge-node'
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        token = work / 'token'
+        state = work / 'state'
+
+        def enroll(key, folder, success):
+            token.write_text(key)
+            token.chmod(0o600)
+            result = subprocess.run([node, 'enroll', '--ca', directory / 'machine-ca.pem',
+                                     '--token-file', token, '--state', folder,
+                                     '--endpoints', ','.join(endpoints)],
+                                    capture_output=True, text=True, timeout=20)
+            assert (result.returncode == 0) == success
+            if success:
+                assert result.stdout.strip() == machine
+
+        enroll(first['value'], work / 'old', False)
+        enroll(current['value'], state, True)
+        enroll(current['value'], work / 'duplicate', False)
+        token.unlink()
+        assert (state / 'state.json').stat().st_mode & 0o777 == 0o600
+        operator.request(issue, data, want=409)
+        assert operator.request(resource)['lifecycle'] == 'enrolled'
+        renewed = subprocess.run([node, 'renew', '--state', state],
+                                 capture_output=True, text=True, timeout=16)
+        assert renewed.returncode == 0 and renewed.stdout.strip() == machine
+
+        def read():
+            return operator.request(resource)
+
+        def queue(key):
+            result = operator.request(probe, {}, key=key)
+            assert operator.request(probe, {}, key=key)['resource_id'] == result['resource_id']
+            return probe + '/' + result['resource_id']
+
+        def completed(path, epoch):
+            job = wait_for(lambda: operator.request(path), lambda v: v['state'] == 'completed')
+            assert job['executed_under_epoch'] == epoch and job['receipt_id']
+            assert operator.request(path) == job
+            return job['receipt_id']
+
+        pending = queue('offline-probe')
+        assert operator.request(pending)['state'] == 'queued'
+        proc = subprocess.Popen([node, 'run', '--state', state], stderr=subprocess.DEVNULL)
+        try:
+            online = wait_for(read, lambda m: m['lifecycle'] == 'online')
+            epoch = online['session_epoch']
+            receipt = completed(pending, epoch)
+            wait_for(read, lambda m: m.get('lease_until', '') > online['lease_until'])
+            # Stop only the replica launched by this invocation of tools/dev.sh.
+            index, = [n for n in (1, 2) if 'owner ' + online['owner_api'] in
+                      (directory / f'control-{n}.log').read_text()]
+            pid = int((directory / f'control-{index}.pid').read_text())
+            assert Path(f'/proc/{pid}/exe').samefile(directory / 'edge-api')
+            assert Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')[1:3] == [
+                b'control-dev', str(index).encode()]
+            os.kill(pid, signal.SIGTERM)
+            switched = wait_for(read, lambda m: m['lifecycle'] == 'online'
+                                and m['owner_api'] != online['owner_api'])
+            assert int(switched['session_epoch']) > int(epoch)
+            assert completed(queue('after-switch'), switched['session_epoch']) != receipt
+            revoke = resource + '/revocations'
+            operator.request(revoke, {'reason': 'local integration test'})
+            assert read()['lifecycle'] == 'revoked'
+            operator.request(probe, {}, want=409)
+            operator.request(issue, data, want=409)
+            sleep(2.5)
+            assert 'owner_api' not in read() and read()['session_epoch'] == switched['session_epoch']
+        finally:
+            proc.terminate()
+            proc.wait(timeout=8)
+        denied = subprocess.run([node, 'renew', '--state', state], capture_output=True, timeout=15)
+        assert denied.returncode != 0
+    operator.logout()
+    print("OK  Real Ed25519 enrollment, renewal, heartbeat, offline queue, two-process failover, probe receipts and revocation")

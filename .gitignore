@@ -20,3 +20,9 @@ __pycache__/
 local/
 tmp/
 build-output/
+*.token
+.state-*
+state.json
+machine-password
+staff-password
+mailbox.jsonl

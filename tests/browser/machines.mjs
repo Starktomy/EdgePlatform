@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict'
+import { execFile, spawn } from 'node:child_process'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { once } from 'node:events'
+import { promisify } from 'node:util'
+
+export async function exerciseMachines({ open, consoleURL, credentials, click, read, capture, code }) {
+  const dir = process.argv[2]
+  const work = await mkdtemp(join(tmpdir(), 'edge-browser-'))
+  let proc
+  try {
+    const page = await open(consoleURL)
+    const email = 'machine@example.test'
+    await credentials(page, email, read('machine-password'))
+    await click(page, '登录')
+    const field = page.locator('input[name=code]')
+    await field.waitFor()
+    await field.fill(code(email, 'staff_mfa'))
+    await click(page, '验证并登录')
+    await page.locator('input[name=machine]').fill('edge-lab-01')
+    await page.locator('input[name=domain]').fill('local-a')
+    await click(page, '创建节点')
+    await click(page, '签发令牌')
+    const downloading = page.waitForEvent('download')
+    await click(page, '下载一次性令牌')
+    const download = await downloading
+    const id = download.suggestedFilename().match(/^enroll-([0-9a-f]{32})\.token$/)[1]
+    const token = join(work, 'enroll.token')
+    const state = join(work, 'node')
+    const node = join(dir, 'edge-node')
+    const endpoints = [read('control-1.addr'), read('control-2.addr')].join(',')
+    await download.saveAs(token)
+    await download.delete()
+    const enrolled = await promisify(execFile)(node, ['enroll', '--state', state,
+      '--endpoints', endpoints, '--token-file', token, '--ca', join(dir, 'machine-ca.pem')],
+      { timeout: 15000 })
+    assert.equal(enrolled.stdout.trim(), id)
+    proc = spawn(node, ['run', '--state', state], { stdio: 'ignore' })
+    // No manual refresh. The visible page tracks the new control session.
+    await page.getByText('在线', { exact: true }).waitFor({ timeout: 12000 })
+    await click(page, '链路探测')
+    await page.getByText('探测成功').waitFor()
+    await page.getByText('回执编号', { exact: false }).waitFor()
+    await capture(page, 'EdgeMachines')
+    await click(page, '撤销')
+    await page.getByLabel('撤销原因').fill('结束本机测试')
+    await click(page, '确认撤销')
+    await page.getByText('已撤销', { exact: true }).waitFor()
+    await click(page, '退出登录')
+    await page.getByText('员工登录', { exact: true }).waitFor()
+    console.log('OK  Chromium operator, token download, real node enrollment, probe, revoke')
+  } finally {
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
+      const exited = once(proc, 'exit')
+      proc.kill('SIGTERM')
+      await exited
+    }
+    await rm(work, { recursive: true, force: true })
+  }
+}

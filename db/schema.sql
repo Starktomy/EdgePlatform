@@ -1058,6 +1058,10 @@ CREATE TABLE machine_credentials (
   cert_digest BINARY(32) PRIMARY KEY,
   machine_id BINARY(16) NOT NULL,
   public_key_digest BINARY(32) NOT NULL,
+  leaf_der VARBINARY(2048) NOT NULL,
+  request_id BINARY(16) NOT NULL UNIQUE,
+  request_digest BINARY(32) NOT NULL,
+  parent_digest BINARY(32) UNIQUE,
   auth_epoch BIGINT UNSIGNED NOT NULL,
   expires_at DATETIME(6) NOT NULL,
   revoked_at DATETIME(6),
@@ -1214,6 +1218,21 @@ CREATE TABLE jobs (
   UNIQUE (org_id,client_key),
   KEY (state,deadline),
   FOREIGN KEY(org_id,project_id) REFERENCES projects(org_id,id)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- @model fleet MachineProbe 只读控制链路探测及回执
+CREATE TABLE machine_probes (
+  job_id BINARY(16) PRIMARY KEY,
+  machine_id BINARY(16) NOT NULL,
+  nonce BINARY(32) NOT NULL,
+  created_at DATETIME(6) NOT NULL,
+  delivered_session_epoch BIGINT UNSIGNED,
+  receipt_id BINARY(16) UNIQUE,
+  executed_under_epoch BIGINT UNSIGNED,
+  received_at DATETIME(6),
+  KEY (machine_id,received_at,created_at),
+  FOREIGN KEY(job_id) REFERENCES jobs(id),
+  FOREIGN KEY(machine_id) REFERENCES machines(id)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- @model release CoordinatorLease 协调器租约和旧主隔离

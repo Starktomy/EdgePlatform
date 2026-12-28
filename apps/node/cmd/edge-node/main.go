@@ -1,0 +1,62 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"edge.local/platform/apps/node/internal/agent"
+)
+
+func command(ctx context.Context, args []string) error {
+	const usage = "usage: edge-node enroll --endpoints host:port[,host:port] --ca FILE --token-file FILE --state DIR | edge-node run|renew --state DIR"
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	flags := flag.NewFlagSet("edge-node", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	dir := flags.String("state", "", "private state directory")
+	var targets, ca, token string
+	if args[0] == "enroll" {
+		flags.StringVar(&targets, "endpoints", "", "control endpoints")
+		flags.StringVar(&ca, "ca", "", "CA certificate bundle")
+		flags.StringVar(&token, "token-file", "", "one-time token file")
+	}
+	if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *dir == "" {
+		return errors.New(usage)
+	}
+	var id string
+	var err error
+	switch args[0] {
+	case "enroll":
+		if targets == "" || ca == "" || token == "" {
+			return errors.New(usage)
+		}
+		id, err = agent.Enroll(ctx, *dir, strings.Split(targets, ","), ca, token)
+	case "renew":
+		id, err = agent.Renew(ctx, *dir)
+	case "run":
+		return agent.Run(ctx, *dir)
+	default:
+		return errors.New(usage)
+	}
+	if err == nil {
+		fmt.Println(id)
+	}
+	return err
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := command(ctx, os.Args[1:]); err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintln(os.Stderr, "edge-node:", err)
+		os.Exit(1)
+	}
+}

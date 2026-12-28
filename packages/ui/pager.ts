@@ -14,11 +14,12 @@ export function pager<T>(fetchPage: (cursor: string, signal: AbortSignal) => Pro
   let pending: AbortController | undefined
   onScopeDispose(() => pending?.abort())
 
-  async function load(target: string[]) {
+  async function load(target: string[], background = false) {
+    if (background && pending) return
     pending?.abort()
     const controller = new AbortController()
     pending = controller
-    loading.value = true
+    loading.value = !background
     error.value = ''
     try {
       const result = await fetchPage(target[target.length - 1], controller.signal)
@@ -32,7 +33,10 @@ export function pager<T>(fetchPage: (cursor: string, signal: AbortSignal) => Pro
       if (err instanceof RequestError && err.status === 401) expired()
       else error.value = message(err)
     } finally {
-      if (!controller.signal.aborted) loading.value = false
+      if (pending === controller) {
+        pending = undefined
+        loading.value = false
+      }
     }
   }
 
@@ -48,6 +52,7 @@ export function pager<T>(fetchPage: (cursor: string, signal: AbortSignal) => Pro
     resetPage, items, loading, error, hasNext, hasPrevious, page,
     refresh: () => load(['']),
     reload: () => load(stack.value),
+    poll: () => load(stack.value, true),
     next: () => hasNext.value && load([...stack.value, cursor.value]),
     previous: () => hasPrevious.value && load(stack.value.slice(0, -1))
   }

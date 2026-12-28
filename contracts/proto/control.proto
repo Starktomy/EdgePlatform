@@ -67,6 +67,7 @@ message NodeFrame {
     Heartbeat heartbeat = 3;
     Result result = 4;
     Reconcile reconcile = 5;
+    LinkReport link_report = 6;
   }
 }
 message ControlFrame {
@@ -77,7 +78,21 @@ message ControlFrame {
     Instruction instruction = 4;
     ReceiptAck receipt_ack = 5;
     Drain drain = 6;
+    LinkProbe link_probe = 7;
   }
+}
+// A link probe only checks the authenticated control stream. No workload
+// permissions or deployment status can be inferred from its receipt.
+message LinkProbe {
+  bytes job_id = 1;
+  bytes nonce = 2;
+  int64 deadline_unix = 3;
+}
+message LinkReport {
+  bytes job_id = 1;
+  bytes nonce = 2;
+  bytes receipt_id = 3;
+  uint64 executed_under_epoch = 4;
 }
 message Heartbeat { uint64 nonce = 1; } // echoed nonce, expiration uses a local monotonic clock
 message Reconcile { repeated Version applied = 1; repeated Target need_snapshot = 2; }

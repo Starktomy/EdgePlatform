@@ -1,0 +1,224 @@
+// Package fleet provides operator-only machine inventory and control diagnostics.
+package fleet
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"edge.local/platform/apps/api/internal/lifecycle"
+	"github.com/go-sql-driver/mysql"
+)
+
+var (
+	ErrDenied   = errors.New("machine operator required")
+	ErrInvalid  = errors.New("invalid machine request")
+	ErrConflict = errors.New("machine state or request conflict")
+	ErrNotFound = errors.New("machine or probe not found")
+)
+
+// A separate, fixed operator scope for the local stack. Never accept a
+// customer organization or an arbitrary pool as the machine owner.
+const (
+	scope = "00000000000000000000000000000001"
+	pool  = "00000000000000000000000000000002"
+)
+
+type Service struct{ db *sql.DB }
+
+func New(db *sql.DB) *Service { return &Service{db: db} }
+
+func (s *Service) SeedDevelopmentPool(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO machine_pools(id,name,region,allowed_modules,constraints_json)
+ VALUES(UNHEX(?),'local','local','[]','{}') ON DUPLICATE KEY UPDATE id=id`, pool)
+	return err
+}
+
+type Action string
+
+const (
+	Create Action = "machine.create"
+	Issue  Action = "machine.issue"
+	Revoke Action = "machine.revoke"
+	Probe  Action = "machine.probe"
+)
+
+type Command struct {
+	Action                    Action
+	MachineID                 string
+	Name, FaultDomain, PoolID string
+	ExpiresAt                 time.Time
+	Reason                    string
+}
+
+type Result struct {
+	ID    string
+	Token string
+}
+
+func id() string { var b [16]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
+func validID(v string) bool {
+	if len(v) != 32 || strings.ToLower(v) != v {
+		return false
+	}
+	_, err := hex.DecodeString(v)
+	return err == nil
+}
+func validText(v string, max int) bool {
+	return v != "" && strings.TrimSpace(v) == v && utf8.RuneCountInString(v) <= max && strings.IndexFunc(v, unicode.IsControl) < 0
+}
+
+func (s *Service) Execute(ctx context.Context, actor, key, requestID string, cmd Command) (Result, error) {
+	if !validID(actor) || !validID(requestID) || key == "" || len(key) > 96 || cmd.Action != Create && !validID(cmd.MachineID) {
+		return Result{}, ErrInvalid
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return Result{}, err
+	}
+	defer tx.Rollback()
+	// Serialize command keys for this operator; check the grant again in the write transaction.
+	var ok int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM staff_roles r JOIN identities i ON i.id=r.identity_id
+ WHERE r.identity_id=UNHEX(?) AND r.audience='staff' AND r.role_key='machine' AND i.state='active'
+ AND r.scope_id=UNHEX(REPEAT('00',16)) AND (r.valid_until IS NULL OR r.valid_until>UTC_TIMESTAMP(6)) FOR UPDATE`, actor).Scan(&ok)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Result{}, ErrDenied
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	raw, err := json.Marshal(cmd)
+	if err != nil {
+		return Result{}, ErrInvalid
+	}
+	digest := sha256.Sum256(raw)
+	var stored []byte
+	var res Result
+	err = tx.QueryRowContext(ctx, `SELECT request_digest,result_ref FROM idempotency_keys
+ WHERE actor_id=UNHEX(?) AND scope_id=UNHEX(?) AND action_key=? AND client_key=? FOR UPDATE`, actor, scope, cmd.Action, key).Scan(&stored, &res.ID)
+	if err == nil {
+		// Never persist or return an enrollment token a second time. A new
+		// issuance explicitly invalidates the outstanding token for this machine.
+		if cmd.Action == Issue || !bytes.Equal(stored, digest[:]) {
+			return Result{}, ErrConflict
+		}
+		return res, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Result{}, err
+	}
+	res, err = cmd.apply(ctx, tx, actor, key, digest[:])
+	if err != nil {
+		var dbErr *mysql.MySQLError
+		if errors.As(err, &dbErr) && dbErr.Number == 1062 {
+			return Result{}, ErrConflict
+		}
+		return Result{}, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO idempotency_keys(id,actor_id,scope_id,action_key,client_key,request_digest,result_ref,expires_at)
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 DAY)`, id(), actor, scope, cmd.Action, key, digest[:], res.ID)
+	if err != nil {
+		return Result{}, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO platform_audit(id,org_id,principal,action,resource_id,request_id,after_digest,recorded_at)
+ VALUES(UNHEX(?),UNHEX(?),?,?,UNHEX(?),UNHEX(?),?,UTC_TIMESTAMP(6))`, id(), scope, actor, cmd.Action, res.ID, requestID, digest[:])
+	if err != nil {
+		return Result{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return Result{}, err
+	}
+	return res, nil
+}
+
+func (c Command) apply(ctx context.Context, tx *sql.Tx, actor, key string, digest []byte) (Result, error) {
+	if c.Action == Create {
+		if !validText(c.Name, 96) || !validText(c.FaultDomain, 96) || c.PoolID != "" && c.PoolID != pool {
+			return Result{}, ErrInvalid
+		}
+		machine := id()
+		_, err := tx.ExecContext(ctx, `INSERT INTO machines(id,org_id,name,fault_domain,lifecycle,auth_epoch,capabilities)
+ VALUES(UNHEX(?),UNHEX(?),?,?,'created',1,'[]')`, machine, scope, c.Name, c.FaultDomain)
+		if err != nil {
+			return Result{}, err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO pool_members(id,machine_id,pool_id,drain,weight)
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),0,1)`, id(), machine, pool)
+		return Result{ID: machine}, err
+	}
+	var state string
+	err := tx.QueryRowContext(ctx, "SELECT lifecycle FROM machines WHERE org_id=UNHEX(?) AND id=UNHEX(?) FOR UPDATE", scope, c.MachineID).Scan(&state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Result{}, ErrNotFound
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	switch c.Action {
+	case Issue:
+		if state != "created" {
+			return Result{}, ErrConflict
+		}
+		ttl := time.Until(c.ExpiresAt)
+		if ttl <= 0 || ttl > 30*time.Minute {
+			return Result{}, ErrInvalid
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE enrollments SET expires_at=UTC_TIMESTAMP(6) WHERE machine_id=UNHEX(?) AND consumed_at IS NULL AND expires_at>UTC_TIMESTAMP(6)`, c.MachineID)
+		if err != nil {
+			return Result{}, err
+		}
+		token := make([]byte, 32)
+		rand.Read(token)
+		h := sha256.Sum256(token)
+		_, err = tx.ExecContext(ctx, `INSERT INTO enrollments(token_digest,machine_id,expires_at) VALUES(?,UNHEX(?),?)`, h[:], c.MachineID, c.ExpiresAt.UTC())
+		return Result{ID: c.MachineID, Token: base64.RawURLEncoding.EncodeToString(token)}, err
+	case Revoke:
+		if !validText(c.Reason, 256) {
+			return Result{}, ErrInvalid
+		}
+		if !lifecycle.Allowed("machines", state, "revoked") {
+			return Result{}, ErrConflict
+		}
+		for _, q := range []string{
+			"UPDATE machines SET lifecycle='revoked',auth_epoch=auth_epoch+1 WHERE id=UNHEX(?)",
+			"UPDATE machine_credentials SET revoked_at=UTC_TIMESTAMP(6) WHERE machine_id=UNHEX(?) AND revoked_at IS NULL",
+			"UPDATE enrollments SET expires_at=UTC_TIMESTAMP(6) WHERE machine_id=UNHEX(?) AND expires_at>UTC_TIMESTAMP(6)",
+			"DELETE FROM machine_sessions WHERE machine_id=UNHEX(?)",
+			"UPDATE jobs j JOIN machine_probes p ON p.job_id=j.id SET j.state=IF(j.state='queued','cancelled','failed') WHERE p.machine_id=UNHEX(?) AND j.state IN ('queued','running')",
+		} {
+			if _, err = tx.ExecContext(ctx, q, c.MachineID); err != nil {
+				return Result{}, err
+			}
+		}
+		return Result{ID: c.MachineID}, nil
+	case Probe:
+		if state != "online" && state != "enrolled" && state != "unknown" {
+			return Result{}, ErrConflict
+		}
+		job := id()
+		nonce := make([]byte, 32)
+		rand.Read(nonce)
+		clientKey := sha256.Sum256([]byte("link-probe/" + actor + "/" + key))
+		_, err = tx.ExecContext(ctx, `INSERT INTO jobs(id,org_id,client_key,request_digest,state,deadline)
+ VALUES(UNHEX(?),UNHEX(?),?,?,'queued',UTC_TIMESTAMP(6)+INTERVAL 2 MINUTE)`, job, scope, clientKey[:], digest)
+		if err != nil {
+			return Result{}, err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO machine_probes(job_id,machine_id,nonce,created_at)
+ VALUES(UNHEX(?),UNHEX(?),?,UTC_TIMESTAMP(6))`, job, c.MachineID, nonce)
+		return Result{ID: job}, err
+	default:
+		return Result{}, ErrInvalid
+	}
+}

@@ -34,6 +34,10 @@ UNIQUE(org_id,id)
 | `cert_digest` | 设备证书摘要 | `BINARY(32) PRIMARY KEY` | `[]byte` |
 | `machine_id` | 物理或虚拟设备 | `BINARY(16) NOT NULL` | `[]byte` |
 | `public_key_digest` | 公钥摘要 | `BINARY(32) NOT NULL` | `[]byte` |
+| `leaf_der` | 设备公钥证书 DER 编码 | `VARBINARY(2048) NOT NULL` | `[]byte` |
+| `request_id` | 请求标识 | `BINARY(16) NOT NULL UNIQUE` | `[]byte` |
+| `request_digest` | 请求摘要 | `BINARY(32) NOT NULL` | `[]byte` |
+| `parent_digest` | 上一代设备证书摘要 | `BINARY(32) UNIQUE` | `[]byte` |
 | `auth_epoch` | 凭据撤销代次 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
 | `expires_at` | 到期时间 | `DATETIME(6) NOT NULL` | `time.Time` |
 | `revoked_at` | 撤销时间 | `DATETIME(6)` | `*time.Time` |
@@ -236,6 +240,27 @@ UNIQUE(id,digest)
 ```sql
 KEY(assignment_id,sampled_at)
 FOREIGN KEY(assignment_id) REFERENCES assignments(id)
+```
+
+## MachineProbe · 只读控制链路探测及回执
+
+表 `machine_probes`
+
+| 字段 | 含义 | SQL 定义 | Go 类型 |
+| --- | --- | --- | --- |
+| `job_id` | 任务 | `BINARY(16) PRIMARY KEY` | `[]byte` |
+| `machine_id` | 物理或虚拟设备 | `BINARY(16) NOT NULL` | `[]byte` |
+| `nonce` | 探测请求随机值 | `BINARY(32) NOT NULL` | `[]byte` |
+| `created_at` | 创建时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+| `delivered_session_epoch` | 投递会话代次 | `BIGINT UNSIGNED` | `*uint64` |
+| `receipt_id` | 回执 | `BINARY(16) UNIQUE` | `[]byte` |
+| `executed_under_epoch` | 执行会话代次 | `BIGINT UNSIGNED` | `*uint64` |
+| `received_at` | 接收时间 | `DATETIME(6)` | `*time.Time` |
+
+```sql
+KEY (machine_id,received_at,created_at)
+FOREIGN KEY(job_id) REFERENCES jobs(id)
+FOREIGN KEY(machine_id) REFERENCES machines(id)
 ```
 
 ## DesiredVersion · 期望版本及不可变制品

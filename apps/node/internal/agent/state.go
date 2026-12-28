@@ -1,0 +1,196 @@
+package agent
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+type application struct {
+	ID        []byte
+	Seed      []byte
+	CSR       []byte
+	TokenHash []byte `json:",omitempty"`
+}
+
+type receipt struct {
+	Job, Nonce, ID []byte
+	Epoch          uint64
+}
+
+type state struct {
+	CA         []byte
+	Endpoints  []string
+	MachineID  []byte
+	Seed       []byte
+	Leaf       []byte
+	RenewAfter int64
+	Epoch      uint64
+	Receipts   []receipt    `json:",omitempty"`
+	Pending    *application `json:",omitempty"`
+}
+
+type store struct {
+	dir *os.File
+	state
+}
+
+var (
+	errState = errors.New("invalid edge-node state")
+	errWrite = errors.New("cannot persist edge-node state")
+)
+
+// Hold the directory lock for the entire command. In particular, run owns
+// both the active identity and automatic renewal, including during reconnects.
+func openStore(dir string, create bool) (*store, error) {
+	if dir == "" {
+		return nil, errors.New("missing --state")
+	}
+	if create {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return nil, err
+		}
+	}
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, errors.New("edge-node state is busy")
+	}
+	s := &store{dir: f}
+	if err := s.load(create); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *store) load(create bool) error {
+	dir, err := s.dir.Stat()
+	if err != nil || dir.Mode().Perm()&0022 != 0 || int(dir.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+		return errors.New("state directory must be owned by this user and not writable by others")
+	}
+	name := filepath.Join(s.dir.Name(), "state.json")
+	file, err := os.Lstat(name)
+	if create && errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !file.Mode().IsRegular() || file.Mode().Perm() != 0600 || int(file.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() || file.Size() > 1<<20 {
+		return errors.New("expected a private 0600 edge-node state file")
+	}
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	if json.Unmarshal(data, &s.state) != nil || len(s.CA) == 0 {
+		return errState
+	}
+	if _, err := endpoints(s.Endpoints); err != nil {
+		return errState
+	}
+	if s.Pending != nil && !s.Pending.valid() {
+		return errState
+	}
+	if len(s.MachineID) == 0 {
+		if !create || s.Pending == nil || len(s.Pending.TokenHash) != 32 || len(s.Seed)+len(s.Leaf) != 0 || s.Epoch != 0 || len(s.Receipts) != 0 {
+			return errState
+		}
+		return nil
+	}
+	if len(s.MachineID) != 16 || len(s.Seed) != ed25519.SeedSize ||
+		len(s.Leaf) == 0 || s.RenewAfter <= 0 || len(s.Receipts) > maxPending ||
+		(s.Pending != nil && len(s.Pending.TokenHash) != 0) {
+		return errState
+	}
+	for _, r := range s.Receipts {
+		if len(r.Job) != 16 || len(r.ID) != 16 || len(r.Nonce) != 32 || r.Epoch == 0 || r.Epoch > s.Epoch {
+			return errState
+		}
+	}
+	return nil
+}
+
+// One fsync + rename transaction covers identity, pending request, session
+// fencing and the bounded outbox. A reply is never sent before its commit.
+func (s *store) save() error {
+	data, err := json.Marshal(s.state)
+	if err != nil || len(data) > 1<<20 {
+		return errWrite
+	}
+	tmp, err := os.CreateTemp(s.dir.Name(), ".state-*")
+	if err != nil {
+		return errWrite
+	}
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.Write(data); err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err != nil || closeErr != nil {
+		return errWrite
+	}
+	if os.Rename(tmp.Name(), filepath.Join(s.dir.Name(), "state.json")) != nil || s.dir.Sync() != nil {
+		return errWrite
+	}
+	return nil
+}
+
+func random(n int) []byte {
+	buf := make([]byte, n)
+	rand.Read(buf)
+	return buf
+}
+
+func newApplication() (*application, error) {
+	p := &application{ID: random(16), Seed: random(ed25519.SeedSize)}
+	var err error
+	p.CSR, err = x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, ed25519.NewKeyFromSeed(p.Seed))
+	if err != nil {
+		return nil, errors.New("cannot create certificate request")
+	}
+	return p, nil
+}
+
+func (p *application) valid() bool {
+	csr, err := x509.ParseCertificateRequest(p.CSR)
+	return len(p.ID) == 16 && len(p.Seed) == ed25519.SeedSize && err == nil &&
+		csr.CheckSignature() == nil &&
+		ed25519.NewKeyFromSeed(p.Seed).Public().(ed25519.PublicKey).Equal(csr.PublicKey)
+}
+
+func endpoints(groups ...[]string) ([]string, error) {
+	var result []string
+	for _, list := range groups {
+		for _, addr := range list {
+			host, port, err := net.SplitHostPort(addr)
+			n, portErr := strconv.ParseUint(port, 10, 16)
+			if err != nil || portErr != nil || n == 0 || host == "" || len(host) > 253 ||
+				strings.ContainsAny(host, "/?@#\\% \r\n\t") || (strings.Contains(host, ":") && net.ParseIP(host) == nil) {
+				return nil, errors.New("expected host:port endpoints")
+			}
+			if !slices.Contains(result, addr) {
+				if len(result) == 32 {
+					return nil, errors.New("too many control endpoints")
+				}
+				result = append(result, addr)
+			}
+		}
+	}
+	if len(result) == 0 {
+		return nil, errors.New("expected 1 to 32 control endpoints")
+	}
+	return result, nil
+}

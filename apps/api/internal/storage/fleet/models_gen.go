@@ -26,6 +26,10 @@ type MachineCredential struct {
 	CertDigest      []byte     `db:"cert_digest" json:"-"`       // 设备证书摘要
 	MachineID       []byte     `db:"machine_id" json:"-"`        // 物理或虚拟设备
 	PublicKeyDigest []byte     `db:"public_key_digest" json:"-"` // 公钥摘要
+	LeafDer         []byte     `db:"leaf_der" json:"-"`          // 设备公钥证书 DER 编码
+	RequestID       []byte     `db:"request_id" json:"-"`        // 请求标识
+	RequestDigest   []byte     `db:"request_digest" json:"-"`    // 请求摘要
+	ParentDigest    []byte     `db:"parent_digest" json:"-"`     // 上一代设备证书摘要
 	AuthEpoch       uint64     `db:"auth_epoch" json:"-"`        // 凭据撤销代次
 	ExpiresAt       time.Time  `db:"expires_at" json:"-"`        // 到期时间
 	RevokedAt       *time.Time `db:"revoked_at" json:"-"`        // 撤销时间
@@ -160,6 +164,20 @@ type HealthSample struct {
 }
 
 func (HealthSample) TableName() string { return "health_samples" }
+
+// MachineProbe stores machine_probes. 只读控制链路探测及回执
+type MachineProbe struct {
+	JobID                 []byte     `db:"job_id" json:"-"`                  // 任务
+	MachineID             []byte     `db:"machine_id" json:"-"`              // 物理或虚拟设备
+	Nonce                 []byte     `db:"nonce" json:"-"`                   // 探测请求随机值
+	CreatedAt             time.Time  `db:"created_at" json:"-"`              // 创建时间
+	DeliveredSessionEpoch *uint64    `db:"delivered_session_epoch" json:"-"` // 投递会话代次
+	ReceiptID             []byte     `db:"receipt_id" json:"-"`              // 回执
+	ExecutedUnderEpoch    *uint64    `db:"executed_under_epoch" json:"-"`    // 执行会话代次
+	ReceivedAt            *time.Time `db:"received_at" json:"-"`             // 接收时间
+}
+
+func (MachineProbe) TableName() string { return "machine_probes" }
 
 // DesiredVersion stores desired_versions. 期望版本及不可变制品
 type DesiredVersion struct {

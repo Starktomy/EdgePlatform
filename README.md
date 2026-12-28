@@ -2,7 +2,7 @@
 
 Edge 使用一个 Git 仓库管理平台控制面、节点、两个前端与接口规范。各应用拥有独立构建和发布边界。客户可以购买订阅代理、HTTP 或 SOCKS5 正向代理和 CDN。BGP 只面向平台网络管理员。所有设备共用 EdgeNode 和设备 mTLS 身份。订阅核心仅允许 sing-box。客户与员工分别登录，AI 默认关闭。
 
-**本地开发版已支持注册、下单、模拟付款和自动生成合同与项目权益。** 客户可以购买三种测试套餐并查看交易流水。员工通过二次验证后，财务角色可核对平台订单和入账记录。198 个设计操作中有 23 个本地可用。当前无真实扣款、邮件投递或设备配置下发。
+**本地开发版已支持客户交易和设备接入。** 客户可以注册、购买三种测试套餐、模拟付款并核对合同、权益和流水。员工二次验证后按角色操作。财务人员可查账，设备管理员可创建节点、签发一次性令牌、查看在线状态、探测控制连接和撤销节点。EdgeNode 支持续签证书及在两个本地 gRPC 进程间自动切换。200 个 HTTP 设计操作中有 30 个本地可用。当前没有真实扣款、邮件投递或业务配置下发。
 
 ## 快速启动
 
@@ -15,7 +15,7 @@ npm --prefix apps/console ci
 make dev
 ~~~
 
-客户站使用 [localhost:28443](https://localhost:28443)，员工站使用 [127.0.0.1:29443](https://127.0.0.1:29443)。两站只监听本机回环地址。启动日志给出临时密码和测试信箱所在目录，退出后清理测试库。参见[本地运行与验收](docs/development.md)。
+客户站使用 [localhost:28443](https://localhost:28443)，员工站使用 [127.0.0.1:29443](https://127.0.0.1:29443)。两站和两个 gRPC 控制进程只监听本机回环地址。启动日志给出控制地址、临时密码及测试信箱所在目录，退出后清理测试库。参见[本地运行与验收](docs/development.md)。
 
 ## 导航
 
@@ -41,12 +41,13 @@ python3 -m venv .venv
 source .venv/bin/activate
 python3 -m pip install -r tools/requirements.txt
 make generate
+make proto
 make check
 make test
 make docs
 ~~~
 
-`make check` 校验 HTTP 语法、受众、状态图覆盖、生成文件一致性、四份 Protobuf、Go vet 和单元测试。`make test` 对业务包执行竞态检测，需要 CGO 和 C 编译器。`make docs` 生成 `dist/edge-platform.html` 离线手册。生成脚本只读取本仓库的资料。
+`make check` 校验 HTTP 语法、受众、状态图覆盖、生成文件一致性、四份 Protobuf、Go vet 和单元测试。`make test` 对业务包执行竞态检测，需要 CGO 和 C 编译器。`make docs` 生成 `dist/edge-platform.html` 离线手册。手册只读取本仓库的资料。`make proto` 将指定版本的 Go 插件安装到临时目录，从四份 Protobuf 重新生成 `contracts/gen`。首次运行需要下载依赖。
 
 在隔离 MariaDB 测试实例设置 `TEST_DB_SOCKET`，可通过 `MARIADB_BIN` 指定客户端，运行 `make schema`。测试建临时随机库并在结束时清理该库，要求测试账户拥有相应权限。禁止指向实际业务库。测试覆盖唯一键、外键和部分 CHECK。安装两站依赖后使用 `make integration` 运行约束校验、真实 HTTPS 测试和数据库竞态测试。另可按[本地开发指引](docs/development.md)运行 `make browser`。
 

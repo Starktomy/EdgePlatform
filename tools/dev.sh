@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Starts an isolated local development database and two HTTPS sites.
+# Starts an isolated local development database, two HTTPS sites and two gRPC control processes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-dev}" in
     dev) ;;
-    smoke|browser) export EDGE_PORTAL_PORT=0 EDGE_CONSOLE_PORT=0 ;;
+    smoke|browser) export EDGE_PORTAL_PORT=0 EDGE_CONSOLE_PORT=0 EDGE_CONTROL_PORT_1=0 EDGE_CONTROL_PORT_2=0 ;;
     *) echo "Usage: tools/dev.sh [dev|smoke|browser]" >&2; exit 2 ;;
 esac
 : "${TEST_DB_SOCKET:?Set TEST_DB_SOCKET to an isolated MariaDB test socket}"
@@ -16,29 +16,51 @@ export EDGE_DEV_DIR
 EDGE_DEV_DIR="$(mktemp -d "${TMPDIR:-/tmp}/edge-dev.XXXXXXXX")"
 dir=$EDGE_DEV_DIR
 pid=
+controls=()
 created=no
 cleanup() {
     if [[ -n "$pid" ]]; then
         kill -TERM "$pid" 2>/dev/null || :
         wait "$pid" 2>/dev/null || :
     fi
+    for control in "${controls[@]}"; do
+        kill -TERM "$control" 2>/dev/null || :
+        wait "$control" 2>/dev/null || :
+    done
     if [[ "$created" == yes ]]; then
         "${client[@]}" -e "DROP DATABASE $EDGE_DEV_DB" || printf 'Test schema needs cleanup: %s\n' "$EDGE_DEV_DB" >&2
     fi
     rm -f "$dir"/{cert.pem,key.pem,staff-password,edge-api,mailbox.jsonl,api.log}
+    rm -f "$dir"/{control-{1,2}.{addr,addr.tmp,pid,log},control.{csr,key,pem,ext},machine-ca.{pem,key},machine-password,edge-node}
     rmdir "$dir"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 test -f apps/portal/dist/index.html && test -f apps/console/dist/index.html || { echo "Build both frontends with make web first" >&2; exit 1; }
 go build -o "$dir/edge-api" ./apps/api/cmd/edge-api
+go build -o "$dir/edge-node" ./apps/node/cmd/edge-node
 openssl rand -hex 18 > "$dir/staff-password"
+openssl rand -hex 18 > "$dir/machine-password"
+openssl req -new -x509 -newkey ed25519 -nodes -days 3 -subj '/CN=Edge Local Machine CA' \
+    -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+    -keyout "$dir/machine-ca.key" -out "$dir/machine-ca.pem" 2>/dev/null
+openssl req -new -newkey ed25519 -nodes -subj /CN=localhost \
+    -keyout "$dir/control.key" -out "$dir/control.csr" 2>/dev/null
+printf '%s\n' 'subjectAltName=DNS:localhost,IP:127.0.0.1' 'basicConstraints=critical,CA:FALSE' \
+    'keyUsage=critical,digitalSignature' 'extendedKeyUsage=serverAuth' > "$dir/control.ext"
+openssl x509 -req -in "$dir/control.csr" -CA "$dir/machine-ca.pem" -CAkey "$dir/machine-ca.key" \
+    -set_serial 1 -days 2 -extfile "$dir/control.ext" -out "$dir/control.pem" 2>/dev/null
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
     -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
     -out "$dir/cert.pem" -keyout "$dir/key.pem" 2>/dev/null
 "${client[@]}" -e "CREATE DATABASE $EDGE_DEV_DB"
 created=yes
 "${client[@]}" "$EDGE_DEV_DB" < db/schema.sql
+for n in 1 2; do
+    "$dir/edge-api" control-dev "$n" > "$dir/control-$n.log" 2>&1 &
+    controls+=("$!")
+    echo "$!" > "$dir/control-$n.pid"
+done
 if [[ "${1:-dev}" != dev ]]; then
     "$dir/edge-api" dev > "$dir/api.log" 2>&1 &
     pid=$!
@@ -54,7 +76,7 @@ if [[ "${1:-dev}" != dev ]]; then
         if ! kill -0 "$pid" 2>/dev/null; then break; fi
         sleep .1
     done
-    cat "$dir/api.log" >&2
+    cat "$dir/api.log" "$dir"/control-*.log >&2
     exit 1
 fi
 "$dir/edge-api" dev &

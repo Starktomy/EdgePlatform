@@ -119,6 +119,14 @@ func insertIdentity(ctx context.Context, tx *sql.Tx, audience, email, password s
 
 // CreateStaff is a trusted bootstrap operation. A zero scope denotes a platform grant.
 func (s *Service) CreateStaff(ctx context.Context, email, password string) error {
+	return s.createStaff(ctx, email, password, "finance")
+}
+
+func (s *Service) CreateMachineOperator(ctx context.Context, email, password string) error {
+	return s.createStaff(ctx, email, password, "machine")
+}
+
+func (s *Service) createStaff(ctx context.Context, email, password, role string) error {
 	normalized, err := normalizeEmail(email)
 	if err != nil || !validPassword(password) {
 		return ErrInvalid
@@ -132,7 +140,7 @@ func (s *Service) CreateStaff(ctx context.Context, email, password string) error
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO staff_roles(id,identity_id,audience,role_key,scope_id) VALUES(?,?,'staff','finance',?)`, randomBytes(16), id, make([]byte, 16))
+	_, err = tx.ExecContext(ctx, `INSERT INTO staff_roles(id,identity_id,audience,role_key,scope_id) VALUES(?,?,'staff',?,?)`, randomBytes(16), id, role, make([]byte, 16))
 	if err != nil {
 		return err
 	}

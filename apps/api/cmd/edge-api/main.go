@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"edge.local/platform/apps/api/internal/commerce"
+	"edge.local/platform/apps/api/internal/fleet"
 	"edge.local/platform/apps/api/internal/httpapi"
 	"edge.local/platform/apps/api/internal/identity"
 	"github.com/go-sql-driver/mysql"
@@ -39,7 +40,8 @@ func randomKey() []byte {
 }
 
 func run() error {
-	if len(os.Args) != 2 || os.Args[1] != "dev" {
+	control := len(os.Args) == 3 && os.Args[1] == "control-dev"
+	if !control && (len(os.Args) != 2 || os.Args[1] != "dev") {
 		return errors.New("usage: edge-api dev (see tools/dev.sh)")
 	}
 	socket, name, dir := os.Getenv("TEST_DB_SOCKET"), os.Getenv("EDGE_DEV_DB"), os.Getenv("EDGE_DEV_DIR")
@@ -69,6 +71,14 @@ func run() error {
 	if err := db.PingContext(ctx); err != nil {
 		return fmt.Errorf("test database: %w", err)
 	}
+	if control {
+		return runControl(ctx, db, dir, os.Args[2])
+	}
+	endpointsRPC, err := controlEndpoints(ctx, dir)
+	if err != nil {
+		return err
+	}
+	log.Printf("Node endpoints %s", strings.Join(endpointsRPC, ","))
 	mail, err := os.OpenFile(filepath.Join(dir, "mailbox.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
@@ -83,6 +93,10 @@ func run() error {
 	// Development uses fresh, independent keys per site and purpose.
 	portal := identity.New(db, randomKey(), send)
 	staff := identity.New(db, randomKey(), send)
+	inventory := fleet.New(db)
+	if err := inventory.SeedDevelopmentPool(ctx); err != nil {
+		return err
+	}
 	shop := commerce.New(db)
 	if err := shop.SeedCatalog(ctx); err != nil {
 		return fmt.Errorf("seed catalog: %w", err)
@@ -96,6 +110,13 @@ func run() error {
 	}
 	if err := staff.CreateStaff(ctx, "finance@example.test", strings.TrimSpace(string(password))); err != nil {
 		return fmt.Errorf("create local finance identity: %w", err)
+	}
+	machinePassword, err := os.ReadFile(filepath.Join(dir, "machine-password"))
+	if err != nil {
+		return err
+	}
+	if err := staff.CreateMachineOperator(ctx, "machine@example.test", strings.TrimSpace(string(machinePassword))); err != nil {
+		return fmt.Errorf("create machine operator: %w", err)
 	}
 	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"))
 	if err != nil {
@@ -132,7 +153,7 @@ func run() error {
 		h, err := httpapi.New(httpapi.Config{
 			Audience: ep.audience, Origin: origin, Static: os.DirFS(ep.dist),
 			Identity: ep.identity, Commerce: shop, Key: randomKey(),
-			SandboxCheckout: ep.audience == httpapi.Customer,
+			SandboxCheckout: ep.audience == httpapi.Customer, Fleet: inventory, ControlEndpoints: endpointsRPC,
 		})
 		if err != nil {
 			return err

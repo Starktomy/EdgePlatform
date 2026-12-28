@@ -18,7 +18,7 @@ add('home', '架构总览', '''# EdgePlatform 技术手册
 
 <div class="hero"><b>一个仓库，独立部署</b><p>一个客户项目可以同时使用订阅代理、账号密码代理和 CDN。BGP 仅限运营网络管理员。设备通过 EdgeNode 统一管理。AI 能力可选。</p></div>
 
-<div class="metrics"><a href="#models"><strong>156</strong>数据模型</a><a href="#models"><strong>1,034</strong>字段</a><a href="#http"><strong>198</strong>接口操作</a><a href="#states"><strong>40</strong>状态图</a></div>
+<div class="metrics"><a href="#models"><strong>{{NUM_TABLES}}</strong>数据模型</a><a href="#models"><strong>{{NUM_FIELDS}}</strong>字段</a><a href="#http"><strong>{{NUM_HTTP}}</strong>接口操作</a><a href="#states"><strong>{{NUM_STATES}}</strong>状态图</a></div>
 
 <div class="diagram"><div class="twocol"><b>EdgePortal · 客户域名</b><b>EdgeConsole · 员工域名</b></div><small>独立身份与会话 · HTTPS</small><b class="control">EdgeAPI 集群 · 业务与控制</b><small>设备主动建立双向 gRPC · mTLS</small><b class="agent">edge-node · 设备管理</b><div class="three"><b>BIRD + 内核 WG</b><b>edge-cdn</b><b>edge-proxy</b></div></div>
 
@@ -28,7 +28,7 @@ add('home', '架构总览', '''# EdgePlatform 技术手册
 - [查找全部数据模型](#models)。选择业务域可查看字段类型、中文含义、约束和索引。
 - [查接口与权限](#http)。支持按受众、动作、路径或权限搜索，并可展开请求响应结构。
 - [查看工程规范](#standards)和[实施顺序](#build)。
-- [启动本地开发版](#development)。已支持模拟付款、生成合同与项目权益、财务查账。没有实际扣款或下发设备配置。''')
+- [启动本地开发版](#development)。已支持模拟付款、履约、财务查账、节点注册、证书轮换、双控制进程切换和只读探测。没有实际扣款或下发业务配置。''')
 for section in re.split(r'(?m)^## (?=\d\d )', arch)[1:]:
     heading, content = section.split('\n', 1)
     add('ch'+heading[:2], heading, '# '+heading+'\n'+content, '业务与架构', 'docs/architecture.md')
@@ -74,10 +74,10 @@ for key,title,content,kind,path in pages:
 tpl=(root/'tools/handbook.html').read_text()
 doc=json.loads((root/'contracts/http/openapi.json').read_text())
 counts = {
-    '>156</strong>': (root/'db/schema.sql').read_text().count('CREATE TABLE '),
-    '>1,034</strong>': len(re.findall(r'^  [a-z]\w* ',(root/'db/schema.sql').read_text(),re.M)),
-    '>198</strong>': sum(len(v) for v in doc['paths'].values()),
-    '>40</strong>': len(graph),
+    '>{{NUM_TABLES}}</strong>': (root/'db/schema.sql').read_text().count('CREATE TABLE '),
+    '>{{NUM_FIELDS}}</strong>': len(re.findall(r'^  [a-z]\w* ',(root/'db/schema.sql').read_text(),re.M)),
+    '>{{NUM_HTTP}}</strong>': sum(len(v) for v in doc['paths'].values()),
+    '>{{NUM_STATES}}</strong>': len(graph),
 }
 s=tpl.replace('{{NAV}}',''.join(nav)).replace('{{PAGES}}',''.join(parts)).replace('{{API}}',json.dumps(doc,ensure_ascii=False).replace('<',r'\u003c'))
 for token,count in counts.items():

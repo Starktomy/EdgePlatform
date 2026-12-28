@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import AuthPanel from '../../../packages/ui/AuthPanel.vue'
 import Brand from '../../../packages/ui/Brand.vue'
 import OrderTable from '../../../packages/ui/OrderTable.vue'
+import Machines from './Machines.vue'
 import SettlementTable, { type Settlement } from '../../../packages/ui/SettlementTable.vue'
 import { request, message, RequestError } from '../../../packages/ui/http'
 import { type Order } from '../../../packages/ui/format'
@@ -118,7 +119,8 @@ async function logout() {
       </div>
     </div></header>
     <main class="wrap dashboard">
-      <template v-if="canReadOrders">
+      <Machines v-if="profile.roles.includes('machine')" :csrf="profile.csrf_token" @expired="expired"/>
+      <template v-else-if="canReadOrders">
         <div class="eyebrow">财务管理</div>
         <h1>平台订单</h1>
         <p class="muted">核对各项目订单、收款金额与入账状态。</p>

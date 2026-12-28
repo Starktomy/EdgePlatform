@@ -25,6 +25,7 @@ import (
 	"unicode/utf8"
 
 	"edge.local/platform/apps/api/internal/commerce"
+	"edge.local/platform/apps/api/internal/fleet"
 	"edge.local/platform/apps/api/internal/identity"
 )
 
@@ -36,6 +37,8 @@ const (
 type Config struct {
 	Audience, Origin string
 	Static           fs.FS
+	Fleet            *fleet.Service
+	ControlEndpoints []string
 	Identity         *identity.Service
 	Commerce         *commerce.Service
 	Key              []byte
@@ -90,6 +93,15 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "DELETE /api/v1/admin/auth/sessions/{id}", true, s.logout)
 		s.route(routes, "GET /api/v1/admin/orders", true, s.adminOrders)
 		s.route(routes, "GET /api/v1/admin/payments", true, s.adminPayments)
+		if s.Fleet != nil {
+			s.route(routes, "GET /api/v1/admin/machines", true, machineOnly(s.machines))
+			s.route(routes, "POST /api/v1/admin/machines", true, machineOnly(s.createMachine))
+			s.route(routes, "GET /api/v1/admin/machines/{id}", true, machineOnly(s.machine))
+			s.route(routes, "POST /api/v1/admin/machines/{id}/enrollments", true, machineOnly(s.issueEnrollment))
+			s.route(routes, "POST /api/v1/admin/machines/{id}/revocations", true, machineOnly(s.revokeMachine))
+			s.route(routes, "POST /api/v1/admin/machines/{id}/probes", true, machineOnly(s.startProbe))
+			s.route(routes, "GET /api/v1/admin/machines/{id}/probes/{job}", true, machineOnly(s.probeStatus))
+		}
 	case Customer:
 		s.cookie = "__Host-portal"
 		s.route(routes, "POST /api/v1/auth/email-challenges", false, s.challenge)
@@ -179,15 +191,15 @@ func classify(err error) problem {
 		return p
 	case errors.Is(err, identity.ErrDenied):
 		return problem{401, "invalid_credentials", "身份信息或验证码无效"}
-	case errors.Is(err, identity.ErrInvalid), errors.Is(err, commerce.ErrInvalid):
+	case errors.Is(err, identity.ErrInvalid), errors.Is(err, commerce.ErrInvalid), errors.Is(err, fleet.ErrInvalid):
 		return invalid
-	case errors.Is(err, commerce.ErrDenied):
+	case errors.Is(err, commerce.ErrDenied), errors.Is(err, fleet.ErrDenied):
 		return forbidden
-	case errors.Is(err, commerce.ErrNotFound):
+	case errors.Is(err, commerce.ErrNotFound), errors.Is(err, fleet.ErrNotFound):
 		return problem{404, "not_found", "资源不存在"}
 	case errors.Is(err, commerce.ErrExpired):
 		return problem{409, "quote_expired", "报价已过期，请重新报价"}
-	case errors.Is(err, identity.ErrConflict), errors.Is(err, commerce.ErrConflict):
+	case errors.Is(err, identity.ErrConflict), errors.Is(err, commerce.ErrConflict), errors.Is(err, fleet.ErrConflict):
 		return problem{409, "conflict", "记录已存在或请求冲突"}
 	default:
 		return problem{500, "internal_error", "操作失败，请使用请求编号联系管理员"}
