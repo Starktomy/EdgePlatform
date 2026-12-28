@@ -112,7 +112,7 @@ func (s *Service) publishIssuedCertificate(ctx context.Context, id []byte) error
 	rows.Close()
 	siteID := hex.EncodeToString(site)
 	for _, machine := range machines {
-		_, err = amendPublishedSiteTx(ctx, tx, machine, siteID, func(target *artifact.Site) error {
+		_, err = s.amendPublishedSiteTx(ctx, tx, machine, siteID, func(target *artifact.Site) error {
 			sealed, err := s.sealedCertificateForMachineTx(ctx, tx, hex.EncodeToString(machine), siteID, hex.EncodeToString(fingerprint), target.VerifiedHosts)
 			if err != nil {
 				return err

@@ -161,7 +161,7 @@ func (s *Service) Purge(ctx context.Context, actor, project, siteID, key string,
 		return PurgeJob{}, ruleError("site_not_placed", "站点尚未发布到任何 CDN 节点", ErrConflict)
 	}
 	for _, machine := range machines {
-		published, err := amendPublishedSiteTx(ctx, tx, machine, siteID, func(site *artifact.Site) error {
+		published, err := s.amendPublishedSiteTx(ctx, tx, machine, siteID, func(site *artifact.Site) error {
 			return compilePurgesTx(ctx, tx, site)
 		})
 		if err != nil {
@@ -186,7 +186,7 @@ func (s *Service) Purge(ctx context.Context, actor, project, siteID, key string,
 
 // Automatic site changes reuse the authorized snapshot, including its expiry.
 // Never promote pending tenant edits or extend a different site's lease.
-func amendPublishedSiteTx(ctx context.Context, tx *sql.Tx, machine []byte, siteID string, amend func(*artifact.Site) error) (machinestream.PublishedCDN, error) {
+func (s *Service) amendPublishedSiteTx(ctx context.Context, tx *sql.Tx, machine []byte, siteID string, amend func(*artifact.Site) error) (machinestream.PublishedCDN, error) {
 	var zero machinestream.PublishedCDN
 	var raw []byte
 	var revision uint64
@@ -212,7 +212,17 @@ func amendPublishedSiteTx(ctx context.Context, tx *sql.Tx, machine []byte, siteI
 		if err = amend(site); err != nil {
 			return zero, err
 		}
-		return publishLeasedTx(ctx, tx, machine, revision, manifest.GetCdn(), time.UnixMilli(manifest.ExpiresAtMs).UTC(), seconds)
+		plan := manifest.GetCdn()
+		if err = s.retainAuthorizedTx(ctx, tx, machine, plan, false); err != nil {
+			return zero, err
+		}
+		for _, retained := range plan.Sites {
+			if retained == site {
+				expires := machineDeadline(plan, time.UnixMilli(manifest.ExpiresAtMs))
+				return storeLeasedTx(ctx, tx, machine, revision, plan, expires, seconds)
+			}
+		}
+		return zero, ruleError("site_lease_unavailable", "站点授权已失效", ErrConflict)
 	}
 	return zero, ruleError("site_not_published", "当前节点的已发布版本中没有该站点", ErrConflict)
 }

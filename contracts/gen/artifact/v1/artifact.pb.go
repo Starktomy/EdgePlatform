@@ -851,6 +851,9 @@ type Site struct {
 	CertificateSha256     []byte   `protobuf:"bytes,12,opt,name=certificate_sha256,json=certificateSha256,proto3" json:"certificate_sha256,omitempty"`
 	PublicCacheTtlSeconds uint32   `protobuf:"varint,13,opt,name=public_cache_ttl_seconds,json=publicCacheTtlSeconds,proto3" json:"public_cache_ttl_seconds,omitempty"`
 	DeniedPaths           []string `protobuf:"bytes,14,rep,name=denied_paths,json=deniedPaths,proto3" json:"denied_paths,omitempty"`
+	// Commercial and certificate deadline for this site. Zero inherits the
+	// machine expiry for legacy, operator-provisioned snapshots.
+	ServeUntilMs int64 `protobuf:"varint,15,opt,name=serve_until_ms,json=serveUntilMs,proto3" json:"serve_until_ms,omitempty"`
 	// v1 uses a pinned socket, not a DNS name resolved on the request path.
 	// Only an HTTP origin can be activated. Pages and Wasm require future capabilities.
 	//
@@ -983,6 +986,13 @@ func (x *Site) GetDeniedPaths() []string {
 		return x.DeniedPaths
 	}
 	return nil
+}
+
+func (x *Site) GetServeUntilMs() int64 {
+	if x != nil {
+		return x.ServeUntilMs
+	}
+	return 0
 }
 
 func (x *Site) GetBackend() isSite_Backend {
@@ -1756,7 +1766,7 @@ const file_artifact_proto_rawDesc = "" +
 	"\tlisteners\x18\x01 \x03(\v2\x1a.edge.artifact.v1.ListenerR\tlisteners\x12,\n" +
 	"\x05sites\x18\x02 \x03(\v2\x16.edge.artifact.v1.SiteR\x05sites\x12(\n" +
 	"\x10removed_site_ids\x18\x03 \x03(\fR\x0eremovedSiteIds\x122\n" +
-	"\x15platform_baseline_ref\x18\x04 \x01(\fR\x13platformBaselineRef\"\x97\x05\n" +
+	"\x15platform_baseline_ref\x18\x04 \x01(\fR\x13platformBaselineRef\"\xbd\x05\n" +
 	"\x04Site\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\fR\x02id\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x04R\brevision\x12%\n" +
@@ -1773,7 +1783,8 @@ const file_artifact_proto_rawDesc = "" +
 	" \x01(\fR\tprojectId\x12-\n" +
 	"\x12certificate_sha256\x18\f \x01(\fR\x11certificateSha256\x127\n" +
 	"\x18public_cache_ttl_seconds\x18\r \x01(\rR\x15publicCacheTtlSeconds\x12!\n" +
-	"\fdenied_paths\x18\x0e \x03(\tR\vdeniedPaths\x12>\n" +
+	"\fdenied_paths\x18\x0e \x03(\tR\vdeniedPaths\x12$\n" +
+	"\x0eserve_until_ms\x18\x0f \x01(\x03R\fserveUntilMs\x12>\n" +
 	"\vhttp_origin\x18\x14 \x01(\v2\x1b.edge.artifact.v1.CDNOriginH\x00R\n" +
 	"httpOrigin\x125\n" +
 	"\aorigins\x18\x10 \x03(\v2\x1b.edge.artifact.v1.CDNOriginR\aorigins\x123\n" +

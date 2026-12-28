@@ -2404,6 +2404,7 @@ CREATE TABLE cdn_release_sites (
   site_id BINARY(16) NOT NULL,
   project_id BINARY(16) NOT NULL,
   entitlement_id BINARY(16) NOT NULL,
+  serve_until DATETIME(6),
   PRIMARY KEY(operation_id,site_id),
   FOREIGN KEY(operation_id) REFERENCES cdn_releases(operation_id)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

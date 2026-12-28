@@ -86,6 +86,9 @@ message Site {
   bytes certificate_sha256 = 12;
   uint32 public_cache_ttl_seconds = 13;
   repeated string denied_paths = 14;
+  // Commercial and certificate deadline for this site. Zero inherits the
+  // machine expiry for legacy, operator-provisioned snapshots.
+  int64 serve_until_ms = 15;
   // v1 uses a pinned socket, not a DNS name resolved on the request path.
   // Only an HTTP origin can be activated. Pages and Wasm require future capabilities.
   oneof backend {

@@ -327,7 +327,7 @@ func TestCDNRequiresDispatchedSiteRevision(t *testing.T) {
 	op, site := random(16), random(16)
 	f.exec(`INSERT INTO cdn_releases(operation_id,machine_id,assignment_id,revision,artifact_id,instruction,expires_at,first_epoch)
 	VALUES(?,?,?,1,?,X'01',UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,1)`, op, f.machine, f.assignment, random(16))
-	f.exec("INSERT INTO cdn_release_sites VALUES(?,?,?,?)", op, site, f.project, f.entitlement)
+	f.exec("INSERT INTO cdn_release_sites(operation_id,site_id,project_id,entitlement_id) VALUES(?,?,?,?)", op, site, f.project, f.entitlement)
 	now := time.Now()
 	report := func(resource []byte, revision uint64, want control.Disposition) {
 		raw, err := proto.Marshal(&control.UsageLines{Lines: []*control.UsageLine{{EntitlementId: f.entitlement, ResourceId: resource, Metric: "cdn_request", Quantity: 1}}})

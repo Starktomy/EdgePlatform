@@ -459,3 +459,4 @@ lease_id	执行租约标识
 delivery_pending	等待生成节点发布版本
 renew_seconds	快照续期时长（秒），零表示不自动续期
 renew_at	快照下次续期检查时间
+serve_until	站点合同和证书允许的最晚服务时间

@@ -680,7 +680,12 @@ fn load_route(
         }
     }
     let delta = now.diff(end)?;
-    let expires = (now_unix + i64::from(delta.days) * 86400 + i64::from(delta.secs)) * 1000;
+    let certificate_end = (now_unix + i64::from(delta.days) * 86400 + i64::from(delta.secs)) * 1000;
+    let expires = match s.serve_until_ms {
+        0 => certificate_end,
+        until if until > now_ms() => until.min(certificate_end),
+        _ => bail!("expired site authorization"),
+    };
     // All content-affecting inputs plus the operator's explicit purge generation.
     let mut hash = Sha256::new();
     hash.update(binding.project);
@@ -1141,6 +1146,33 @@ mod tests {
         let root = snapshot.route("a.test").unwrap().namespace;
         runtime.persist(&request, &snapshot).unwrap();
         root
+    }
+
+    #[test]
+    fn site_authority_cannot_outlive_its_contract_or_certificate() {
+        let state = TempState::new("site-expiry");
+        let fingerprint = certificate(&state);
+        let cfg = config(&state);
+        let r = request(&state, &fingerprint, 1, [0xac; 16], 18092);
+        let raw = fs::read(state.0.join("artifacts").join(hex::encode(r.local_handle))).unwrap();
+        let manifest = artifact::Manifest::decode(raw.as_slice()).unwrap();
+        let Some(artifact::manifest::Payload::Cdn(mut plan)) = manifest.payload else {
+            panic!("missing CDN plan")
+        };
+        let site = &mut plan.sites[0];
+        let certificate_end = load_route(&cfg, site, None, None).unwrap().expires;
+        site.serve_until_ms = now_ms() + 15000;
+        assert_eq!(
+            load_route(&cfg, site, None, None).unwrap().expires,
+            site.serve_until_ms
+        );
+        site.serve_until_ms = certificate_end + 10000;
+        assert_eq!(
+            load_route(&cfg, site, None, None).unwrap().expires,
+            certificate_end
+        );
+        site.serve_until_ms = now_ms() - 1;
+        assert!(load_route(&cfg, site, None, None).is_err());
     }
 
     #[test]

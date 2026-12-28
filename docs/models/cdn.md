@@ -383,6 +383,7 @@ FOREIGN KEY(assignment_id,module) REFERENCES assignments(id,module)
 | `site_id` | 站点 | `BINARY(16) NOT NULL` | `[]byte` |
 | `project_id` | 项目 | `BINARY(16) NOT NULL` | `[]byte` |
 | `entitlement_id` | 服务权益 | `BINARY(16) NOT NULL` | `[]byte` |
+| `serve_until` | 站点合同和证书允许的最晚服务时间 | `DATETIME(6)` | `*time.Time` |
 
 ```sql
 PRIMARY KEY(operation_id,site_id)

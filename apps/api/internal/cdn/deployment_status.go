@@ -75,10 +75,11 @@ func (s *Service) SiteDeploymentStatus(ctx context.Context, actor, project, site
 	// Keep the first placement stable and surface the most urgent replica
 	// state. A receipt on a different machine cannot confirm this placement.
 	rows, err := tx.QueryContext(ctx, `SELECT p.revision,p.cache_namespace,p.certificate_sha256,p.public_cache_ttl_seconds,p.denied_paths,
- COALESCE(CAST(r.revision AS CHAR),''),r.verified,COALESCE(r.error_code,''),COALESCE(r.expires_at<=UTC_TIMESTAMP(6),FALSE),
- COALESCE(DATE_FORMAT(r.expires_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),r.cdn_manifest
+ COALESCE(CAST(r.revision AS CHAR),''),r.verified,COALESCE(r.error_code,''),COALESCE(LEAST(r.expires_at,COALESCE(rs.serve_until,r.expires_at))<=UTC_TIMESTAMP(6),FALSE),
+ COALESCE(DATE_FORMAT(LEAST(r.expires_at,COALESCE(rs.serve_until,r.expires_at)),'%Y-%m-%dT%H:%i:%s.%fZ'),''),r.cdn_manifest
  FROM cdn_placements p LEFT JOIN assignments a ON a.machine_id=p.machine_id AND a.module=3 AND a.retired_at IS NULL
  LEFT JOIN cdn_releases r ON r.assignment_id=a.id AND r.revision=a.desired_rev
+ LEFT JOIN cdn_release_sites rs ON rs.operation_id=r.operation_id AND rs.site_id=p.site_id
  WHERE p.site_id=UNHEX(?) ORDER BY p.created_at,p.id`, siteID)
 	if err != nil {
 		return SiteDeploymentStatus{}, err

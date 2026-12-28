@@ -249,10 +249,11 @@ func (CDNRelease) TableName() string { return "cdn_releases" }
 
 // CDNReleaseSite stores cdn_release_sites. 保留已发布站点的计量归属，清单清理后仍可核验
 type CDNReleaseSite struct {
-	OperationID   []byte `db:"operation_id" json:"-"`   // 部署操作
-	SiteID        []byte `db:"site_id" json:"-"`        // 站点
-	ProjectID     []byte `db:"project_id" json:"-"`     // 项目
-	EntitlementID []byte `db:"entitlement_id" json:"-"` // 服务权益
+	OperationID   []byte     `db:"operation_id" json:"-"`   // 部署操作
+	SiteID        []byte     `db:"site_id" json:"-"`        // 站点
+	ProjectID     []byte     `db:"project_id" json:"-"`     // 项目
+	EntitlementID []byte     `db:"entitlement_id" json:"-"` // 服务权益
+	ServeUntil    *time.Time `db:"serve_until" json:"-"`    // 站点合同和证书允许的最晚服务时间
 }
 
 func (CDNReleaseSite) TableName() string { return "cdn_release_sites" }

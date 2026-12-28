@@ -443,7 +443,7 @@ onScopeDispose(() => {
           </label>
           <button type="submit" :disabled="releaseBusy || releasePolling || !releaseMachineID">{{ releaseBusy ? '提交中…' : '发布完整快照' }}</button>
         </form>
-        <p v-if="autoRenew" class="muted small">仅续期在线节点已验证的非空快照。任何站点有待发布的改动时，需重新发布整机快照。有效期受合同和证书限制。</p>
+        <p v-if="autoRenew" class="muted small">仅续期在线节点已验证的非空快照。待发布的改动不会随续期上线。各站点受各自的合同和证书有效期限制。</p>
         <p v-if="releaseMachine" class="muted small">发布目标 {{ releaseMachine.name }} · {{ releaseMachine.id }}</p>
         <div v-if="release" class="release-result" role="status">
           <div class="row between">
