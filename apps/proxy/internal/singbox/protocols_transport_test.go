@@ -303,3 +303,44 @@ func TestParseConfigCopiesProtocolOptions(t *testing.T) {
 		t.Fatalf("options/material not copied: %+v %+v", cfg.Inbounds[0].Options, cfg.Users[0].Material)
 	}
 }
+
+func TestParseConfigAllowsSamePrincipalAcrossProtocols(t *testing.T) {
+	now := time.Now()
+	machine := bytes.Repeat([]byte{0x11}, 16)
+	realm := bytes.Repeat([]byte{0x22}, 16)
+	principal := bytes.Repeat([]byte{0x33}, 16)
+	credential := bytes.Repeat([]byte{0x44}, 16)
+	entitlement := bytes.Repeat([]byte{0x55}, 16)
+	vless := protoInbound("vless", "tcp", "none")
+	vless.EndpointId = bytes.Repeat([]byte{0x01}, 16)
+	vless.RealmId = realm
+	ss := protoInbound("shadowsocks", "tcp", "native")
+	ss.EndpointId = bytes.Repeat([]byte{0x02}, 16)
+	ss.RealmId = realm
+	ss.Listener.Port = 43124
+	ss.Singbox.Method = "aes-128-gcm"
+	plan := &artifact.ProxyPlan{
+		Inbounds: []*artifact.Inbound{vless, ss},
+		Access: &access.AccessBundle{
+			AssignmentId: machine, Revision: 1, FullSnapshot: true, ExpiresAtMs: now.Add(time.Hour).UnixMilli(),
+			Upsert: []*access.Binding{
+				{PrincipalId: principal, CredentialId: credential, EntitlementId: entitlement, RealmId: realm, Generation: 1,
+					EndpointIds: [][]byte{vless.EndpointId}, ValidFromMs: now.Add(-time.Minute).UnixMilli(), ValidUntilMs: now.Add(time.Hour).UnixMilli(),
+					Identity: &access.Binding_Protocol{Protocol: &access.ProtocolIdentity{Protocol: "vless",
+						SealedMaterial: []byte("11111111-1111-4111-8111-111111111111")}}},
+				{PrincipalId: principal, CredentialId: credential, EntitlementId: entitlement, RealmId: realm, Generation: 1,
+					EndpointIds: [][]byte{ss.EndpointId}, ValidFromMs: now.Add(-time.Minute).UnixMilli(), ValidUntilMs: now.Add(time.Hour).UnixMilli(),
+					Identity: &access.Binding_Protocol{Protocol: &access.ProtocolIdentity{Protocol: "shadowsocks",
+						SealedMaterial: bytes.Repeat([]byte{0x45}, 16)}}},
+			},
+		},
+	}
+	cfg, err := ParseConfig(plan, machine, 1, now.Add(time.Hour).UnixMilli(), now.Add(time.Hour), t.TempDir(),
+		netip.MustParseAddrPort("127.0.0.1:9"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Users) != 2 || cfg.Users[0].Key == cfg.Users[1].Key || !bytes.Equal(cfg.Users[0].Principal[:], principal) || !bytes.Equal(cfg.Users[1].Principal[:], principal) {
+		t.Fatalf("users = %+v", cfg.Users)
+	}
+}

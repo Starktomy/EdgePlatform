@@ -242,7 +242,7 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 	if len(cfg.Inbounds) == 0 {
 		return nil, ErrInvalid
 	}
-	seenPrincipal := make(map[string]struct{})
+	seenBinding := make(map[string]struct{})
 	seenCredential := make(map[string]struct{})
 	for _, b := range bundle.Upsert {
 		if b == nil || len(b.PrincipalId) != 16 || len(b.CredentialId) != 16 || len(b.EntitlementId) != 16 ||
@@ -258,17 +258,19 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 		if !ok {
 			return nil, ErrInvalid
 		}
-		if _, exists := seenPrincipal[string(b.PrincipalId)]; exists {
+		bindingKey := identity.Protocol + "|" + hex.EncodeToString(b.PrincipalId)
+		if _, exists := seenBinding[bindingKey]; exists {
 			return nil, ErrInvalid
 		}
-		if _, exists := seenCredential[string(b.CredentialId)]; exists {
+		credentialKey := identity.Protocol + "|" + hex.EncodeToString(b.CredentialId)
+		if _, exists := seenCredential[credentialKey]; exists {
 			return nil, ErrInvalid
 		}
 		if b.Generation <= cfg.Revoked[hex.EncodeToString(b.CredentialId)] {
 			return nil, ErrInvalid
 		}
-		seenPrincipal[string(b.PrincipalId)] = struct{}{}
-		seenCredential[string(b.CredentialId)] = struct{}{}
+		seenBinding[bindingKey] = struct{}{}
+		seenCredential[credentialKey] = struct{}{}
 		endpoints := make(map[string]struct{}, len(b.EndpointIds))
 		for _, raw := range b.EndpointIds {
 			if len(raw) != 16 {
@@ -300,7 +302,7 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 			return nil, ErrInvalid
 		}
 		cfg.Users = append(cfg.Users, User{
-			Key:       hex.EncodeToString(principal[:]) + ":" + strconv.FormatUint(b.Generation, 10),
+			Key:       identity.Protocol + ":" + hex.EncodeToString(principal[:]) + ":" + strconv.FormatUint(b.Generation, 10),
 			Principal: principal, Credential: credential, Generation: b.Generation,
 			Protocol: identity.Protocol, Material: material, Endpoints: endpoints,
 			From: time.UnixMilli(b.ValidFromMs), Until: time.UnixMilli(b.ValidUntilMs),
