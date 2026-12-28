@@ -1,3 +1,222 @@
-# 部署边界
+# EdgeAPI 对等副本部署与恢复
 
-每个域名单独配置证书、受众、上游和允许的路由。portal 与 console 可以分处不同机器，独立发版。control 走 HTTP/2 mTLS，订阅文件与渠道回调各用受限入口。节点分服务 UID 和控制 socket。部署模板仅引用外部配置，不储存密钥。此目录不包含已启用的公网服务。详见[部署和验收](../docs/spec/implementation.md)。
+**每个副本只运行一个 `edge-api serve` 进程。** 它提供客户站、员工站、设备控制、订单履约、ACME 和 CDN 配置续期。至少在两台独立机器上运行相同版本。任一副本退出后，其余副本可以处理两站请求，EdgeNode 可以连接其他地址。所有副本同时运行后台任务，通过数据库事务、任务认领和租约协调。
+
+~~~text
+浏览器 ── 两个域名 ── 冗余 HTTPS 入口 ──┬── EdgeAPI A ──┐
+                                        └── EdgeAPI B ──┴── MariaDB 唯一写入口
+EdgeNode ── 主动建立 gRPC 连接 ───────────── 任选 A 或 B
+~~~
+
+| 通道 | 示例 | 部署要求 |
+| --- | --- | --- |
+| 客户和员工浏览器 | `portal.example.net`、`console.example.net` | 各自的 HTTPS 域名、证书、同源 API 和 Cookie。两个域名均能路由到全部副本 |
+| 负载均衡器 | 浮动地址 `192.0.2.10`，两台入口回源地址 `192.0.2.21` 和 `192.0.2.22` | 托管高可用入口或两台 HAProxy 配合地址接管。单台入口仍会造成单点故障 |
+| EdgeAPI | `192.0.2.11`、`192.0.2.12` | 每台独立监听门户 8443、控制台 9443 和设备 7443。限制网站后端只接受入口和探测器连接 |
+| 设备控制 | `control-a.example.net:7443`、`control-b.example.net:7443` | 各自指向一台副本。设备直连，控制流由 EdgeAPI 终止 mTLS，无需管理隧道 |
+| 数据 | `writer.db.example.net:3306` | 指向同一逻辑库的唯一可写主库。部署方负责复制、隔离旧主、切换和备份 |
+
+示例地址、域名、邮箱和文件名都需要按环境核对。入口切换可能打断在途请求。客户端应查询请求结果，支持幂等键的操作以原请求内容和原键重试。节点控制流会重连并增加会话代次。
+
+**验收范围**覆盖同机独立进程、真实 HAProxy、MariaDB 只读与停机重启、跨库逻辑恢复。跨主机入口漂移、数据库自动选主和整机房故障仍需在部署环境演练。SMTP 使用本地 TLS 中继验证。公网 CA、客户 DNS 和支付渠道未参与这组验收。
+
+## 构建和安装
+
+在仓库根目录构建。需要 Linux、Go 1.27.5、Python 3.11+、Node.js 22.12+、npm 和 GNU Make。发布包包含 API、两个网站、建表文件、配置样例、密钥脚本、systemd 单元、HAProxy 配置和本手册。节点及其工作进程单独发布。
+
+~~~bash
+npm --prefix apps/portal ci
+npm --prefix apps/console ci
+make api-bundle
+sha256sum "dist/edge-api-linux-$(go env GOARCH).tar.gz"
+~~~
+
+将包和可信构建记录中的摘要分开传递。安装前核对外部摘要。包内 `SHA256SUMS` 校验解压的文件，不能替代来源验证。以下为 amd64 新主机示例。设置 `VERSION` 为这次发布的唯一版本号，解压到新目录。升级时先阅读下方的滚动更新步骤。
+
+~~~bash
+set -eu
+VERSION=replace-with-release-id
+ARCHIVE=/var/tmp/edge-api-linux-amd64.tar.gz
+RELEASE="/opt/edge-api/releases/$VERSION"
+install -d -m 0755 /opt/edge-api/releases
+mkdir -m 0755 "$RELEASE"
+tar --no-same-owner -xzf "$ARCHIVE" --strip-components=1 -C "$RELEASE"
+(cd "$RELEASE" && sha256sum -c SHA256SUMS)
+ln -s "$RELEASE" "/opt/edge-api/.next-$VERSION"
+mv -Tf "/opt/edge-api/.next-$VERSION" /opt/edge-api/current
+~~~
+
+首次部署为服务建立独立的无登录账号。安装目录由 root 管理，服务仅有读取和执行权限。以下命令在每台全新主机上以 root 执行。
+
+~~~bash
+useradd --system --user-group --no-create-home --shell /usr/sbin/nologin edge-api
+install -d -o root -g edge-api -m 0750 /etc/edge-api /etc/edge-api/cluster /etc/edge-api/control
+install -o root -g edge-api -m 0640 /opt/edge-api/current/edge-api.example.json /etc/edge-api/server.json
+install -m 0644 /opt/edge-api/current/edge-api.service /etc/systemd/system/edge-api.service
+~~~
+
+## 生成与分发密钥
+
+在安全的管理环境以受控账号运行一次 `init`。`keys.sh` 依赖 Bash 和支持 Ed25519 的 OpenSSL。目标目录必须尚不存在。后续增加副本只执行 `issue`，新证书要覆盖该副本的设备域名。
+
+~~~bash
+umask 077
+install -d -m 0700 /secure/edge-bootstrap
+cd /secure/edge-bootstrap
+KEYS=/opt/edge-api/current/keys.sh
+"$KEYS" init cluster
+"$KEYS" issue cluster control-a.example.net control-a
+"$KEYS" issue cluster control-b.example.net control-b
+~~~
+
+| 文件 | 持有方和用途 |
+| --- | --- |
+| `cluster/web.key` | 所有副本使用同一文件。按客户与员工分别派生身份密钥和分页游标密钥 |
+| `cluster/control.key` | 所有副本使用同一文件。用于订阅凭据、代理、路由、托管 DNS 和证书等持久数据 |
+| `cluster/machine-ca.pem`、`cluster/machine-ca.key` | 所有副本持有这套在线设备 CA，签发和续签机器凭据。仅向 EdgeNode 分发 CA 公共证书 |
+| `control-a/server.pem`、`control-a/server.key` | 只发给 A，安装到 `/etc/edge-api/control/`。B 使用 `control-b` 的证书与私钥 |
+| 门户、控制台和数据库证书 | 单独提供。两站后端证书的 SAN 分别覆盖各自对外域名，入口信任其签发链 |
+
+将两份主密钥和设备 CA 加密备份，限制恢复权限。生成的主密钥为两个独立的 48 字节随机值，以无填充 base64url 保存。自带主密钥解码后至少 32 字节。设备 CA 有效期 3650 天，控制证书有效期 365 天。提前告警，在新目录签发替换证书并逐台重启。当前不支持不停机轮换设备 CA 或主密钥。直接重新生成会导致无法加入原集群或无法读取旧凭据。
+
+将 `cluster` 和本副本的材料经受控渠道分发至各自的主机。示例从仅 root 可读的临时目录安装。A、B 各自的源目录中只放本机的 `control` 文件。不要把私钥放进仓库、镜像、发布包、日志或命令行。
+
+~~~bash
+SRC=/run/edge-bootstrap
+for item in cluster/web.key cluster/control.key cluster/machine-ca.key control/server.key \
+            portal.key console.key db-password smtp-password
+do
+    install -m 0400 -o edge-api -g edge-api "$SRC/$item" "/etc/edge-api/$item"
+done
+for item in cluster/machine-ca.pem control/server.pem portal.pem console.pem db-ca.pem
+do
+    install -m 0640 -o root -g edge-api "$SRC/$item" "/etc/edge-api/$item"
+done
+~~~
+
+服务读取的密码和私钥必须是绝对路径、普通文件、归执行账号所有，权限为 `0400` 或 `0600`，文件本身不能是符号链接。密码使用单行文本。完成分发并核对备份后，清除临时副本。
+
+## 初始化 MariaDB
+
+先创建独立的空数据库。实测版本为 MariaDB 11.8.6。各副本连接同一个写入口。每个进程最多使用 24 个数据库连接，另为迁移、备份、维护及切换留出余量。
+
+- 运行账号 `edge_service` 只需该库的 `SELECT, INSERT, UPDATE, DELETE`。不要授予绕过只读的权限。远程连接须使用 TLS。
+- 迁移账号 `edge_migrator` 在目标库另需 `CREATE, REFERENCES`。使用单独凭据，平时不给 API 进程。迁移环境需能读取目标库元数据。
+- TCP 使用 `address`、`password_file` 和可选 `ca_file`，校验证书和主机名。省略 CA 文件时使用系统信任库。使用本机 Unix socket 时改用绝对路径 `socket`，去掉 `address` 和 `ca_file`，可使用 socket 身份认证。
+
+从 `migrate.example.json` 创建 `/etc/edge-migrations/migrate.json`，只配置 `database`。本例由 root 在一台部署机上执行，使用专用数据库账号。密码文件 `/etc/edge-migrations/db-password` 必须归该命令的执行者所有。先核对目标库名和主机再执行。
+
+~~~bash
+cd /opt/edge-api/current
+./edge-api migrate --config /etc/edge-migrations/migrate.json --schema "$PWD/schema.sql"
+~~~
+
+`migrate` 验证本版本锁定的 SQL 摘要，在写库上获取互斥锁，初始化 170 张业务表、迁移记录表和默认机器池。重复执行会验证现有版本与结构。`serve` 每次启动检查迁移记录和结构摘要。**目前仅有空库 v1 基线**，遇到无迁移记录的非空库、未完成的迁移或结构漂移会退出。保留失败现场，恢复到已核实的备份或重新准备空库。不要手工填完成标记或把开发库直接接入。
+
+## 配置并启动副本
+
+按 `edge-api.example.json` 编辑两台主机的 `/etc/edge-api/server.json`。配置为严格 JSON，最大 64 KiB，拒绝未知、重复、大写字段和 `null`。
+
+1. 将 `database` 改为运行账号。两台主机的 `portal.listen` 和 `console.listen` 各填自己的内网 IP 和端口。`origin` 使用相同的外部 HTTPS 地址，两个网站主机名必须不同，使用小写域名，无路径、尾部斜杠或显式默认端口 `:443`。`static_dir` 指向相应的已构建目录。
+2. `trusted_proxy_ips` 只填写后端实际看到的入口源 IP，每项一个地址。直连时省略。受信入口必须覆盖整个 `X-Forwarded-For`，只留一个真实客户端 IP。匿名请求限速按单个进程、单个网站计算，统一限速需另在入口配置。
+3. 两台主机的 `control.endpoints` 填相同的有序列表，包含 1 到 32 个不重复的 `host:port`，每个地址均应可由节点访问。本机证书至少匹配其中一个地址。`listen` 使用本机 IP 和端口。确认示例中的 `0.0.0.0:7443` 符合本机网络策略。
+4. `smtp` 使用隐式 TLS 中继和有效发件地址，通常监听 465。需要认证时成对提供 `username`、`password_file`，中继需支持 AUTH PLAIN。免认证中继省略这两个字段。注册和员工 MFA 均需实际收信。启动时只校验配置，邮件可达性需要另测。
+5. 所有副本使用相同的 ACME 目录。`EDGE_ACME_DIRECTORY` 默认指向正式 Let's Encrypt。联调时在启动前通过 systemd 覆盖文件指向测试目录，使用独立 DNS 区域。恢复演练中应隔离外部 DNS、CA 和邮件出口，防止后台任务触达真实客户。
+
+首次启动的副本会在 `settings_versions` 绑定两份主密钥、设备 CA 和两个站点的 `origin`。其他副本不一致会拒绝启动。监听地址和叶证书可以不同。请在启动第一台之前核对绑定内容。长期运行的 `serve` 从文件加载密钥，开发环境变量不会覆盖这些文件。服务不会自动建表、预置员工和套餐或启用模拟支付。
+
+在一台机器上为每位操作员单独创建员工账号。可选角色为 `machine`、`network`、`cdn`、`proxy`、`finance`。网络计划的提交者和两名审批人使用三个独立账号。下例先将本次员工密码通过受控方式写入 `/run/edge-staff/password`，目录归 `edge-api` 且权限为 `0700`，文件归该账号且权限为 `0400`。密码至少 12 个字符且不超过 72 个 UTF-8 字节。创建后清理该文件。
+
+~~~bash
+runuser -u edge-api -- /opt/edge-api/current/edge-api create-staff \
+    --config /etc/edge-api/server.json --role machine \
+    --email machine-operator@example.net --password-file /run/edge-staff/password
+~~~
+
+在每台主机依次执行以下命令。第一台可用后再启动第二台。单元以专用账号运行 `edge-api serve --config /etc/edge-api/server.json`，异常退出后等待 5 秒重试。
+
+~~~bash
+systemd-analyze verify /etc/systemd/system/edge-api.service
+systemctl daemon-reload
+systemctl enable --now edge-api.service
+systemctl status edge-api.service
+~~~
+
+## 接入负载均衡和节点
+
+在两台入口主机上核对 `haproxy.cfg` 的地址、域名、证书和后端列表。`/etc/haproxy/edge-web.pem` 包含覆盖两站的前端证书链与私钥，`edge-web-ca.pem` 包含后端证书的受信 CA。仅允许服务账号读取私钥。模板采用 HTTPS 回源并校验主机名，对未知 Host 返回 403。禁用包含完整订阅路径、令牌、Cookie、密码和验证码的日志。用 `haproxy -c -f /etc/haproxy/haproxy.cfg` 校验配置后按所在系统方式启用。
+
+两个入口池分别检查 `GET /readyz`，连续两次失败摘除，连续两次成功重新接入。`GET /livez` 只检查进程能否响应。探测必须使用正确的 TLS 和 Host，两个路径也接受 HEAD。`/readyz` 检查集群绑定、数据库可访问性、全局只读标志和证书期限。停机排空期间或依赖检查失败时返回 503。它不验证 SMTP 交付或数据库所有写权限。
+
+从允许回源的主机逐一核对。`--connect-to` 保留对外 Host 和 TLS 主机名，同时连接真实后端端口。
+
+~~~bash
+for ip in 192.0.2.11 192.0.2.12
+do
+    curl --noproxy '*' --fail --cacert /etc/haproxy/edge-web-ca.pem \
+        --connect-to "portal.example.net:443:$ip:8443" https://portal.example.net/readyz
+    curl --noproxy '*' --fail --cacert /etc/haproxy/edge-web-ca.pem \
+        --connect-to "console.example.net:443:$ip:9443" https://console.example.net/readyz
+done
+~~~
+
+HAProxy 模板只包含流量转发和探测。若用浮动地址，需要另行实现地址接管，并保证备机能按设计绑定该地址。单独演练入口故障，确认两个域名均可切换。使用托管入口时保留相同的 Host、TLS 回源校验和客户端 IP 处理。
+
+设备管理员在员工站创建机器，签发一次性令牌。通过可信渠道在节点放置 `machine-ca.pem` 和令牌文件。节点以同一个低权限账号执行注册与后续运行，`/var/lib/edge-node` 为其私有持久目录。以下命令使用单独构建的 `edge-node`。
+
+~~~bash
+edge-node enroll --endpoints control-a.example.net:7443,control-b.example.net:7443 \
+    --ca /etc/edge-node/machine-ca.pem --token-file /run/edge-node/enrollment.token \
+    --state /var/lib/edge-node
+~~~
+
+核对机器编号后删除令牌文件。若注册响应丢失，在令牌有效期内保留相同状态、令牌和 CA 重试。初次注册使用服务端 TLS、一次性令牌和节点密钥持有证明，后续控制流和续签使用 mTLS。由节点的服务管理器持续运行以下命令，并在员工站发起一次链路探测。
+
+~~~bash
+edge-node run --state /var/lib/edge-node
+~~~
+
+节点在本地保存密钥和待确认回执。不要给不同机器复制同一状态目录。此命令只启动管理连接，路由、CDN 和代理还需配套的本机工作进程与状态目录。
+
+## 滚动更新与回退
+
+1. 记录运行版本、数据库恢复点、两站健康状态、在线设备数和未完成任务。检查另一台能否独立承担负载。升级前核实新旧版本对同一数据库、节点协议和前端资源的兼容性。
+2. 将新包解压到全新目录并校验，保留旧目录。先从两个网站的入口池摘除 A，等待在途请求完成，再用 `systemctl stop edge-api` 停止 A。设备长连接会断开并切换。服务为 HTTPS 和后台任务预留最多 15 秒退出时间，单元等待 25 秒。
+3. A 停止后再将 `current` 原子切到新版本。若单元有变化，重新安装并执行 `systemctl daemon-reload`。启动 A，直连验证两个 `/readyz`、员工登录、已有会话、设备重连和一次新探测回执。恢复 A 的入口流量，再对 B 重复操作。
+4. 若失败，保持该副本摘除，检查服务日志和数据库状态。仅在旧版本兼容当前数据库与凭据时切回旧目录并启动。不要直接回写旧数据库覆盖切换后的交易和撤销记录。
+
+网站的构建资源带内容摘要。滚动切换时要保证入口仍能提供上一版资源，或在维护窗口同时切换静态站点。当前打包脚本只包含当次构建。对任何副本持续不就绪、证书临近失效、任务重试和设备频繁重连设置告警。
+
+## 备份与恢复演练
+
+业务库、迁移记录、应用密钥、设备 CA、站点域名配置和节点本地状态需要分别保护。数据库备份无法恢复遗失的主密钥。定期做完整备份并保留可重放的增量日志。记录准确的恢复位置，按业务要求实测可接受的数据损失和恢复时长。
+
+以下演示无并发 DDL 的逻辑快照和异库导入。准备受保护的备份目录和两个权限为 `0600` 的客户端配置文件，分别指向原库和隔离的恢复实例，远程连接要验证服务端证书。恢复库 `edge_restore` 必须为空。不要将下面的命令用于覆盖业务库。
+
+~~~bash
+set -eu
+umask 077
+SNAPSHOT="$(mktemp /secure/backups/edge.XXXXXXXX.sql)"
+mariadb-dump --defaults-file=/secure/source.cnf \
+    --single-transaction --hex-blob --quick --no-tablespaces --skip-triggers \
+    --skip-add-drop-table --skip-add-locks --skip-disable-keys edge_platform > "$SNAPSHOT"
+sha256sum "$SNAPSHOT" > "$SNAPSHOT.sha256"
+sha256sum -c "$SNAPSHOT.sha256"
+mariadb --defaults-file=/secure/restore.cnf --binary-mode --database=edge_restore < "$SNAPSHOT"
+~~~
+
+- 恢复演练应在隔离网络进行。切换真实流量前，停止旧服务写入、隔离旧写库及其连接，确认不会产生双写。回放增量日志并核对撤销记录、结算、设备凭据、会话代次和待办任务。**仅恢复快照可能使备份之后被撤销的身份重新有效**。
+- 恢复后使用原有密钥、设备 CA、域名和对应版本。保留恢复库内的迁移记录和集群标记。先启动一台隔离副本，检查已注销会话、已吊销机器、有效机器重连、重复提交和回执归属。核对后再恢复另一台和入口流量。超出可恢复范围时，先完成人工对账和凭据处置。
+- 后台履约和 CDN 任务会随服务启动。外部 CA 已受理而本地结果尚未持久化时，故障恢复可能需要再次下单。核对外部订单、DNS 挑战和证书版本，避免任务重复影响真实域名。
+
+## 在源码仓库复验
+
+在隔离的 Linux 测试环境安装构建依赖、Python 3.11.4+、OpenSSL 和 MariaDB 客户端。除 `database-restart-smoke` 外，以下测试需通过 `TEST_DB_SOCKET` 连接专用 MariaDB 测试实例，使用有权限管理临时库和临时账号的本地 root。请勿连接业务实例。测试使用回环地址和临时 TLS 邮件中继。
+
+| 命令 | 核验内容 |
+| --- | --- |
+| `make api-bundle-smoke` | 从包内解压、校验权限与清单、运行密钥脚本、加载模板、两份独立控制证书、两站和跨副本登录 |
+| `make replica-smoke` | 迁移、MFA、分页、幂等、强停副本、整套重启、设备重连和跨副本注销 |
+| `make ingress-smoke` | 使用真实 HAProxy，验证前后端 TLS、Host 过滤、来源重写、轮流强停两个后端和数据库连接恢复。可设 `HAPROXY_BIN` |
+| `make database-restart-smoke` | 使用独立的临时 MariaDB 服务和 TLS 账号，验证证书、只读、停机、重启及节点新回执。`MARIADB_BASEDIR` 默认 `/usr`，需包含 `bin/mariadb-install-db`、`sbin/mariadbd` 和系统表脚本，`localhost` 须解析为回环地址 |
+| `make restore-smoke` | 用 `mariadb-dump` 实际导出再导入另一个库，核验快照时的注销、吊销状态、原设备身份和未决探测。可设 `MARIADB_DUMP_BIN` |
