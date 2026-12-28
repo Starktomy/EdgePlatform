@@ -313,7 +313,7 @@ func (s *Service) VerifyDomain(ctx context.Context, actor, project, siteID, clai
 		return DomainVerification{}, err
 	}
 	actionDigest := sha256.Sum256([]byte("cdn.domain.verify|" + siteID + "|" + domain))
-	if _, err := advanceSite(ctx, tx, siteID, site, site.Label, site.Enabled, site.Origins, actionDigest); err != nil {
+	if _, err := advanceSite(ctx, tx, siteID, site, site.Label, site.Enabled, site.Origins, nil); err != nil {
 		return DomainVerification{}, err
 	}
 	if err := recordAudit(ctx, tx, projectAccess.orgID, actor, "cdn.domain.verify", siteID, actionDigest[:]); err != nil {

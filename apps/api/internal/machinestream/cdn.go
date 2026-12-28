@@ -267,6 +267,9 @@ func (s *Service) cdnReceipt(ctx context.Context, c *session, r *pb.Result) (*pb
 		if err != nil {
 			return err
 		}
+		if err = updateCDNSiteVersionReceipts(ctx, tx, r.OperationId, ok); err != nil {
+			return err
+		}
 		v := i.Desired
 		_, err = tx.ExecContext(ctx, `UPDATE assignments SET state=IF(?, 'active', IF(active_rev=0,'failed','degraded')),
             active_rev=IF(?,?,active_rev),active_digest=IF(?,?,active_digest)
@@ -292,6 +295,42 @@ func (s *Service) cdnReceipt(ctx context.Context, c *session, r *pb.Result) (*pb
 		c.cdnPending = nil
 	}
 	return &pb.ControlFrame{Body: &pb.ControlFrame_ReceiptAck{ReceiptAck: ack}}, nil
+}
+
+// updateCDNSiteVersionReceipts keeps the immutable configuration content while
+// advancing its operational state from actual node acknowledgements.
+func updateCDNSiteVersionReceipts(ctx context.Context, tx *sql.Tx, operation []byte, verified bool) error {
+	var raw []byte
+	err := tx.QueryRowContext(ctx, `SELECT cdn_manifest FROM cdn_releases WHERE operation_id=?`, operation).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && len(raw) == 0 {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var manifest artifact.Manifest
+	if proto.Unmarshal(raw, &manifest) != nil {
+		return ErrCDNInvalid
+	}
+	plan := manifest.GetCdn()
+	if plan == nil {
+		return nil
+	}
+	state := "published"
+	query := `UPDATE site_versions SET state=? WHERE site_id=? AND revision=? AND state IN ('draft','pending','failed')`
+	if !verified {
+		state = "failed"
+		query = `UPDATE site_versions SET state=? WHERE site_id=? AND revision=? AND state IN ('draft','pending')`
+	}
+	for _, site := range plan.Sites {
+		if len(site.Id) != 16 {
+			return ErrCDNInvalid
+		}
+		if _, err := tx.ExecContext(ctx, query, state, site.Id, site.Revision); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // A newer full snapshot carries all previous purge generations. Settle only

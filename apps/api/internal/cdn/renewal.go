@@ -26,7 +26,24 @@ func singleACMEHost(ctx context.Context, tx *sql.Tx, site string) error {
 // Renew during the last third of validity, capped at thirty days. The unique
 // claim slot serializes customer orders and all API replicas.
 func (s *Service) scheduleRenewals(ctx context.Context, limit int) error {
-	tx, err := s.begin(ctx, true)
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	var acquired sql.NullInt64
+	if err = conn.QueryRowContext(ctx, `SELECT GET_LOCK(CONCAT('edge:cdn:renewal:',LEFT(SHA2(DATABASE(),256),48)),30)`).Scan(&acquired); err != nil {
+		return err
+	}
+	if !acquired.Valid || acquired.Int64 != 1 {
+		return ErrConflict
+	}
+	defer func() {
+		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_, _ = conn.ExecContext(release, `SELECT RELEASE_LOCK(CONCAT('edge:cdn:renewal:',LEFT(SHA2(DATABASE(),256),48)))`)
+	}()
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}

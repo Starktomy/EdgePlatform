@@ -67,6 +67,10 @@ func (s *Service) SiteDeploymentStatus(ctx context.Context, actor, project, site
 	if site.ProjectID != project {
 		return SiteDeploymentStatus{}, ErrNotFound
 	}
+	return siteDeploymentStatusTx(ctx, tx, site)
+}
+
+func siteDeploymentStatusTx(ctx context.Context, tx *sql.Tx, site Site) (SiteDeploymentStatus, error) {
 	siteRevision, err := strconv.ParseUint(site.Revision, 10, 64)
 	if err != nil {
 		return SiteDeploymentStatus{}, ErrInvalid
@@ -80,7 +84,7 @@ func (s *Service) SiteDeploymentStatus(ctx context.Context, actor, project, site
  FROM cdn_placements p LEFT JOIN assignments a ON a.machine_id=p.machine_id AND a.module=3 AND a.retired_at IS NULL
  LEFT JOIN cdn_releases r ON r.assignment_id=a.id AND r.revision=a.desired_rev
  LEFT JOIN cdn_release_sites rs ON rs.operation_id=r.operation_id AND rs.site_id=p.site_id
- WHERE p.site_id=UNHEX(?) ORDER BY p.created_at,p.id`, siteID)
+ WHERE p.site_id=UNHEX(?) ORDER BY p.created_at,p.id`, site.ID)
 	if err != nil {
 		return SiteDeploymentStatus{}, err
 	}
@@ -100,7 +104,7 @@ func (s *Service) SiteDeploymentStatus(ctx context.Context, actor, project, site
 		if json.Unmarshal(pathsRaw, &paths) != nil {
 			return SiteDeploymentStatus{}, ErrInvalid
 		}
-		contains, current, err := containsSite(raw, mustBytes16(siteID), siteRevision, namespace, certificate, ttl, paths)
+		contains, current, err := containsSite(raw, mustBytes16(site.ID), siteRevision, namespace, certificate, ttl, paths)
 		if err != nil {
 			return SiteDeploymentStatus{}, err
 		}

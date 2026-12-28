@@ -151,34 +151,6 @@ func loadSiteTx(ctx context.Context, tx *sql.Tx, siteID string) (Site, error) {
 	return site, nil
 }
 
-func insertVersion(ctx context.Context, tx *sql.Tx, siteID string, revision, base uint64, digest [32]byte, origins []Origin) (string, error) {
-	versionID, err := newID()
-	if err != nil {
-		return "", err
-	}
-	ref := []byte("cdn-config:" + hex.EncodeToString(digest[:]))
-	_, err = tx.ExecContext(ctx, `INSERT INTO site_versions
- (id,site_id,revision,base_rev,digest,config_ref,state)
- VALUES(UNHEX(?),UNHEX(?),?,?,?,?, 'draft')`, versionID, siteID, revision, base, digest[:], ref)
-	if err != nil {
-		return "", err
-	}
-	for _, origin := range origins {
-		originID, err := newID()
-		if err != nil {
-			return "", err
-		}
-		tlsName := nullString(origin.TLSName)
-		_, err = tx.ExecContext(ctx, `INSERT INTO origins
- (id,version_id,scheme,host,port,host_header,tls_name,weight,probe_path)
- VALUES(UNHEX(?),UNHEX(?),?,?,?,?,?,?, '/')`, originID, versionID, origin.Scheme, origin.Host, uint16(origin.Port), origin.HostHeader, tlsName, origin.Weight)
-		if err != nil {
-			return "", err
-		}
-	}
-	return versionID, nil
-}
-
 func nullString(value string) any {
 	if value == "" {
 		return nil
@@ -186,7 +158,7 @@ func nullString(value string) any {
 	return value
 }
 
-func advanceSite(ctx context.Context, tx *sql.Tx, siteID string, old Site, label string, enabled bool, origins []Origin, actionDigest [32]byte) (Change, error) {
+func advanceSite(ctx context.Context, tx *sql.Tx, siteID string, old Site, label string, enabled bool, origins []Origin, overrideWAF []wafBindingRef) (Change, error) {
 	oldRevision, err := strconv.ParseUint(old.Revision, 10, 64)
 	if err != nil {
 		return Change{}, ErrInvalid
@@ -196,51 +168,23 @@ func advanceSite(ctx context.Context, tx *sql.Tx, siteID string, old Site, label
 	}
 	newRevision := oldRevision + 1
 	verified := sortedVerifiedDomains(old.Domains)
-	digest := digestOfSnapshot(label, enabled, verified, origins)
-	versionID, err := insertVersion(ctx, tx, siteID, newRevision, oldRevision, digest, origins)
-	if err != nil {
-		return Change{}, err
-	}
-	var oldVersionID string
-	if err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)) FROM site_versions
- WHERE site_id=UNHEX(?) AND revision=?`, siteID, oldRevision).Scan(&oldVersionID); err == nil {
-		rows, queryErr := tx.QueryContext(ctx, `SELECT policy_id,priority,mode_key FROM waf_bindings
- WHERE version_id=UNHEX(?) ORDER BY priority`, oldVersionID)
-		if queryErr != nil {
-			return Change{}, queryErr
-		}
-		type copiedBinding struct {
-			policy   []byte
-			priority uint32
-			mode     string
-		}
-		var copied []copiedBinding
-		for rows.Next() {
-			var item copiedBinding
-			if scanErr := rows.Scan(&item.policy, &item.priority, &item.mode); scanErr != nil {
-				rows.Close()
-				return Change{}, scanErr
-			}
-			copied = append(copied, item)
-		}
-		if scanErr := rows.Err(); scanErr != nil {
-			rows.Close()
-			return Change{}, scanErr
-		}
-		if err = rows.Close(); err != nil {
+	bindings := overrideWAF
+	if bindings == nil {
+		var oldVersionID string
+		err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)) FROM site_versions
+ WHERE site_id=UNHEX(?) AND revision=?`, siteID, oldRevision).Scan(&oldVersionID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return Change{}, err
 		}
-		for _, item := range copied {
-			bindingID, idErr := newID()
-			if idErr != nil {
-				return Change{}, idErr
-			}
-			if _, execErr := tx.ExecContext(ctx, `INSERT INTO waf_bindings(id,version_id,policy_id,priority,mode_key)
- VALUES(UNHEX(?),UNHEX(?),?,?,?)`, bindingID, versionID, item.policy, item.priority, item.mode); execErr != nil {
-				return Change{}, execErr
+		if err == nil {
+			bindings, err = loadVersionBindingsTx(ctx, tx, oldVersionID)
+			if err != nil {
+				return Change{}, err
 			}
 		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	}
+	versionID, _, err := insertSnapshotVersion(ctx, tx, siteID, newRevision, oldRevision, label, enabled, verified, origins, bindings)
+	if err != nil {
 		return Change{}, err
 	}
 	rawVersion, err := hexBytes(versionID)
@@ -345,7 +289,13 @@ func (s *Service) CreateSite(ctx context.Context, actor, project, key string, in
 	if err != nil {
 		return SiteCreated{}, err
 	}
-	versionID, err := newID()
+	_, err = tx.ExecContext(ctx, `INSERT INTO cdn_sites
+ (id,project_id,entitlement_id,kind,revision,config_ref,label,enabled)
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),'cdn',1,?,'',TRUE)`, siteID, project, input.EntitlementID, []byte{})
+	if err != nil {
+		return SiteCreated{}, err
+	}
+	versionID, _, err := insertSnapshotVersion(ctx, tx, siteID, 1, 0, "", true, nil, origins, nil)
 	if err != nil {
 		return SiteCreated{}, err
 	}
@@ -353,32 +303,9 @@ func (s *Service) CreateSite(ctx context.Context, actor, project, key string, in
 	if err != nil {
 		return SiteCreated{}, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO cdn_sites
- (id,project_id,entitlement_id,kind,revision,config_ref,label,enabled)
- VALUES(UNHEX(?),UNHEX(?),UNHEX(?),'cdn',1,?,'',TRUE)`, siteID, project, input.EntitlementID, versionBytes)
+	_, err = tx.ExecContext(ctx, `UPDATE cdn_sites SET config_ref=? WHERE id=UNHEX(?) AND revision=1`, versionBytes, siteID)
 	if err != nil {
 		return SiteCreated{}, err
-	}
-	snapshot := digestOfSnapshot("", true, nil, origins)
-	ref := []byte("cdn-config:" + hex.EncodeToString(snapshot[:]))
-	_, err = tx.ExecContext(ctx, `INSERT INTO site_versions
- (id,site_id,revision,base_rev,digest,config_ref,state)
- VALUES(UNHEX(?),UNHEX(?),1,0,?,?,'draft')`, versionID, siteID, snapshot[:], ref)
-	if err != nil {
-		return SiteCreated{}, err
-	}
-	for _, origin := range origins {
-		originID, err := newID()
-		if err != nil {
-			return SiteCreated{}, err
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO origins
- (id,version_id,scheme,host,port,host_header,tls_name,weight,probe_path)
- VALUES(UNHEX(?),UNHEX(?),?,?,?,?,?,?, '/')`, originID, versionID, origin.Scheme, origin.Host,
-			uint16(origin.Port), origin.HostHeader, nullString(origin.TLSName), origin.Weight)
-		if err != nil {
-			return SiteCreated{}, err
-		}
 	}
 	claim, err := insertClaim(ctx, tx, siteID, domain)
 	if err != nil {
@@ -535,7 +462,7 @@ func (s *Service) UpdateSite(ctx context.Context, actor, project, siteID, key, i
 		}
 		return Change{SiteID: siteID, Revision: revision}, nil
 	}
-	change, err := advanceSite(ctx, tx, siteID, site, label, enabled, site.Origins, digest)
+	change, err := advanceSite(ctx, tx, siteID, site, label, enabled, site.Origins, nil)
 	if err != nil {
 		return Change{}, err
 	}
@@ -618,7 +545,7 @@ func (s *Service) UpdateOrigins(ctx context.Context, actor, project, siteID, key
 		}
 		return Change{SiteID: siteID, Revision: revision}, nil
 	}
-	change, err := advanceSite(ctx, tx, siteID, site, site.Label, site.Enabled, origins, digest)
+	change, err := advanceSite(ctx, tx, siteID, site, site.Label, site.Enabled, origins, nil)
 	if err != nil {
 		return Change{}, err
 	}

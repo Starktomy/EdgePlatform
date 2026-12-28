@@ -38,6 +38,7 @@ type Certificate = {
   not_after: string
   expires_at: string
   hosts: string[]
+  material_available?: boolean
 }
 type Placement = {
   site_id: string
@@ -61,6 +62,16 @@ type Release = {
   received_at?: string
   error_code?: string
 }
+type Replica = {
+  placement_id: string
+  machine_id: string
+  fault_domain: string
+  state: string
+  revision: string
+  verified: boolean
+  auto_renew: boolean
+  expires_at?: string
+}
 
 const props = defineProps<{ csrf: string; siteId: string; siteLabel: string }>()
 const emit = defineEmits<{ expired: []; refreshed: [] }>()
@@ -71,10 +82,12 @@ const { signal } = controller
 const machines = ref<Machine[]>([])
 const certificates = ref<Certificate[]>([])
 const placement = ref<Placement>()
+const replicas = ref<Replica[]>([])
 const release = ref<Release>()
 const loading = ref(true)
 const busy = ref(false)
 const releaseBusy = ref(false)
+const replicaBusy = ref(false)
 const releasePolling = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -94,15 +107,29 @@ const releaseMachineID = ref('')
 const listen = ref('127.0.0.1:18443')
 const expiresInSeconds = ref(86400)
 const autoRenew = ref(false)
+const replicaMachineID = ref('')
+const replicaCertificateID = ref('')
+const replicaListen = ref('127.0.0.1:18444')
+const replicaTTL = ref(60)
+const replicaDeniedPaths = ref('')
+const replicaExpires = ref(300)
+const replicaAutoRenew = ref(false)
 
 const placementForSite = computed(() => placement.value?.site_id === props.siteId ? placement.value : undefined)
 const selectedMachine = computed(() => machines.value.find(m => m.id === machineID.value))
 const releaseMachine = computed(() => machines.value.find(m => m.id === releaseMachineID.value))
+const replicaMachine = computed(() => machines.value.find(m => m.id === replicaMachineID.value))
+const availableReplicaMachines = computed(() => machines.value.filter(machine =>
+  ['online', 'enrolled', 'unknown'].includes(machine.lifecycle) &&
+  !replicas.value.some(replica => replica.machine_id === machine.id)))
 const states: Record<string, string> = {
   created: '待注册', enrolled: '已注册', online: '在线', unknown: '离线', revoked: '已撤销'
 }
 const releaseStates: Record<string, string> = {
   pending: '等待节点回执', verified: '已验证', failed: '失败', expired: '已过期'
+}
+const replicaStates: Record<string, string> = {
+  healthy: '已验证', pending: '等待回执', failed: '失败', expired: '已过期', not_released: '尚未发布'
 }
 
 function localInput(date: Date) {
@@ -196,13 +223,15 @@ async function loadCatalog() {
   loading.value = true
   clearMessages()
   try {
-    const [machineList, certificateList] = await Promise.all([
+    const [machineList, certificateList, replicaList] = await Promise.all([
       pages<Machine>(base + '/machines', signal),
-      pages<Certificate>(base + '/certificates', signal)
+      pages<Certificate>(base + '/certificates', signal),
+      pages<Replica>(base + '/sites/' + props.siteId + '/replicas', signal)
     ])
     if (signal.aborted) return
     machines.value = machineList
     certificates.value = certificateList
+    replicas.value = replicaList
     if (!machineID.value || !machineList.some(m => m.id === machineID.value)) {
       machineID.value = machineList[0]?.id ?? ''
     }
@@ -211,6 +240,12 @@ async function loadCatalog() {
     }
     if (!releaseMachineID.value || !machineList.some(m => m.id === releaseMachineID.value)) {
       releaseMachineID.value = machineList[0]?.id ?? ''
+    }
+    if (!replicaCertificateID.value || !certificateList.some(c => c.sha256 === replicaCertificateID.value)) {
+      replicaCertificateID.value = certificateList[0]?.sha256 ?? ''
+    }
+    if (!availableReplicaMachines.value.some(machine => machine.id === replicaMachineID.value)) {
+      replicaMachineID.value = availableReplicaMachines.value[0]?.id ?? ''
     }
     await loadPlacement()
   } catch (err) {
@@ -223,6 +258,76 @@ async function loadCatalog() {
 async function refresh() {
   await loadCatalog()
   if (releaseMachineID.value) await loadLatestRelease(releaseMachineID.value)
+}
+
+async function loadReplicas() {
+  try {
+    const items = await pages<Replica>(base + '/sites/' + props.siteId + '/replicas', signal)
+    if (signal.aborted) return
+    replicas.value = items
+    if (!availableReplicaMachines.value.some(machine => machine.id === replicaMachineID.value)) {
+      replicaMachineID.value = availableReplicaMachines.value[0]?.id ?? ''
+    }
+  } catch (err) {
+    error.value = handle(err)
+  }
+}
+
+async function createReplica() {
+  if (replicaBusy.value || !replicaMachineID.value || !replicaCertificateID.value) return
+  clearMessages()
+  const seconds = Number(replicaExpires.value)
+  const minimum = replicaAutoRenew.value ? 60 : 15
+  if (!replicaListen.value.trim() || !Number.isInteger(seconds) || seconds < minimum || seconds > 86400) {
+    error.value = `请填写监听地址，并把有效期设置为 ${minimum} 至 86400 秒。`
+    return
+  }
+  const paths = replicaDeniedPaths.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean)
+  replicaBusy.value = true
+  try {
+    const created = await request<Replica>(base + '/sites/' + props.siteId + '/replicas', {
+      method: 'POST', csrf: props.csrf, signal, key: crypto.randomUUID(),
+      body: {
+        machine_id: replicaMachineID.value, certificate_sha256: replicaCertificateID.value,
+        listen: replicaListen.value.trim(), public_cache_ttl_seconds: Number(replicaTTL.value),
+        denied_paths: paths, expires_in_seconds: seconds, auto_renew: replicaAutoRenew.value
+      }
+    })
+    if (signal.aborted) return
+    notice.value = `已添加区域副本并发布到 ${created.fault_domain}，等待节点回执。`
+    await loadReplicas()
+    emit('refreshed')
+  } catch (err) {
+    error.value = handle(err)
+  } finally {
+    if (!signal.aborted) replicaBusy.value = false
+  }
+}
+
+async function publishReplicas() {
+  if (replicaBusy.value || !replicas.value.length) return
+  clearMessages()
+  const seconds = Number(replicaExpires.value)
+  const minimum = replicaAutoRenew.value ? 60 : 15
+  if (!Number.isInteger(seconds) || seconds < minimum || seconds > 86400) {
+    error.value = `请把有效期设置为 ${minimum} 至 86400 秒。`
+    return
+  }
+  replicaBusy.value = true
+  try {
+    const result = await request<{ items: Replica[] }>(base + '/sites/' + props.siteId + '/replicas/publish', {
+      method: 'POST', csrf: props.csrf, signal, key: crypto.randomUUID(),
+      body: { expires_in_seconds: seconds, auto_renew: replicaAutoRenew.value }
+    })
+    if (signal.aborted) return
+    replicas.value = result.items
+    notice.value = `已向 ${result.items.length} 个区域副本发布当前站点，正在等待节点回执。`
+    emit('refreshed')
+  } catch (err) {
+    error.value = handle(err)
+  } finally {
+    if (!signal.aborted) replicaBusy.value = false
+  }
 }
 
 async function createCertificate() {
@@ -361,7 +466,7 @@ onScopeDispose(() => {
       <div><div class="eyebrow">节点部署</div><h2>{{ siteLabel }}</h2></div>
       <button class="quiet" type="button" :disabled="loading || busy" @click="refresh">刷新部署数据</button>
     </div>
-    <p class="muted">证书私钥和证书链由节点私有目录预置，控制面只登记证书指纹与有效期。自动证书签发尚未接入。</p>
+    <p class="muted">节点预置证书只登记指纹与有效期；单域名站点也可由客户发起 ACME DNS-01 签发并自动下发。</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <p v-if="pollNote" class="notice" role="status">{{ pollNote }}</p>
@@ -385,7 +490,7 @@ onScopeDispose(() => {
         <table v-else>
           <thead><tr><th>证书</th><th>有效期</th><th>已关联域名</th></tr></thead>
           <tbody><tr v-for="cert in certificates" :key="cert.id">
-            <td data-label="证书"><code :title="cert.sha256">{{ short(cert.sha256, 20) }}</code><span v-if="cert.label" class="subline">{{ cert.label }}</span></td>
+            <td data-label="证书"><code :title="cert.sha256">{{ short(cert.sha256, 20) }}</code><span class="subline">{{ cert.label ? cert.label + ' · ' : '' }}{{ cert.material_available ? '平台托管' : '节点预置' }}</span></td>
             <td data-label="有效期">{{ localTime(cert.not_before) }} 至 {{ localTime(cert.not_after) }}</td>
             <td data-label="域名">{{ cert.hosts.length ? cert.hosts.join('、') : '—' }}</td>
           </tr></tbody>
@@ -418,6 +523,56 @@ onScopeDispose(() => {
         <p v-if="selectedMachine" class="muted small">目标节点 {{ selectedMachine.name }} · {{ selectedMachine.id }}</p>
         <p v-if="placementForSite" class="muted small">当前放置 v{{ placementForSite.revision }} · 缓存命名空间 <code>{{ short(placementForSite.cache_namespace, 16) }}</code> · 更新于 {{ localTime(placementForSite.updated_at) }}</p>
         <p v-else class="muted small">该站点尚未放置到节点。</p>
+      </section>
+
+      <section class="deployment-section" aria-label="多区域副本">
+        <div class="row between">
+          <h3>多区域副本</h3>
+          <button class="quiet" type="button" :disabled="replicaBusy" @click="loadReplicas">刷新副本状态</button>
+        </div>
+        <p class="muted">每个区域节点独立保留缓存并回传配置与 HTTPS 探测回执。新增副本会立即生成该节点的完整快照；发布全部副本会重发当前站点配置。</p>
+        <p v-if="!replicas.length" class="muted small">该站点尚未放置到区域节点。</p>
+        <table v-else>
+          <thead><tr><th>区域与节点</th><th>状态</th><th>发布版本</th><th>有效期</th></tr></thead>
+          <tbody>
+            <tr v-for="replica in replicas" :key="replica.placement_id">
+              <td data-label="区域与节点"><b>{{ replica.fault_domain }}</b><code>{{ replica.machine_id }}</code></td>
+              <td data-label="状态"><span class="tag" :class="replica.state">{{ replicaStates[replica.state] ?? replica.state }}</span></td>
+              <td data-label="发布版本">v{{ replica.revision }}</td>
+              <td data-label="有效期">{{ replica.expires_at ? localTime(replica.expires_at) : '—' }}<span class="subline">{{ replica.auto_renew ? '自动续期' : '固定期限' }}</span></td>
+            </tr>
+          </tbody>
+        </table>
+        <form class="form-grid" @submit.prevent="createReplica">
+          <label>新增节点
+            <select v-model="replicaMachineID" name="cdn_replica_machine" required :disabled="replicaBusy || !availableReplicaMachines.length">
+              <option value="" disabled>{{ availableReplicaMachines.length ? '选择 CDN 节点' : '没有未放置的 CDN 节点' }}</option>
+              <option v-for="machine in availableReplicaMachines" :key="machine.id" :value="machine.id">{{ machine.name }} · {{ machineSummary(machine) }}</option>
+            </select>
+          </label>
+          <label>区域证书
+            <select v-model="replicaCertificateID" name="cdn_replica_certificate" required :disabled="replicaBusy || !certificates.length">
+              <option value="" disabled>选择已登记证书</option>
+              <option v-for="cert in certificates" :key="cert.id" :value="cert.sha256">{{ certificateLabelOf(cert) }}</option>
+            </select>
+          </label>
+          <label>监听地址<input v-model.trim="replicaListen" name="cdn_replica_listen" required maxlength="64" placeholder="127.0.0.1:18444" :disabled="replicaBusy"/></label>
+          <label>公共缓存 TTL（秒）<input v-model.number="replicaTTL" name="cdn_replica_ttl" type="number" min="0" max="3600" required :disabled="replicaBusy"/></label>
+          <label>有效期（秒）<input v-model.number="replicaExpires" name="cdn_replica_expires" type="number" :min="replicaAutoRenew ? 60 : 15" max="86400" required :disabled="replicaBusy"/></label>
+          <label>到期策略
+            <select v-model="replicaAutoRenew" name="cdn_replica_renew" :disabled="replicaBusy">
+              <option :value="false">到期停止服务</option>
+              <option :value="true">自动续期（至少 60 秒）</option>
+            </select>
+          </label>
+          <label class="paths-label">拒绝路径（每行一个）<textarea v-model="replicaDeniedPaths" name="cdn_replica_denied_paths" rows="2" maxlength="16384" placeholder="/private" :disabled="replicaBusy"/></label>
+          <button type="submit" :disabled="replicaBusy || !replicaMachineID || !replicaCertificateID">{{ replicaBusy ? '处理中…' : '添加区域副本' }}</button>
+        </form>
+        <p v-if="replicaMachine" class="muted small">目标节点 {{ replicaMachine.name }} · {{ replicaMachine.id }}</p>
+        <div class="row between replica-publish">
+          <span class="muted small">向全部 {{ replicas.length }} 个副本重发当前站点</span>
+          <button type="button" :disabled="replicaBusy || !replicas.length" @click="publishReplicas">发布全部副本</button>
+        </div>
       </section>
 
       <section class="deployment-section release-section" aria-label="完整快照发布">
@@ -481,7 +636,10 @@ textarea { min-height: 88px; resize: vertical; }
 .release-result { border: 1px solid var(--rule); background: #f8fafc; padding: 14px; margin-top: 16px; border-radius: 8px; overflow-wrap: anywhere; }
 .release-result .error { margin-top: 8px; }
 .release-result p { margin: 8px 0 0; }
+.replica-publish { margin-top: 16px; }
 .tag.pending { color: #874808; background: #fff2d7; }
+.tag.healthy { color: #016152; background: #e5f7f1; }
+.tag.not_released { color: #874808; background: #fff2d7; }
 .tag.verified { color: #016152; background: #e5f7f1; }
 .tag.failed, .tag.expired { color: #a52938; background: #fff0f1; }
 td, td div, td code { min-width: 0; overflow-wrap: anywhere; white-space: normal; }

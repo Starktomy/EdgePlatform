@@ -37,6 +37,18 @@ type ReplicaStatus struct {
 	ExpiresAt   string `json:"expires_at,omitempty"`
 }
 
+// RegionStatus is the customer-safe replica projection. Machine and placement
+// identifiers remain operator-only while the affected fault domain, revision,
+// expiry and receipt state are visible to the project.
+type RegionStatus struct {
+	FaultDomain string `json:"fault_domain"`
+	State       string `json:"state"`
+	Revision    string `json:"revision"`
+	Verified    bool   `json:"verified"`
+	AutoRenew   bool   `json:"auto_renew"`
+	ExpiresAt   string `json:"expires_at,omitempty"`
+}
+
 func (s *Service) Replicate(ctx context.Context, actor, siteID, key string, input ReplicaInput) (ReplicaStatus, error) {
 	if !validID(actor) || !validID(siteID) || !validKey(key) {
 		return ReplicaStatus{}, ErrInvalid
@@ -323,6 +335,55 @@ func (s *Service) ListReplicas(ctx context.Context, actor, siteID string) ([]Rep
 		out = append(out, status)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].MachineID < out[j].MachineID })
+	return out, nil
+}
+
+func (s *Service) SiteRegions(ctx context.Context, actor, project, siteID string) ([]RegionStatus, error) {
+	if !validID(actor) || !validID(project) || !validID(siteID) {
+		return nil, ErrInvalid
+	}
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := authorizeProject(ctx, tx, actor, project, false); err != nil {
+		return nil, err
+	}
+	var exists int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM cdn_sites WHERE id=UNHEX(?) AND project_id=UNHEX(?)`, siteID, project).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(machine_id)) FROM cdn_placements WHERE site_id=UNHEX(?) ORDER BY machine_id`, siteID)
+	if err != nil {
+		return nil, err
+	}
+	var machines []string
+	for rows.Next() {
+		var machine string
+		if err := rows.Scan(&machine); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		machines = append(machines, machine)
+	}
+	if err = rows.Close(); err != nil {
+		return nil, err
+	}
+	out := make([]RegionStatus, 0, len(machines))
+	for _, machine := range machines {
+		replica, err := replicaAtTx(ctx, tx, siteID, machine, 0)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, RegionStatus{FaultDomain: replica.FaultDomain, State: replica.State,
+			Revision: replica.Revision, Verified: replica.Verified, AutoRenew: replica.AutoRenew,
+			ExpiresAt: replica.ExpiresAt})
+	}
 	return out, nil
 }
 

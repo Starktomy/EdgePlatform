@@ -36,6 +36,16 @@ func TestCDNRouteRegistration(t *testing.T) {
 			{"POST", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/verifications"},
 			{"PUT", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/origins"},
 			{"GET", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/versions"},
+			{"GET", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/deployment"},
+			{"GET", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/regions"},
+			{"GET", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/analytics"},
+			{"GET", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/access-logs"},
+			{"GET", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/waf"},
+			{"PUT", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/waf"},
+			{"POST", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/releases"},
+			{"POST", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/rollbacks"},
+			{"POST", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/prefetches"},
+			{"GET", "/api/v1/projects/" + id + "/cdn/waf-policies"},
 		}},
 		{Staff, "https://staff.example.test", [][2]string{
 			{"GET", "/api/v1/admin/cdn/certificates"},
@@ -44,8 +54,16 @@ func TestCDNRouteRegistration(t *testing.T) {
 			{"GET", "/api/v1/admin/cdn/sites"},
 			{"GET", "/api/v1/admin/cdn/sites/" + id + "/placement"},
 			{"PUT", "/api/v1/admin/cdn/sites/" + id + "/placement"},
+			{"GET", "/api/v1/admin/cdn/sites/" + id + "/replicas"},
+			{"POST", "/api/v1/admin/cdn/sites/" + id + "/replicas"},
+			{"POST", "/api/v1/admin/cdn/sites/" + id + "/replicas/publish"},
+			{"GET", "/api/v1/admin/cdn/sites/" + id + "/waf"},
+			{"GET", "/api/v1/admin/cdn/sites/" + id + "/analytics"},
+			{"GET", "/api/v1/admin/cdn/sites/" + id + "/access-logs"},
 			{"GET", "/api/v1/admin/cdn/pools"},
 			{"POST", "/api/v1/admin/cdn/pools"},
+			{"GET", "/api/v1/admin/cdn/waf-templates"},
+			{"POST", "/api/v1/admin/cdn/waf-templates"},
 			{"POST", "/api/v1/admin/cdn/machines/" + id + "/releases"},
 			{"GET", "/api/v1/admin/cdn/machines/" + id + "/releases"},
 		}},
@@ -74,6 +92,20 @@ func TestCDNRouteRegistration(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCDNAcceptedJobResponse(t *testing.T) {
+	s := &server{Config: Config{Key: make([]byte, 32)}, host: "staff.example.test"}
+	mux := http.NewServeMux()
+	s.route(mux, "GET /accepted", false, func(*request) (any, error) {
+		return accepted(map[string]string{"id": strings.Repeat("a", 32), "state": "running"}), nil
+	})
+	req := httptest.NewRequest("GET", "https://staff.example.test/accepted", nil)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"state":"running"`) {
+		t.Fatalf("accepted response = %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -226,6 +258,34 @@ func TestCDNCustomerHTTPFlow(t *testing.T) {
 	}
 	if w := do("GET", base+"/"+siteID+"/versions", "", "", "", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"revision":"3"`) {
 		t.Fatalf("versions: %d %s", w.Code, w.Body.String())
+	}
+	if w := do("GET", base+"/"+siteID+"/analytics", "", "", "", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"items":[]`) {
+		t.Fatalf("analytics: %d %s", w.Code, w.Body.String())
+	}
+	if w := do("GET", base+"/"+siteID+"/access-logs", "", "", "", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"items"`) {
+		t.Fatalf("access records: %d %s", w.Code, w.Body.String())
+	}
+	if w := do("GET", base+"/"+siteID+"/regions", "", "", "", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"items":[]`) {
+		t.Fatalf("regions: %d %s", w.Code, w.Body.String())
+	}
+	if w := do("GET", "/api/v1/projects/"+project+"/cdn/waf-policies", "", "", "", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"items":[]`) {
+		t.Fatalf("WAF policies: %d %s", w.Code, w.Body.String())
+	}
+	if w := do("GET", base+"/"+siteID+"/waf", "", "", "", ""); w.Code != 404 {
+		t.Fatalf("unbound WAF: %d %s", w.Code, w.Body.String())
+	}
+	var history struct {
+		Items []cdn.Version `json:"items"`
+	}
+	w = do("GET", base+"/"+siteID+"/versions", "", "", "", "")
+	if err := json.Unmarshal(w.Body.Bytes(), &history); err != nil || len(history.Items) != 4 {
+		t.Fatalf("version history: %s (%v)", w.Body.String(), err)
+	}
+	current := history.Items[len(history.Items)-1]
+	w = do("POST", base+"/"+siteID+"/releases", `{"revision":"`+current.Revision+`","digest":"`+current.Digest+`"}`,
+		login.CSRFToken, "publish-unplaced", "")
+	if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"site_not_placed"`) {
+		t.Fatalf("publish unplaced site: %d %s", w.Code, w.Body.String())
 	}
 	if w := do("PATCH", base+"/"+siteID, `{"label":"Wrong"}`, login.CSRFToken, "stale-site", `"1"`); w.Code != 412 {
 		t.Fatalf("stale update: %d %s", w.Code, w.Body.String())

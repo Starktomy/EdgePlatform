@@ -41,6 +41,145 @@ type WAFBindingView struct {
 	Revision string `json:"revision"`
 }
 
+func normalizeWAFPolicyCursor(after string) error {
+	if after != "" && !validID(after) {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func loadWAFPolicyPageTx(ctx context.Context, tx *sql.Tx, projectID, after string, limit int) ([]WAFPolicyView, error) {
+	if limit < 1 || limit > 100 || normalizeWAFPolicyCursor(after) != nil {
+		return nil, ErrInvalid
+	}
+	query := `SELECT LOWER(HEX(p.id)),p.name,p.revision,p.mode_key,p.rules,COALESCE(LOWER(HEX(p.project_id)),'')
+ FROM waf_policies p WHERE 1=1`
+	args := make([]any, 0, 3)
+	if projectID != "all" {
+		query += ` AND (p.project_id IS NULL OR p.project_id=UNHEX(?))`
+		args = append(args, projectID)
+	}
+	if after != "" {
+		query += ` AND p.id>UNHEX(?)`
+		args = append(args, after)
+	}
+	query += ` ORDER BY p.id LIMIT ?`
+	args = append(args, limit+1)
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]WAFPolicyView, 0, limit+1)
+	for rows.Next() {
+		var item WAFPolicyView
+		var revision uint64
+		var rules []byte
+		if err := rows.Scan(&item.ID, &item.Name, &revision, &item.Mode, &rules, &item.ProjectID); err != nil {
+			return nil, err
+		}
+		if json.Unmarshal(rules, &item.Rules) != nil {
+			return nil, ErrInvalid
+		}
+		item.Revision = strconv.FormatUint(revision, 10)
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) AdminWAFPoliciesPage(ctx context.Context, actor, after string, limit int) ([]WAFPolicyView, error) {
+	if !validID(actor) {
+		return nil, ErrInvalid
+	}
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := authorizeStaff(ctx, tx, actor, false); err != nil {
+		return nil, err
+	}
+	return loadWAFPolicyPageTx(ctx, tx, "all", after, limit)
+}
+
+func (s *Service) ProjectWAFPoliciesPage(ctx context.Context, actor, project, after string, limit int) ([]WAFPolicyView, error) {
+	if !validID(actor) || !validID(project) {
+		return nil, ErrInvalid
+	}
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := authorizeProject(ctx, tx, actor, project, false); err != nil {
+		return nil, err
+	}
+	return loadWAFPolicyPageTx(ctx, tx, project, after, limit)
+}
+
+func (s *Service) siteWAFTx(ctx context.Context, tx *sql.Tx, siteID string) (WAFBindingView, error) {
+	var view WAFBindingView
+	var revision uint64
+	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(w.policy_id)),w.mode_key,s.revision
+ FROM cdn_sites s JOIN site_versions v ON v.id=s.config_ref
+ JOIN waf_bindings w ON w.version_id=v.id
+ WHERE s.id=UNHEX(?) ORDER BY w.priority LIMIT 1`, siteID).Scan(&view.PolicyID, &view.Mode, &revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return WAFBindingView{}, ErrNotFound
+	}
+	if err != nil {
+		return WAFBindingView{}, err
+	}
+	view.Revision = strconv.FormatUint(revision, 10)
+	return view, nil
+}
+
+func (s *Service) GetSiteWAF(ctx context.Context, actor, project, siteID string) (WAFBindingView, error) {
+	if !validID(actor) || !validID(project) || !validID(siteID) {
+		return WAFBindingView{}, ErrInvalid
+	}
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return WAFBindingView{}, err
+	}
+	defer tx.Rollback()
+	if _, err := authorizeProject(ctx, tx, actor, project, false); err != nil {
+		return WAFBindingView{}, err
+	}
+	var exists int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM cdn_sites WHERE id=UNHEX(?) AND project_id=UNHEX(?)`, siteID, project).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return WAFBindingView{}, ErrNotFound
+	}
+	if err != nil {
+		return WAFBindingView{}, err
+	}
+	return s.siteWAFTx(ctx, tx, siteID)
+}
+
+func (s *Service) AdminSiteWAF(ctx context.Context, actor, siteID string) (WAFBindingView, error) {
+	if !validID(actor) || !validID(siteID) {
+		return WAFBindingView{}, ErrInvalid
+	}
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return WAFBindingView{}, err
+	}
+	defer tx.Rollback()
+	if err := authorizeStaff(ctx, tx, actor, false); err != nil {
+		return WAFBindingView{}, err
+	}
+	var exists int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM cdn_sites WHERE id=UNHEX(?)`, siteID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return WAFBindingView{}, ErrNotFound
+	}
+	if err != nil {
+		return WAFBindingView{}, err
+	}
+	return s.siteWAFTx(ctx, tx, siteID)
+}
+
 func normalizeWAFMode(mode string) (string, error) {
 	if mode == "" {
 		return "enforce", nil
@@ -245,9 +384,9 @@ func (s *Service) PutSiteWAF(ctx context.Context, actor, project, siteID, key, i
 	if revision != expected {
 		return WAFBindingView{}, ErrPrecondition
 	}
-	var rulesRaw []byte
-	err = tx.QueryRowContext(ctx, `SELECT rules FROM waf_policies
- WHERE id=UNHEX(?) AND (project_id IS NULL OR project_id=UNHEX(?))`, policyID, project).Scan(&rulesRaw)
+	var policyRevision uint64
+	err = tx.QueryRowContext(ctx, `SELECT revision FROM waf_policies
+ WHERE id=UNHEX(?) AND (project_id IS NULL OR project_id=UNHEX(?))`, policyID, project).Scan(&policyRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return WAFBindingView{}, ErrNotFound
 	}
@@ -258,30 +397,8 @@ func (s *Service) PutSiteWAF(ctx context.Context, actor, project, siteID, key, i
 	if err != nil {
 		return WAFBindingView{}, err
 	}
-	change, err := advanceSite(ctx, tx, siteID, site, site.Label, site.Enabled, site.Origins, digest)
-	if err != nil {
-		return WAFBindingView{}, err
-	}
-	var versionID string
-	if err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)) FROM site_versions
- WHERE site_id=UNHEX(?) AND revision=?`, siteID, change.Revision).Scan(&versionID); err != nil {
-		return WAFBindingView{}, err
-	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM waf_bindings WHERE version_id=UNHEX(?)`, versionID); err != nil {
-		return WAFBindingView{}, err
-	}
-	bindingID, err := newID()
-	if err != nil {
-		return WAFBindingView{}, err
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO waf_bindings(id,version_id,policy_id,priority,mode_key)
- VALUES(UNHEX(?),UNHEX(?),UNHEX(?),0,?)`, bindingID, versionID, policyID, mode)
-	if err != nil {
-		return WAFBindingView{}, err
-	}
-	finalDigest := sha256.Sum256(append(append([]byte("cdn.site.waf|"+policyID+"|"+mode+"|"), rulesRaw...), 0))
-	_, err = tx.ExecContext(ctx, `UPDATE site_versions SET digest=? WHERE id=UNHEX(?) AND site_id=UNHEX(?)`,
-		finalDigest[:], versionID, siteID)
+	change, err := advanceSite(ctx, tx, siteID, site, site.Label, site.Enabled, site.Origins,
+		[]wafBindingRef{{PolicyID: policyID, Priority: 0, Mode: mode}})
 	if err != nil {
 		return WAFBindingView{}, err
 	}

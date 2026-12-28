@@ -472,7 +472,7 @@ func normalizeOrigins(input []OriginInput) ([]Origin, error) {
 
 func normalizeLabel(value string) (string, error) {
 	value = strings.TrimSpace(value)
-	if value == "" || utf8.RuneCountInString(value) > 256 || !utf8.ValidString(value) {
+	if utf8.RuneCountInString(value) > 256 || !utf8.ValidString(value) {
 		return "", ErrInvalid
 	}
 	for _, r := range value {

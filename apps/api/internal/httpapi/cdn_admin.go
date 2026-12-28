@@ -162,3 +162,26 @@ func (s *server) cdnPublishReplicas(r *request) (any, error) {
 	}
 	return map[string]any{"items": items}, nil
 }
+
+func (s *server) cdnAdminWAFPolicies(r *request) (any, error) {
+	return rowPage(s, r, func(after string, limit int) ([]cdn.WAFPolicyView, error) {
+		return s.CDN.AdminWAFPoliciesPage(r.Context(), r.principal.ID, after, limit)
+	}, func(policy cdn.WAFPolicyView) string { return policy.ID })
+}
+
+func (s *server) cdnAdminSiteWAF(r *request) (any, error) {
+	binding, err := s.CDN.AdminSiteWAF(r.Context(), r.principal.ID, r.PathValue("site"))
+	return binding, cdnRuleProblem(err)
+}
+
+func (s *server) cdnAdminSiteAnalytics(r *request) (any, error) {
+	return cdnOffsetPage(s, r, func(offset, limit int) ([]cdn.SiteUsage, error) {
+		return s.CDN.AdminSiteAnalytics(r.Context(), r.principal.ID, r.PathValue("site"), offset, limit)
+	})
+}
+
+func (s *server) cdnAdminSiteAccessLogs(r *request) (any, error) {
+	return cdnOffsetPage(s, r, func(offset, limit int) ([]cdn.AccessLog, error) {
+		return s.CDN.AdminSiteAccessLogs(r.Context(), r.principal.ID, r.PathValue("site"), offset, limit)
+	})
+}

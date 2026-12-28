@@ -2,6 +2,7 @@
 import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { localTime } from '../../../packages/ui/format'
 import { message, pages, request, RequestError } from '../../../packages/ui/http'
+import CDNOperations from './CDNOperations.vue'
 
 type Entitlement = { id: string; kind: string; state: string; valid_until?: string }
 type Domain = { id: string; domain: string; verified: boolean; expires_at: string; verified_at?: string }
@@ -32,6 +33,7 @@ type Verification = { claim_id: string; domain: string; verified: boolean; state
 type Version = { revision: string; state: string; digest: string }
 type SiteCreated = { site: Site; challenge?: Challenge }
 type Receipt = { revision: string; resource_id: string }
+type ReleaseJob = { id: string; state: string; error_code?: string }
 type Deployment = {
   site_revision: string
   state: string
@@ -55,6 +57,7 @@ const detailLoading = ref(false)
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
+const releaseJob = ref<ReleaseJob>()
 const copied = ref(false)
 const label = ref('')
 const enabled = ref(true)
@@ -66,17 +69,21 @@ const createForm = ref({
 })
 let listRequest: AbortController | undefined
 let detailRequest: AbortController | undefined
+let receiptTimer: number | undefined
 let disposed = false
 
 const states: Record<string, string> = {
   pending_domain: '待验证域名', configured: '配置已保存', disabled: '已停用', draft: '草稿'
 }
 const domainStates: Record<string, string> = { verified: '已验证', pending: '待验证', expired: '已过期' }
-const versionStates: Record<string, string> = { draft: '草稿', active: '已生效', published: '已发布' }
+const versionStates: Record<string, string> = {
+  draft: '草稿', pending: '等待节点回执', active: '已生效', published: '已发布', failed: '发布失败'
+}
 const deploymentStates: Record<string, string> = {
   not_placed: '尚未分配节点', pending: '等待节点回执', verified: '已部署并验证',
   disabled: '已停用', failed: '部署失败', expired: '部署已过期'
 }
+const jobStates: Record<string, string> = { running: '等待节点回执', completed: '已完成', failed: '失败', expired: '已过期' }
 const deploymentErrors: Record<string, string> = {
   invalid_cdn_snapshot: '节点拒绝了配置快照，请检查证书和源站配置。',
   tls_probe_failed: '节点 HTTPS 探测失败，请检查站点证书与域名。',
@@ -120,6 +127,37 @@ function domainState(domain: Domain) {
 }
 function short(value: string, size = 14) { return value.length > size ? value.slice(0, size) + '…' : value }
 function clearMessages() { error.value = notice.value = '' }
+function stopReceiptPoll() {
+  if (receiptTimer !== undefined) window.clearTimeout(receiptTimer)
+  receiptTimer = undefined
+}
+
+async function pollReceipt(id: string, remaining = 30) {
+  if (disposed || selectedId.value !== id) return
+  try {
+    const current = await request<Deployment>(base + '/' + id + '/deployment')
+    if (disposed || selectedId.value !== id) return
+    deployment.value = current
+    if (current.state === 'pending' && remaining > 0) {
+      receiptTimer = window.setTimeout(() => void pollReceipt(id, remaining - 1), 1500)
+      return
+    }
+    receiptTimer = undefined
+    if (current.state !== 'pending') {
+      if (releaseJob.value?.state === 'running') {
+        releaseJob.value = {
+          ...releaseJob.value,
+          state: current.state === 'verified' ? 'completed' : 'failed',
+          error_code: current.error_code
+        }
+      }
+      await loadSite(id)
+      if (current.state === 'verified') notice.value = '节点已确认当前版本并完成本机 HTTPS 验证。'
+    }
+  } catch (err) {
+    if (!disposed && selectedId.value === id) error.value = handle(err)
+  }
+}
 
 async function loadDeployment(id: string, signal: AbortSignal) {
   try {
@@ -138,6 +176,7 @@ watch(cdnRights, rights => {
 })
 
 async function loadSite(id: string, resetEditors = false) {
+  if (selectedId.value !== id) stopReceiptPoll()
   detailRequest?.abort()
   const read = new AbortController()
   detailRequest = read
@@ -159,6 +198,9 @@ async function loadSite(id: string, resetEditors = false) {
       enabled.value = site.enabled
       originRows.value = (site.origins?.length ? site.origins : [blankOrigin()]).map(originRow)
       newDomain.value = ''
+    }
+    if (deployed?.state === 'pending' && receiptTimer === undefined) {
+      void pollReceipt(id)
     }
   } catch (err) {
     if (!read.signal.aborted) error.value = handle(err)
@@ -218,9 +260,59 @@ async function createSite() {
 }
 
 async function selectSite(id: string) {
+  stopReceiptPoll()
   clearMessages()
   copied.value = false
+  releaseJob.value = undefined
   await loadSite(id, true)
+}
+
+async function publishCurrent() {
+  if (busy.value || !detail.value) return
+  const version = versions.value.find(item => item.revision === detail.value?.revision)
+  if (!version) {
+    clearMessages()
+    error.value = '未找到当前版本的配置摘要，请刷新后重试。'
+    return
+  }
+  busy.value = true
+  clearMessages()
+  stopReceiptPoll()
+  try {
+    const job = await request<ReleaseJob>(base + '/' + detail.value.id + '/releases', {
+      method: 'POST', csrf: props.csrf, key: crypto.randomUUID(),
+      body: { revision: version.revision, digest: version.digest }
+    })
+    releaseJob.value = job
+    notice.value = '发布任务已提交，正在等待各区域节点回执。'
+    const id = detail.value.id
+    await loadSite(id)
+  } catch (err) {
+    error.value = handle(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function rollbackTo(version: Version) {
+  if (busy.value || !detail.value) return
+  busy.value = true
+  clearMessages()
+  stopReceiptPoll()
+  try {
+    const job = await request<ReleaseJob>(base + '/' + detail.value.id + '/rollbacks', {
+      method: 'POST', csrf: props.csrf, key: crypto.randomUUID(),
+      body: { target_revision: version.revision }
+    })
+    releaseJob.value = job
+    notice.value = '回滚快照已生成新版本并提交到各区域节点。'
+    const id = detail.value.id
+    await loadSite(id, true)
+  } catch (err) {
+    error.value = handle(err)
+  } finally {
+    busy.value = false
+  }
 }
 
 async function saveSite() {
@@ -326,6 +418,7 @@ onMounted(async () => {
 
 onScopeDispose(() => {
   disposed = true
+  stopReceiptPoll()
   listRequest?.abort()
   detailRequest?.abort()
 })
@@ -339,7 +432,7 @@ defineExpose({ refresh: () => refresh(false) })
       <h2>CDN 站点</h2>
       <button class="quiet" type="button" :disabled="loading || busy" @click="refresh()">刷新站点</button>
     </div>
-    <p class="muted">编辑站点域名与源站。域名通过 TXT 验证后才会进入就绪状态；预置证书登记、节点放置与发布由运营通过控制台显式操作，自动证书签发尚未接入。</p>
+    <p class="muted">编辑站点域名、源站与策略后，把不可变版本发布到运营已放置的区域节点。部署状态只按节点真实回执更新。</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
@@ -483,17 +576,28 @@ defineExpose({ refresh: () => refresh(false) })
         <div class="row between"><h4>配置版本</h4><span class="muted">共 {{ versions.length }} 个版本</span></div>
         <p v-if="!versions.length" class="muted">暂无版本记录。</p>
         <table v-else>
-          <thead><tr><th>版本</th><th>状态</th><th>配置摘要</th></tr></thead>
+          <thead><tr><th>版本</th><th>状态</th><th>配置摘要</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-for="version in versions.slice().reverse().slice(0, 10)" :key="version.revision">
+            <tr v-for="version in versions.slice().reverse()" :key="version.revision" :class="{ current: version.revision === detail.revision }">
               <td data-label="版本">v{{ version.revision }}</td>
               <td data-label="状态"><span class="tag">{{ versionStates[version.state] ?? version.state }}</span></td>
               <td data-label="配置摘要"><code :title="version.digest">{{ short(version.digest) }}</code></td>
+              <td data-label="操作">
+                <button v-if="version.revision === detail.revision" type="button" :disabled="busy" @click="publishCurrent">
+                  {{ busy ? '处理中…' : '发布当前版本' }}
+                </button>
+                <button v-else class="quiet" type="button" :disabled="busy" @click="rollbackTo(version)">回滚到此版本</button>
+              </td>
             </tr>
           </tbody>
         </table>
-        <p class="muted">管理员把站点放置到节点并发布完整快照后，状态会在上方显示；自动证书签发、自动选择节点和删除站点尚未接入。</p>
+        <p v-if="releaseJob" class="muted small" role="status">任务 <code>{{ releaseJob.id }}</code> · {{ jobStates[releaseJob.state] ?? releaseJob.state }}<template v-if="releaseJob.error_code"> · {{ releaseJob.error_code }}</template></p>
+        <p class="muted">回滚会从历史不可变快照生成更高版本并重新下发，不覆盖已有版本；节点的当前回执显示在上方。</p>
       </div>
+
+      <CDNOperations v-if="detail" :key="'ops-' + detail.id" :project="project" :site-id="detail.id"
+        :site-revision="detail.revision" :deployment-state="deployment?.state ?? 'not_placed'"
+        :domains="detail.domains ?? []" :csrf="csrf" @expired="emit('expired')" @refreshed="refresh(false)"/>
     </div>
   </section>
 </template>
@@ -512,6 +616,7 @@ defineExpose({ refresh: () => refresh(false) })
 .challenge-grid span { color: var(--muted); }
 .challenge-panel > button { margin-top: 6px; padding-inline: 15px; }
 .selected { background: var(--wash); }
+.current { background: #f4fbf9; }
 .site-detail { border-top: 1px solid var(--rule); margin-top: 22px; padding-top: 22px; }
 .site-detail > .row h3 { overflow-wrap: anywhere; }
 .deployment-summary { border: 1px solid var(--rule); border-radius: 8px; padding: 14px; margin: 18px 0; background: #f8fafc; overflow-wrap: anywhere; }
@@ -520,6 +625,7 @@ defineExpose({ refresh: () => refresh(false) })
 .tag.verified { color: #016152; background: #e5f7f1; }
 .tag.failed, .tag.expired { color: #a52938; background: #fff0f1; }
 .subtitle { color: var(--muted); }
+.small { font-size: 13px; }
 .subsection { border-top: 1px solid var(--rule); padding-top: 20px; }
 .origin-row { display: grid; grid-template-columns: 100px minmax(150px, 1.2fr) minmax(150px, 1fr) 105px 105px minmax(145px, 1fr) auto; gap: 10px; align-items: end; margin: 12px 0; }
 .origin-row button { justify-self: start; }

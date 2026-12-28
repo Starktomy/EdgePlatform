@@ -177,104 +177,10 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, machine string, l
 			continue
 		}
 		verified := sortedVerifiedDomains(site.Domains)
-		if len(verified) == 0 {
-			return nil, ruleError("site_domain_unverified", "站点没有已验证域名，不能发布", ErrConflict)
-		}
-		if len(site.Origins) == 0 || len(site.Origins) > 8 {
-			return nil, ruleError("invalid_origin_count", "每站点必须配置 1 至 8 个源站", ErrConflict)
-		}
-		placement, err := loadPlacementForMachineTx(ctx, tx, siteID, machine)
+		artifactSite, err := s.compileSiteForMachineTx(ctx, tx, machine, listen, site, verified)
 		if err != nil {
 			return nil, err
 		}
-		if placement.MachineID != machine {
-			return nil, ruleError("placement_machine_conflict", "站点放置节点与当前发布节点不一致", ErrConflict)
-		}
-		namespace, err := hex.DecodeString(placement.CacheNamespace)
-		if err != nil || len(namespace) != 16 {
-			return nil, ErrInvalid
-		}
-		certificate, err := hex.DecodeString(placement.CertificateSHA256)
-		if err != nil || len(certificate) != sha256.Size {
-			return nil, ErrInvalid
-		}
-		validCertificate, err := eligibleCertificateTx(ctx, tx, site.ID, placement.CertificateSHA256)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ruleError("certificate_not_registered", "站点证书元数据不存在", ErrConflict)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !validCertificate {
-			return nil, ruleError("certificate_expired", "站点证书已过期，不能发布", ErrConflict)
-		}
-		paths, err := normalizeDeniedPaths(placement.DeniedPaths)
-		if err != nil {
-			return nil, ruleError("invalid_denied_paths", "站点路径规则无效", ErrConflict)
-		}
-		siteRevision, err := strconv.ParseUint(site.Revision, 10, 64)
-		if err != nil || siteRevision == 0 || !validID(site.ProjectID) || !validID(site.EntitlementID) {
-			return nil, ErrInvalid
-		}
-		artifactSite := &artifact.Site{
-			Id: mustBytes16(site.ID), Revision: siteRevision, VerifiedHosts: verified,
-			ProjectId: mustBytes16(site.ProjectID), EntitlementId: mustBytes16(site.EntitlementID),
-			CacheNamespace: namespace, CertificateSha256: certificate, DeniedPaths: paths,
-			PublicCacheTtlSeconds: placement.PublicCacheTTLSeconds,
-		}
-		if err := compilePurgesTx(ctx, tx, artifactSite); err != nil {
-			return nil, err
-		}
-		wafPolicy, err := compileWAFTx(ctx, tx, site.ID)
-		if err != nil {
-			return nil, err
-		}
-		if wafPolicy != nil {
-			rawPolicy, marshalErr := proto.MarshalOptions{Deterministic: true}.Marshal(wafPolicy)
-			if marshalErr != nil || len(rawPolicy) > 256<<10 {
-				return nil, ErrInvalid
-			}
-			artifactSite.WafRef = rawPolicy
-		}
-		sealedCertificate, certificateErr := s.sealedCertificateForMachineTx(ctx, tx, machine, site.ID, placement.CertificateSHA256, verified)
-		if certificateErr != nil {
-			return nil, certificateErr
-		}
-		artifactSite.SealedCertificateRef = sealedCertificate
-		origins := make([]*artifact.CDNOrigin, 0, len(site.Origins))
-		for _, origin := range site.Origins {
-			if origin.Scheme != "http" && origin.Scheme != "https" {
-				return nil, ruleError("invalid_origin", "源站协议无效", ErrConflict)
-			}
-			if !validOriginHostHeader(origin) {
-				return nil, ruleError("origin_host_header_required", "部署到节点时源站必须同时提供合法的 host_header", ErrConflict)
-			}
-			originIP := net.ParseIP(origin.Host)
-			if originIP == nil {
-				return nil, ruleError("origin_address_required", "部署到节点时源站地址必须是固定 IP，可另外填写 host_header", ErrConflict)
-			}
-			if originIP.IsUnspecified() || originIP.IsMulticast() {
-				return nil, ruleError("invalid_origin", "源站地址必须是具体单播地址", ErrConflict)
-			}
-			address := originIP.To4()
-			if address == nil {
-				address = originIP.To16()
-			}
-			if len(address) != 4 && len(address) != 16 || origin.Port == 0 || origin.Port > 65535 || origin.Weight == 0 || origin.Weight > 1000 {
-				return nil, ErrInvalid
-			}
-			originPort := uint16(origin.Port)
-			originAddr, ok := netip.AddrFromSlice(address)
-			if !ok || (originAddr.Unmap() == listen.Addr().Unmap() && originPort == listen.Port()) {
-				return nil, ruleError("origin_listener_conflict", "回源地址不能等于 CDN 监听地址", ErrConflict)
-			}
-			origins = append(origins, &artifact.CDNOrigin{
-				Address: address, Port: uint32(originPort), Host: origin.HostHeader,
-				TlsName: origin.TLSName, Weight: origin.Weight,
-			})
-		}
-		artifactSite.Origins = origins
-		artifactSite.Backend = &artifact.Site_HttpOrigin{HttpOrigin: origins[0]}
 		for _, host := range verified {
 			if seenHosts[host] || len(seenHosts) >= maxPlanHosts {
 				return nil, ruleError("host_conflict", "多个站点声明了同一域名或域名数量超过上限", ErrConflict)
@@ -287,6 +193,111 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, machine string, l
 		plan.Sites = append(plan.Sites, artifactSite)
 	}
 	return plan, nil
+}
+
+// compileSiteForMachineTx validates and compiles one immutable site snapshot.
+// The caller holds the locks for the machine, placement, site and version.
+func (s *Service) compileSiteForMachineTx(ctx context.Context, tx *sql.Tx, machine string,
+	listen netip.AddrPort, site Site, verified []string) (*artifact.Site, error) {
+	if len(verified) == 0 {
+		return nil, ruleError("site_domain_unverified", "站点没有已验证域名，不能发布", ErrConflict)
+	}
+	if len(site.Origins) == 0 || len(site.Origins) > 8 {
+		return nil, ruleError("invalid_origin_count", "每站点必须配置 1 至 8 个源站", ErrConflict)
+	}
+	placement, err := loadPlacementForMachineTx(ctx, tx, site.ID, machine)
+	if err != nil {
+		return nil, err
+	}
+	if placement.MachineID != machine {
+		return nil, ruleError("placement_machine_conflict", "站点放置节点与当前发布节点不一致", ErrConflict)
+	}
+	namespace, err := hex.DecodeString(placement.CacheNamespace)
+	if err != nil || len(namespace) != 16 {
+		return nil, ErrInvalid
+	}
+	certificate, err := hex.DecodeString(placement.CertificateSHA256)
+	if err != nil || len(certificate) != sha256.Size {
+		return nil, ErrInvalid
+	}
+	validCertificate, err := eligibleCertificateTx(ctx, tx, site.ID, placement.CertificateSHA256)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ruleError("certificate_not_registered", "站点证书元数据不存在", ErrConflict)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !validCertificate {
+		return nil, ruleError("certificate_expired", "站点证书已过期，不能发布", ErrConflict)
+	}
+	paths, err := normalizeDeniedPaths(placement.DeniedPaths)
+	if err != nil {
+		return nil, ruleError("invalid_denied_paths", "站点路径规则无效", ErrConflict)
+	}
+	siteRevision, err := strconv.ParseUint(site.Revision, 10, 64)
+	if err != nil || siteRevision == 0 || !validID(site.ProjectID) || !validID(site.EntitlementID) {
+		return nil, ErrInvalid
+	}
+	artifactSite := &artifact.Site{
+		Id: mustBytes16(site.ID), Revision: siteRevision, VerifiedHosts: append([]string(nil), verified...),
+		ProjectId: mustBytes16(site.ProjectID), EntitlementId: mustBytes16(site.EntitlementID),
+		CacheNamespace: namespace, CertificateSha256: certificate, DeniedPaths: paths,
+		PublicCacheTtlSeconds: placement.PublicCacheTTLSeconds,
+	}
+	if err := compilePurgesTx(ctx, tx, artifactSite); err != nil {
+		return nil, err
+	}
+	wafPolicy, err := compileWAFTx(ctx, tx, site.ID)
+	if err != nil {
+		return nil, err
+	}
+	if wafPolicy != nil {
+		rawPolicy, marshalErr := proto.MarshalOptions{Deterministic: true}.Marshal(wafPolicy)
+		if marshalErr != nil || len(rawPolicy) > 256<<10 {
+			return nil, ErrInvalid
+		}
+		artifactSite.WafRef = rawPolicy
+	}
+	sealedCertificate, err := s.sealedCertificateForMachineTx(ctx, tx, machine, site.ID, placement.CertificateSHA256, verified)
+	if err != nil {
+		return nil, err
+	}
+	artifactSite.SealedCertificateRef = sealedCertificate
+	origins := make([]*artifact.CDNOrigin, 0, len(site.Origins))
+	for _, origin := range site.Origins {
+		if origin.Scheme != "http" && origin.Scheme != "https" {
+			return nil, ruleError("invalid_origin", "源站协议无效", ErrConflict)
+		}
+		if !validOriginHostHeader(origin) {
+			return nil, ruleError("origin_host_header_required", "部署到节点时源站必须同时提供合法的 host_header", ErrConflict)
+		}
+		originIP := net.ParseIP(origin.Host)
+		if originIP == nil {
+			return nil, ruleError("origin_address_required", "部署到节点时源站地址必须是固定 IP，可另外填写 host_header", ErrConflict)
+		}
+		if originIP.IsUnspecified() || originIP.IsMulticast() {
+			return nil, ruleError("invalid_origin", "源站地址必须是具体单播地址", ErrConflict)
+		}
+		address := originIP.To4()
+		if address == nil {
+			address = originIP.To16()
+		}
+		if len(address) != 4 && len(address) != 16 || origin.Port == 0 || origin.Port > 65535 || origin.Weight == 0 || origin.Weight > 1000 {
+			return nil, ErrInvalid
+		}
+		originPort := uint16(origin.Port)
+		originAddr, ok := netip.AddrFromSlice(address)
+		if !ok || (originAddr.Unmap() == listen.Addr().Unmap() && originPort == listen.Port()) {
+			return nil, ruleError("origin_listener_conflict", "回源地址不能等于 CDN 监听地址", ErrConflict)
+		}
+		origins = append(origins, &artifact.CDNOrigin{
+			Address: address, Port: uint32(originPort), Host: origin.HostHeader,
+			TlsName: origin.TLSName, Weight: origin.Weight,
+		})
+	}
+	artifactSite.Origins = origins
+	artifactSite.Backend = &artifact.Site_HttpOrigin{HttpOrigin: origins[0]}
+	return artifactSite, nil
 }
 
 func mustBytes16(value string) []byte {

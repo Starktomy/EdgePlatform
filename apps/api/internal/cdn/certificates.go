@@ -281,12 +281,22 @@ func (s *Service) SiteCertificates(ctx context.Context, actor, project, siteID s
 	if _, err = authorizeProject(ctx, tx, actor, project, false); err != nil {
 		return nil, err
 	}
+	var exists int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM cdn_sites WHERE id=UNHEX(?) AND project_id=UNHEX(?)`, siteID, project).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(c.id)),LOWER(HEX(c.fingerprint)),c.label,
  DATE_FORMAT(c.not_before,'%Y-%m-%dT%H:%i:%s.%fZ'),
  DATE_FORMAT(c.not_after,'%Y-%m-%dT%H:%i:%s.%fZ'),m.certificate_id IS NOT NULL
- FROM certificate_bindings b JOIN domain_claims d ON d.id=b.claim_id JOIN cdn_sites s ON s.id=d.site_id
- JOIN certificates c ON c.id=b.certificate_id LEFT JOIN certificate_materials m ON m.certificate_id=c.id
- WHERE b.retired_at IS NULL AND s.id=UNHEX(?) AND s.project_id=UNHEX(?) ORDER BY b.activated_at DESC`, siteID, project)
+ FROM certificates c LEFT JOIN certificate_materials m ON m.certificate_id=c.id
+ WHERE EXISTS(SELECT 1 FROM certificate_bindings b JOIN domain_claims d ON d.id=b.claim_id
+   WHERE b.certificate_id=c.id AND b.retired_at IS NULL AND d.site_id=UNHEX(?) AND d.released_at IS NULL)
+ OR EXISTS(SELECT 1 FROM cdn_placements p WHERE p.site_id=UNHEX(?) AND p.certificate_sha256=c.fingerprint)
+ ORDER BY (m.certificate_id IS NOT NULL) DESC,c.not_after DESC,c.id`, siteID, siteID)
 	if err != nil {
 		return nil, err
 	}

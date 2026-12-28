@@ -140,6 +140,100 @@ func (s *server) cdnSiteDeployment(r *request) (any, error) {
 		r.PathValue("project"), r.PathValue("site"))
 }
 
+func (s *server) cdnSiteRegions(r *request) (any, error) {
+	items, err := s.CDN.SiteRegions(r.Context(), r.principal.ID, r.PathValue("project"), r.PathValue("site"))
+	if err != nil {
+		return nil, cdnRuleProblem(err)
+	}
+	return page(s, r, items)
+}
+
+func (s *server) cdnPublishSite(r *request) (any, error) {
+	var body struct {
+		Revision string `json:"revision"`
+		Digest   string `json:"digest"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	job, err := s.CDN.PublishSite(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.Revision, body.Digest)
+	return accepted(job), cdnRuleProblem(err)
+}
+
+func (s *server) cdnRollbackSite(r *request) (any, error) {
+	var body struct {
+		TargetRevision string `json:"target_revision"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	job, err := s.CDN.RollbackSite(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.TargetRevision)
+	return accepted(job), cdnRuleProblem(err)
+}
+
+func (s *server) cdnPrefetch(r *request) (any, error) {
+	var body struct {
+		Paths []string `json:"paths"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	job, err := s.CDN.Prefetch(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.Paths)
+	return accepted(job), cdnRuleProblem(err)
+}
+
+func cdnOffsetPage[T any](s *server, r *request, fetch func(offset, limit int) ([]T, error)) (any, error) {
+	pos, limit, err := s.pagination(r)
+	if err != nil {
+		return nil, err
+	}
+	offset := 0
+	if pos != "" {
+		offset, err = strconv.Atoi(pos)
+		if err != nil || offset < 0 || offset > 1_000_000 {
+			return nil, invalid
+		}
+	}
+	rows, err := fetch(offset, limit+1)
+	if err != nil {
+		return nil, cdnRuleProblem(err)
+	}
+	if rows == nil {
+		rows = []T{}
+	}
+	result := map[string]any{"items": rows[:min(limit, len(rows))]}
+	if len(rows) > limit {
+		result["next_cursor"] = s.signCursor(r, strconv.Itoa(offset+limit))
+	}
+	return result, nil
+}
+
+func (s *server) cdnSiteAnalytics(r *request) (any, error) {
+	return cdnOffsetPage(s, r, func(offset, limit int) ([]cdn.SiteUsage, error) {
+		return s.CDN.SiteAnalytics(r.Context(), r.principal.ID, r.PathValue("project"), r.PathValue("site"), offset, limit)
+	})
+}
+
+func (s *server) cdnSiteAccessLogs(r *request) (any, error) {
+	return cdnOffsetPage(s, r, func(offset, limit int) ([]cdn.AccessLog, error) {
+		return s.CDN.SiteAccessLogs(r.Context(), r.principal.ID, r.PathValue("project"), r.PathValue("site"), offset, limit)
+	})
+}
+
+func (s *server) cdnProjectWAFPolicies(r *request) (any, error) {
+	return rowPage(s, r, func(after string, limit int) ([]cdn.WAFPolicyView, error) {
+		return s.CDN.ProjectWAFPoliciesPage(r.Context(), r.principal.ID, r.PathValue("project"), after, limit)
+	}, func(policy cdn.WAFPolicyView) string { return policy.ID })
+}
+
+func (s *server) cdnSiteWAF(r *request) (any, error) {
+	binding, err := s.CDN.GetSiteWAF(r.Context(), r.principal.ID, r.PathValue("project"), r.PathValue("site"))
+	return binding, cdnRuleProblem(err)
+}
+
 func cdnStaff(fn operation) operation {
 	return func(r *request) (any, error) {
 		if !slices.Contains(r.principal.Roles, "cdn") {
