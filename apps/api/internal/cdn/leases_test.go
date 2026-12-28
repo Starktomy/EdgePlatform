@@ -8,9 +8,69 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func (f *fixture) onlineMachine(name string) string {
+	f.t.Helper()
+	machine := f.machine(name, "online", `["cdn_https_v1"]`)
+	installTestMachineCertificate(f.t, f, machine)
+	f.exec(`UPDATE machines SET session_epoch=1 WHERE id=UNHEX(?)`, machine)
+	f.exec(`INSERT INTO machine_sessions(machine_id,session_id,epoch,owner_api,cert_digest,lease_until)
+ SELECT machine_id,RANDOM_BYTES(16),1,RANDOM_BYTES(16),cert_digest,UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE
+ FROM machine_credentials WHERE machine_id=UNHEX(?)`, machine)
+	return machine
+}
+
+func TestRenewalRequiresCurrentLiveSession(t *testing.T) {
+	f := newFixture(t)
+	machine := f.onlineMachine("expired-lease")
+	site := f.verifiedSite("site", "lost-owner.example", origin(18092))
+	f.place("place", site.Site.ID, machine, f.certificate("cert").SHA256, "0")
+	result, err := f.svc.PublishRelease(f.ctx, f.staff, machine, "publish", ReleaseInput{Listen: "127.0.0.1:443", ExpiresInSeconds: 300, AutoRenew: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec("UPDATE assignments SET active_rev=desired_rev,state='active'")
+	f.exec("UPDATE cdn_releases SET verified=1,renew_at=UTC_TIMESTAMP(6)")
+	var op []byte
+	if err = f.db.QueryRowContext(f.ctx, "SELECT operation_id FROM cdn_releases").Scan(&op); err != nil {
+		t.Fatal(err)
+	}
+
+	// A terminated replica never ran its stream cleanup. The lifecycle
+	// still says online when its heartbeat has long since stopped.
+	standby := New(f.db, f.resolver)
+	for _, tc := range []struct{ breakLease, repair string }{
+		{"UPDATE machine_sessions SET lease_until=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND", "UPDATE machine_sessions SET lease_until=UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE"},
+		{"UPDATE machine_sessions SET epoch=2", "UPDATE machine_sessions SET epoch=1"},
+		{"UPDATE machine_credentials SET revoked_at=UTC_TIMESTAMP(6)", "UPDATE machine_credentials SET revoked_at=NULL"},
+		{"UPDATE machine_credentials SET expires_at=UTC_TIMESTAMP(6)", "UPDATE machine_credentials SET expires_at=UTC_TIMESTAMP(6)+INTERVAL 1 HOUR"},
+		{"UPDATE machines SET auth_epoch=2", "UPDATE machines SET auth_epoch=1"},
+	} {
+		f.exec(tc.breakLease)
+		if err := standby.renewDueLeases(f.ctx, 1); err != nil {
+			t.Fatal(err)
+		}
+		// Also simulate a candidate that was read before the lease was lost.
+		if err := standby.renewLease(f.ctx, op, mustBytes16(machine)); err != nil {
+			t.Fatal(err)
+		}
+		f.count(1, "SELECT COUNT(*) FROM cdn_releases")
+		f.exec(tc.repair)
+	}
+	f.exec("UPDATE machines SET session_epoch=2")
+	f.exec("UPDATE machine_sessions SET epoch=2,session_id=RANDOM_BYTES(16),owner_api=RANDOM_BYTES(16)")
+	if err := standby.renewDueLeases(f.ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	f.count(2, "SELECT COUNT(*) FROM cdn_releases")
+	next, err := standby.LatestRelease(f.ctx, f.staff, machine)
+	if err != nil || !next.Pending || next.Revision == result.Revision {
+		t.Fatalf("new owner did not renew the release: %+v %v", next, err)
+	}
+}
+
 func TestVerifiedLeaseRenewalFences(t *testing.T) {
 	f := newFixture(t)
-	machine := f.machine("lease-node", "online", `["cdn_https_v1"]`)
+	machine := f.onlineMachine("lease-node")
 	site := f.verifiedSite("lease-site", "leases.example", origin(18092))
 	f.place("lease-place", site.Site.ID, machine, f.certificate("lease-cert").SHA256, "0")
 	input := ReleaseInput{Listen: "127.0.0.1:443", ExpiresInSeconds: 59, AutoRenew: true}
@@ -39,7 +99,7 @@ func TestVerifiedLeaseRenewalFences(t *testing.T) {
 	f.exec("UPDATE assignments SET active_rev=desired_rev,state='active'")
 	ch := make(chan error, 2)
 	for range 2 {
-		go func() { ch <- f.svc.renewDueLeases(f.ctx, 1) }()
+		go func() { ch <- New(f.db, f.resolver).renewDueLeases(f.ctx, 1) }()
 	}
 	for range 2 {
 		if err := <-ch; err != nil {
@@ -80,7 +140,7 @@ func TestVerifiedLeaseRenewalFences(t *testing.T) {
 
 func TestLeasesIsolateTenantsOnSharedListener(t *testing.T) {
 	f := newFixture(t)
-	machine := f.machine("shared", "online", `["cdn_https_v1"]`)
+	machine := f.onlineMachine("shared")
 	first := f.verifiedSite("first", "tenant-one.example", origin(18092))
 	other := *f
 	other.actor, other.project, other.cdnRight = f.otherActor, f.otherProj, f.otherRight

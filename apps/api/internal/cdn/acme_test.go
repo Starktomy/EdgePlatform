@@ -15,15 +15,16 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"golang.org/x/crypto/acme"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"edge.local/platform/contracts/device"
+	"golang.org/x/crypto/acme"
 )
 
 type fakeACMEIssuer struct {
@@ -173,8 +174,14 @@ func TestACMEDNS01IssuesStoresAndSealsCertificateMaterial(t *testing.T) {
 	}
 	tx.Rollback()
 	f.exec(`UPDATE certificates SET not_before=UTC_TIMESTAMP(6)-INTERVAL 80 DAY,not_after=UTC_TIMESTAMP(6)+INTERVAL 10 DAY WHERE id=UNHEX(?)`, certificateID)
-	for i := 0; i < 2; i++ {
-		if err = f.svc.scheduleRenewals(f.ctx, 5); err != nil {
+	replica := NewWithSecret(f.db, f.resolver, secret)
+	replica.providers = f.svc.providers
+	scheduled := make(chan error, 2)
+	for _, api := range []*Service{f.svc, replica} {
+		go func() { scheduled <- api.scheduleRenewals(f.ctx, 5) }()
+	}
+	for range 2 {
+		if err = <-scheduled; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -306,5 +313,172 @@ func TestRealACMEClientDNS01(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type acmeIssueFunc func(context.Context, string, func(context.Context, string) error, func(context.Context) error) (issuedCertificate, error)
+
+func (fn acmeIssueFunc) Issue(ctx context.Context, domain string, present func(context.Context, string) error, cleanup func(context.Context) error) (issuedCertificate, error) {
+	return fn(ctx, domain, present, cleanup)
+}
+
+const testOrderHost = "takeover.example.test"
+
+func replicasWithACMEOrder(t *testing.T, provider dnsProvider) (*fixture, *Service, ACMEOrder) {
+	t.Helper()
+	f := newFixture(t)
+	secret := []byte("01234567890123456789012345678901")
+	peer := NewWithSecret(f.db, f.resolver, secret)
+	f.svc = NewWithSecret(f.db, f.resolver, secret)
+	for _, svc := range []*Service{f.svc, peer} {
+		svc.providers = func(string, string, dnsCredentials) (dnsProvider, error) { return provider, nil }
+		svc.issuer = &fakeACMEIssuer{certificate: testACMEIssuedCertificate(t, testOrderHost)}
+	}
+	site := f.verifiedSite("site", testOrderHost, origin(18092))
+	connection, err := f.svc.CreateDNSConnection(f.ctx, f.actor, f.project, "acme-dns", DNSConnectionInput{
+		Zone: "example.test", Provider: "cloudflare", Credentials: json.RawMessage(`{"token":"test"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err := f.svc.CreateACMEOrder(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID, connection.ID, "open")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, peer, order
+}
+
+func TestACMEReplicaFencesOldOwnerAndRecoversTXT(t *testing.T) {
+	provider := &fakeDNSProvider{records: []storedDNSRecord{{Name: "_acme-challenge." + testOrderHost, Type: "TXT", TTL: 120, Data: []string{"unrelated", "acme-challenge-value"}}}}
+	f, peer, order := replicasWithACMEOrder(t, provider)
+	ready, resume := make(chan struct{}), make(chan struct{})
+	oldCert := testACMEIssuedCertificate(t, testOrderHost)
+	f.svc.issuer = acmeIssueFunc(func(ctx context.Context, _ string, present func(context.Context, string) error, _ func(context.Context) error) (issuedCertificate, error) {
+		if err := present(ctx, "owner-challenge"); err != nil {
+			return issuedCertificate{}, err
+		}
+		close(ready)
+		select {
+		case <-ctx.Done():
+			return issuedCertificate{}, ctx.Err()
+		case <-resume:
+		}
+		return oldCert, nil
+	})
+	done := make(chan error, 1)
+	go func() { _, err := f.svc.ProcessACMEOrders(f.ctx, 1); done <- err }()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("owner exited before challenge: %v", err)
+	case <-f.ctx.Done():
+		t.Fatal(f.ctx.Err())
+	}
+	f.count(1, "SELECT COUNT(*) FROM acme_orders WHERE state='validating' AND challenge_value='owner-challenge'")
+	if n, err := peer.ProcessACMEOrders(f.ctx, 1); n != 0 || err != nil {
+		t.Fatalf("stole live lease: %d %v", n, err)
+	}
+	f.exec("UPDATE acme_orders SET retry_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND")
+	id, lease, err := peer.claimACMEOrder(f.ctx)
+	if err != nil || id != order.ID {
+		t.Fatalf("takeover: %s, %v", id, err)
+	}
+	close(resume)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	f.count(0, "SELECT COUNT(*) FROM certificates")
+	f.count(1, "SELECT COUNT(*) FROM acme_orders WHERE state='validating' AND lease_id=UNHEX(?) AND challenge_value='owner-challenge'", lease)
+	if provider.replaces != 1 {
+		t.Fatal("stale owner could delete the current owner's record")
+	}
+	if err := peer.processACMEOrder(f.ctx, id, lease); err != nil {
+		t.Fatal(err)
+	}
+	f.count(1, "SELECT COUNT(*) FROM acme_orders WHERE state='issued' AND lease_id IS NULL AND challenge_value IS NULL")
+	f.count(1, "SELECT COUNT(*) FROM certificates")
+	// The takeover removes the former owner's value and must not adopt an
+	// identical challenge that was already present before the second order.
+	if provider.replaces != 2 || len(provider.records) != 1 || !slices.Equal(provider.records[0].Data, []string{"unrelated", "acme-challenge-value"}) {
+		t.Fatalf("TXT ownership lost: %+v", provider)
+	}
+}
+
+type flakyChallengeDNS struct {
+	fakeDNSProvider
+	fail bool
+}
+
+func (d *flakyChallengeDNS) ChallengeTXT(ctx context.Context, name, value string, ttl uint32, add bool) error {
+	if !add && d.fail {
+		return ErrConflict
+	}
+	return d.fakeDNSProvider.ChallengeTXT(ctx, name, value, ttl, add)
+}
+
+func TestACMEReplicaRetriesCleanupWithoutReissuing(t *testing.T) {
+	provider := &flakyChallengeDNS{fail: true}
+	f, peer, _ := replicasWithACMEOrder(t, provider)
+	issued := testACMEIssuedCertificate(t, testOrderHost)
+	f.svc.issuer = acmeIssueFunc(func(ctx context.Context, _ string, present func(context.Context, string) error, _ func(context.Context) error) (issuedCertificate, error) {
+		return issued, present(ctx, "temporary-value")
+	})
+	if n, err := f.svc.ProcessACMEOrders(f.ctx, 1); n != 1 || err == nil {
+		t.Fatalf("issue during DNS outage: %d %v", n, err)
+	}
+	f.count(1, "SELECT COUNT(*) FROM acme_orders WHERE state='issued' AND challenge_value='temporary-value' AND delivery_pending=FALSE AND retry_at>UTC_TIMESTAMP(6)")
+	f.exec("UPDATE acme_orders SET retry_at=NULL")
+	provider.fail = false
+	if n, err := peer.ProcessACMEOrders(f.ctx, 1); n != 0 || err != nil {
+		t.Fatalf("retry: %d %v", n, err)
+	}
+	if peer.issuer.(*fakeACMEIssuer).clientCount != 0 || provider.replaces != 2 {
+		t.Fatal("cleanup must not reissue a certificate")
+	}
+	f.count(1, "SELECT COUNT(*) FROM acme_orders WHERE state='issued' AND challenge_value IS NULL AND retry_at IS NULL")
+	f.count(1, "SELECT COUNT(*) FROM certificates")
+}
+
+func TestACMESnapshotRenewalDuringCertificateHandoff(t *testing.T) {
+	f, peer, order := replicasWithACMEOrder(t, &fakeDNSProvider{})
+	var site string
+	if err := f.db.QueryRowContext(f.ctx, "SELECT LOWER(HEX(site_id)) FROM domain_claims WHERE id=UNHEX(?)", order.ClaimID).Scan(&site); err != nil {
+		t.Fatal(err)
+	}
+	machine := f.onlineMachine("renewal")
+	f.place("place", site, machine, f.certificate("initial").SHA256, "0")
+	if _, err := f.svc.PublishRelease(f.ctx, f.staff, machine, "initial", ReleaseInput{Listen: "127.0.0.1:443", ExpiresInSeconds: 300, AutoRenew: true}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := f.svc.ProcessACMEOrders(f.ctx, 1); n != 1 || err != nil {
+		t.Fatalf("initial: %d %v", n, err)
+	}
+	f.exec("UPDATE assignments SET active_rev=desired_rev,state='active'")
+	f.exec("UPDATE cdn_releases SET verified=1,renew_at=UTC_TIMESTAMP(6) WHERE revision=2")
+	f.exec("UPDATE certificates SET not_before=UTC_TIMESTAMP(6)-INTERVAL 4 HOUR WHERE project_id IS NOT NULL")
+	if err := peer.scheduleRenewals(f.ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	id, lease, err := peer.claimACMEOrder(f.ctx)
+	if err != nil || id == "" {
+		t.Fatalf("no renewal: %v", err)
+	}
+	if err := peer.processACMEOrder(f.ctx, id, lease); err != nil {
+		t.Fatal(err)
+	}
+	// Issuance retired the old binding in one transaction. Let the other
+	// replica renew the active lease before the delivery worker resumes.
+	if err := f.svc.renewDueLeases(f.ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.publishIssuedCertificates(f.ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	f.count(3, "SELECT COUNT(*) FROM cdn_releases")
+	f.count(0, "SELECT COUNT(*) FROM acme_orders WHERE delivery_pending=TRUE")
+	next := f.manifest(machine, 3)
+	want := peer.issuer.(*fakeACMEIssuer).certificate.Fingerprint
+	if len(next.Sites) != 1 || !bytes.Equal(next.Sites[0].CertificateSha256, want[:]) || len(next.Sites[0].SealedCertificateRef) == 0 {
+		t.Fatal("lease renewal dropped the site during certificate handoff")
 	}
 }

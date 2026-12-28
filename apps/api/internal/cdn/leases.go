@@ -70,19 +70,20 @@ func publishLeasedTx(ctx context.Context, tx *sql.Tx, machine []byte, base uint6
 	return storeLeasedTx(ctx, tx, machine, base, plan, machineDeadline(plan, expires), seconds)
 }
 
-// Start from the approved payload. Only validity and the recipient envelope
-// can change here. New origins, policies, hosts and placements require a
-// separate operator publication. Losing authority removes just that site.
+// Start from the approved payload. Only validity, managed certificate
+// rotation and the recipient envelope can change here. New origins, policies,
+// hosts and placements require a separate operator publication. Losing
+// authority removes just that site.
 func (s *Service) retainAuthorizedTx(ctx context.Context, tx *sql.Tx, machine []byte, plan *artifact.CDNPlan, renew bool) error {
 	retained := plan.Sites[:0]
 	for _, site := range plan.Sites {
 		if site.ServeUntilMs != 0 && site.ServeUntilMs <= time.Now().UnixMilli() {
 			continue
 		}
-		var ok int
-		err := tx.QueryRowContext(ctx, `SELECT 1 FROM cdn_placements p JOIN cdn_sites s ON s.id=p.site_id
+		var placedFingerprint []byte
+		err := tx.QueryRowContext(ctx, `SELECT p.certificate_sha256 FROM cdn_placements p JOIN cdn_sites s ON s.id=p.site_id
  WHERE p.machine_id=? AND p.site_id=? AND p.cache_namespace=? AND s.enabled=TRUE
- AND s.project_id=? AND s.entitlement_id=? FOR UPDATE`, machine, site.Id, site.CacheNamespace, site.ProjectId, site.EntitlementId).Scan(&ok)
+ AND s.project_id=? AND s.entitlement_id=? FOR UPDATE`, machine, site.Id, site.CacheNamespace, site.ProjectId, site.EntitlementId).Scan(&placedFingerprint)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -97,6 +98,25 @@ func (s *Service) retainAuthorizedTx(ctx context.Context, tx *sql.Tx, machine []
 		hosts := sortedVerifiedDomains(domains)
 		if slices.ContainsFunc(site.VerifiedHosts, func(host string) bool { return !slices.Contains(hosts, host) }) {
 			continue
+		}
+		// Issuance retires a managed binding before its delivery worker
+		// publishes the replacement. A competing renewal or purge must not
+		// interpret this gap as revocation and drop the site permanently.
+		// Never apply a pending operator change to a placement here.
+		if len(site.SealedCertificateRef) > 0 && !bytesEqual(placedFingerprint, site.CertificateSha256) {
+			var replacing bool
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM acme_orders o
+ JOIN domain_claims d ON d.id=o.claim_id JOIN certificates c ON c.id=o.certificate_id
+ JOIN certificate_bindings b ON b.claim_id=d.id AND b.certificate_id=c.id AND b.retired_at IS NULL
+ WHERE o.state='issued' AND o.delivery_pending=TRUE AND d.site_id=? AND c.fingerprint=?
+ AND c.project_id=? AND d.verified_at IS NOT NULL AND d.released_at IS NULL)`,
+				site.Id, placedFingerprint, site.ProjectId).Scan(&replacing)
+			if err != nil {
+				return err
+			}
+			if replacing {
+				site.CertificateSha256 = placedFingerprint
+			}
 		}
 		until, err := siteDeadlineTx(ctx, tx, site)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -157,12 +177,20 @@ func (s *Service) RunLeaseRenewals(ctx context.Context) {
 	}
 }
 
+// A replica may have crashed without taking its machines offline. Only a
+// live session authenticated by the current credential authorizes renewal.
+const liveSession = `
+ JOIN machine_sessions ms ON ms.machine_id=m.id AND ms.epoch=m.session_epoch AND ms.lease_until>UTC_TIMESTAMP(6)
+ JOIN machine_credentials mc ON mc.machine_id=m.id AND mc.cert_digest=ms.cert_digest AND mc.auth_epoch=m.auth_epoch
+ AND mc.revoked_at IS NULL AND mc.expires_at>UTC_TIMESTAMP(6)`
+
 func (s *Service) renewDueLeases(ctx context.Context, limit int) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT r.operation_id,r.machine_id FROM cdn_releases r
  JOIN assignments a ON a.id=r.assignment_id AND a.desired_rev=r.revision AND a.active_rev=r.revision
- JOIN machines m ON m.id=r.machine_id
+ JOIN machines m ON m.id=r.machine_id`+liveSession+`
  WHERE r.renew_at<=UTC_TIMESTAMP(6) AND r.expires_at>UTC_TIMESTAMP(6) AND r.verified=1
  AND r.cdn_manifest IS NOT NULL AND a.retired_at IS NULL AND m.lifecycle='online'
+ AND JSON_CONTAINS(m.capabilities,'"cdn_https_v1"')
  ORDER BY r.renew_at,r.operation_id LIMIT ?`, limit)
 	if err != nil {
 		return err
@@ -203,19 +231,23 @@ func (s *Service) renewLease(ctx context.Context, operation, machine []byte) err
 		return err
 	}
 	defer tx.Rollback()
-	id := hex.EncodeToString(machine)
-	state, capable, err := lockMachine(ctx, tx, id)
+	// A different publisher may have taken this machine since the scan.
+	// Skip contention rather than delaying unrelated machines in this batch.
+	var locked int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM machines WHERE id=? AND lifecycle='online'
+ AND JSON_CONTAINS(capabilities,'"cdn_https_v1"') FOR UPDATE SKIP LOCKED`, machine).Scan(&locked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
-	}
-	if state != "online" || !capable {
-		return ErrConflict
 	}
 	var raw []byte
 	var seconds uint32
 	var revision uint64
 	err = tx.QueryRowContext(ctx, `SELECT r.cdn_manifest,r.renew_seconds,r.revision
- FROM assignments a JOIN cdn_releases r ON r.assignment_id=a.id AND r.revision=a.desired_rev
+ FROM machines m`+liveSession+`
+ JOIN assignments a ON a.machine_id=m.id JOIN cdn_releases r ON r.assignment_id=a.id AND r.revision=a.desired_rev
  WHERE a.machine_id=? AND a.module=3 AND a.retired_at IS NULL AND a.active_rev=a.desired_rev
  AND r.operation_id=? AND r.verified=1 AND r.renew_seconds>0 AND r.renew_at<=UTC_TIMESTAMP(6)
  AND r.expires_at>UTC_TIMESTAMP(6) AND r.cdn_manifest IS NOT NULL FOR UPDATE`, machine, operation).Scan(&raw, &seconds, &revision)
@@ -232,8 +264,10 @@ func (s *Service) renewLease(ctx context.Context, operation, machine []byte) err
 	}
 	next := previous.GetCdn()
 	deadlines := make([]int64, len(next.Sites))
+	fingerprints := make([][]byte, len(next.Sites))
 	for i, site := range next.Sites {
 		deadlines[i] = site.ServeUntilMs
+		fingerprints[i] = site.CertificateSha256
 	}
 	if err = s.retainAuthorizedTx(ctx, tx, machine, next, true); err != nil {
 		return err
@@ -244,7 +278,7 @@ func (s *Service) renewLease(ctx context.Context, operation, machine []byte) err
 	}
 	unchanged := len(next.Sites) == len(deadlines)
 	for i, site := range next.Sites {
-		unchanged = unchanged && deadlines[i] == site.ServeUntilMs
+		unchanged = unchanged && deadlines[i] == site.ServeUntilMs && bytesEqual(fingerprints[i], site.CertificateSha256)
 	}
 	if unchanged && expires.UnixMilli() == previous.ExpiresAtMs {
 		// A contract-limited snapshot may have no extension available.
@@ -256,6 +290,16 @@ func (s *Service) renewLease(ctx context.Context, operation, machine []byte) err
 		return tx.Commit()
 	}
 	if _, err = storeLeasedTx(ctx, tx, machine, revision, next, expires, seconds); err != nil {
+		return err
+	}
+	// Site locks and sealing may have consumed the remainder of the
+	// heartbeat or snapshot lease. Recheck database time before commit.
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM machines m`+liveSession+`
+ JOIN cdn_releases r ON r.machine_id=m.id WHERE m.id=? AND r.operation_id=? AND r.expires_at>UTC_TIMESTAMP(6)`, machine, operation).Scan(&locked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	return tx.Commit()

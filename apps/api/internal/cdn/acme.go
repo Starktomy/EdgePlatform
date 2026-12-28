@@ -10,11 +10,11 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"database/sql"
-	"edge.local/platform/contracts/device"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"edge.local/platform/contracts/device"
 	"golang.org/x/crypto/acme"
 	"golang.org/x/crypto/chacha20poly1305"
 )
@@ -306,7 +307,9 @@ func (s *Service) RunACME(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			_, _ = s.ProcessACMEOrders(ctx, 4)
+			if _, err := s.ProcessACMEOrders(ctx, 4); err != nil && ctx.Err() == nil {
+				log.Printf("CDN ACME processing deferred (%T)", err)
+			}
 			timer.Reset(interval)
 		}
 	}
@@ -319,42 +322,14 @@ func (s *Service) ProcessACMEOrders(ctx context.Context, limit int) (int, error)
 	if err := s.scheduleRenewals(ctx, limit); err != nil {
 		return 0, err
 	}
-	var ids []string
-	rows, err := s.db.QueryContext(ctx, `SELECT LOWER(HEX(id)) FROM acme_orders
- WHERE state IN ('pending','retry','validating') AND (retry_at IS NULL OR retry_at<=UTC_TIMESTAMP(6)) ORDER BY retry_at,id LIMIT ?`, limit)
-	if err != nil {
-		return 0, err
-	}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		ids = append(ids, id)
-	}
-	if err = rows.Err(); err != nil {
-		rows.Close()
-		return 0, err
-	}
-	if err := rows.Close(); err != nil {
-		return 0, err
-	}
 	processed := 0
-	for _, id := range ids {
-		lease, err := newID()
+	for processed < limit {
+		id, lease, err := s.claimACMEOrder(ctx)
 		if err != nil {
 			return processed, err
 		}
-		result, err := s.db.ExecContext(ctx, `UPDATE acme_orders SET state='validating',lease_id=UNHEX(?),retry_at=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE
- WHERE id=UNHEX(?) AND state IN ('pending','retry','validating') AND (retry_at IS NULL OR retry_at<=UTC_TIMESTAMP(6))`, lease, id)
-		if err != nil {
-			return processed, err
-		}
-		if n, err := result.RowsAffected(); err != nil {
-			return processed, err
-		} else if n != 1 {
-			continue
+		if id == "" {
+			break
 		}
 		processed++
 		if issueErr := s.processACMEOrder(ctx, id, lease); issueErr != nil {
@@ -363,29 +338,59 @@ func (s *Service) ProcessACMEOrders(ctx context.Context, limit int) (int, error)
 				next = "failed"
 			}
 			if _, err = s.db.ExecContext(ctx, `UPDATE acme_orders SET state=?,lease_id=NULL,retry_at=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE
- WHERE id=UNHEX(?) AND state='validating' AND lease_id=UNHEX(?)`, next, id, lease); err != nil {
+ WHERE id=UNHEX(?) AND state='validating' AND lease_id=UNHEX(?) AND retry_at>UTC_TIMESTAMP(6)`, next, id, lease); err != nil {
 				return processed, err
 			}
 		}
 	}
-	if err = s.publishIssuedCertificates(ctx, limit); err != nil {
+	if err := s.publishIssuedCertificates(ctx, limit); err != nil {
 		return processed, err
 	}
 	return processed, nil
+}
+
+// Claim a single order per transaction so each replica can take the
+// next available order while its peers are waiting on external DNS or CA I/O.
+func (s *Service) claimACMEOrder(ctx context.Context) (string, string, error) {
+	tx, err := s.begin(ctx, true)
+	if err != nil {
+		return "", "", err
+	}
+	defer tx.Rollback()
+	var id string
+	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)) FROM acme_orders
+ WHERE state IN ('pending','retry','validating') AND (retry_at IS NULL OR retry_at<=UTC_TIMESTAMP(6))
+ ORDER BY retry_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	lease, err := newID()
+	if err != nil {
+		return "", "", err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE acme_orders SET state='validating',lease_id=UNHEX(?),
+ retry_at=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE WHERE id=UNHEX(?)`, lease, id)
+	if err != nil {
+		return "", "", err
+	}
+	return id, lease, tx.Commit()
 }
 
 func (s *Service) processACMEOrder(ctx context.Context, orderID, lease string) error {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	var claimID, connectionID, domain, providerName, zone string
-	var sealed []byte
+	var sealed, pending []byte
 	err := s.db.QueryRowContext(ctx, `SELECT LOWER(HEX(o.claim_id)),LOWER(HEX(o.connection_id)),CAST(d.canonical_name AS CHAR),
- c.provider,c.zone,c.credential_ref FROM acme_orders o JOIN domain_claims d ON d.id=o.claim_id
+ c.provider,c.zone,c.credential_ref,o.challenge_value FROM acme_orders o JOIN domain_claims d ON d.id=o.claim_id
  JOIN cdn_sites s ON s.id=d.site_id JOIN dns_connections c ON c.id=o.connection_id AND c.project_id=s.project_id
- WHERE o.id=UNHEX(?) AND o.state='validating' AND o.lease_id=UNHEX(?) AND c.state='valid'
+ WHERE o.id=UNHEX(?) AND o.state='validating' AND o.lease_id=UNHEX(?) AND o.retry_at>UTC_TIMESTAMP(6) AND c.state='valid'
  AND d.verified_at IS NOT NULL AND d.released_at IS NULL
  AND NOT EXISTS(SELECT 1 FROM domain_claims other WHERE other.site_id=d.site_id AND other.id<>d.id AND other.verified_at IS NOT NULL AND other.released_at IS NULL)`, orderID, lease).
-		Scan(&claimID, &connectionID, &domain, &providerName, &zone, &sealed)
+		Scan(&claimID, &connectionID, &domain, &providerName, &zone, &sealed, &pending)
 	if err != nil {
 		return err
 	}
@@ -401,8 +406,31 @@ func (s *Service) processACMEOrder(ctx context.Context, orderID, lease string) e
 		return err
 	}
 	recordName := "_acme-challenge." + domain
-	added := map[string]bool{}
+	// Recover any record left by a dead owner before requesting a new
+	// challenge. Only remove TXT values this order recorded as its own.
+	cleanup := func(call context.Context) error {
+		if len(pending) == 0 {
+			return nil
+		}
+		if err := s.clearChallenge(call, mustBytes16(orderID), mustBytes16(lease)); err != nil {
+			return err
+		}
+		pending = nil
+		return nil
+	}
+	if err := cleanup(ctx); err != nil {
+		return err
+	}
 	present := func(call context.Context, value string) error {
+		if value == "" || len(value) > 128 {
+			return ErrInvalid
+		}
+		if len(pending) > 0 {
+			if string(pending) == value {
+				return nil
+			}
+			return ErrConflict
+		}
 		records, err := provider.Lookup(call, recordName)
 		if err != nil {
 			return err
@@ -416,29 +444,30 @@ func (s *Service) processACMEOrder(ctx context.Context, orderID, lease string) e
 				ttl = record.TTL
 			}
 		}
-		if err = provider.ChallengeTXT(call, recordName, value, ttl, true); err != nil {
+		// Journal before making the remote write. A timeout is ambiguous:
+		// the provider may have added the TXT record even without a reply.
+		result, err := s.db.ExecContext(call, `UPDATE acme_orders SET challenge_value=?
+ WHERE id=UNHEX(?) AND state='validating' AND lease_id=UNHEX(?) AND retry_at>UTC_TIMESTAMP(6)
+ AND challenge_value IS NULL`, []byte(value), orderID, lease)
+		if err != nil {
 			return err
 		}
-		added[value] = true
-		return nil
-	}
-	cleanup := func(call context.Context) error {
-		for value := range added {
-			if err := provider.ChallengeTXT(call, recordName, value, 0, false); err != nil {
-				return err
-			}
-			delete(added, value)
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return ErrConflict
 		}
-		return nil
+		pending = []byte(value)
+		return provider.ChallengeTXT(call, recordName, value, ttl, true)
 	}
-	defer func() {
-		if len(added) > 0 {
-			cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer stop()
-			_ = cleanup(cleanupCtx)
-		}
-	}()
 	issued, err := s.issuer.Issue(ctx, domain, present, cleanup)
+	if len(pending) > 0 {
+		// Keep the marker if DNS is temporarily unavailable. Issuance and
+		// certificate delivery can still complete without a second CA call.
+		cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		_ = cleanup(cleanupCtx)
+		stop()
+	}
 	if err != nil {
 		return err
 	}
