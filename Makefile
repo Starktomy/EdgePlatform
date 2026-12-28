@@ -1,7 +1,7 @@
 MODULES = ./contracts/... ./apps/api/... ./apps/node/... ./apps/proxy/...
 export GOTOOLCHAIN ?= go1.27.5
 
-.PHONY: generate proto check test schema docs web dev smoke integration browser routing-integration
+.PHONY: generate proto check test schema docs web dev dev-ha smoke integration browser routing-integration
 generate:
 	python3 tools/models.py
 proto:
@@ -21,6 +21,8 @@ web:
 	npm --prefix apps/console run build
 dev: web
 	bash tools/dev.sh
+dev-ha: web
+	bash tools/dev.sh dev-ha
 smoke: web
 	bash tools/dev.sh smoke
 browser: web

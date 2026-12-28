@@ -89,6 +89,8 @@ class Browser:
         try:
             conn.request(method, '/api/v1' + path, None if body is None else json.dumps(body), head)
             res = conn.getresponse()
+            self.owner = res.getheader('X-Edge-Dev-Owner')
+            assert self.owner and re.fullmatch('[0-9a-f]{32}', self.owner)
             assert res.status == want, (method, path, res.status, want)
             data = json.load(res)
             kind = verify_contract(method, path, data, res.status)
@@ -311,7 +313,19 @@ assert len(payments) == 2 and all(v['state'] == 'booked' for v in payments)
 assert {v['order_id']: v['amount_minor'] for v in payments} == paid
 a.request('/me', headers={'Cookie': staff.cookie.replace(staff.name, a.name)}, want=401)
 staff.request('/admin/orders?cursor=' + cursor, want=400)
+before_failover = a.request(orders + '?cursor=' + cursor)
 test_fleet(directory, console, Browser, staff, code)
+# One entire API process is gone. Existing web sessions, cursors and
+# idempotency records must still work, and the survivor must fulfill orders.
+assert a.profile()['csrf_token'] == a.csrf
+assert a.request(orders + '?cursor=' + cursor) == before_failover
+assert a.request(endpoint, pay, key='pay-1') == attempts[0]
+assert staff.profile()['roles'] == ['finance'] and staff.owner == a.owner
+a.request(orders + '/' + other + '/checkout', pay, key='survivor-checkout')
+completed(a, other)
+assert len(all_rows(a, contracts)) == 5
+assert len(all_rows(a, transactions)) == 3
+print('OK  Full replica loss, existing sessions, pagination, payment replay and new fulfillment')
 machine = Browser(console)
 machine_email = 'machine@example.test'
 machine_login = machine.request('/admin/auth/sessions', {

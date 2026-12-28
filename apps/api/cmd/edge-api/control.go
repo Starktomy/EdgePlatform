@@ -7,15 +7,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
-	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
-	"log"
-	"net"
-	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"edge.local/platform/apps/api/internal/machineauth"
@@ -80,9 +73,6 @@ func (s *controlAPI) Connect(stream pb.MachineControl_ConnectServer) error {
 	return s.streams.Connect(id, digest[:], stream)
 }
 
-// ReportTelemetry authenticates every sample against the current machine
-// credential. The stream has no machine identifier field, so a node cannot
-// claim another machine's inventory by changing a message value.
 // ReportUsage accepts a bounded bidirectional stream. Every batch is
 // re-authenticated against the current machine credential, and the database
 // acknowledgement is sent only after the immutable batch is committed.
@@ -125,6 +115,7 @@ func (s *controlAPI) ReportUsage(stream pb.MachineControl_ReportUsageServer) err
 	}
 }
 
+// ReportTelemetry attributes each sample to the authenticated machine.
 func (s *controlAPI) ReportTelemetry(stream pb.MachineControl_ReportTelemetryServer) error {
 	cert, err := verifiedPeer(stream.Context())
 	if err != nil {
@@ -194,86 +185,20 @@ func (s *controlAPI) Fetch(in *pb.ArtifactRequest, stream pb.MachineControl_Fetc
 	return nil
 }
 
-func controlEndpoints(ctx context.Context, dir string) ([]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	var endpoints []string
-	for _, index := range []string{"1", "2"} {
-		for {
-			raw, err := os.ReadFile(filepath.Join(dir, "control-"+index+".addr"))
-			if err == nil && len(raw) > 0 {
-				value := strings.TrimSpace(string(raw))
-				addr, e := net.ResolveTCPAddr("tcp4", value)
-				if e != nil || !addr.IP.IsLoopback() || addr.Port == 0 {
-					return nil, errors.New("invalid development control address")
-				}
-				endpoints = append(endpoints, value)
-				break
-			}
-			if err != nil && !os.IsNotExist(err) {
-				return nil, err
-			}
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(40 * time.Millisecond):
-			}
-		}
-	}
-	return endpoints, nil
-}
-
-// Each replica runs in its own process with its own listener and DB pool.
-// Only the disposable demo shares a local CA file across replicas.
-func runControl(ctx context.Context, db *sql.DB, dir, index string) error {
-	if index != "1" && index != "2" {
-		return errors.New("invalid development replica")
-	}
-	pair, err := tls.LoadX509KeyPair(filepath.Join(dir, "machine-ca.pem"), filepath.Join(dir, "machine-ca.key"))
+func newControlServer(db *sql.DB, authority, serving tls.Certificate, owner []byte, endpoints []string, secret []byte) (*grpc.Server, error) {
+	ca, err := x509.ParseCertificate(authority.Certificate[0])
 	if err != nil {
-		return err
+		return nil, err
 	}
-	ca, err := x509.ParseCertificate(pair.Certificate[0])
-	if err != nil {
-		return err
-	}
-	signer, ok := pair.PrivateKey.(crypto.Signer)
-	if !ok || !ca.IsCA {
-		return errors.New("invalid development authority")
-	}
-	serving, err := tls.LoadX509KeyPair(filepath.Join(dir, "control.pem"), filepath.Join(dir, "control.key"))
-	if err != nil {
-		return err
+	signer, ok := authority.PrivateKey.(crypto.Signer)
+	if !ok || !ca.IsCA || !ca.BasicConstraintsValid || ca.KeyUsage&x509.KeyUsageCertSign == 0 ||
+		time.Now().Before(ca.NotBefore) || !time.Now().Before(ca.NotAfter) {
+		return nil, errors.New("invalid device certificate authority")
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{serving},
 		ClientCAs: roots, ClientAuth: tls.VerifyClientCertIfGiven}
-	port := os.Getenv("EDGE_CONTROL_PORT_" + index)
-	if port == "" {
-		port = "0"
-	}
-	l, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", port))
-	if err != nil {
-		return err
-	}
-	defer l.Close()
-	file := filepath.Join(dir, "control-"+index+".addr")
-	if err = os.WriteFile(file+".tmp", []byte(l.Addr().String()), 0600); err != nil {
-		return err
-	}
-	if err = os.Rename(file+".tmp", file); err != nil {
-		return err
-	}
-	endpoints, err := controlEndpoints(ctx, dir)
-	if err != nil {
-		return err
-	}
-	owner := randomKey()[:16]
-	secret, err := controlSecret()
-	if err != nil {
-		return err
-	}
 	rpc := grpc.NewServer(grpc.Creds(credentials.NewTLS(cfg)), grpc.MaxRecvMsgSize(256<<10), grpc.MaxSendMsgSize(256<<10),
 		grpc.MaxConcurrentStreams(64), grpc.ConnectionTimeout(5*time.Second))
 	api := &controlAPI{
@@ -282,14 +207,6 @@ func runControl(ctx context.Context, db *sql.DB, dir, index string) error {
 		metering: metering.New(db),
 	}
 	pb.RegisterMachineControlServer(rpc, api)
-	done := make(chan error, 1)
-	go func() { done <- rpc.Serve(l) }()
-	log.Printf("Control %s %s owner %s", index, l.Addr(), hex.EncodeToString(owner))
-	select {
-	case <-ctx.Done():
-		rpc.Stop()
-		return nil
-	case err := <-done:
-		return fmt.Errorf("control listener stopped: %w", err)
-	}
+
+	return rpc, nil
 }

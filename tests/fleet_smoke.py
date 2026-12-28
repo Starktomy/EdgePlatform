@@ -1,4 +1,4 @@
-"""Exercise two real local gRPC servers through the EdgeNode executable."""
+"""Exercise two complete HTTPS and gRPC replicas through the EdgeNode executable."""
 from cdn_smoke import CDN
 from datetime import datetime, timedelta, timezone
 import os
@@ -134,11 +134,17 @@ def test_fleet(directory, console, browser, staff, code):
             pid = int((directory / f'control-{index}.pid').read_text())
             assert Path(f'/proc/{pid}/exe').samefile(directory / 'edge-api')
             assert Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')[1:3] == [
-                b'control-dev', str(index).encode()]
-            os.kill(pid, signal.SIGTERM)
+                b'replica-dev', str(index).encode()]
+            # Make sure this exact owner serves the existing staff cookie too.
+            wait_for(lambda: operator.profile(), lambda _: operator.owner == online['owner_api'])
+            os.kill(pid, signal.SIGKILL)
+            wait_for(lambda: Path(f'/proc/{pid}').exists(), lambda alive: not alive)
+            assert operator.profile()['roles'] == ['machine']
+            assert operator.owner != online['owner_api']
             switched = wait_for(read, lambda m: m['lifecycle'] == 'online'
                                 and m['owner_api'] != online['owner_api'])
             assert int(switched['session_epoch']) > int(epoch)
+            assert operator.owner == switched['owner_api']
             assert completed(queue('after-switch'), switched['session_epoch']) != receipt
             if cdn:
                 cdn.after_switch()
