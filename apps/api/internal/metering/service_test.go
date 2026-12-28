@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -22,7 +23,7 @@ type fixture struct {
 	org, project           []byte
 	machine, assignment    []byte
 	entitlement, principal []byte
-	credential             []byte
+	credential, actor      []byte
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -58,10 +59,14 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{
 		t: t, ctx: ctx, db: db, org: random(16), project: random(16),
 		machine: random(16), assignment: random(16), entitlement: random(16),
-		principal: random(16), credential: random(16),
+		principal: random(16), credential: random(16), actor: random(16),
 	}
 	f.exec("INSERT INTO organizations(id,name) VALUES (?,'meter')", f.org)
 	f.exec("INSERT INTO projects(id,org_id,name) VALUES (?,?,'default')", f.project, f.org)
+	f.exec(`INSERT INTO identities(id,audience,email_key,auth_epoch)
+ VALUES(?, 'customer', ?, 1)`, f.actor, "meter-"+hex.EncodeToString(f.actor)+"@example.test")
+	f.exec(`INSERT INTO memberships(org_id,user_id,audience,role_key)
+ VALUES(?,?,'customer','owner')`, f.org, f.actor)
 	f.exec(`INSERT INTO machines(id,org_id,name,fault_domain,lifecycle,auth_epoch,capabilities)
  VALUES(?,?,'machine','local','enrolled',1,'[]')`, f.machine, f.org)
 	product, version, order, item, contract := random(16), random(16), random(16), random(16), random(16)
@@ -218,5 +223,31 @@ func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestProjectUsageRequiresReadableProjectAndPagesImmutableTotals(t *testing.T) {
+	f := newFixture(t)
+	service := New(f.db)
+	for _, seq := range []uint64{1, 2} {
+		ack, err := service.Ingest(f.ctx, f.machine, f.batch(seq, 10*seq))
+		must(t, err)
+		if ack.Disposition != control.Disposition_STORED {
+			t.Fatalf("ack = %v", ack)
+		}
+	}
+	rows, err := service.ProjectUsage(f.ctx, hex.EncodeToString(f.actor), hex.EncodeToString(f.project), "proxy_", 0, 1)
+	must(t, err)
+	if len(rows) != 1 || rows[0].Metric != "proxy_transfer" || rows[0].Unit != "bytes" ||
+		rows[0].Raw != "20" || rows[0].Billed != "20" || rows[0].SampledAt.IsZero() {
+		t.Fatalf("usage rows = %+v", rows)
+	}
+	rows, err = service.ProjectUsage(f.ctx, hex.EncodeToString(f.actor), hex.EncodeToString(f.project), "proxy_", 1, 1)
+	must(t, err)
+	if len(rows) != 1 || rows[0].Raw != "10" {
+		t.Fatalf("second page = %+v", rows)
+	}
+	if _, err = service.ProjectUsage(f.ctx, hex.EncodeToString(random(16)), hex.EncodeToString(f.project), "", 0, 10); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown actor error = %v", err)
 	}
 }

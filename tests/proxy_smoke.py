@@ -178,6 +178,17 @@ def exercise_proxy(directory, customer, grants, proxy_staff, machine_operator, p
         assert vless["type"] == "vless" and vless["server_port"] == 443
 
         _vless_tcp_probe(listen_port, vless["uuid"], echo.server_port)
+
+        def usage_total(path):
+            page = customer.request(path) if path.startswith("/projects/") else proxy_staff.request(path)
+            return sum(int(item["raw"]) for item in page.get("items", []))
+
+        proxy_usage = _wait(
+            lambda: usage_total(f"/projects/{customer.project}/proxy/usage"),
+            lambda total: total > 0, "proxy usage delivered from sing-box worker", timeout=20)
+        assert proxy_usage > 0
+        assert usage_total(f"/projects/{customer.project}/usage") > 0
+        assert usage_total("/admin/proxy/usage") > 0
         assert machine_operator.request(resource)["lifecycle"] == "online"
         machine_operator.request(resource + "/revocations", {"reason": "proxy smoke cleanup"},
                                  key=f"proxy-revoke-{suffix}")

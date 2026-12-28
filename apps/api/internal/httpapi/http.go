@@ -28,6 +28,7 @@ import (
 	"edge.local/platform/apps/api/internal/commerce"
 	"edge.local/platform/apps/api/internal/fleet"
 	"edge.local/platform/apps/api/internal/identity"
+	"edge.local/platform/apps/api/internal/metering"
 	"edge.local/platform/apps/api/internal/provision"
 	"edge.local/platform/apps/api/internal/subscription"
 )
@@ -47,6 +48,7 @@ type Config struct {
 	CDN              *cdn.Service
 	Subscription     *subscription.Service
 	Provision        *provision.Service
+	Metering         *metering.Service
 	Key              []byte
 	SandboxCheckout  bool
 }
@@ -119,6 +121,9 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "POST /api/v1/admin/proxy/machines/{machine}/releases", true, proxyStaff(s.proxyCreateRelease))
 			s.route(routes, "GET /api/v1/admin/proxy/machines/{machine}/releases", true, proxyStaff(s.proxyLatestRelease))
 		}
+		if s.Metering != nil {
+			s.route(routes, "GET /api/v1/admin/proxy/usage", true, proxyStaff(s.adminProxyUsage))
+		}
 		if s.CDN != nil {
 			s.route(routes, "GET /api/v1/admin/cdn/certificates", true, cdnStaff(s.cdnCertificates))
 			s.route(routes, "POST /api/v1/admin/cdn/certificates", true, cdnStaff(s.cdnCreateCertificate))
@@ -148,6 +153,10 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "GET /api/v1/organizations/{org}/contracts", true, s.contracts)
 		s.route(routes, "GET /api/v1/organizations/{org}/transactions", true, s.transactions)
 		s.route(routes, "GET /api/v1/projects/{project}/entitlements", true, s.rights)
+		if s.Metering != nil {
+			s.route(routes, "GET /api/v1/projects/{project}/usage", true, s.projectUsage)
+			s.route(routes, "GET /api/v1/projects/{project}/proxy/usage", true, s.projectProxyUsage)
+		}
 		s.route(routes, "GET /api/v1/projects/{project}/proxy/logins", true, s.forwardLogins)
 		s.route(routes, "POST /api/v1/projects/{project}/proxy/logins", true, s.createForwardLogin)
 		s.route(routes, "POST /api/v1/projects/{project}/proxy/logins/{id}/rotations", true, s.rotateForwardLogin)
@@ -244,15 +253,15 @@ func classify(err error) problem {
 		return problem{401, "invalid_credentials", "身份信息或验证码无效"}
 	case errors.Is(err, identity.ErrInvalid), errors.Is(err, commerce.ErrInvalid), errors.Is(err, fleet.ErrInvalid):
 		return invalid
-	case errors.Is(err, cdn.ErrInvalid):
+	case errors.Is(err, cdn.ErrInvalid), errors.Is(err, metering.ErrInvalid):
 		return invalid
 	case errors.Is(err, subscription.ErrInvalid), errors.Is(err, provision.ErrInvalid):
 		return invalid
-	case errors.Is(err, commerce.ErrDenied), errors.Is(err, fleet.ErrDenied), errors.Is(err, cdn.ErrDenied):
+	case errors.Is(err, commerce.ErrDenied), errors.Is(err, fleet.ErrDenied), errors.Is(err, cdn.ErrDenied), errors.Is(err, metering.ErrDenied):
 		return forbidden
 	case errors.Is(err, subscription.ErrDenied), errors.Is(err, provision.ErrDenied):
 		return forbidden
-	case errors.Is(err, commerce.ErrNotFound), errors.Is(err, fleet.ErrNotFound), errors.Is(err, cdn.ErrNotFound):
+	case errors.Is(err, commerce.ErrNotFound), errors.Is(err, fleet.ErrNotFound), errors.Is(err, cdn.ErrNotFound), errors.Is(err, metering.ErrNotFound):
 		return problem{404, "not_found", "资源不存在"}
 	case errors.Is(err, subscription.ErrNotFound):
 		return problem{404, "subscription_unavailable", "订阅不存在或链接已失效"}
