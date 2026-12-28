@@ -233,6 +233,12 @@ func normalizeClientOptions(protocol, linkTransport, securityMode string, raw js
 			}
 		}
 	}
+	if protocol == "vmess" {
+		alterID, present, err := optionUint(values, "alter_id")
+		if err != nil || present && alterID != 0 {
+			return nil, ErrInvalid
+		}
+	}
 	if protocol == "hysteria" {
 		up, hasUp, err := optionUint(values, "up_mbps")
 		if err != nil || !hasUp || up == 0 || up > 1_000_000 {
@@ -564,6 +570,11 @@ func (s *Service) CreateEndpoint(ctx context.Context, actor, key string, input C
 	}
 	if input.Transport != expected {
 		return EndpointRecord{}, ErrInvalid
+	}
+	if (protocol == "vless" || protocol == "vmess") && securityMode == "none" {
+		if hostAddr, parseErr := netip.ParseAddr(input.Host); parseErr != nil || !hostAddr.IsLoopback() {
+			return EndpointRecord{}, ErrInvalid
+		}
 	}
 	var tlsRef []byte
 	if securityMode == "tls" {

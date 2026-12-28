@@ -219,7 +219,7 @@ func TestVLESSProvisioningPublishesEncryptedPlanAndReadyTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	endpoint, err := f.svc.CreateEndpoint(f.ctx, f.staff, "ep-key", CreateEndpointInput{
-		ServiceID: service.ID, Host: "edge.example.test", Port: 443, MachineID: f.machine,
+		ServiceID: service.ID, Host: "127.0.0.1", Port: 443, MachineID: f.machine,
 		ListenAddress: "127.0.0.1", ListenPort: 18443, Weight: 3,
 	})
 	if err != nil {
@@ -229,7 +229,7 @@ func TestVLESSProvisioningPublishesEncryptedPlanAndReadyTarget(t *testing.T) {
 		t.Fatalf("endpoint = %+v", endpoint)
 	}
 	endpoint2, err := f.svc.CreateEndpoint(f.ctx, f.staff, "ep-2", CreateEndpointInput{
-		ServiceID: service2.ID, Host: "edge2.example.test", Port: 8443, MachineID: f.machine,
+		ServiceID: service2.ID, Host: "127.0.0.1", Port: 8443, MachineID: f.machine,
 		ListenPort: 18444,
 	})
 	if err != nil {
@@ -337,7 +337,7 @@ func TestProvisioningRequiresProxyRoleAndValidGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	endpoint, err := f.svc.CreateEndpoint(f.ctx, f.staff, "ep", CreateEndpointInput{
-		ServiceID: service.ID, Host: "edge.example.test", Port: 443, MachineID: f.machine, ListenPort: 18443,
+		ServiceID: service.ID, Host: "127.0.0.1", Port: 443, MachineID: f.machine, ListenPort: 18443,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -384,6 +384,9 @@ func TestServiceAndEndpointValidation(t *testing.T) {
 		{"websocket without path", func(in *CreateServiceInput) {
 			in.LinkTransport = "ws"
 		}},
+		{"vmess legacy alter id", func(in *CreateServiceInput) {
+			in.Protocol, in.ClientOptions = "vmess", json.RawMessage(`{"alter_id":1}`)
+		}},
 	}
 	for i, tc := range cases {
 		input := base
@@ -420,8 +423,13 @@ func TestServiceAndEndpointValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.CreateEndpoint(f.ctx, f.staff, "duplicate-port", CreateEndpointInput{
-		ServiceID: otherService.ID, Host: "other.example.test", Port: 443, MachineID: f.machine, ListenPort: 18443,
+		ServiceID: otherService.ID, Host: "127.0.0.1", Port: 443, MachineID: f.machine, ListenPort: 18443,
 	}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("duplicate endpoint port error = %v", err)
+	}
+	if _, err := f.svc.CreateEndpoint(f.ctx, f.staff, "public-plaintext", CreateEndpointInput{
+		ServiceID: otherService.ID, Host: "public.example.test", Port: 443, MachineID: f.machine, ListenPort: 18444,
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("public plaintext endpoint error = %v", err)
 	}
 }

@@ -231,7 +231,7 @@ func TestProxyProvisioningAdminHTTP(t *testing.T) {
 	}
 	serviceID := created["resource_id"].(string)
 	status, endpoint := request("POST", "/api/v1/admin/proxy/endpoints", map[string]any{
-		"service_id": serviceID, "host": "vless.example.test", "port": 443, "machine_id": machine,
+		"service_id": serviceID, "host": "127.0.0.1", "port": 443, "machine_id": machine,
 		"listen_address": "127.0.0.1", "listen_port": 18443, "weight": 1,
 	}, "endpoint-1")
 	if status != 200 || endpoint["resource_id"] == "" {

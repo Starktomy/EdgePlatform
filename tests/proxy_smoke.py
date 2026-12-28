@@ -138,7 +138,7 @@ def exercise_proxy(directory, customer, grants, proxy_staff, machine_operator, p
         assert service in {item["id"] for item in proxy_staff.request("/admin/proxy/services")["items"]}
 
         listen_port = _free_loopback_port()
-        host = f"proxy-{suffix}.example.test"
+        host = "127.0.0.1"
         endpoint_response = proxy_staff.request("/admin/proxy/endpoints", {
             "service_id": service, "host": host, "port": 443, "machine_id": machine,
             "listen_address": "127.0.0.1", "listen_port": listen_port, "weight": 1,
