@@ -168,6 +168,52 @@ func TestFulfillmentConcurrent(t *testing.T) {
 	f.count(n*5, "SELECT COUNT(*) FROM fulfillments WHERE state='ready'")
 }
 
+func TestFulfillmentReplicaTakesOverUncommittedGrants(t *testing.T) {
+	f := newFulfillmentFixture(t)
+	ev := f.paid()
+	workerCtx, cancel := context.WithCancel(f.ctx)
+	defer cancel()
+	tx, err := f.db.BeginTx(workerCtx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var locked int
+	if err := tx.QueryRowContext(workerCtx, "SELECT 1 FROM event_outbox WHERE event_id=UNHEX(?) FOR UPDATE", ev.id).Scan(&locked); err != nil {
+		t.Fatal(err)
+	}
+	if err := ev.apply(workerCtx, tx); err != nil {
+		t.Fatal(err)
+	}
+	// Stop after the final business write but before the event and grants
+	// commit. A second replica can neither claim nor see those grants.
+	peer := New(f.db)
+	if found, err := peer.FulfillNext(f.ctx); err != nil || found {
+		t.Fatalf("claimed in-flight event: %v, %v", found, err)
+	}
+	f.count(0, "SELECT COUNT(*) FROM contracts")
+	f.count(0, "SELECT COUNT(*) FROM event_inbox")
+	cancel()
+	// database/sql cancels the transaction asynchronously. The outbox
+	// lock is released by rollback, without waiting for a polling lease.
+	for {
+		found, err := peer.FulfillNext(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	f.process(false)
+	f.count(1, "SELECT COUNT(*) FROM event_outbox WHERE delivered_at IS NOT NULL AND attempts=1")
+	f.count(1, "SELECT COUNT(*) FROM event_inbox")
+	f.count(1, "SELECT COUNT(*) FROM platform_audit WHERE action='order.completed'")
+	f.count(3, "SELECT COUNT(*) FROM contracts WHERE state='active'")
+	f.count(5, "SELECT COUNT(*) FROM entitlements WHERE state='active'")
+}
+
 func TestFulfillmentRollbackAndRetry(t *testing.T) {
 	f := newFulfillmentFixture(t)
 	first := f.paid()
