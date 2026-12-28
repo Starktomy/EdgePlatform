@@ -18,6 +18,8 @@ __pycache__/
 .venv/
 *.pyc
 local/
+# The local worker API is generated from contracts/proto/local.proto.
+!/contracts/gen/local/
 tmp/
 build-output/
 *.token
