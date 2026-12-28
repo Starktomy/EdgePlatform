@@ -219,4 +219,5 @@ mariadb --defaults-file=/secure/restore.cnf --binary-mode --database=edge_restor
 | `make replica-smoke` | 迁移、MFA、分页、幂等、强停副本、整套重启、设备重连和跨副本注销 |
 | `make ingress-smoke` | 使用真实 HAProxy，验证前后端 TLS、Host 过滤、来源重写、轮流强停两个后端和数据库连接恢复。可设 `HAPROXY_BIN` |
 | `make database-restart-smoke` | 使用独立的临时 MariaDB 服务和 TLS 账号，验证证书、只读、停机、重启及节点新回执。`MARIADB_BASEDIR` 默认 `/usr`，需包含 `bin/mariadb-install-db`、`sbin/mariadbd` 和系统表脚本，`localhost` 须解析为回环地址 |
+| `make node-restart-smoke` | 在回执入库前和入库后、确认前分别强停 EdgeNode 及其当前 API，核验重启后原始回执编号、执行代次和去重 |
 | `make restore-smoke` | 用 `mariadb-dump` 实际导出再导入另一个库，核验快照时的注销、吊销状态、原设备身份和未决探测。可设 `MARIADB_DUMP_BIN` |

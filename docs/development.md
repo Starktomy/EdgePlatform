@@ -117,7 +117,7 @@ make integration
 - `make smoke` 在临时端口启动两站，校验证书并对照 OpenAPI 检查响应，覆盖客户和多个员工角色、跨租户拒绝、6 个并发下单请求、6 个并发付款请求、组合订单履约、合同、权益、交易流水、分页、会话隔离及注销。设备测试启动实际的 EdgeNode，覆盖令牌重签、注册、换钥、离线探测、心跳、撤销和回执。脚本核对进程路径与参数后终止持有会话的完整 EdgeAPI 副本，验证另一副本继续处理原会话、分页、重复付款和新订单，节点重连并完成新探测。
 - 同一次验收通过真实的 HTTP 和 SOCKS5 连接检查正向代理。覆盖项目隔离、节点重连、换密后切断旧连接、撤销后拒绝访问。
 - `make integration` 包含建表与约束检查、`make smoke`、身份、订单、设备证书和控制会话的真实数据库竞态测试。测试通过 `TEST_DB_SOCKET` 连接隔离实例，使用可建库的本地 root。每组测试使用独立的随机库并清理。
-- 持久部署测试包括 `make replica-smoke`、`make ingress-smoke`、`make database-restart-smoke`、`make restore-smoke` 和 `make api-bundle-smoke`。各自的环境要求与验证范围见[部署手册](../deploy/README.md)。
+- 持久部署测试包括 `make replica-smoke`、`make ingress-smoke`、`make database-restart-smoke`、`make node-restart-smoke`、`make restore-smoke` 和 `make api-bundle-smoke`。各自的环境要求与验证范围见[部署手册](../deploy/README.md)。
 - `make routing-integration` 需要 Linux 网络命名空间权限、内核 WireGuard、BIRD 2、birdc、iproute2 和 util-linux。仅在隔离的测试环境执行。测试先检查子进程位于独立且只有回环接口的网络，再验证内核握手、配置重载、双栈 eBGP、BFD 和故障撤路。无需真实节点地址或上游口令。
 - `make browser` 可选。使用本地 Chromium 运行客户注册、下单、取消与确认模拟付款、合同与权益展示、会话恢复、员工二次验证和退出。还会以设备管理员身份在页面下载令牌，用它启动实际节点，等待自动刷新后完成探测和撤销。截图写入 `dist/screenshots/`。只在本次回环测试中允许自签证书。
 
