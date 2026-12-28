@@ -1,0 +1,252 @@
+package migrations
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+)
+
+const schemaFile = "../../../../db/schema.sql"
+
+func TestPinnedBaseline(t *testing.T) {
+	script, err := baseline(schemaFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(script, "\nCREATE TABLE ") != baselineTables ||
+		strings.Count(script, ";") != baselineTables+3 {
+		t.Fatal("check the v1 SQL statement boundaries before publishing the migration")
+	}
+	other := filepath.Join(t.TempDir(), "schema.sql")
+	if err := os.WriteFile(other, []byte(script+"SELECT 1;"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := baseline(other); err == nil {
+		t.Fatal("accepted an unrecognized migration artifact")
+	}
+}
+
+func database(t *testing.T) *sql.DB {
+	t.Helper()
+	socket := os.Getenv("EDGE_FLEET_TEST_SOCKET")
+	if socket == "" {
+		t.Skip("set EDGE_FLEET_TEST_SOCKET to an isolated MariaDB socket")
+	}
+	cfg := mysql.NewConfig()
+	cfg.User, cfg.Net, cfg.Addr = "root", "unix", socket
+	cfg.Timeout = 3 * time.Second
+	open := func() *sql.DB {
+		t.Helper()
+		connector, err := mysql.NewConnector(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db := sql.OpenDB(connector)
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	admin := open()
+	name := "edge_migrations_" + hex.EncodeToString(randBytes())
+	if _, err := admin.Exec("CREATE DATABASE " + name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec("DROP DATABASE " + name); err != nil {
+			t.Error(err)
+		}
+	})
+	cfg.DBName = name
+	return open()
+}
+
+func randBytes() []byte {
+	raw := make([]byte, 8)
+	rand.Read(raw)
+	return raw
+}
+
+func TestConcurrentInitializationAndDrift(t *testing.T) {
+	ctx, db := t.Context(), database(t)
+	if err := Check(ctx, db); err == nil {
+		t.Fatal("accepted an empty database")
+	}
+	const clients = 4
+	done := make(chan error, clients)
+	for range clients {
+		go func() { done <- Apply(ctx, db, schemaFile) }()
+	}
+	for range clients {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+
+	exec := func(query string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ready := func() {
+		t.Helper()
+		if err := Check(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		if err := Apply(ctx, db, schemaFile); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reject := func() {
+		t.Helper()
+		if err := Check(ctx, db); err == nil {
+			t.Fatal("replica accepted incompatible schema")
+		}
+		if err := Apply(ctx, db, schemaFile); err == nil {
+			t.Fatal("reapplied baseline over incompatible schema")
+		}
+	}
+
+	exec("INSERT INTO organizations(id,name) VALUES('test','preserved')")
+	ready()
+	exec("UPDATE edge_schema_migrations SET version=2")
+	reject()
+	exec("UPDATE edge_schema_migrations SET version=1,source_sha256=REPEAT('0',64)")
+	reject()
+	exec("UPDATE edge_schema_migrations SET source_sha256='" + baselineSHA256 + "'")
+	ready()
+	exec("ALTER TABLE organizations MODIFY name VARCHAR(127) NOT NULL")
+	reject()
+	exec("ALTER TABLE organizations MODIFY name VARCHAR(128) NOT NULL")
+	exec("ALTER TABLE organizations ADD INDEX changed(name)")
+	reject()
+	exec("ALTER TABLE organizations DROP INDEX changed")
+	exec("ALTER TABLE organizations ADD CONSTRAINT changed CHECK(name<>'')")
+	reject()
+	exec("ALTER TABLE organizations DROP CONSTRAINT changed")
+	ready()
+	exec("UPDATE edge_schema_migrations SET applied_at=NULL,structure_sha256=NULL")
+	reject()
+	var stored string
+	if err := db.QueryRowContext(ctx, "SELECT name FROM organizations").Scan(&stored); err != nil || stored != "preserved" {
+		t.Fatalf("existing data changed after migration attempts: %v", err)
+	}
+}
+
+func TestLockCancellationAndUnmanagedDatabase(t *testing.T) {
+	ctx, db := t.Context(), database(t)
+	blocker, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Close()
+	var acquired int
+	if err := blocker.QueryRowContext(ctx, acquireLock).Scan(&acquired); err != nil || acquired != 1 {
+		t.Fatalf("lock migration target: %v", err)
+	}
+	short, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel()
+	if err := Apply(short, db, schemaFile); err == nil || short.Err() == nil {
+		t.Fatal("migration did not wait on the connection holding the lock")
+	}
+	if _, err := blocker.ExecContext(ctx, "SELECT RELEASE_ALL_LOCKS()"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "CREATE TABLE unrelated (id INT)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(ctx, db, schemaFile); err == nil {
+		t.Fatal("adopted an unmanaged database")
+	}
+	var tables string
+	if err := db.QueryRowContext(ctx, `SELECT GROUP_CONCAT(TABLE_NAME)
+ FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()`).Scan(&tables); err != nil || tables != "unrelated" {
+		t.Fatalf("unexpected writes to unmanaged database: %v", err)
+	}
+}
+
+func TestRestoredSchemaAndLedger(t *testing.T) {
+	ctx, original, restored := t.Context(), database(t), database(t)
+	if err := Apply(ctx, original, schemaFile); err != nil {
+		t.Fatal(err)
+	}
+	// Replay the engine's DDL, including auto-generated index and constraint
+	// names, in a new database as a logical database restore would do.
+	rows, err := original.QueryContext(ctx, "SHOW TABLES")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	restore, err := restored.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore.Close()
+	if _, err := restore.ExecContext(ctx, "SET foreign_key_checks=0"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		var table, ddl string
+		if err := original.QueryRowContext(ctx, "SHOW CREATE TABLE "+name).Scan(&table, &ddl); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := restore.ExecContext(ctx, ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := restore.ExecContext(ctx, "SET foreign_key_checks=1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Check(ctx, restored); err == nil {
+		t.Fatal("accepted schema without a migration record")
+	}
+	var source string
+	if err := original.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restore.ExecContext(ctx, "INSERT INTO edge_schema_migrations SELECT * FROM "+source+".edge_schema_migrations"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Check(ctx, restored); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRejectUncommittedOrUnconstrainedSession(t *testing.T) {
+	ctx, db := t.Context(), database(t)
+	db.SetMaxOpenConns(1)
+	for _, setting := range []string{"autocommit", "foreign_key_checks", "unique_checks", "check_constraint_checks"} {
+		if _, err := db.ExecContext(ctx, "SET "+setting+"=0"); err != nil {
+			t.Fatal(err)
+		}
+		if err := Apply(ctx, db, schemaFile); err == nil {
+			t.Fatalf("attempted migration with disabled %s", setting)
+		}
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.TABLES
+ WHERE TABLE_SCHEMA=DATABASE()`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("migration modified the database despite invalid session settings: %v", err)
+	}
+}
