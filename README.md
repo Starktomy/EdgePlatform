@@ -4,9 +4,9 @@ EdgePlatform 是一个多租户边缘服务平台，统一管理订阅代理、H
 
 一台机器可以同时运行代理、CDN 和路由服务。**EdgeNode** 用同一份机器身份接收配置，交给本机工作进程执行，再把回执和用量送回 **EdgeAPI**。代理连接和网站请求直接到达边缘节点。
 
-[快速启动](#快速启动) · [系统架构](#系统架构) · [功能与限制](#功能与限制) · [自动化验收](#自动化验收) · [代码与文档](#代码与文档)
+[快速启动](#快速启动) · [系统架构](#系统架构) · [多副本部署](deploy/README.md) · [功能与限制](#功能与限制) · [自动化验收](#自动化验收) · [代码与文档](#代码与文档)
 
-> **当前版本适合本地开发和隔离测试。** 收款使用模拟渠道，代理出口仅允许指定的本机 TCP 目标。生产服务入口、真实支付、数据库升级迁移和跨机房容灾仍待完成。详见[全流程审查与验证记录](docs/review-2026-12-28.md)。
+> **EdgeAPI 已支持持久化部署和完全对等的多副本。** 两站、设备和后台任务可由不同副本接续处理。数据库和入口的跨主机自动切换仍需单独部署与演练。模拟支付仅在开发环境启用，代理出口限指定的本机 TCP 目标。真实收款和公网转发尚未开放。
 
 ## 快速启动
 
@@ -23,13 +23,13 @@ make dev
 
 默认以 `root` 通过 socket 登录数据库。可用 `EDGE_DEV_DB_USER` 指定开发账号，用 `MARIADB_BIN` 指定客户端的绝对路径。
 
-`make dev` 构建两个前端，启动一个 HTTPS 服务和两个独立的 gRPC 控制进程。所有入口只监听本机回环地址。两个网站使用不同的主机名隔离会话，请按日志中的完整地址访问。开发证书为本次生成的自签证书，可在临时目录中核对 `cert.pem`。
+`make dev` 构建两个前端，启动一个完整的 EdgeAPI 副本。需要演练进程故障时用 `make dev-ha` 启动两个完整副本。所有入口只监听本机回环地址。两个网站使用不同的主机名隔离会话，请按日志中的完整地址访问。开发证书为本次生成的自签证书，可在临时目录中核对 `cert.pem`。
 
 | 入口 | 默认地址 | 首次使用 |
 | --- | --- | --- |
 | EdgePortal 客户站 | [https://localhost:28443](https://localhost:28443) | 用测试邮箱注册，选择组织和项目 |
 | EdgeConsole 员工站 | [https://127.0.0.1:29443](https://127.0.0.1:29443) | 用预置的员工账号登录并完成二次验证 |
-| 设备控制服务 | 日志 `Node endpoints` 后的两个随机端口 | 供 EdgeNode 注册、续签和建立控制连接 |
+| 设备控制服务 | 日志 `Node endpoints` 后的地址，每个副本一个随机端口 | 供 EdgeNode 注册、续签和建立控制连接 |
 
 ### 验证第一笔订单
 
@@ -50,10 +50,14 @@ make dev
 
 ```mermaid
 flowchart TB
-    Portal["EdgePortal · 客户"] -->|HTTPS| API["EdgeAPI · Go"]
-    Console["EdgeConsole · 员工"] -->|HTTPS| API
-    API <--> DB[(MariaDB)]
-    API <-->|双向 gRPC · mTLS| Agent["edge-node"]
+    Portal["EdgePortal · 客户"] -->|HTTPS| LB["冗余网站入口"]
+    Console["EdgeConsole · 员工"] -->|HTTPS| LB
+    LB --> A["EdgeAPI A · 两站、gRPC、任务"]
+    LB --> B["EdgeAPI B · 两站、gRPC、任务"]
+    A <--> DB[(MariaDB 写入口)]
+    B <--> DB
+    Agent["edge-node"] -->|双向 gRPC · mTLS| A
+    Agent -.->|断线可切换| B
     Client["代理客户端"] ==> Proxy
     Agent <-->|Unix socket| Proxy["edge-proxy · Go / sing-box"]
     Agent <-->|Unix socket| Router["edge-router · Go"]
@@ -65,14 +69,25 @@ flowchart TB
     classDef control fill:#e6f0ff,stroke:#4876ba,color:#12376c
     classDef worker fill:#e1f6f1,stroke:#30957e,color:#0d4b41
     classDef endpoint fill:#f6f8fa,stroke:#94a3b8,color:#26354b
-    class API,Agent control
+    class A,B,LB,Agent control
     class Proxy,Router,CDN,Bird worker
     class Portal,Console,DB,Client,Visitor,WG,Kernel endpoint
 ```
 
 - **两个网站**均使用 Vue 3 和 TypeScript，独立构建，可分域名部署。业务接口统一使用 `/api/v1`，员工接口位于 `/api/v1/admin/`。订阅客户端通过 `GET /s/{token}` 下载配置。
-- **设备控制**以 `Machine` 为单位。EdgeNode 主动连接控制服务，首次注册使用一次性令牌，后续用设备证书认证。连接中断后可切换控制进程，重发已落盘但尚未确认的回执。开发环境的两个控制进程共享 MariaDB 和设备 CA。
+- **每台 EdgeAPI** 运行一个 Go 进程，处理两个域名的 HTTPS、设备 gRPC、订单履约、ACME 和 CDN 续期。网站会话和设备状态写入共享的 MariaDB，后台任务通过数据库事务和租约协调。
+- **设备控制**以 `Machine` 为单位。EdgeNode 主动连接控制服务，首次注册使用一次性令牌，后续用设备证书认证。连接中断后可切换到另一台 EdgeAPI，重发已落盘但尚未确认的回执。
 - **节点进程**按需启用。纯 CDN 节点只运行 `edge-node` 和 `edge-cdn`。同机再启用代理和路由时，会增加 `edge-proxy`、`edge-router` 和 `bird`，共五个常驻用户态进程。Linux 内核负责路由转发和 WireGuard。
+
+### 多副本部署
+
+在安装好前端依赖的 Linux 构建机上运行 `make api-bundle`。发布包为 `dist/edge-api-linux-<架构>.tar.gz`，包含 Go 二进制、两站静态文件、`schema.sql`、密钥脚本、配置样例、systemd 单元和 HAProxy 模板。
+
+1. 准备同一个 MariaDB 写入口，使用 `edge-api migrate` 初始化空库。当前提供 v1 基线，尚无从旧版无迁移记录数据库直接升级的路径。
+2. 在不同主机上部署至少两个 `edge-api serve`。两台使用相同的应用主密钥、设备 CA 和网站域名，各自持有独立的设备服务证书。通过 `edge-api create-staff` 创建员工账号，配置 TLS 邮件中继投递验证码。
+3. 两个网站分别按 `/readyz` 分流，设备直连各副本公开的控制地址。为网站入口和数据库分别配置冗余，逐台演练故障与恢复。
+
+完整步骤见[部署与恢复手册](deploy/README.md)。长期运行的服务不会预置示例账号、商品或付款渠道。需要体验模拟下单时使用上方的本地开发环境。
 
 ## 功能与限制
 
@@ -110,7 +125,7 @@ python3 -m pip install -r tools/requirements.txt
 make check
 ```
 
-**首次联调推荐运行 `make smoke`。** 沿用快速启动中的两个网站依赖和 `TEST_DB_SOCKET`，无需保持 `make dev` 运行。测试会注册真实节点，模拟控制进程故障，验证节点重连，并通过 HTTP、SOCKS5 和 VLESS 访问本地目标。
+**首次联调推荐运行 `make smoke`。** 沿用快速启动中的两个网站依赖和 `TEST_DB_SOCKET`，无需保持 `make dev` 运行。测试会注册真实节点，强制停止一个完整的 EdgeAPI 副本，验证网站会话、订单接续和节点重连，并通过 HTTP、SOCKS5 和 VLESS 访问本地目标。
 
 | 命令 | 验证范围 | 额外条件 |
 | --- | --- | --- |
@@ -118,6 +133,11 @@ make check
 | `make test` | Go 竞态检测 | CGO 和 C 编译器 |
 | `make schema` | 空库建表、唯一键、外键和检查约束 | 隔离 MariaDB 测试实例 |
 | `make integration` | `schema`、`smoke` 和 API 数据库竞态测试 | 快速启动环境、测试库 root 权限、CGO |
+| `make replica-smoke` | 两个持久副本、TLS 邮件、跨副本注册与 MFA、会话恢复、设备重连 | 两站依赖、OpenSSL、隔离 MariaDB 测试实例的 root 权限 |
+| `make ingress-smoke` | 两站经真实 HAProxy 分流、后端接连退出、数据库中断与恢复 | 同上，另需 HAProxy |
+| `make database-restart-smoke` | 独立 TLS 数据库只读、停机与重启，两站和节点恢复 | 两站依赖、OpenSSL、完整 MariaDB 安装。自行创建临时实例 |
+| `make restore-smoke` | 跨库导入、吊销与注销保留、原设备完成排队任务 | `replica-smoke` 环境和 mariadb-dump |
+| `make api-bundle-smoke` | 构建、解压、校验清单和模板，启动包内两套服务 | `replica-smoke` 环境、Python 3.11.4+ 和 sha256sum |
 | `make browser` | 客户下单、员工二次验证、节点接入等浏览器操作 | 先执行 `npm --prefix tests/browser ci`，用 `CHROME_PATH` 指定 Chromium |
 | `make cdn-check` | Rust 格式、Clippy 和单元测试 | Rust / Cargo 1.93+ 及 [CDN 构建依赖](apps/cdn/README.md) |
 | `make cdn-smoke` | 真实 Rust 进程、HTTPS 回源、缓存、WAF、清理和用量回传 | `smoke` 环境、CDN 构建依赖、支持 HTTP/2 的 curl |
@@ -129,7 +149,7 @@ make check
 
 | 任务 | 主要代码与资料 |
 | --- | --- |
-| 理解产品和部署边界 | [目标架构](docs/architecture.md) · [部署边界](deploy/README.md) · [实施顺序](docs/spec/implementation.md) |
+| 理解产品和部署边界 | [目标架构](docs/architecture.md) · [部署与恢复](deploy/README.md) · [实施顺序](docs/spec/implementation.md) · [2026-12-28 审查记录](docs/review-2026-12-28.md) |
 | 修改客户站或员工站 | [EdgePortal](apps/portal/README.md) · [EdgeConsole](apps/console/README.md) · [共享组件](packages/ui/README.md) |
 | 开发业务接口 | [EdgeAPI](apps/api/internal) · [OpenAPI](contracts/http/openapi.json) · [工程规范](docs/spec/standards.md) |
 | 修改数据模型 | [模型字典](docs/models/README.md) · [建表 SQL](db/schema.sql) · [字段词典](db/fields.tsv) · [状态转换](apps/api/internal/lifecycle/states.json) |
@@ -139,4 +159,4 @@ make check
 | 维护运营网络 | [计划与审批](apps/api/internal/routing) · [路由执行与隔离测试](apps/node/internal/routing) |
 | 追溯 Xboard 需求 | [路由映射](docs/reference/xboard-routes.csv) · [设置映射](docs/reference/xboard-settings.csv) |
 
-修改 `db/schema.sql` 或 `db/fields.tsv` 后运行 `make generate`，修改 `contracts/proto` 后运行 `make proto`，再用 `make check` 校验。运行 `make docs` 可生成离线手册 `dist/edge-platform.html`。
+数据库 v1 基线已锁定，后续结构变更需要新增版本化迁移并运行 `make generate`。修改 `contracts/proto` 后运行 `make proto`，再用 `make check` 校验。运行 `make docs` 可生成离线手册 `dist/edge-platform.html`。

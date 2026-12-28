@@ -19,7 +19,7 @@ make cdn-smoke
 
 - `make cdn` 单独构建开发程序，默认输出 `apps/cdn/target/debug/edge-cdn`。设置了 `CARGO_TARGET_DIR` 时使用该目录。优化构建可运行 `cargo build --locked --release --manifest-path apps/cdn/Cargo.toml`。
 - `make cdn-check` 运行格式、Clippy 和 Rust 单测。Rust 类型从仓库的共享 proto 生成。修改契约后同时运行 `make proto` 更新 Go 代码。
-- `make cdn-smoke` 建立临时库、双控制进程、真实注册节点和回环源站。自动验证同端口两套 TLS 证书、HTTP/2、跨站拒绝、缓存隔离、HTTP 切换到 HTTPS 源站、私钥权限、候选拒绝、重启恢复、控制副本切换、缓存换代、空清单下线，以及离线到期后重启仍拒绝访问。结束时清理本次临时资源。测试账户须能创建和删除测试库。
+- `make cdn-smoke` 建立临时库、两个完整的 EdgeAPI 副本、真实注册节点和回环源站。自动验证同端口两套 TLS 证书、HTTP/2、跨站拒绝、缓存隔离、HTTP 切换到 HTTPS 源站、私钥权限、候选拒绝、重启恢复、控制副本切换、缓存换代、空清单下线，以及离线到期后重启仍拒绝访问。结束时清理本次临时资源。测试账户须能创建和删除测试库。
 
 ## 手动启动
 
