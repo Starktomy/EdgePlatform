@@ -10,6 +10,7 @@ import (
 	"os"
 
 	"edge.local/platform/apps/proxy/internal/limits"
+	access "edge.local/platform/contracts/gen/access/v1"
 )
 
 const (
@@ -160,6 +161,53 @@ func (s *settings) policyFor(id [16]byte) (limits.Policy, error) {
 		return limits.Policy{}, errInvalid
 	}
 	return policy, nil
+}
+
+func signedPolicies(bindings []*access.Binding) (map[[16]byte]limits.Policy, error) {
+	out := make(map[[16]byte]limits.Policy)
+	for _, binding := range bindings {
+		if binding == nil || binding.AccessPolicy == nil {
+			continue
+		}
+		if len(binding.AccessPolicyId) != 16 {
+			return nil, errInvalid
+		}
+		raw := binding.AccessPolicy
+		policy := limits.Policy{MaxConnections: raw.MaxConnections, MaxDevices: raw.MaxDevices, RateBPS: raw.RateBps}
+		if len(raw.Sources) > 256 {
+			return nil, errInvalid
+		}
+		for _, source := range raw.Sources {
+			prefix, err := netip.ParsePrefix(source)
+			if err != nil || !prefix.IsValid() || prefix != prefix.Masked() || prefix.Addr().Is4In6() {
+				return nil, errInvalid
+			}
+			policy.Sources = append(policy.Sources, prefix)
+		}
+		var key [16]byte
+		copy(key[:], binding.AccessPolicyId)
+		if key == ([16]byte{}) {
+			return nil, errInvalid
+		}
+		if prior, exists := out[key]; exists && !samePolicy(prior, policy) {
+			return nil, errInvalid
+		}
+		out[key] = policy
+	}
+	return out, nil
+}
+
+func samePolicy(a, b limits.Policy) bool {
+	if a.MaxConnections != b.MaxConnections || a.MaxDevices != b.MaxDevices || a.RateBPS != b.RateBPS ||
+		len(a.Sources) != len(b.Sources) {
+		return false
+	}
+	for index := range a.Sources {
+		if a.Sources[index] != b.Sources[index] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *settings) egressFor(ref []byte, target netip.Addr) (netip.Addr, error) {

@@ -193,6 +193,23 @@ func TestForwardConnectionAndDeviceLimits(t *testing.T) {
 			t.Fatalf("released device = %d %q", status, body)
 		}
 	})
+
+	t.Run("signed policy without local mirror", func(t *testing.T) {
+		f := newFixture(t, origin.Listener.Addr().String())
+		policyID := id()
+		plan := f.plan(1, 1, hash(t, "signed-policy"))
+		plan.Access.Upsert[0].AccessPolicyId = policyID
+		plan.Access.Upsert[0].AccessPolicy = &access.AccessPolicy{MaxConnections: 1, MaxDevices: 1}
+		w := f.open()
+		result, err := w.Execute(context.Background(), f.request(plan))
+		must(t, err)
+		if result.State != control.ResultState_VERIFIED {
+			t.Fatalf("execute result = %v", result)
+		}
+		first := f.requestHTTP("CONNECT", f.target, "signed-policy", http.StatusOK)
+		f.requestHTTP("CONNECT", f.target, "signed-policy", http.StatusTooManyRequests)
+		_ = first.Close()
+	})
 }
 
 func TestForwardConnectionRateLimit(t *testing.T) {

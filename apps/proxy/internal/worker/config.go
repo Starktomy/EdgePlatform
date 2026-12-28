@@ -120,10 +120,18 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		for _, plan := range plans {
 			cfg.QuotaFloors[plan.id] = plan.remaining
 		}
+		embeddedPolicies, err := signedPolicies(p.Access.Upsert)
+		if err != nil {
+			return nil, errInvalid
+		}
 		for index := range cfg.Users {
-			policy, err := w.settings.policyFor(cfg.Users[index].PolicyID)
-			if err != nil {
-				return nil, errInvalid
+			policyID := cfg.Users[index].PolicyID
+			policy, ok := embeddedPolicies[policyID]
+			if !ok {
+				policy, err = w.settings.policyFor(policyID)
+				if err != nil {
+					return nil, errInvalid
+				}
 			}
 			cfg.Users[index].Policy = policy
 		}
@@ -211,6 +219,10 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		}
 	}
 	used := make(map[string]bool)
+	embeddedPolicies, err := signedPolicies(a.Upsert)
+	if err != nil {
+		return nil, errInvalid
+	}
 	for _, b := range a.Upsert {
 		login := b.GetLogin()
 		if login == nil || len(b.CredentialId) != 16 || !bytes.Equal(b.PrincipalId, b.CredentialId) || len(b.EntitlementId) != 16 ||
@@ -229,9 +241,12 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		}
 		var policyID [16]byte
 		copy(policyID[:], b.AccessPolicyId)
-		policy, err := w.settings.policyFor(policyID)
-		if err != nil {
-			return nil, errInvalid
+		policy, ok := embeddedPolicies[policyID]
+		if !ok {
+			policy, err = w.settings.policyFor(policyID)
+			if err != nil {
+				return nil, errInvalid
+			}
 		}
 		u := &account{user: login.Username, principal: hex.EncodeToString(b.PrincipalId),
 			credential: b.CredentialId, generation: b.Generation, verifier: verifier,

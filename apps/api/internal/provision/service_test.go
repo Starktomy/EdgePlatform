@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"edge.local/platform/apps/api/internal/migrations"
 	"edge.local/platform/contracts/device"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	pb "edge.local/platform/contracts/gen/control/v1"
@@ -72,11 +73,9 @@ func isolatedProvisionDB(t *testing.T) *sql.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	raw, err := os.ReadFile("../../../../db/schema.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(string(raw)); err != nil {
+	applyCtx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := migrations.Apply(applyCtx, db, "../../../../db/schema.sql"); err != nil {
 		t.Fatal(err)
 	}
 	return db

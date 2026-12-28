@@ -172,8 +172,8 @@ func TestForwardPlanReservesQuotaAndIncludesActiveBinding(t *testing.T) {
 	must(t, err)
 	f.exec("INSERT INTO proxy_principals(id,project_id,entitlement_id,kind,realm_id,login_key,policy) VALUES(?,?,?,'forward',?,?,'{}')", principal, project, entitlement, mustHexID(t, commerce.ForwardRealmID), "forward_test")
 	f.exec("INSERT INTO credential_versions(credential_id,generation,principal_id,material_ref,valid_until) VALUES(?,1,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 DAY)", principal, principal, verifier)
-	f.exec(`INSERT INTO proxy_policies(id,principal_id,revision,protocols,sources,destinations,max_sessions,rate_bps)
- VALUES(?,?,1,'["http","socks5"]','[]','[]',2,800000)`, policyID, principal)
+	f.exec(`INSERT INTO proxy_policies(id,principal_id,revision,protocols,sources,destinations,max_sessions,max_devices,rate_bps)
+ VALUES(?,?,1,'["http","socks5"]','["192.0.2.0/24"]','[]',2,3,800000)`, policyID, principal)
 	egressPool, egressAddress := random(16), random(16)
 	f.exec("INSERT INTO egress_pools(id,region,name,exclusive_ip) VALUES(?,?,?,FALSE)", egressPool, "local", "shared")
 	f.exec("INSERT INTO egress_addresses(id,pool_id,machine_id,ip,state) VALUES(?,?,?,X'C000020A','available')", egressAddress, egressPool, f.machine)
@@ -186,7 +186,10 @@ func TestForwardPlanReservesQuotaAndIncludesActiveBinding(t *testing.T) {
 	must(t, tx.Commit())
 	if len(plan.Access.Grants) != 1 || plan.Access.Grants[0].ReservedUnits != 4096 ||
 		len(plan.Access.Upsert) != 1 || !bytes.Equal(plan.Access.Upsert[0].EntitlementId, entitlement) ||
-		!bytes.Equal(plan.Access.Upsert[0].AccessPolicyId, policyID) || !bytes.Equal(plan.EgressPolicyRef, egressAddress) {
+		!bytes.Equal(plan.Access.Upsert[0].AccessPolicyId, policyID) || !bytes.Equal(plan.EgressPolicyRef, egressAddress) ||
+		plan.Access.Upsert[0].AccessPolicy == nil || plan.Access.Upsert[0].AccessPolicy.MaxConnections != 2 ||
+		plan.Access.Upsert[0].AccessPolicy.MaxDevices != 3 || plan.Access.Upsert[0].AccessPolicy.RateBps != 800000 ||
+		len(plan.Access.Upsert[0].AccessPolicy.Sources) != 1 || plan.Access.Upsert[0].AccessPolicy.Sources[0] != "192.0.2.0/24" {
 		t.Fatalf("forward plan access = %+v", plan.Access)
 	}
 }

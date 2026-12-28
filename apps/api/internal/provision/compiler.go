@@ -425,6 +425,14 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
 		return ordered[i].protocol < ordered[j].protocol
 	})
 	out := make([]*access.Binding, 0, len(ordered))
+	policyIDs := make([][]byte, 0, len(ordered))
+	for _, group := range ordered {
+		policyIDs = append(policyIDs, group.policyID)
+	}
+	policies, err := proxycontrol.LoadPoliciesTx(ctx, tx, policyIDs)
+	if err != nil {
+		return nil, err
+	}
 	for _, group := range ordered {
 		method := ""
 		if group.protocol == "shadowsocks" {
@@ -444,10 +452,20 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
 		for _, key := range keys {
 			endpoints = append(endpoints, bytes.Clone(group.endpoints[key]))
 		}
+		var embedded *access.AccessPolicy
+		if len(group.policyID) == 16 {
+			var key [16]byte
+			copy(key[:], group.policyID)
+			embedded = policies[key]
+			if embedded == nil {
+				return nil, ruleError("access_policy_missing", "订阅访问策略不存在", ErrConflict)
+			}
+		}
 		out = append(out, &access.Binding{
 			PrincipalId: bytes.Clone(group.principal), CredentialId: bytes.Clone(group.principal),
 			Generation: group.generation, EntitlementId: bytes.Clone(group.entitlement),
 			AccessPolicyId: bytes.Clone(group.policyID),
+			AccessPolicy:   embedded,
 			RealmId:        mustDecode(SubscriptionRealmID), EndpointIds: endpoints,
 			ValidFromMs: now.Add(-5 * time.Second).UnixMilli(), ValidUntilMs: group.validUntil,
 			Identity: &access.Binding_Protocol{Protocol: &access.ProtocolIdentity{

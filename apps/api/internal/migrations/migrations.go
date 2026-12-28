@@ -19,12 +19,13 @@ import (
 // its own numbered, embedded migration and preserves the complete ledger.
 const (
 	baselineVersion  = 1
-	latestVersion    = 4
+	latestVersion    = 5
 	baselineSHA256   = "c7c90e805c7b6c811a9309f3b87c054e5494faf054e2ee9df5ec53de8c1fc17a"
 	baselineTables   = 170
 	migration2SHA256 = "4ca3fa3a3ff48115050459be7e6933fe324af7dac8eb5121514b1a7ce1de236d"
 	migration3SHA256 = "259c70577d8c6014883282b2ba2de5d27f6e8e86704dd8ce67fd4ab15bbdef7c"
 	migration4SHA256 = "7d1fce7b741296ef4c4e1931e962a2fe9389feba5dd797b8eab93b267d476144"
+	migration5SHA256 = "79ef79334be00703f3e1d36fe23e91ee4765d891b1cce755b6371c0335659ca4"
 )
 
 //go:embed sql/002_operational_controls.sql
@@ -35,6 +36,9 @@ var migration3 []byte
 
 //go:embed sql/004_key_rotation_observations.sql
 var migration4 []byte
+
+//go:embed sql/005_proxy_device_limits.sql
+var migration5 []byte
 
 // The lock is scoped to the selected database on a single writable primary.
 const acquireLock = `SELECT GET_LOCK(CONCAT('edge:schema:', LEFT(SHA2(DATABASE(),256),48)),30)`
@@ -86,6 +90,7 @@ func pendingMigrations() []migration {
 		{version: 2, sha256: migration2SHA256, script: string(migration2)},
 		{version: 3, sha256: migration3SHA256, script: string(migration3)},
 		{version: 4, sha256: migration4SHA256, script: string(migration4)},
+		{version: 5, sha256: migration5SHA256, script: string(migration5)},
 	}
 }
 
@@ -239,7 +244,8 @@ func validateLedger(ctx context.Context, conn *sql.Conn, requireLatest bool) err
 			(version == baselineVersion && source != baselineSHA256) ||
 			(version == 2 && source != migration2SHA256) ||
 			(version == 3 && source != migration3SHA256) ||
-			(version == 4 && source != migration4SHA256) {
+			(version == 4 && source != migration4SHA256) ||
+			(version == 5 && source != migration5SHA256) {
 			return errors.New("schema version or migration checksum does not match this EdgeAPI release")
 		}
 		expected++

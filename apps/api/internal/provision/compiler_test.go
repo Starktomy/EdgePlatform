@@ -20,8 +20,8 @@ import (
 func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 	f := newProvisionFixture(t)
 	policyID, egressPoolID, egressID := testOpaqueHex(t), testOpaqueHex(t), testOpaqueHex(t)
-	f.exec(`INSERT INTO proxy_policies(id,principal_id,revision,protocols,sources,destinations,max_sessions,rate_bps)
- VALUES(UNHEX(?),UNHEX(?),1,'[]','[]','[]',4,1000000)`, policyID, f.principal)
+	f.exec(`INSERT INTO proxy_policies(id,principal_id,revision,protocols,sources,destinations,max_sessions,max_devices,rate_bps)
+ VALUES(UNHEX(?),UNHEX(?),1,'[]','[]','[]',4,2,1000000)`, policyID, f.principal)
 	f.exec(`INSERT INTO egress_pools(id,region,name,exclusive_ip) VALUES(UNHEX(?),'local',?,FALSE)`, egressPoolID, "shared-"+egressPoolID[:8])
 	f.exec(`INSERT INTO egress_addresses(id,pool_id,machine_id,ip,state) VALUES(UNHEX(?),UNHEX(?),UNHEX(?),X'C000020A','available')`,
 		egressID, egressPoolID, f.machine)
@@ -186,6 +186,10 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 		}
 		if hex.EncodeToString(binding.AccessPolicyId) != policyID {
 			t.Fatalf("binding policy id = %x, want %s", binding.AccessPolicyId, policyID)
+		}
+		if binding.AccessPolicy == nil || binding.AccessPolicy.MaxConnections != 4 || binding.AccessPolicy.MaxDevices != 2 ||
+			binding.AccessPolicy.RateBps != 1000000 {
+			t.Fatalf("embedded policy = %+v", binding.AccessPolicy)
 		}
 	}
 	for protocol, size := range map[string]int{

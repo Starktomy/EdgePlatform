@@ -29,6 +29,14 @@ message Binding {
     ForwardLogin login = 10;
   }
   bytes access_policy_id = 11;
+  AccessPolicy access_policy = 12;
+}
+
+message AccessPolicy {
+  uint32 max_connections = 1;
+  uint32 max_devices = 2;
+  uint64 rate_bps = 3;
+  repeated string sources = 4;
 }
 message ProtocolIdentity {
   string protocol = 1;

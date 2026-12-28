@@ -147,6 +147,7 @@ type Binding struct {
 	//	*Binding_Login
 	Identity       isBinding_Identity `protobuf_oneof:"identity"`
 	AccessPolicyId []byte             `protobuf:"bytes,11,opt,name=access_policy_id,json=accessPolicyId,proto3" json:"access_policy_id,omitempty"`
+	AccessPolicy   *AccessPolicy      `protobuf:"bytes,12,opt,name=access_policy,json=accessPolicy,proto3" json:"access_policy,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -269,6 +270,13 @@ func (x *Binding) GetAccessPolicyId() []byte {
 	return nil
 }
 
+func (x *Binding) GetAccessPolicy() *AccessPolicy {
+	if x != nil {
+		return x.AccessPolicy
+	}
+	return nil
+}
+
 type isBinding_Identity interface {
 	isBinding_Identity()
 }
@@ -285,6 +293,74 @@ func (*Binding_Protocol) isBinding_Identity() {}
 
 func (*Binding_Login) isBinding_Identity() {}
 
+type AccessPolicy struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	MaxConnections uint32                 `protobuf:"varint,1,opt,name=max_connections,json=maxConnections,proto3" json:"max_connections,omitempty"`
+	MaxDevices     uint32                 `protobuf:"varint,2,opt,name=max_devices,json=maxDevices,proto3" json:"max_devices,omitempty"`
+	RateBps        uint64                 `protobuf:"varint,3,opt,name=rate_bps,json=rateBps,proto3" json:"rate_bps,omitempty"`
+	Sources        []string               `protobuf:"bytes,4,rep,name=sources,proto3" json:"sources,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *AccessPolicy) Reset() {
+	*x = AccessPolicy{}
+	mi := &file_access_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AccessPolicy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AccessPolicy) ProtoMessage() {}
+
+func (x *AccessPolicy) ProtoReflect() protoreflect.Message {
+	mi := &file_access_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AccessPolicy.ProtoReflect.Descriptor instead.
+func (*AccessPolicy) Descriptor() ([]byte, []int) {
+	return file_access_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *AccessPolicy) GetMaxConnections() uint32 {
+	if x != nil {
+		return x.MaxConnections
+	}
+	return 0
+}
+
+func (x *AccessPolicy) GetMaxDevices() uint32 {
+	if x != nil {
+		return x.MaxDevices
+	}
+	return 0
+}
+
+func (x *AccessPolicy) GetRateBps() uint64 {
+	if x != nil {
+		return x.RateBps
+	}
+	return 0
+}
+
+func (x *AccessPolicy) GetSources() []string {
+	if x != nil {
+		return x.Sources
+	}
+	return nil
+}
+
 type ProtocolIdentity struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Protocol       string                 `protobuf:"bytes,1,opt,name=protocol,proto3" json:"protocol,omitempty"`
@@ -295,7 +371,7 @@ type ProtocolIdentity struct {
 
 func (x *ProtocolIdentity) Reset() {
 	*x = ProtocolIdentity{}
-	mi := &file_access_proto_msgTypes[2]
+	mi := &file_access_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -307,7 +383,7 @@ func (x *ProtocolIdentity) String() string {
 func (*ProtocolIdentity) ProtoMessage() {}
 
 func (x *ProtocolIdentity) ProtoReflect() protoreflect.Message {
-	mi := &file_access_proto_msgTypes[2]
+	mi := &file_access_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -320,7 +396,7 @@ func (x *ProtocolIdentity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProtocolIdentity.ProtoReflect.Descriptor instead.
 func (*ProtocolIdentity) Descriptor() ([]byte, []int) {
-	return file_access_proto_rawDescGZIP(), []int{2}
+	return file_access_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *ProtocolIdentity) GetProtocol() string {
@@ -352,7 +428,7 @@ type ForwardLogin struct {
 
 func (x *ForwardLogin) Reset() {
 	*x = ForwardLogin{}
-	mi := &file_access_proto_msgTypes[3]
+	mi := &file_access_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -364,7 +440,7 @@ func (x *ForwardLogin) String() string {
 func (*ForwardLogin) ProtoMessage() {}
 
 func (x *ForwardLogin) ProtoReflect() protoreflect.Message {
-	mi := &file_access_proto_msgTypes[3]
+	mi := &file_access_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -377,7 +453,7 @@ func (x *ForwardLogin) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForwardLogin.ProtoReflect.Descriptor instead.
 func (*ForwardLogin) Descriptor() ([]byte, []int) {
-	return file_access_proto_rawDescGZIP(), []int{3}
+	return file_access_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *ForwardLogin) GetUsername() string {
@@ -450,7 +526,7 @@ type Grant struct {
 
 func (x *Grant) Reset() {
 	*x = Grant{}
-	mi := &file_access_proto_msgTypes[4]
+	mi := &file_access_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -462,7 +538,7 @@ func (x *Grant) String() string {
 func (*Grant) ProtoMessage() {}
 
 func (x *Grant) ProtoReflect() protoreflect.Message {
-	mi := &file_access_proto_msgTypes[4]
+	mi := &file_access_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -475,7 +551,7 @@ func (x *Grant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Grant.ProtoReflect.Descriptor instead.
 func (*Grant) Descriptor() ([]byte, []int) {
-	return file_access_proto_rawDescGZIP(), []int{4}
+	return file_access_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Grant) GetId() []byte {
@@ -539,7 +615,7 @@ type Revocation struct {
 
 func (x *Revocation) Reset() {
 	*x = Revocation{}
-	mi := &file_access_proto_msgTypes[5]
+	mi := &file_access_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -551,7 +627,7 @@ func (x *Revocation) String() string {
 func (*Revocation) ProtoMessage() {}
 
 func (x *Revocation) ProtoReflect() protoreflect.Message {
-	mi := &file_access_proto_msgTypes[5]
+	mi := &file_access_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -564,7 +640,7 @@ func (x *Revocation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Revocation.ProtoReflect.Descriptor instead.
 func (*Revocation) Descriptor() ([]byte, []int) {
-	return file_access_proto_rawDescGZIP(), []int{5}
+	return file_access_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Revocation) GetCredentialId() []byte {
@@ -609,7 +685,7 @@ type AccessEvidence struct {
 
 func (x *AccessEvidence) Reset() {
 	*x = AccessEvidence{}
-	mi := &file_access_proto_msgTypes[6]
+	mi := &file_access_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -621,7 +697,7 @@ func (x *AccessEvidence) String() string {
 func (*AccessEvidence) ProtoMessage() {}
 
 func (x *AccessEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_access_proto_msgTypes[6]
+	mi := &file_access_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -634,7 +710,7 @@ func (x *AccessEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccessEvidence.ProtoReflect.Descriptor instead.
 func (*AccessEvidence) Descriptor() ([]byte, []int) {
-	return file_access_proto_rawDescGZIP(), []int{6}
+	return file_access_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *AccessEvidence) GetAccessRevision() uint64 {
@@ -680,7 +756,7 @@ type CredentialResult struct {
 
 func (x *CredentialResult) Reset() {
 	*x = CredentialResult{}
-	mi := &file_access_proto_msgTypes[7]
+	mi := &file_access_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -692,7 +768,7 @@ func (x *CredentialResult) String() string {
 func (*CredentialResult) ProtoMessage() {}
 
 func (x *CredentialResult) ProtoReflect() protoreflect.Message {
-	mi := &file_access_proto_msgTypes[7]
+	mi := &file_access_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -705,7 +781,7 @@ func (x *CredentialResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CredentialResult.ProtoReflect.Descriptor instead.
 func (*CredentialResult) Descriptor() ([]byte, []int) {
-	return file_access_proto_rawDescGZIP(), []int{7}
+	return file_access_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *CredentialResult) GetCredentialId() []byte {
@@ -771,7 +847,7 @@ const file_access_proto_rawDesc = "" +
 	"\x06upsert\x18\x06 \x03(\v2\x17.edge.access.v1.BindingR\x06upsert\x122\n" +
 	"\x06revoke\x18\a \x03(\v2\x1a.edge.access.v1.RevocationR\x06revoke\x12-\n" +
 	"\x06grants\x18\b \x03(\v2\x15.edge.access.v1.GrantR\x06grants\x12#\n" +
-	"\rpolicy_digest\x18\t \x01(\fR\fpolicyDigest\"\xcc\x03\n" +
+	"\rpolicy_digest\x18\t \x01(\fR\fpolicyDigest\"\x8f\x04\n" +
 	"\aBinding\x12!\n" +
 	"\fprincipal_id\x18\x01 \x01(\fR\vprincipalId\x12#\n" +
 	"\rcredential_id\x18\x02 \x01(\fR\fcredentialId\x12\x1e\n" +
@@ -786,9 +862,16 @@ const file_access_proto_rawDesc = "" +
 	"\bprotocol\x18\t \x01(\v2 .edge.access.v1.ProtocolIdentityH\x00R\bprotocol\x124\n" +
 	"\x05login\x18\n" +
 	" \x01(\v2\x1c.edge.access.v1.ForwardLoginH\x00R\x05login\x12(\n" +
-	"\x10access_policy_id\x18\v \x01(\fR\x0eaccessPolicyIdB\n" +
+	"\x10access_policy_id\x18\v \x01(\fR\x0eaccessPolicyId\x12A\n" +
+	"\raccess_policy\x18\f \x01(\v2\x1c.edge.access.v1.AccessPolicyR\faccessPolicyB\n" +
 	"\n" +
-	"\bidentity\"W\n" +
+	"\bidentity\"\x8d\x01\n" +
+	"\fAccessPolicy\x12'\n" +
+	"\x0fmax_connections\x18\x01 \x01(\rR\x0emaxConnections\x12\x1f\n" +
+	"\vmax_devices\x18\x02 \x01(\rR\n" +
+	"maxDevices\x12\x19\n" +
+	"\brate_bps\x18\x03 \x01(\x04R\arateBps\x12\x18\n" +
+	"\asources\x18\x04 \x03(\tR\asources\"W\n" +
 	"\x10ProtocolIdentity\x12\x1a\n" +
 	"\bprotocol\x18\x01 \x01(\tR\bprotocol\x12'\n" +
 	"\x0fsealed_material\x18\x02 \x01(\fR\x0esealedMaterial\"\xc4\x01\n" +
@@ -843,29 +926,31 @@ func file_access_proto_rawDescGZIP() []byte {
 	return file_access_proto_rawDescData
 }
 
-var file_access_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_access_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_access_proto_goTypes = []any{
 	(*AccessBundle)(nil),     // 0: edge.access.v1.AccessBundle
 	(*Binding)(nil),          // 1: edge.access.v1.Binding
-	(*ProtocolIdentity)(nil), // 2: edge.access.v1.ProtocolIdentity
-	(*ForwardLogin)(nil),     // 3: edge.access.v1.ForwardLogin
-	(*Grant)(nil),            // 4: edge.access.v1.Grant
-	(*Revocation)(nil),       // 5: edge.access.v1.Revocation
-	(*AccessEvidence)(nil),   // 6: edge.access.v1.AccessEvidence
-	(*CredentialResult)(nil), // 7: edge.access.v1.CredentialResult
+	(*AccessPolicy)(nil),     // 2: edge.access.v1.AccessPolicy
+	(*ProtocolIdentity)(nil), // 3: edge.access.v1.ProtocolIdentity
+	(*ForwardLogin)(nil),     // 4: edge.access.v1.ForwardLogin
+	(*Grant)(nil),            // 5: edge.access.v1.Grant
+	(*Revocation)(nil),       // 6: edge.access.v1.Revocation
+	(*AccessEvidence)(nil),   // 7: edge.access.v1.AccessEvidence
+	(*CredentialResult)(nil), // 8: edge.access.v1.CredentialResult
 }
 var file_access_proto_depIdxs = []int32{
 	1, // 0: edge.access.v1.AccessBundle.upsert:type_name -> edge.access.v1.Binding
-	5, // 1: edge.access.v1.AccessBundle.revoke:type_name -> edge.access.v1.Revocation
-	4, // 2: edge.access.v1.AccessBundle.grants:type_name -> edge.access.v1.Grant
-	2, // 3: edge.access.v1.Binding.protocol:type_name -> edge.access.v1.ProtocolIdentity
-	3, // 4: edge.access.v1.Binding.login:type_name -> edge.access.v1.ForwardLogin
-	7, // 5: edge.access.v1.AccessEvidence.changed:type_name -> edge.access.v1.CredentialResult
-	6, // [6:6] is the sub-list for method output_type
-	6, // [6:6] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	6, // 1: edge.access.v1.AccessBundle.revoke:type_name -> edge.access.v1.Revocation
+	5, // 2: edge.access.v1.AccessBundle.grants:type_name -> edge.access.v1.Grant
+	3, // 3: edge.access.v1.Binding.protocol:type_name -> edge.access.v1.ProtocolIdentity
+	4, // 4: edge.access.v1.Binding.login:type_name -> edge.access.v1.ForwardLogin
+	2, // 5: edge.access.v1.Binding.access_policy:type_name -> edge.access.v1.AccessPolicy
+	8, // 6: edge.access.v1.AccessEvidence.changed:type_name -> edge.access.v1.CredentialResult
+	7, // [7:7] is the sub-list for method output_type
+	7, // [7:7] is the sub-list for method input_type
+	7, // [7:7] is the sub-list for extension type_name
+	7, // [7:7] is the sub-list for extension extendee
+	0, // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_access_proto_init() }
@@ -877,7 +962,7 @@ func file_access_proto_init() {
 		(*Binding_Protocol)(nil),
 		(*Binding_Login)(nil),
 	}
-	file_access_proto_msgTypes[3].OneofWrappers = []any{
+	file_access_proto_msgTypes[4].OneofWrappers = []any{
 		(*ForwardLogin_SealedVerifier)(nil),
 		(*ForwardLogin_SealedRuntimeSecret)(nil),
 	}
@@ -887,7 +972,7 @@ func file_access_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_access_proto_rawDesc), len(file_access_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

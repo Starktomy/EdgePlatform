@@ -240,6 +240,14 @@ func forwardPlan(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
+	policyIDs := make([][]byte, 0, len(accounts))
+	for _, account := range accounts {
+		policyIDs = append(policyIDs, account.policyID)
+	}
+	policies, err := proxycontrol.LoadPoliciesTx(ctx, tx, policyIDs)
+	if err != nil {
+		return nil, err
+	}
 	for _, account := range accounts {
 		if len(bundle.Upsert) == policy.MaxForwardAccounts {
 			return nil, errors.New("forward account snapshot exceeds worker capacity")
@@ -258,10 +266,20 @@ func forwardPlan(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 			grants[string(right)] = grant
 			bundle.Grants = append(bundle.Grants, grant)
 		}
+		var embedded *access.AccessPolicy
+		if len(account.policyID) == 16 {
+			var key [16]byte
+			copy(key[:], account.policyID)
+			embedded = policies[key]
+			if embedded == nil {
+				return nil, errors.New("forward access policy is missing")
+			}
+		}
 		bundle.Upsert = append(bundle.Upsert, &access.Binding{
 			PrincipalId: account.id, CredentialId: account.id, EntitlementId: right,
 			Generation: account.generation, RealmId: machine,
 			AccessPolicyId: bytes.Clone(account.policyID),
+			AccessPolicy:   embedded,
 			EndpointIds:    [][]byte{httpID, socksID}, ValidFromMs: now.Add(-5 * time.Second).UnixMilli(), ValidUntilMs: account.until,
 			Identity: &access.Binding_Login{Login: &access.ForwardLogin{
 				Username: account.username, AllowedProtocols: []string{"http", "socks5"},
