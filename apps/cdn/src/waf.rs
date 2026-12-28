@@ -3,7 +3,14 @@ use anyhow::{Result, bail, ensure};
 use http::HeaderMap;
 use percent_encoding::percent_decode_str;
 use pingora::http::RequestHeader;
-use std::{net::IpAddr, str::FromStr};
+use std::{borrow::Cow, net::IpAddr, str::FromStr};
+
+/// Return a single unambiguous path for ACL, WAF and purge matching.
+/// Keep the original request URI for the origin and cache object key.
+pub fn policy_path(raw: &str) -> Option<Cow<'_, str>> {
+    let decoded = percent_decode_str(raw).decode_utf8().ok()?;
+    (valid_path(&decoded) && !decoded.chars().any(char::is_control)).then_some(decoded)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -114,15 +121,31 @@ impl Policy {
         })
     }
 
-    pub fn evaluate(
+    #[cfg(test)]
+    fn evaluate(
         &self,
         request: &RequestHeader,
         client: Option<IpAddr>,
         body_empty: bool,
     ) -> Option<Decision> {
+        self.evaluate_path(
+            request,
+            policy_path(request.uri.path()).as_deref(),
+            client,
+            body_empty,
+        )
+    }
+
+    pub fn evaluate_path(
+        &self,
+        request: &RequestHeader,
+        path: Option<&str>,
+        client: Option<IpAddr>,
+        body_empty: bool,
+    ) -> Option<Decision> {
         let mut observed = false;
         for rule in &self.rules {
-            if !matches(rule, request, client, body_empty) {
+            if !matches(rule, request, path, client, body_empty) {
                 continue;
             }
             match rule.action {
@@ -155,18 +178,15 @@ fn query_matches(raw: &str, want: &str) -> bool {
     percent_decode_str(raw).eq(want.bytes())
 }
 
-fn matches(rule: &Rule, request: &RequestHeader, client: Option<IpAddr>, body_empty: bool) -> bool {
+fn matches(
+    rule: &Rule,
+    request: &RequestHeader,
+    path: Option<&str>,
+    client: Option<IpAddr>,
+    body_empty: bool,
+) -> bool {
     match &rule.matcher {
-        Matcher::PathPrefix(prefix) => {
-            let path = request.uri.path();
-            // Match the decoded path and reject ambiguous traversal forms
-            // under an enforced path policy before contacting the origin.
-            percent_decode_str(path)
-                .decode_utf8()
-                .map_or(true, |decoded| {
-                    !valid_path(&decoded) || decoded.starts_with(prefix)
-                })
-        }
+        Matcher::PathPrefix(prefix) => path.is_none_or(|value| value.starts_with(prefix)),
         Matcher::QueryPair(name, value) => request.uri.query().is_some_and(|query| {
             query.split('&').any(|pair| {
                 pair.split_once('=')
@@ -270,6 +290,22 @@ mod tests {
             policy(true).evaluate(&other, Some("198.51.100.1".parse().unwrap()), true),
             None
         );
+    }
+
+    #[test]
+    fn shared_policy_path_rejects_ambiguous_names() {
+        assert_eq!(policy_path("/pr%69vate").as_deref(), Some("/private"));
+        for bad in [
+            "/a/%2e%2e/b",
+            "/%252f",
+            "/a%00",
+            "/a%0a",
+            "/x%5cy",
+            "/%ff",
+            "/%",
+        ] {
+            assert!(policy_path(bad).is_none(), "{bad}");
+        }
     }
 
     #[test]

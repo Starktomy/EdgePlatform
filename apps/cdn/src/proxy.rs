@@ -1,6 +1,6 @@
 use crate::{
     cache::{self, Cache, Fill, Key},
-    snapshot::{Binding, Route, Runtime, dns_name, valid_path},
+    snapshot::{Binding, Route, Runtime, dns_name},
 };
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -199,26 +199,28 @@ impl ProxyHttp for Cdn {
             return reject(s, 405).await;
         }
         let path = req.uri.path();
+        let policy_path = crate::waf::policy_path(path);
         if !req.raw_path_is_utf8()
             || req.uri.scheme_str().is_some_and(|scheme| scheme != "https")
             || !path.starts_with('/')
             || path.contains('\\')
-            || (!route.denied.is_empty() && !valid_path(path))
+            || (!route.denied.is_empty() && policy_path.is_none())
         {
             return reject(s, 400).await;
         }
-        if route.denied.iter().any(|prefix| path.starts_with(prefix)) {
+        if policy_path
+            .as_deref()
+            .is_some_and(|name| route.denied.iter().any(|prefix| name.starts_with(prefix)))
+        {
             return reject(s, 403).await;
         }
         let client_ip = s
             .client_addr()
             .and_then(|addr| addr.as_inet())
             .map(|addr| addr.ip());
-        match route
-            .waf
-            .as_ref()
-            .and_then(|policy| policy.evaluate(req, client_ip, body_empty))
-        {
+        match route.waf.as_ref().and_then(|policy| {
+            policy.evaluate_path(req, policy_path.as_deref(), client_ip, body_empty)
+        }) {
             Some(crate::waf::Decision::Block) => {
                 if self.state.cfg.access_log {
                     eprintln!("site={} waf=block", hex::encode(route.binding.site));
@@ -230,14 +232,17 @@ impl ProxyHttp for Cdn {
             }
             _ => {}
         }
-        let cache_namespace = route.namespace_for_path(path);
         self.state.inflight.fetch_add(1, Ordering::Relaxed);
         c.counted = Some(self.state.clone());
-        s.set_read_timeout(Some(Duration::from_secs(30)));
-        s.set_write_timeout(Some(Duration::from_secs(30)));
-        if route.ttl > 0 && body_empty {
+        if route.ttl > 0
+            && body_empty
+            && let Some(path) = policy_path.as_deref()
+        {
+            let cache_namespace = route.namespace_for_path(path);
             c.key = cache::key(s.req_header(), cache_namespace, &name);
         }
+        s.set_read_timeout(Some(Duration::from_secs(30)));
+        s.set_write_timeout(Some(Duration::from_secs(30)));
         c.meter = snap.meter_context();
         c.route = Some(route);
         let hit = match c.key {
