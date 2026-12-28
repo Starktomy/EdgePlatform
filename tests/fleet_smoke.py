@@ -105,6 +105,22 @@ def test_fleet(directory, console, browser, staff, code):
             epoch = online['session_epoch']
             receipt = completed(pending, epoch)
             wait_for(read, lambda m: m.get('lease_until', '') > online['lease_until'])
+            required = {'telemetry_v1'}
+            if cdn:
+                required.add('cdn_https_v1')
+            reported = wait_for(read, lambda m: bool(m.get('inventory')) and bool(m.get('capacity'))
+                                and required <= set(m.get('capabilities', [])), timeout=15)
+            inventory = reported['inventory']
+            capacity = reported['capacity']
+            assert inventory['hostname'] and inventory['os'] and inventory['arch'] and inventory['agent_version']
+            assert 1 <= inventory['logical_cpus'] <= 4096
+            assert isinstance(inventory['cpu_model'], str)
+            for field in ('memory_total_bytes', 'disk_total_bytes'):
+                assert isinstance(inventory[field], int) and inventory[field] >= 0
+            for field in ('cpu_millis', 'memory_used_bytes', 'disk_used_bytes', 'open_fds'):
+                assert isinstance(capacity[field], int) and capacity[field] >= 0
+            assert capacity['memory_used_bytes'] <= inventory['memory_total_bytes']
+            assert capacity['disk_used_bytes'] <= inventory['disk_total_bytes']
             if cdn:
                 cdn.exercise()
             # Stop only the replica launched by this invocation of tools/dev.sh.

@@ -50,6 +50,7 @@ class CDN:
         self.machine = machine
         self.state = work / 'cdn'
         self.certs = self.state / 'certs'
+        self.cache = self.state / 'cache'
         self.state.mkdir(mode=0o700)
         self.certs.mkdir(mode=0o700)
         self.origins = []
@@ -84,7 +85,8 @@ class CDN:
 
     def start(self):
         args = [os.environ['EDGE_CDN_BIN'], '--state', self.state, '--listen', self.listen,
-                '--machine', self.machine]
+                '--machine', self.machine, '--cache-dir', self.cache,
+                '--cache-bytes', str(1024 * 1024)]
         for i in range(len(self.origins)):
             args.extend(['--allow-origin', self.address(i)])
         self.process = subprocess.Popen(args, env=dict(os.environ, SSL_CERT_FILE=str(self.upstream_ca)))
@@ -99,6 +101,18 @@ class CDN:
                     pass
             sleep(.05)
         raise AssertionError('edge-cdn failed to listen')
+
+    def wait_for_cache(self, count=1):
+        until = monotonic() + 5
+        while monotonic() < until:
+            try:
+                files = [path for path in self.cache.iterdir() if path.suffix == '.cache']
+            except FileNotFoundError:
+                files = []
+            if len(files) >= count:
+                return
+            sleep(.05)
+        raise AssertionError('edge-cdn did not persist its cache entries')
 
     def stop(self):
         if self.process:
@@ -171,6 +185,13 @@ class CDN:
         assert self.get() == (b'alpha/', b'hit')
         assert self.get('b.test') == (b'beta/', b'miss')
         assert self.get('b.test', http2=True)[0] == b'beta/'
+        self.wait_for_cache(2)
+        # Both objects must survive a real worker restart through the disk
+        # layer; a memory-only fallback would return miss here.
+        self.stop()
+        self.start()
+        assert self.get() == (b'alpha/', b'hit')
+        assert self.get('b.test') == (b'beta/', b'hit')
         self.get(header='Host: b.test', status=421)
         self.get(path='/denied/file', status=403)
         assert self.get(header='Cookie: private=1')[1] == b'bypass'
