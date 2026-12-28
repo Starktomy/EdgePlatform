@@ -86,6 +86,10 @@ func Render(cfg Config) ([]byte, error) {
 		fmt.Fprintf(&out, "  neighbor %s as %d;\n", peer.RemoteIP, peer.RemoteASN)
 		if peer.Multihop > 1 {
 			fmt.Fprintf(&out, "  multihop %d;\n", peer.Multihop)
+		} else {
+			// A single-hop iBGP session over a point-to-point tunnel has
+			// no separate IGP table for recursive next-hop resolution.
+			fmt.Fprintln(&out, "  direct;")
 		}
 		if peer.MD5 != "" {
 			// BIRD quoted strings have no escape syntax. The validator rejects

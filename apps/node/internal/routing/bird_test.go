@@ -54,6 +54,23 @@ func TestRenderRejectsInjectionAndImplicitAccept(t *testing.T) {
 	}
 }
 
+func TestSingleHopIBGPUsesDirectGateway(t *testing.T) {
+	cfg := Config{RouterID: netip.MustParseAddr("192.0.2.1"), LocalASN: 64512, FibMode: "full"}
+	cfg.Peers = []Peer{{LocalIP: netip.MustParseAddr("10.20.0.1"), RemoteIP: netip.MustParseAddr("10.20.0.2"),
+		RemoteASN: cfg.LocalASN, MaxPrefixes: 10, BFD: true}}
+	for _, hops := range []uint32{1, 2} {
+		cfg.Peers[0].Multihop = hops
+		out, err := Render(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(out), "\n  direct;\n") != (hops == 1) ||
+			strings.Contains(string(out), "\n  multihop 2;\n") != (hops == 2) {
+			t.Fatalf("unexpected hop policy for iBGP with %d hops: %s", hops, out)
+		}
+	}
+}
+
 func TestBIRDParser(t *testing.T) {
 	for _, mode := range []string{"none", "default", "filtered", "full"} {
 		t.Run(mode, func(t *testing.T) {
