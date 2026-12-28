@@ -123,7 +123,7 @@ impl Runtime {
                 if now_ms() / 1000 >= i.execute_before_unix || !next.live() {
                     return Err("expired_snapshot");
                 }
-                self.persist(&r).map_err(|_| "checkpoint_failed")
+                self.persist(&r, &next).map_err(|_| "checkpoint_failed")
             });
         if outcome.is_err() {
             self.current.store(previous);

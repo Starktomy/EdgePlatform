@@ -14,11 +14,11 @@ use openssl::{
 use prost::Message;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::{IpAddr, SocketAddr},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -30,6 +30,12 @@ use std::{
 pub type Id = [u8; 16];
 pub const SCHEMA: u32 = 1;
 const MAX_MANIFEST: u64 = 4 << 20;
+const MAX_NAMESPACES: usize = 128;
+const MAX_NAMESPACE_FILE: u64 = 16 << 10;
+const NAMESPACE_MAGIC: &[u8; 8] = b"EDGEN001";
+const NAMESPACE_FIXED: usize = 8 + 32 + 16 + 16 + 16 + 8 + 32 + 32 + 2;
+const NAMESPACE_ENTRY: usize = 16 + 32 + 32;
+const DIGEST: usize = 32;
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -60,6 +66,81 @@ fn read_private(path: &Path, max: u64) -> Result<Vec<u8>> {
     f.take(max + 1).read_to_end(&mut data)?;
     ensure!(data.len() as u64 <= max, "input too large");
     Ok(data)
+}
+
+fn read_private_exact(path: &Path, max: u64) -> Result<Vec<u8>> {
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(path)?;
+    let m = f.metadata()?;
+    ensure!(
+        m.is_file()
+            && m.uid() == rustix::process::geteuid().as_raw()
+            && m.mode() & 0o777 == 0o600
+            && m.len() <= max,
+        "unsafe namespace metadata"
+    );
+    let mut data = Vec::new();
+    f.take(max + 1).read_to_end(&mut data)?;
+    ensure!(data.len() as u64 <= max, "namespace metadata too large");
+    Ok(data)
+}
+
+fn write_private_atomic(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
+    private_dir(dir)?;
+    let mut temp = None;
+    for _ in 0..8 {
+        let mut marker = [0u8; 8];
+        openssl::rand::rand_bytes(&mut marker)?;
+        let path = dir.join(format!(".tmp-{}", hex::encode(marker)));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .open(&path)
+        {
+            Ok(file) => {
+                temp = Some((path, file));
+                break;
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let Some((path, mut file)) = temp else {
+        bail!("could not allocate private state temporary file")
+    };
+    let written = file
+        .set_permissions(fs::Permissions::from_mode(0o600))
+        .and_then(|_| file.write_all(data))
+        .and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = written {
+        let _ = fs::remove_file(&path);
+        return Err(error.into());
+    }
+    if let Err(error) = fs::rename(&path, dir.join(name)) {
+        let _ = fs::remove_file(&path);
+        return Err(error.into());
+    }
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct NamespaceMap {
+    routes: HashMap<[u8; 16], ([u8; 32], [u8; 32])>,
+}
+
+impl NamespaceMap {
+    fn lookup(&self, site: &[u8; 16], content_identity: &[u8; 32]) -> Option<[u8; 32]> {
+        self.routes
+            .get(site)
+            .filter(|(identity, _)| identity == content_identity)
+            .map(|(_, namespace)| *namespace)
+    }
 }
 pub fn dns_name(host: &str) -> bool {
     host.len() <= 253
@@ -127,6 +208,165 @@ impl Snapshot {
             .cloned()
     }
 }
+
+fn bytes_at<'a>(data: &'a [u8], pos: &mut usize, len: usize) -> Result<&'a [u8]> {
+    let end = pos.checked_add(len).context("invalid namespace metadata")?;
+    let value = data.get(*pos..end).context("invalid namespace metadata")?;
+    *pos = end;
+    Ok(value)
+}
+
+fn array_at<const N: usize>(data: &[u8], pos: &mut usize) -> Result<[u8; N]> {
+    bytes_at(data, pos, N)?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("invalid namespace metadata"))
+}
+
+fn u16_at(data: &[u8], pos: &mut usize) -> Result<u16> {
+    Ok(u16::from_be_bytes(array_at(data, pos)?))
+}
+
+fn u64_at(data: &[u8], pos: &mut usize) -> Result<u64> {
+    Ok(u64::from_be_bytes(array_at(data, pos)?))
+}
+
+fn encode_namespaces(
+    checkpoint: &[u8; DIGEST],
+    machine: &[u8],
+    r: &local::ExecuteRequest,
+    snapshot: &Snapshot,
+) -> Result<Vec<u8>> {
+    let i = r.instruction.as_ref().context("missing instruction")?;
+    let v = &snapshot.version;
+    ensure!(
+        i.desired.as_ref() == Some(v),
+        "snapshot does not match instruction"
+    );
+    let t = v.target.as_ref().context("missing snapshot target")?;
+    ensure!(
+        machine.len() == 16
+            && t.assignment_id.len() == 16
+            && t.resource_id.len() == 16
+            && v.content_sha256.len() == DIGEST
+            && i.artifact_sha256.len() == DIGEST,
+        "invalid namespace binding"
+    );
+    let mut sites = BTreeMap::<[u8; 16], ([u8; 32], [u8; 32])>::new();
+    for route in snapshot.routes.values() {
+        let namespace = (route.content_identity, route.namespace);
+        ensure!(namespace.1.iter().any(|byte| *byte != 0), "empty namespace");
+        if let Some(previous) = sites.insert(route.binding.site, namespace) {
+            ensure!(previous == namespace, "conflicting site namespaces");
+        }
+    }
+    ensure!(sites.len() <= MAX_NAMESPACES, "too many namespaces");
+    let mut out = Vec::with_capacity(NAMESPACE_FIXED + sites.len() * NAMESPACE_ENTRY + DIGEST);
+    out.extend_from_slice(NAMESPACE_MAGIC);
+    out.extend_from_slice(checkpoint);
+    out.extend_from_slice(machine);
+    out.extend_from_slice(&t.assignment_id);
+    out.extend_from_slice(&t.resource_id);
+    out.extend_from_slice(&v.revision.to_be_bytes());
+    out.extend_from_slice(&v.content_sha256);
+    out.extend_from_slice(&i.artifact_sha256);
+    out.extend_from_slice(&(sites.len() as u16).to_be_bytes());
+    for (site, (identity, namespace)) in sites {
+        out.extend_from_slice(&site);
+        out.extend_from_slice(&identity);
+        out.extend_from_slice(&namespace);
+    }
+    let digest: [u8; DIGEST] = Sha256::digest(&out).into();
+    out.extend_from_slice(&digest);
+    Ok(out)
+}
+
+fn decode_namespaces(
+    data: &[u8],
+    checkpoint: &[u8; DIGEST],
+    machine: &[u8],
+    r: &local::ExecuteRequest,
+) -> Result<NamespaceMap> {
+    ensure!(
+        data.len() >= NAMESPACE_FIXED + DIGEST && data.len() <= MAX_NAMESPACE_FILE as usize,
+        "invalid namespace metadata size"
+    );
+    let payload = &data[..data.len() - DIGEST];
+    let digest: [u8; DIGEST] = Sha256::digest(payload).into();
+    ensure!(
+        digest.as_slice() == &data[data.len() - DIGEST..],
+        "namespace metadata checksum"
+    );
+    let mut pos = 0;
+    ensure!(
+        &array_at::<8>(payload, &mut pos)? == NAMESPACE_MAGIC,
+        "invalid namespace metadata magic"
+    );
+    ensure!(
+        &array_at::<DIGEST>(payload, &mut pos)? == checkpoint,
+        "namespace metadata checkpoint mismatch"
+    );
+    ensure!(
+        bytes_at(payload, &mut pos, 16)? == machine,
+        "namespace metadata machine mismatch"
+    );
+    let assignment = array_at::<16>(payload, &mut pos)?;
+    let resource = array_at::<16>(payload, &mut pos)?;
+    let revision = u64_at(payload, &mut pos)?;
+    let content = array_at::<DIGEST>(payload, &mut pos)?;
+    let artifact = array_at::<DIGEST>(payload, &mut pos)?;
+    let count = usize::from(u16_at(payload, &mut pos)?);
+    ensure!(count <= MAX_NAMESPACES, "too many namespaces");
+    ensure!(
+        payload.len() == NAMESPACE_FIXED + count * NAMESPACE_ENTRY,
+        "namespace metadata length"
+    );
+    let i = r.instruction.as_ref().context("missing instruction")?;
+    let v = i.desired.as_ref().context("missing version")?;
+    let t = v.target.as_ref().context("missing target")?;
+    ensure!(
+        t.module == pb::Module::Cdn as i32
+            && machine.len() == 16
+            && assignment.as_slice() == t.assignment_id
+            && resource.as_slice() == t.resource_id
+            && revision == v.revision
+            && content.as_slice() == v.content_sha256
+            && artifact.as_slice() == i.artifact_sha256,
+        "namespace metadata binding mismatch"
+    );
+    let mut routes = HashMap::with_capacity(count);
+    for _ in 0..count {
+        let site = array_at::<16>(payload, &mut pos)?;
+        let identity = array_at::<DIGEST>(payload, &mut pos)?;
+        let namespace = array_at::<DIGEST>(payload, &mut pos)?;
+        ensure!(namespace.iter().any(|byte| *byte != 0), "empty namespace");
+        ensure!(
+            routes.insert(site, (identity, namespace)).is_none(),
+            "duplicate site namespace"
+        );
+    }
+    ensure!(pos == payload.len(), "trailing namespace metadata");
+    Ok(NamespaceMap { routes })
+}
+
+fn load_namespaces(
+    cfg: &Config,
+    checkpoint: &[u8],
+    request: &local::ExecuteRequest,
+) -> Result<NamespaceMap> {
+    let data = read_private_exact(&cfg.dir.join("namespaces.bin"), MAX_NAMESPACE_FILE)?;
+    let digest: [u8; DIGEST] = Sha256::digest(checkpoint).into();
+    decode_namespaces(&data, &digest, &cfg.machine, request)
+}
+
+fn random_namespace() -> Result<[u8; 32]> {
+    loop {
+        let mut namespace = [0u8; 32];
+        openssl::rand::rand_bytes(&mut namespace)?;
+        if namespace.iter().any(|byte| *byte != 0) {
+            return Ok(namespace);
+        }
+    }
+}
 pub struct Runtime {
     pub cfg: Config,
     pub current: ArcSwapOption<Snapshot>,
@@ -135,7 +375,12 @@ pub struct Runtime {
     pub inflight: AtomicU64,
 }
 
-fn load_route(cfg: &Config, s: &artifact::Site, previous: Option<&Snapshot>) -> Result<Route> {
+fn load_route(
+    cfg: &Config,
+    s: &artifact::Site,
+    previous: Option<&Snapshot>,
+    recovered: Option<&NamespaceMap>,
+) -> Result<Route> {
     let binding = Binding {
         project: s.project_id.as_slice().try_into()?,
         site: s.id.as_slice().try_into()?,
@@ -238,17 +483,21 @@ fn load_route(cfg: &Config, s: &artifact::Site, previous: Option<&Snapshot>) -> 
         hash.update(host);
     }
     let content_identity: [u8; 32] = hash.finalize().into();
-    // Reuse only across consecutive compatible releases. Replaying an older
-    // namespace after a purge must never make its retired entries readable.
-    let mut namespace = [0; 32];
-    if let Some(active) = previous
+    // Reuse only across consecutive compatible releases or a verified copy
+    // of the committed snapshot. Replaying an older namespace after a purge
+    // must never make its retired entries readable.
+    let namespace = if let Some(active) = previous
         .and_then(|snapshot| snapshot.route(&s.verified_hosts[0]))
         .filter(|old| old.content_identity == content_identity)
     {
-        namespace = active.namespace;
+        active.namespace
+    } else if let Some(namespace) =
+        recovered.and_then(|map| map.lookup(&binding.site, &content_identity))
+    {
+        namespace
     } else {
-        openssl::rand::rand_bytes(&mut namespace)?;
-    }
+        random_namespace()?
+    };
     Ok(Route {
         binding,
         chain,
@@ -272,14 +521,29 @@ impl Runtime {
         let mut last = None;
         let path = cfg.dir.join("current.pb");
         if path.try_exists()? {
-            let r = local::ExecuteRequest::decode(read_private(&path, 8192)?.as_slice())?;
+            let checkpoint = read_private(&path, 8192)?;
+            let r = local::ExecuteRequest::decode(checkpoint.as_slice())?;
             let i = r.instruction.as_ref().context("bad checkpoint")?;
             ensure!(
                 i.desired.as_ref().and_then(|v| v.target.as_ref()).is_some(),
                 "bad checkpoint"
             );
+            let recovered = match fs::symlink_metadata(cfg.dir.join("namespaces.bin")) {
+                Ok(_) => match load_namespaces(&cfg, &checkpoint, &r) {
+                    Ok(map) => map,
+                    Err(_) => {
+                        eprintln!("stored CDN cache namespaces unavailable");
+                        NamespaceMap::default()
+                    }
+                },
+                Err(error) if error.kind() == ErrorKind::NotFound => NamespaceMap::default(),
+                Err(_) => {
+                    eprintln!("stored CDN cache namespaces unavailable");
+                    NamespaceMap::default()
+                }
+            };
             // An expired or unavailable certificate must not block a new deployment.
-            match Self::load(&cfg, &r, true, None) {
+            match Self::load_with(&cfg, &r, true, None, Some(&recovered)) {
                 Ok(snapshot) => active = Some(Arc::new(snapshot)),
                 Err(_) => eprintln!("stored CDN version unavailable, waiting for a valid release"),
             }
@@ -299,6 +563,16 @@ impl Runtime {
         req: &local::ExecuteRequest,
         recover: bool,
         previous: Option<&Snapshot>,
+    ) -> Result<Snapshot> {
+        Self::load_with(cfg, req, recover, previous, None)
+    }
+
+    fn load_with(
+        cfg: &Config,
+        req: &local::ExecuteRequest,
+        recover: bool,
+        previous: Option<&Snapshot>,
+        recovered: Option<&NamespaceMap>,
     ) -> Result<Snapshot> {
         let i = req.instruction.as_ref().context("missing instruction")?;
         let v = i.desired.as_ref().context("missing version")?;
@@ -377,7 +651,7 @@ impl Runtime {
                     "duplicate host or limit exceeded"
                 );
             }
-            let route = match load_route(cfg, s, previous) {
+            let route = match load_route(cfg, s, previous, recovered) {
                 Ok(route) => Arc::new(route),
                 Err(_) if recover => {
                     degraded = true;
@@ -401,20 +675,379 @@ impl Runtime {
             deadline,
         })
     }
-    pub fn persist(&self, r: &local::ExecuteRequest) -> Result<()> {
-        let tmp = self.cfg.dir.join("next.pb");
-        if tmp.try_exists()? {
-            fs::remove_file(&tmp)?;
-        }
-        let mut f = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(&r.encode_to_vec())?;
-        f.sync_all()?;
-        fs::rename(tmp, self.cfg.dir.join("current.pb"))?;
-        File::open(&self.cfg.dir)?.sync_all()?;
+    pub fn persist(&self, r: &local::ExecuteRequest, snapshot: &Snapshot) -> Result<()> {
+        let checkpoint = r.encode_to_vec();
+        let digest: [u8; DIGEST] = Sha256::digest(&checkpoint).into();
+        let namespaces = encode_namespaces(&digest, &self.cfg.machine, r, snapshot)?;
+        // Leave the committed checkpoint unchanged if either write fails. A
+        // namespace file ahead of the checkpoint cannot match it and is ignored.
+        write_private_atomic(&self.cfg.dir, "namespaces.bin", &namespaces)?;
+        write_private_atomic(&self.cfg.dir, "current.pb", &checkpoint)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openssl::{
+        bn::BigNum,
+        ec::{EcGroup, EcKey},
+        nid::Nid,
+        x509::{X509NameBuilder, extension::SubjectAlternativeName},
+    };
+    use std::{
+        os::unix::fs::{DirBuilderExt, MetadataExt},
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
+    const MACHINE: [u8; 16] = [0x11; 16];
+    const SITE: [u8; 16] = [0x21; 16];
+    const PROJECT: [u8; 16] = [0x31; 16];
+    const ENTITLEMENT: [u8; 16] = [0x41; 16];
+
+    struct TempState(PathBuf);
+    impl TempState {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "edge-cdn-snapshot-{tag}-{}-{}",
+                std::process::id(),
+                NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(path.join("certs"))
+                .unwrap();
+            fs::set_permissions(path.join("certs"), fs::Permissions::from_mode(0o700)).unwrap();
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(path.join("artifacts"))
+                .unwrap();
+            fs::set_permissions(path.join("artifacts"), fs::Permissions::from_mode(0o700)).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for TempState {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_private(path: &Path, data: &[u8]) {
+        fs::write(path, data).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    fn config(state: &TempState) -> Config {
+        Config {
+            dir: state.0.clone(),
+            machine: MACHINE.to_vec(),
+            listen: "127.0.0.1:18443".parse().unwrap(),
+            origins: ["127.0.0.1:18092", "127.0.0.1:18093"]
+                .into_iter()
+                .map(|origin| origin.parse().unwrap())
+                .collect(),
+            access_log: false,
+            cache_dir: None,
+            cache_bytes: crate::cache::DEFAULT_DISK_BYTES,
+        }
+    }
+
+    fn certificate(state: &TempState) -> [u8; 32] {
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let ec = EcKey::generate(&group).unwrap();
+        let key = PKey::from_ec_key(ec).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "a.test").unwrap();
+        let name = name.build();
+        let mut builder = X509::builder().unwrap();
+        builder.set_version(2).unwrap();
+        let serial = BigNum::from_u32(1).unwrap().to_asn1_integer().unwrap();
+        builder.set_serial_number(&serial).unwrap();
+        builder.set_subject_name(&name).unwrap();
+        builder.set_issuer_name(&name).unwrap();
+        builder.set_pubkey(&key).unwrap();
+        let now = now_ms() / 1000;
+        builder
+            .set_not_before(&Asn1Time::from_unix(now - 60).unwrap())
+            .unwrap();
+        builder
+            .set_not_after(&Asn1Time::from_unix(now + 3600).unwrap())
+            .unwrap();
+        let san = SubjectAlternativeName::new()
+            .dns("a.test")
+            .build(&builder.x509v3_context(None, None))
+            .unwrap();
+        builder.append_extension(san).unwrap();
+        builder.sign(&key, MessageDigest::sha256()).unwrap();
+        let cert = builder.build();
+        let fingerprint: [u8; 32] = cert
+            .digest(MessageDigest::sha256())
+            .unwrap()
+            .as_ref()
+            .try_into()
+            .unwrap();
+        let id = hex::encode(fingerprint);
+        write_private(
+            &state.0.join("certs").join(format!("{id}.crt")),
+            &cert.to_pem().unwrap(),
+        );
+        write_private(
+            &state.0.join("certs").join(format!("{id}.key")),
+            &key.private_key_to_pem_pkcs8().unwrap(),
+        );
+        fingerprint
+    }
+
+    fn identifier(tag: u8, revision: u64) -> Vec<u8> {
+        let mut value = vec![tag; 16];
+        value[8..].copy_from_slice(&revision.to_be_bytes());
+        value
+    }
+
+    fn request(
+        state: &TempState,
+        fingerprint: &[u8; 32],
+        revision: u64,
+        cache_namespace: [u8; 16],
+        origin_port: u32,
+    ) -> local::ExecuteRequest {
+        let address = vec![127, 0, 0, 1];
+        let listener = artifact::Listener {
+            address: address.clone(),
+            port: 18443,
+            transport: artifact::listener::Transport::Tcp as i32,
+            ipv6_only: false,
+        };
+        let site = artifact::Site {
+            id: SITE.to_vec(),
+            revision,
+            verified_hosts: vec!["a.test".to_owned()],
+            entitlement_id: ENTITLEMENT.to_vec(),
+            cache_namespace: cache_namespace.to_vec(),
+            project_id: PROJECT.to_vec(),
+            backend: Some(artifact::site::Backend::HttpOrigin(artifact::CdnOrigin {
+                address,
+                port: origin_port,
+                host: "origin.test".to_owned(),
+                tls_name: String::new(),
+            })),
+            certificate_sha256: fingerprint.to_vec(),
+            public_cache_ttl_seconds: 60,
+            ..Default::default()
+        };
+        let plan = artifact::CdnPlan {
+            listeners: vec![listener],
+            sites: vec![site],
+            ..Default::default()
+        };
+        let content: [u8; 32] = Sha256::digest(plan.encode_to_vec()).into();
+        let version = pb::Version {
+            target: Some(pb::Target {
+                module: pb::Module::Cdn as i32,
+                resource_id: identifier(0x51, 0),
+                assignment_id: identifier(0x61, 0),
+            }),
+            revision,
+            content_sha256: content.to_vec(),
+        };
+        let now = now_ms();
+        let manifest = artifact::Manifest {
+            machine_id: MACHINE.to_vec(),
+            desired: Some(version.clone()),
+            schema_version: SCHEMA,
+            expires_at_ms: now + 600_000,
+            payload: Some(artifact::manifest::Payload::Cdn(plan)),
+        };
+        let raw = manifest.encode_to_vec();
+        let encoded: [u8; 32] = Sha256::digest(&raw).into();
+        write_private(&state.0.join("artifacts").join(hex::encode(encoded)), &raw);
+        local::ExecuteRequest {
+            instruction: Some(pb::Instruction {
+                job_id: identifier(0x71, revision),
+                coordinator_epoch: 1,
+                phase: pb::Phase::Apply as i32,
+                desired: Some(version),
+                base_revision: 0,
+                artifact_id: identifier(0x81, revision),
+                artifact_sha256: encoded.to_vec(),
+                execute_before_unix: now / 1000 + 600,
+                full_snapshot: true,
+                operation_id: identifier(0x91, revision),
+                routing: None,
+            }),
+            session_epoch: 1,
+            local_handle: encoded.to_vec(),
+            schema_version: SCHEMA,
+        }
+    }
+
+    fn namespace(runtime: &Runtime) -> [u8; 32] {
+        runtime
+            .current
+            .load_full()
+            .expect("active snapshot")
+            .route("a.test")
+            .expect("active route")
+            .namespace
+    }
+
+    fn apply_and_persist(
+        runtime: &Runtime,
+        state: &TempState,
+        fingerprint: &[u8; 32],
+        revision: u64,
+        cache_namespace: [u8; 16],
+        origin_port: u32,
+    ) -> [u8; 32] {
+        let request = request(state, fingerprint, revision, cache_namespace, origin_port);
+        let snapshot = Runtime::load(
+            &runtime.cfg,
+            &request,
+            false,
+            runtime.current.load_full().as_deref(),
+        )
+        .unwrap();
+        let root = snapshot.route("a.test").unwrap().namespace;
+        runtime.persist(&request, &snapshot).unwrap();
+        root
+    }
+
+    #[test]
+    fn cold_restart_reuses_only_the_committed_namespace() {
+        let state = TempState::new("restart");
+        let fingerprint = certificate(&state);
+        let runtime = Runtime::open(config(&state)).unwrap();
+        let committed = apply_and_persist(&runtime, &state, &fingerprint, 1, [0xac; 16], 18092);
+        drop(runtime);
+
+        let reopened = Runtime::open(config(&state)).unwrap();
+        assert_eq!(namespace(&reopened), committed);
+        assert!(!reopened.current.load_full().unwrap().degraded);
+        assert_eq!(
+            fs::metadata(state.0.join("namespaces.bin")).unwrap().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(state.0.join("current.pb")).unwrap().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn restart_and_rollback_never_revive_a_retired_namespace() {
+        let state = TempState::new("rollback");
+        let fingerprint = certificate(&state);
+        let runtime = Runtime::open(config(&state)).unwrap();
+        let first = apply_and_persist(&runtime, &state, &fingerprint, 1, [0xac; 16], 18092);
+        drop(runtime);
+
+        let second_runtime = Runtime::open(config(&state)).unwrap();
+        assert_eq!(namespace(&second_runtime), first);
+        let changed = request(&state, &fingerprint, 2, [0xcd; 16], 18093);
+        let second_snapshot = Runtime::load(
+            &second_runtime.cfg,
+            &changed,
+            false,
+            second_runtime.current.load_full().as_deref(),
+        )
+        .unwrap();
+        let second = second_snapshot.route("a.test").unwrap().namespace;
+        assert_ne!(second, first);
+        second_runtime.persist(&changed, &second_snapshot).unwrap();
+        drop(second_runtime);
+
+        let second_restart = Runtime::open(config(&state)).unwrap();
+        assert_eq!(namespace(&second_restart), second);
+        let rollback_request = request(&state, &fingerprint, 3, [0xac; 16], 18092);
+        let rollback_snapshot = Runtime::load(
+            &second_restart.cfg,
+            &rollback_request,
+            false,
+            second_restart.current.load_full().as_deref(),
+        )
+        .unwrap();
+        let retired = rollback_snapshot.route("a.test").unwrap().namespace;
+        assert_ne!(retired, first);
+        assert_ne!(retired, second);
+        second_restart
+            .persist(&rollback_request, &rollback_snapshot)
+            .unwrap();
+        drop(second_restart);
+
+        let rollback_restart = Runtime::open(config(&state)).unwrap();
+        assert_eq!(namespace(&rollback_restart), retired);
+        assert_ne!(namespace(&rollback_restart), first);
+    }
+
+    #[test]
+    fn missing_corrupt_or_unsafe_namespace_metadata_fails_closed() {
+        let state = TempState::new("metadata");
+        let fingerprint = certificate(&state);
+        let runtime = Runtime::open(config(&state)).unwrap();
+        let committed = apply_and_persist(&runtime, &state, &fingerprint, 1, [0xac; 16], 18092);
+        drop(runtime);
+        let path = state.0.join("namespaces.bin");
+        let valid = fs::read(&path).unwrap();
+
+        fs::remove_file(&path).unwrap();
+        let missing = Runtime::open(config(&state)).unwrap();
+        assert_ne!(namespace(&missing), committed);
+        drop(missing);
+        write_private(&path, &valid);
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let unsafe_mode = Runtime::open(config(&state)).unwrap();
+        assert_ne!(namespace(&unsafe_mode), committed);
+        drop(unsafe_mode);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let mut corrupt = valid.clone();
+        corrupt[20] ^= 1;
+        fs::write(&path, &corrupt).unwrap();
+        let corrupted = Runtime::open(config(&state)).unwrap();
+        assert_ne!(namespace(&corrupted), committed);
+        drop(corrupted);
+
+        let outside = state.0.join("outside");
+        write_private(&outside, &valid);
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        let linked = Runtime::open(config(&state)).unwrap();
+        assert_ne!(namespace(&linked), committed);
+    }
+
+    #[test]
+    fn stale_well_formed_namespace_metadata_fails_closed() {
+        let state = TempState::new("stale-metadata");
+        let fingerprint = certificate(&state);
+        let runtime = Runtime::open(config(&state)).unwrap();
+        let first = apply_and_persist(&runtime, &state, &fingerprint, 1, [0xac; 16], 18092);
+        drop(runtime);
+        let old_mapping = fs::read(state.0.join("namespaces.bin")).unwrap();
+
+        let changed_runtime = Runtime::open(config(&state)).unwrap();
+        let changed = request(&state, &fingerprint, 2, [0xcd; 16], 18093);
+        let changed_snapshot = Runtime::load(
+            &changed_runtime.cfg,
+            &changed,
+            false,
+            changed_runtime.current.load_full().as_deref(),
+        )
+        .unwrap();
+        let second = changed_snapshot.route("a.test").unwrap().namespace;
+        changed_runtime
+            .persist(&changed, &changed_snapshot)
+            .unwrap();
+        drop(changed_runtime);
+
+        write_private(&state.0.join("namespaces.bin"), &old_mapping);
+        let reopened = Runtime::open(config(&state)).unwrap();
+        assert_ne!(namespace(&reopened), first);
+        assert_ne!(namespace(&reopened), second);
     }
 }
