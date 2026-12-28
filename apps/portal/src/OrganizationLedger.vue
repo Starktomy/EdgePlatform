@@ -54,6 +54,7 @@ const subscriptions = ref<InstanceType<typeof Subscriptions>>()
 const cdn = ref<InstanceType<typeof CDNSites>>()
 const usage = ref<InstanceType<typeof UsagePanel>>()
 const sandbox = computed(() => methods.items.find(v => v.id && v.name === '本地模拟支付'))
+const recurringMethods = computed(() => methods.items.filter(method => method.provider === 'stripe'))
 // A dropped response can be retried with the original key. Rotate it only
 // after the API explicitly rejects an expired payment attempt.
 const replacements = new Map<string, string>()
@@ -67,6 +68,10 @@ const refundOrder = ref<Order>()
 const refundAmount = ref('')
 const refundReason = ref('')
 const refundDialog = ref<HTMLDialogElement>()
+const autoDialog = ref<HTMLDialogElement>()
+const autoContract = ref<Contract>()
+const autoChannel = ref('')
+const autoPaymentMethod = ref('')
 let active: AbortController | undefined
 onScopeDispose(() => {
   active?.abort()
@@ -258,6 +263,69 @@ async function renew(contract: Contract) {
     }
   }
 }
+
+function openAutoRenew(contract: Contract) {
+  if (!contract.price_id || !recurringMethods.value.length) return
+  autoContract.value = contract
+  autoChannel.value = recurringMethods.value[0].id
+  autoPaymentMethod.value = ''
+  autoDialog.value?.showModal()
+}
+
+async function configureAutoRenew() {
+  const contract = autoContract.value
+  const order = orders.items.find(item => item.id === contract?.order_id)
+  if (!contract?.price_id || !order || !autoChannel.value || !autoPaymentMethod.value.trim()) {
+    error.value = '请选择支付渠道并填写有效的 Stripe 支付方式引用。'
+    return
+  }
+  const control = new AbortController()
+  active = control
+  paying.value = contract.id
+  error.value = notice.value = ''
+  try {
+    await request(props.prefix + '/contracts/' + contract.id + '/renewal-mandates', {
+      method: 'POST', csrf: props.csrf, signal: control.signal, key: crypto.randomUUID(),
+      body: { channel_id: autoChannel.value, payment_method_ref: autoPaymentMethod.value.trim(),
+        price_id: contract.price_id, max_minor: order.amount_minor }
+    })
+    autoPaymentMethod.value = ''
+    autoContract.value = undefined
+    autoDialog.value?.close()
+    notice.value = '自动续费已开启。到期前将以授权限额自动续费同一合同。'
+  } catch (err) {
+    if (control === active) error.value = message(err)
+  } finally {
+    if (control === active) {
+      active = undefined
+      paying.value = ''
+      void contracts.refresh()
+    }
+  }
+}
+
+async function disableAutoRenew(contract: Contract) {
+  if (paying.value) return
+  const control = new AbortController()
+  active = control
+  paying.value = contract.id
+  error.value = notice.value = ''
+  try {
+    await request(props.prefix + '/contracts/' + contract.id, {
+      method: 'PATCH', csrf: props.csrf, signal: control.signal, key: crypto.randomUUID(),
+      ifMatch: '*', body: { auto_renew: false }
+    })
+    notice.value = '自动续费已关闭。'
+  } catch (err) {
+    if (control === active) error.value = message(err)
+  } finally {
+    if (control === active) {
+      active = undefined
+      paying.value = ''
+      void contracts.refresh()
+    }
+  }
+}
 </script>
 
 <template>
@@ -309,6 +377,19 @@ async function renew(contract: Contract) {
           <button class="quiet" type="button" :disabled="!!paying" @click="refundDialog?.close(); refundOrder = undefined">取消</button>
           <button type="submit" :disabled="!!paying">{{ paying === refundOrder.id ? '提交中…' : '提交退款申请' }}</button>
         </div>
+      </form>
+    </template>
+  </dialog>
+
+  <dialog ref="autoDialog" class="payment-dialog" aria-labelledby="auto-title" @cancel="autoContract = undefined">
+    <h2 id="auto-title">开启自动续费</h2>
+    <template v-if="autoContract">
+      <p class="muted">合同 <code>{{ autoContract.id }}</code></p>
+      <form @submit.prevent="configureAutoRenew">
+        <label>支付渠道<select v-model="autoChannel" required :disabled="!!paying"><option v-for="method in recurringMethods" :key="method.id" :value="method.id">{{ method.name }}</option></select></label>
+        <label>Stripe 支付方式引用<input v-model.trim="autoPaymentMethod" required autocomplete="off" placeholder="pm_..." :disabled="!!paying"/></label>
+        <p class="muted">系统会创建独立 Stripe Customer，并以订单金额作为最高扣款限额。关闭自动续费后不会再发起新扣款。</p>
+        <div class="row"><button class="quiet" type="button" :disabled="!!paying" @click="autoDialog?.close(); autoContract = undefined">取消</button><button type="submit" :disabled="!!paying">确认开启</button></div>
       </form>
     </template>
   </dialog>
@@ -369,7 +450,7 @@ async function renew(contract: Contract) {
               <span class="muted" v-if="contract.auto_renew"> 自动续约</span>
             </div>
           </td>
-          <td data-label="操作"><button v-if="contract.price_id && contract.state === 'active'" class="quiet" type="button" :disabled="!!paying" @click="renew(contract)">{{ paying === contract.id ? '处理中…' : '续费' }}</button><span v-else class="muted">—</span></td>
+          <td data-label="操作" class="contract-actions"><button v-if="contract.price_id && contract.state === 'active'" class="quiet" type="button" :disabled="!!paying" @click="renew(contract)">{{ paying === contract.id ? '处理中…' : '续费' }}</button><button v-if="contract.auto_renew" class="quiet" type="button" :disabled="!!paying" @click="disableAutoRenew(contract)">关闭自动续费</button><button v-else-if="contract.price_id && contract.state === 'active' && recurringMethods.length" class="quiet" type="button" :disabled="!!paying" @click="openAutoRenew(contract)">开启自动续费</button></td>
         </tr>
       </tbody>
     </table>

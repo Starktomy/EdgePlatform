@@ -85,3 +85,29 @@ func runFulfillment(ctx context.Context, shop *commerce.Service) {
 		}
 	}
 }
+
+func runRenewals(ctx context.Context, shop *commerce.Service) {
+	timer := time.NewTimer(15 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		call, cancel := context.WithTimeout(ctx, 30*time.Second)
+		processed, err := shop.ProcessRenewals(call, 4)
+		cancel()
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			log.Printf("Renewal attempt failed (%T), will retry", err)
+			timer.Reset(5 * time.Second)
+		case processed > 0:
+			timer.Reset(time.Second)
+		default:
+			timer.Reset(15 * time.Second)
+		}
+	}
+}

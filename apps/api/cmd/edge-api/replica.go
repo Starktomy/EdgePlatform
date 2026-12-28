@@ -336,6 +336,7 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 	failures := make(chan error, 3)
 	var workers sync.WaitGroup
 	workers.Go(func() { runFulfillment(ctx, services.shop) })
+	workers.Go(func() { runRenewals(ctx, services.shop) })
 	workers.Go(func() { services.cdn.RunACME(ctx, 15*time.Second) })
 	workers.Go(func() { services.cdn.RunLeaseRenewals(ctx) })
 	for i, s := range servers {

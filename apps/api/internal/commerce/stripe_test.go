@@ -236,3 +236,124 @@ func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
 		t.Fatalf("payment state after refund = %q, %v", state, err)
 	}
 }
+
+func TestStripeAutoRenewalChargesOffSessionOnce(t *testing.T) {
+	var customers, intents atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/customers":
+			customers.Add(1)
+			_ = r.ParseForm()
+			if r.Form.Get("payment_method") != "pm_renew_test" ||
+				r.Header.Get("Idempotency-Key") == "" {
+				http.Error(w, "bad customer", http.StatusBadRequest)
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":"cus_renew_test"}`)
+		case "/v1/payment_intents":
+			intents.Add(1)
+			_ = r.ParseForm()
+			if r.Form.Get("off_session") != "true" || r.Form.Get("confirm") != "true" ||
+				r.Form.Get("customer") != "cus_renew_test" || r.Form.Get("payment_method") != "pm_renew_test" ||
+				!strings.HasPrefix(r.Header.Get("Idempotency-Key"), "edge-renew-") {
+				http.Error(w, "bad intent", http.StatusBadRequest)
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":"pi_renew_test","status":"succeeded"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	configPath, _ := writeStripeConfig(t, server.URL)
+	db := isolatedDB(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	svc := New(db)
+	if err := svc.SeedCatalog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	plans, err := svc.Catalog(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	org, project, user, staff := newID(), newID(), newID(), newID()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO organizations(id,name) VALUES(UNHEX(?),'renewal')", org)
+	exec("INSERT INTO projects(id,org_id,name) VALUES(UNHEX(?),UNHEX(?),'default')", project, org)
+	exec("INSERT INTO identities(id,audience,email_key,auth_epoch) VALUES(UNHEX(?),'customer',?,1)", user, user+"@example.test")
+	exec("INSERT INTO memberships(org_id,user_id,role_key) VALUES(UNHEX(?),UNHEX(?),'owner')", org, user)
+	exec("INSERT INTO identities(id,audience,email_key,auth_epoch) VALUES(UNHEX(?),'staff',?,1)", staff, staff+"@example.test")
+	exec(`INSERT INTO staff_roles(id,identity_id,audience,role_key,scope_id)
+ VALUES(UNHEX(?),UNHEX(?),'staff','finance',UNHEX(REPEAT('00',16)))`, newID(), staff)
+	quote, err := svc.Quote(ctx, user, org, newID(), QuoteInput{Currency: "CNY", ProjectID: project,
+		Items: []QuoteItem{{PriceID: plans[0].Prices[0].ID, Quantity: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	orderID, err := svc.Place(ctx, user, org, newID(), quote.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.SeedSandbox(ctx); err != nil {
+		t.Fatal(err)
+	}
+	methods, err := svc.PaymentMethods(ctx, user, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sandboxID string
+	for _, method := range methods {
+		if method.Provider == "sandbox" {
+			sandboxID = method.ID
+		}
+	}
+	if _, err = svc.CheckoutSandbox(ctx, user, org, orderID, sandboxID, "initial-payment"); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := svc.FulfillNext(ctx); err != nil || !found {
+		t.Fatalf("initial fulfillment = %t, %v", found, err)
+	}
+	channel, err := svc.CreatePaymentChannel(ctx, staff, "renewal-channel", "stripe", "renewal",
+		"file:"+configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contractID, priceID string
+	var secondsBefore int64
+	if err = db.QueryRowContext(ctx, `SELECT LOWER(HEX(c.id)),LOWER(HEX(pr.id)),
+ TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(6),c.valid_until)
+ FROM contracts c JOIN order_items i ON i.id=c.original_item JOIN prices pr ON pr.plan_version=c.plan_version
+ WHERE i.order_id=UNHEX(?) AND pr.period_key='month' LIMIT 1`, orderID).Scan(&contractID, &priceID, &secondsBefore); err != nil {
+		t.Fatal(err)
+	}
+	amount, _ := strconv.ParseInt(quote.AmountMinor, 10, 64)
+	mandate, err := svc.ConfigureRenewalMandate(ctx, user, org, contractID, "renewal-mandate",
+		channel.ID, "pm_renew_test", priceID, amount)
+	if err != nil || !mandate.AutoRenew || customers.Load() != 1 {
+		t.Fatalf("mandate = %+v, %v, customers=%d", mandate, err, customers.Load())
+	}
+	exec("UPDATE renewal_mandates SET next_due_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE id=UNHEX(?)", mandate.ID)
+	processed, err := svc.ProcessRenewals(ctx, 1)
+	if err != nil || processed != 1 || intents.Load() != 1 {
+		t.Fatalf("renewal processing = %d, %v, intents=%d", processed, err, intents.Load())
+	}
+	var secondsAfter int64
+	if err = db.QueryRowContext(ctx, `SELECT TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(6),valid_until) FROM contracts WHERE id=UNHEX(?)`, contractID).
+		Scan(&secondsAfter); err != nil || secondsAfter < secondsBefore+27*86400 {
+		t.Fatalf("renewal expiry before=%d after=%d err=%v", secondsBefore, secondsAfter, err)
+	}
+	processed, err = svc.ProcessRenewals(ctx, 1)
+	if err != nil || processed != 0 || intents.Load() != 1 {
+		t.Fatalf("duplicate renewal processing = %d, %v, intents=%d", processed, err, intents.Load())
+	}
+	var paymentCount int
+	if err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM payments WHERE order_id<>UNHEX(?)", orderID).Scan(&paymentCount); err != nil || paymentCount != 1 {
+		t.Fatalf("renewal payment count = %d, %v", paymentCount, err)
+	}
+}

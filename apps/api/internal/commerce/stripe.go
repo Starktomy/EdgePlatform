@@ -54,6 +54,15 @@ type stripeRefund struct {
 	Status string `json:"status"`
 }
 
+type stripePaymentIntent struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+type stripeCustomer struct {
+	ID string `json:"id"`
+}
+
 func loadStripeProvider(signingRef string) (*stripeProvider, error) {
 	if !strings.HasPrefix(signingRef, "file:/") {
 		return nil, ErrInvalid
@@ -203,6 +212,79 @@ func (p *stripeProvider) createRefund(ctx context.Context, paymentIntent string,
 	return refund, nil
 }
 
+func (p *stripeProvider) createRecurringCustomer(ctx context.Context, paymentMethod, orgID, contractID string) (string, error) {
+	if !validExternalRef(paymentMethod) || !validID(orgID) || !validID(contractID) {
+		return "", ErrInvalid
+	}
+	form := url.Values{}
+	form.Set("payment_method", paymentMethod)
+	form.Set("invoice_settings[default_payment_method]", paymentMethod)
+	form.Set("metadata[org_id]", orgID)
+	form.Set("metadata[contract_id]", contractID)
+	endpoint := p.baseURL.ResolveReference(&url.URL{Path: "/v1/customers"})
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	request.Header.Set("Authorization", "Bearer "+string(p.secretKey))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	accountDigest := sha256.Sum256([]byte(paymentMethod))
+	request.Header.Set("Idempotency-Key", "edge-customer-"+contractID+"-"+fmt.Sprintf("%x", accountDigest[:8]))
+	response, err := p.client.Do(request)
+	if err != nil {
+		return "", ErrConflict
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(response.Body, maxPaymentHTTPBody+1))
+	if err != nil || len(raw) > maxPaymentHTTPBody || response.StatusCode != http.StatusOK {
+		return "", ErrConflict
+	}
+	var customer stripeCustomer
+	if json.Unmarshal(raw, &customer) != nil || !validExternalRef(customer.ID) {
+		return "", ErrConflict
+	}
+	return customer.ID, nil
+}
+
+func (p *stripeProvider) chargeOffSession(ctx context.Context, customer, paymentMethod, amountMinor, currency, attemptID, orderID string) (stripePaymentIntent, error) {
+	amount, err := paymentAmount(amountMinor)
+	if err != nil || !validExternalRef(customer) || !validExternalRef(paymentMethod) || !validID(attemptID) ||
+		!validID(orderID) || currency != "CNY" {
+		return stripePaymentIntent{}, ErrInvalid
+	}
+	form := url.Values{}
+	form.Set("amount", strconv.FormatInt(amount, 10))
+	form.Set("currency", strings.ToLower(currency))
+	form.Set("customer", customer)
+	form.Set("payment_method", paymentMethod)
+	form.Set("off_session", "true")
+	form.Set("confirm", "true")
+	form.Set("metadata[attempt_id]", attemptID)
+	form.Set("metadata[order_id]", orderID)
+	endpoint := p.baseURL.ResolveReference(&url.URL{Path: "/v1/payment_intents"})
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), strings.NewReader(form.Encode()))
+	if err != nil {
+		return stripePaymentIntent{}, err
+	}
+	request.Header.Set("Authorization", "Bearer "+string(p.secretKey))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Idempotency-Key", "edge-renew-"+attemptID)
+	response, err := p.client.Do(request)
+	if err != nil {
+		return stripePaymentIntent{}, ErrConflict
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(response.Body, maxPaymentHTTPBody+1))
+	if err != nil || len(raw) > maxPaymentHTTPBody || response.StatusCode != http.StatusOK {
+		return stripePaymentIntent{}, ErrConflict
+	}
+	var intent stripePaymentIntent
+	if json.Unmarshal(raw, &intent) != nil || !validExternalRef(intent.ID) || intent.Status == "" {
+		return stripePaymentIntent{}, ErrConflict
+	}
+	return intent, nil
+}
+
 func (p *stripeProvider) verifyWebhook(payload []byte, signature string) (PaymentEvent, error) {
 	var timestamp int64
 	var signatures [][]byte
@@ -247,34 +329,56 @@ func (p *stripeProvider) verifyWebhook(payload []byte, signature string) (Paymen
 		ID   string `json:"id"`
 		Type string `json:"type"`
 		Data struct {
-			Object struct {
-				ID                string            `json:"id"`
-				ClientReferenceID string            `json:"client_reference_id"`
-				PaymentIntent     string            `json:"payment_intent"`
-				PaymentStatus     string            `json:"payment_status"`
-				AmountTotal       int64             `json:"amount_total"`
-				Currency          string            `json:"currency"`
-				Metadata          map[string]string `json:"metadata"`
-			} `json:"object"`
+			Object json.RawMessage `json:"object"`
 		} `json:"data"`
 	}
-	if json.Unmarshal(payload, &event) != nil || event.ID == "" ||
-		event.Type != "checkout.session.completed" && event.Type != "checkout.session.async_payment_succeeded" {
+	if json.Unmarshal(payload, &event) != nil || event.ID == "" || len(event.Data.Object) == 0 {
 		return PaymentEvent{}, ErrInvalid
 	}
-	object := event.Data.Object
-	attemptID := object.ClientReferenceID
-	if attemptID == "" {
-		attemptID = object.Metadata["attempt_id"]
-	}
-	transactionID := object.PaymentIntent
-	if !validID(attemptID) || !validID(object.Metadata["order_id"]) || object.PaymentStatus != "paid" ||
-		object.AmountTotal <= 0 || object.Currency == "" || !validExternalRef(transactionID) {
+	switch event.Type {
+	case "checkout.session.completed", "checkout.session.async_payment_succeeded":
+		var object struct {
+			ID                string            `json:"id"`
+			ClientReferenceID string            `json:"client_reference_id"`
+			PaymentIntent     string            `json:"payment_intent"`
+			PaymentStatus     string            `json:"payment_status"`
+			AmountTotal       int64             `json:"amount_total"`
+			Currency          string            `json:"currency"`
+			Metadata          map[string]string `json:"metadata"`
+		}
+		if json.Unmarshal(event.Data.Object, &object) != nil || object.PaymentStatus != "paid" ||
+			object.AmountTotal <= 0 || object.Currency == "" || !validExternalRef(object.PaymentIntent) {
+			return PaymentEvent{}, ErrInvalid
+		}
+		attemptID := object.ClientReferenceID
+		if attemptID == "" {
+			attemptID = object.Metadata["attempt_id"]
+		}
+		if !validID(attemptID) || !validID(object.Metadata["order_id"]) {
+			return PaymentEvent{}, ErrInvalid
+		}
+		return PaymentEvent{AttemptID: attemptID, OrderID: object.Metadata["order_id"], EventID: event.ID,
+			TransactionID: object.PaymentIntent, AmountMinor: strconv.FormatInt(object.AmountTotal, 10),
+			Currency: strings.ToUpper(object.Currency)}, nil
+	case "payment_intent.succeeded":
+		var object struct {
+			ID       string            `json:"id"`
+			Status   string            `json:"status"`
+			Amount   int64             `json:"amount"`
+			Currency string            `json:"currency"`
+			Metadata map[string]string `json:"metadata"`
+		}
+		if json.Unmarshal(event.Data.Object, &object) != nil || object.Status != "succeeded" ||
+			object.Amount <= 0 || object.Currency == "" || !validID(object.Metadata["attempt_id"]) ||
+			!validID(object.Metadata["order_id"]) || !validExternalRef(object.ID) {
+			return PaymentEvent{}, ErrInvalid
+		}
+		return PaymentEvent{AttemptID: object.Metadata["attempt_id"], OrderID: object.Metadata["order_id"], EventID: event.ID,
+			TransactionID: object.ID, AmountMinor: strconv.FormatInt(object.Amount, 10),
+			Currency: strings.ToUpper(object.Currency)}, nil
+	default:
 		return PaymentEvent{}, ErrInvalid
 	}
-	return PaymentEvent{AttemptID: attemptID, OrderID: object.Metadata["order_id"], EventID: event.ID,
-		TransactionID: transactionID, AmountMinor: strconv.FormatInt(object.AmountTotal, 10),
-		Currency: strings.ToUpper(object.Currency)}, nil
 }
 
 func (s *Service) paymentProvider(ctx context.Context, userID, orgID, methodID string) (string, string, error) {

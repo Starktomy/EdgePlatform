@@ -202,6 +202,8 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "GET /api/v1/organizations/{org}/orders/{id}", true, s.detail)
 		s.route(routes, "GET /api/v1/organizations/{org}/contracts", true, s.contracts)
 		s.route(routes, "POST /api/v1/organizations/{org}/contracts/{id}/renewals", true, s.renewContract)
+		s.route(routes, "POST /api/v1/organizations/{org}/contracts/{id}/renewal-mandates", true, s.configureRenewalMandate)
+		s.route(routes, "PATCH /api/v1/organizations/{org}/contracts/{id}", true, s.setContractAutoRenew)
 		s.route(routes, "GET /api/v1/organizations/{org}/transactions", true, s.transactions)
 		s.route(routes, "GET /api/v1/organizations/{org}/refunds", true, s.refunds)
 		s.route(routes, "POST /api/v1/organizations/{org}/orders/{id}/refund-requests", true, s.requestRefund)
