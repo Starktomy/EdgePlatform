@@ -210,6 +210,23 @@ func testConfig(t *testing.T, dir string, port uint16, tlsOn bool) (*Config, []b
 	return &Config{Inbounds: []Inbound{inbound}, Users: []User{user}, Revoked: map[string]uint64{}, Until: now.Add(time.Hour)}, fingerprint, key
 }
 
+// Receiving an echo on the client need not wait for the server's Write
+// to return. The tracker accounts for the successfully written bytes.
+func waitEchoStats(t *testing.T, server *Runtime, key string, payload string) UserStats {
+	t.Helper()
+	size := uint64(len(payload))
+	for deadline := time.Now().Add(time.Second); ; {
+		stats := server.Stats(key)
+		if stats.Up == size && stats.Down == size {
+			return stats
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("want %d bytes each way, got %+v", size, stats)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestRuntimeVLESSHotUpdateAndRestart(t *testing.T) {
 	dir := t.TempDir()
 	targetPort, stop := startEcho(t)
@@ -233,7 +250,7 @@ func TestRuntimeVLESSHotUpdateAndRestart(t *testing.T) {
 	if err := echoRoundTrip(conn, "vless-plain"); err != nil {
 		t.Fatal(err)
 	}
-	if stats := runtime.Stats(key); stats.Up == 0 || stats.Down == 0 || stats.Active != 1 {
+	if stats := waitEchoStats(t, runtime, key, "vless-plain"); stats.Active != 1 {
 		t.Fatalf("stats = %+v", stats)
 	}
 

@@ -180,8 +180,8 @@ func TestTCPProtocolsRealConnections(t *testing.T) {
 			if err := echoRoundTrip(conn, protocol+"-ok"); err != nil {
 				t.Fatalf("%s connection: %v", protocol, err)
 			}
-			stats := server.Stats(cfg.Users[0].Key)
-			if stats.Active == 0 || (stats.Up == 0 && stats.Down == 0) {
+			stats := waitEchoStats(t, server, cfg.Users[0].Key, protocol+"-ok")
+			if stats.Active == 0 {
 				t.Fatalf("%s stats = %+v", protocol, stats)
 			}
 			_ = client
@@ -347,18 +347,7 @@ func TestNaiveRealConnection(t *testing.T) {
 	}
 	_ = badResponse.Body.Close()
 	_ = badWriter.Close()
-	// The HTTP/2 client can read the echo while Flush is still returning
-	// on the server. The tracker counts bytes only after a successful Write.
-	for deadline := time.Now().Add(time.Second); ; {
-		stats := server.Stats(cfg.Users[0].Key)
-		if stats.Up == 8 && stats.Down == 8 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("naive stats = %+v", stats)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitEchoStats(t, server, cfg.Users[0].Key, "naive-ok")
 }
 
 func alternativeMaterial(protocol string) []byte {
