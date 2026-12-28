@@ -1,7 +1,7 @@
 MODULES = ./contracts/... ./apps/api/... ./apps/node/... ./apps/proxy/...
 export GOTOOLCHAIN ?= go1.27.5
 
-.PHONY: generate proto check test schema docs web dev smoke integration browser
+.PHONY: generate proto check test schema docs web dev smoke integration browser routing-integration
 generate:
 	python3 tools/models.py
 proto:
@@ -26,7 +26,14 @@ smoke: web
 browser: web
 	bash tools/dev.sh browser
 integration: schema smoke
-	EDGE_FLEET_TEST_SOCKET="$${TEST_DB_SOCKET}" IDENTITY_TEST_DB_SOCKET="$${TEST_DB_SOCKET}" EDGE_COMMERCE_TEST_SOCKET="$${TEST_DB_SOCKET}" EDGE_CDN_TEST_SOCKET="$${TEST_DB_SOCKET}" go test -count=1 -race ./apps/api/...
+	EDGE_FLEET_TEST_SOCKET="$${TEST_DB_SOCKET}" IDENTITY_TEST_DB_SOCKET="$${TEST_DB_SOCKET}" \
+	EDGE_ROUTING_TEST_SOCKET="$${TEST_DB_SOCKET}" EDGE_SUBSCRIPTION_TEST_SOCKET="$${TEST_DB_SOCKET}" \
+	EDGE_COMMERCE_TEST_SOCKET="$${TEST_DB_SOCKET}" EDGE_CDN_TEST_SOCKET="$${TEST_DB_SOCKET}" \
+	go test -count=1 -race ./apps/api/...
+
+routing-integration:
+	@for tool in bird birdc ip unshare nsenter; do command -v "$$tool" >/dev/null || { echo "Missing $$tool" >&2; exit 1; }; done
+	EDGE_ROUTING_NETNS_TEST=1 go test -count=1 -v ./apps/node/internal/routing -run '^(TestIsolated|TestBIRDParser)'
 
 CDN_MANIFEST = apps/cdn/Cargo.toml
 CDN_TARGET = $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),apps/cdn/target)

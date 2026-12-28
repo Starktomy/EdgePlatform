@@ -5,6 +5,7 @@ package routing
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -17,6 +18,23 @@ import (
 
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 )
+
+// A leftover environment variable must never authorize network changes.
+func requirePrivateNetwork(t *testing.T) {
+	t.Helper()
+	parent, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/net", os.Getppid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := os.Readlink("/proc/self/ns/net")
+	if err != nil || parent == current {
+		t.Fatal("network namespace was not isolated")
+	}
+	interfaces, err := net.Interfaces()
+	if err != nil || len(interfaces) != 1 || interfaces[0].Name != "lo" {
+		t.Fatal("expected a fresh network with only the loopback interface")
+	}
+}
 
 // Two BIRD processes in fresh namespaces exchange documentation prefixes.
 // The test never attaches a link to the host network or a physical interface.
@@ -41,6 +59,7 @@ func TestIsolatedDualStackPeering(t *testing.T) {
 	if self == os.Getenv("EDGE_PARENT_NET") {
 		t.Fatal("expected a private network")
 	}
+	requirePrivateNetwork(t)
 	start := func(args ...string) *exec.Cmd {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, args[0], args[1:]...)

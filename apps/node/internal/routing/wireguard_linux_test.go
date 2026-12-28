@@ -30,6 +30,7 @@ func TestIsolatedKernelWireGuardAndBIRD(t *testing.T) {
 		}
 		return
 	}
+	requirePrivateNetwork(t)
 	lo, err := netlink.LinkByName("lo")
 	if err != nil || netlink.LinkSetUp(lo) != nil {
 		t.Fatal("loopback unavailable")
