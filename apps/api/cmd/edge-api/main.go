@@ -87,6 +87,9 @@ func run() error {
 	if err := shop.SeedCatalog(ctx); err != nil {
 		return fmt.Errorf("seed catalog: %w", err)
 	}
+	if err := shop.SeedSandbox(ctx); err != nil {
+		return fmt.Errorf("seed development payment method: %w", err)
+	}
 	password, err := os.ReadFile(filepath.Join(dir, "staff-password"))
 	if err != nil {
 		return err
@@ -129,6 +132,7 @@ func run() error {
 		h, err := httpapi.New(httpapi.Config{
 			Audience: ep.audience, Origin: origin, Static: os.DirFS(ep.dist),
 			Identity: ep.identity, Commerce: shop, Key: randomKey(),
+			SandboxCheckout: ep.audience == httpapi.Customer,
 		})
 		if err != nil {
 			return err
@@ -141,15 +145,50 @@ func run() error {
 		servers = append(servers, srv)
 		go func() { failures <- srv.ServeTLS(listener, "", "") }()
 	}
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		runFulfillment(ctx, shop)
+	}()
 	log.Printf("Portal %s   Console %s   Local test files %s", origins[0], origins[1], dir)
 	select {
 	case <-ctx.Done():
 	case err = <-failures:
 	}
+	stop()
+	<-workerDone
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for _, s := range servers {
 		_ = s.Shutdown(shutdown)
 	}
 	return err
+}
+
+// Process committed payments independently of browser sessions. An empty queue
+// is polled at a low rate. A failed database operation must not cause a spin.
+func runFulfillment(ctx context.Context, shop *commerce.Service) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		call, cancel := context.WithTimeout(ctx, 15*time.Second)
+		found, err := shop.FulfillNext(call)
+		cancel()
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			log.Printf("Fulfillment attempt failed (%T), will retry", err)
+			timer.Reset(time.Second)
+		case found:
+			timer.Reset(0)
+		default:
+			timer.Reset(250 * time.Millisecond)
+		}
+	}
 }

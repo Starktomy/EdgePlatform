@@ -1,5 +1,5 @@
-import { computed, onScopeDispose, ref, shallowRef } from 'vue'
-import { message, RequestError, type Page } from './http'
+import { computed, onScopeDispose, ref, shallowRef, proxyRefs, watch } from 'vue'
+import { request, message, RequestError, type Page } from './http'
 
 // Only committed pages advance the cursor. A stale response never replaces a new scope.
 export function pager<T>(fetchPage: (cursor: string, signal: AbortSignal) => Promise<Page<T>>, expired: () => void) {
@@ -47,7 +47,23 @@ export function pager<T>(fetchPage: (cursor: string, signal: AbortSignal) => Pro
   return {
     resetPage, items, loading, error, hasNext, hasPrevious, page,
     refresh: () => load(['']),
+    reload: () => load(stack.value),
     next: () => hasNext.value && load([...stack.value, cursor.value]),
     previous: () => hasPrevious.value && load(stack.value.slice(0, -1))
   }
 }
+
+// The app supplies a complete, same-origin collection path. An empty path
+// disables reads when there is no selection or the user has no permission.
+export function collection<T>(path: () => string, expired: () => void) {
+  const list = pager<T>((cursor, signal) => request<Page<T>>(
+    path() + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''), { signal }
+  ), expired)
+  watch(path, url => {
+    list.resetPage()
+    if (url) void list.refresh()
+  }, { immediate: true })
+  return proxyRefs(list)
+}
+
+export type Collection<T> = ReturnType<typeof collection<T>>

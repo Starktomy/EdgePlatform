@@ -176,9 +176,9 @@ func (s *server) place(r *request) (any, error) {
 }
 
 func (s *server) orders(r *request) (any, error) {
-	return s.orderPage(r, func(after string, limit int) ([]commerce.Order, error) {
+	return rowPage(s, r, func(after string, limit int) ([]commerce.Order, error) {
 		return s.Commerce.OrdersPage(r.Context(), r.principal.ID, r.PathValue("org"), after, limit)
-	})
+	}, func(o commerce.Order) string { return o.ID })
 }
 
 func (s *server) detail(r *request) (any, error) {
@@ -189,7 +189,7 @@ func (s *server) adminOrders(r *request) (any, error) {
 	if !slices.Contains(r.principal.Roles, "finance") {
 		return nil, forbidden
 	}
-	return s.orderPage(r, func(after string, limit int) ([]commerce.Order, error) {
+	return rowPage(s, r, func(after string, limit int) ([]commerce.Order, error) {
 		return s.Commerce.AdminOrdersPage(r.Context(), after, limit)
-	})
+	}, func(o commerce.Order) string { return o.ID })
 }

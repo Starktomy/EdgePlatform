@@ -126,3 +126,46 @@ func TestListenerRateLimit(t *testing.T) {
 		t.Fatal("incorrect peer or window isolation")
 	}
 }
+
+func TestSandboxRoutesRequireDevelopmentOrigin(t *testing.T) {
+	cfg := Config{Key: make([]byte, 32), Identity: &identity.Service{}, Commerce: &commerce.Service{},
+		Origin: "https://customer.example.test", Audience: Customer, SandboxCheckout: true}
+	if _, err := New(cfg); err == nil {
+		t.Fatal("sandbox enabled on non-local origin")
+	}
+	cfg.Origin = "https://localhost:28443"
+	cfg.Audience = Staff
+	if _, err := New(cfg); err == nil {
+		t.Fatal("sandbox enabled outside customer site")
+	}
+	cfg.Audience = Customer
+	for _, enabled := range []bool{false, true} {
+		cfg.SandboxCheckout = enabled
+		h, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{"/api/v1/organizations/a/orders/b/checkout", "/api/v1/hooks/payments/sandbox"} {
+			req := httptest.NewRequest("POST", cfg.Origin+path, strings.NewReader("{}"))
+			req.Header.Set("Origin", cfg.Origin)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Verified-Signature", "untrusted")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			want := 404
+			if enabled && strings.HasSuffix(path, "/checkout") {
+				want = 401
+			}
+			if w.Code != want {
+				t.Fatalf("%s: enabled=%v status=%d", path, enabled, w.Code)
+			}
+		}
+	}
+}
+
+func TestPaymentsRequireFinance(t *testing.T) {
+	r := &request{principal: identity.Principal{Roles: []string{"support", "network"}}}
+	if _, err := (&server{}).adminPayments(r); err != forbidden {
+		t.Fatalf("insufficient role allowed: %v", err)
+	}
+}

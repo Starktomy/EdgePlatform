@@ -115,7 +115,7 @@ label, .muted, .error, .notice, .quiet, .pager, .account, .summary { font-size: 
 .mast .wrap { padding-block: 16px; }
 .account { max-width: 100%; }
 .account span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mast button, .orders button { min-height: 36px; padding-block: 6px; }
+.mast button, .records button { min-height: 36px; padding-block: 6px; }
 .dashboard { padding: 44px 0 60px; }
 .eyebrow, .category { font-size: 13px; font-weight: 600; letter-spacing: .06em; }
 .eyebrow { margin-bottom: 6px; }
@@ -141,7 +141,7 @@ label, .muted, .error, .notice, .quiet, .pager, .account, .summary { font-size: 
 .offer b, .total b { color: var(--ink); font-size: 24px; }
 .total b { margin-left: 8px; }
 .summary { border-top: 1px solid var(--rule); margin-top: 16px; padding-top: 16px; }
-.orders { margin-top: 28px; }
+.records { margin-top: 28px; }
 table { border-collapse: collapse; width: 100%; text-align: left; margin-top: 18px; font-size: 14px; }
 th { background: #f4f7fa; font-weight: 500; color: var(--muted); }
 td, th { padding: 14px 10px; }

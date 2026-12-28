@@ -2174,7 +2174,9 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local",
+        "description": "返回已入账的组织收款流水，金额使用正的最小货币单位，id 为记账事务 ID。"
       }
     },
     "/api/v1/organizations/{org}/contracts": {
@@ -2241,7 +2243,9 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local",
+        "description": "返回组织内按新购份数生成的合同，按订单和项目关联。"
       }
     },
     "/api/v1/organizations/{org}/payment-methods": {
@@ -2308,7 +2312,9 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local",
+        "description": "开发环境仅返回已启用的本地模拟渠道。"
       }
     },
     "/api/v1/organizations/{org}/commissions": {
@@ -2811,18 +2817,32 @@
             "in": "header",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[!-~]+$"
             }
           },
           {
             "name": "X-CSRF-Token",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
           }
-        ]
+        ],
+        "x-implementation": "local",
+        "description": "仅供回环开发环境使用。传入本地模拟支付方式的 ID。服务端按订单快照生成模拟收款，返回尝试 ID 及 succeeded 状态。履约独立进行，成功入账后按订单 ID 查询最新状态。"
       }
     },
     "/api/v1/organizations/{org}/orders/{id}/cancellations": {
@@ -3645,7 +3665,9 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local",
+        "description": "查询指定项目的权益。active 表示业务授权有效，实际开通需另查部署结果。"
       }
     },
     "/api/v1/projects/{project}/jobs/{id}": {
@@ -9194,7 +9216,9 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local",
+        "description": "财务员工可查询平台已入账的收款记录。"
       }
     },
     "/api/v1/admin/payment-channels": {
@@ -14093,13 +14117,18 @@
           "posted_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "order_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
           }
         },
         "required": [
           "id",
           "currency",
           "amount_minor",
-          "posted_at"
+          "posted_at",
+          "order_id"
         ]
       },
       "Contract": {
@@ -14125,13 +14154,23 @@
           },
           "auto_renew": {
             "type": "boolean"
+          },
+          "order_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "project_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
           }
         },
         "required": [
           "id",
           "state",
           "plan_version",
-          "auto_renew"
+          "auto_renew",
+          "order_id",
+          "project_id"
         ]
       },
       "Method": {
@@ -14411,12 +14450,17 @@
           "valid_until": {
             "type": "string",
             "format": "date-time"
+          },
+          "contract_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
           }
         },
         "required": [
           "id",
           "kind",
-          "state"
+          "state",
+          "contract_id"
         ]
       },
       "Audit": {
@@ -14889,13 +14933,23 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 256
+          },
+          "order_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "posted_at": {
+            "type": "string",
+            "format": "date-time"
           }
         },
         "required": [
           "id",
           "amount_minor",
           "currency",
-          "state"
+          "state",
+          "order_id",
+          "posted_at"
         ]
       },
       "Campaign": {

@@ -1,4 +1,4 @@
-// Package commerce provides tenant-scoped catalog, quote and pending-order use cases.
+// Package commerce provides tenant-scoped ordering, settlement and fulfillment.
 package commerce
 
 import (
@@ -16,7 +16,7 @@ var (
 	ErrDenied   = errors.New("commerce action denied")
 	ErrConflict = errors.New("commerce request conflicts with existing state")
 	ErrNotFound = errors.New("commerce resource not found")
-	ErrExpired  = errors.New("quote has expired or its price is no longer offered")
+	ErrExpired  = errors.New("quote or checkout expired")
 )
 
 type Service struct{ db *sql.DB }

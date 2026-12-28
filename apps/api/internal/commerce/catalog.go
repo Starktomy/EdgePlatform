@@ -4,6 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"hash"
 	"strings"
 )
 
@@ -14,7 +17,7 @@ const published = ` FROM prices pr
  JOIN products p ON p.id=v.product_id
  JOIN catalog_publications pub ON pub.plan_version=v.id
  JOIN plan_items item ON item.plan_version=v.id
- WHERE p.state='published' AND pr.period_key<>'reset' AND pr.currency='CNY'
+ WHERE p.state='published' AND pr.period_key='month' AND pr.amount_minor>0 AND pr.currency='CNY'
  AND pub.starts_at<=UTC_TIMESTAMP(6) AND (pub.ends_at IS NULL OR pub.ends_at>UTC_TIMESTAMP(6))`
 
 func (s *Service) Catalog(ctx context.Context) ([]Plan, error) {
@@ -47,6 +50,7 @@ func (s *Service) Catalog(ctx context.Context) ([]Plan, error) {
 type line struct {
 	PriceID     string `json:"price_id"`
 	PlanVersion string `json:"plan_version"`
+	Contents    string `json:"plan_digest"`
 	Name        string `json:"name"`
 	Period      string `json:"period"`
 	Unit        uint64 `json:"unit_minor,string"`
@@ -85,6 +89,17 @@ func fetchLines(ctx context.Context, tx *sql.Tx, items []QuoteItem) ([]line, err
 		}
 		l.Quantity = item.Quantity
 		result[i] = l
+	}
+	plans, err := planContents(ctx, tx, result)
+	if err != nil {
+		return nil, err
+	}
+	for i, l := range result {
+		plan := plans[l.PlanVersion]
+		if plan.grants == 0 {
+			return nil, ErrNotFound
+		}
+		result[i].Contents = plan.digest
 	}
 	return result, nil
 }
@@ -126,4 +141,51 @@ func (s *Service) SeedCatalog(ctx context.Context) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// Published plan versions should be immutable. Bind the actual terms and
+// individual grants as well, so an edited version cannot silently change
+// what the customer receives between quotation, booking and fulfillment.
+type planContent struct {
+	digest string
+	grants int64
+}
+
+func planContents(ctx context.Context, tx *sql.Tx, lines []line) (map[string]planContent, error) {
+	plans := make(map[string]planContent)
+	args := make([]any, 0, len(lines))
+	for _, l := range lines {
+		if _, exists := plans[l.PlanVersion]; !exists {
+			plans[l.PlanVersion] = planContent{}
+			args = append(args, l.PlanVersion)
+		}
+	}
+	if len(args) == 0 || len(args) > maxUnits {
+		return nil, ErrInvalid
+	}
+	ids := strings.TrimSuffix(strings.Repeat("UNHEX(?),", len(args)), ",")
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(v.id)),SHA2(v.terms,256),i.line_no,i.kind,SHA2(i.policy,256)
+ FROM plan_versions v JOIN plan_items i ON i.plan_version=v.id
+ WHERE v.id IN (`+ids+`) ORDER BY v.id,i.line_no LOCK IN SHARE MODE`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var prev string
+	var h hash.Hash
+	for rows.Next() {
+		var id, terms, kind, policy string
+		var no uint32
+		if err := rows.Scan(&id, &terms, &no, &kind, &policy); err != nil {
+			return nil, err
+		}
+		if prev != id {
+			prev = id
+			h = sha256.New()
+			fmt.Fprintf(h, "%s\n%s\n", id, terms)
+		}
+		fmt.Fprintf(h, "%d\n%s\n%s\n", no, kind, policy)
+		plans[id] = planContent{digest: hex.EncodeToString(h.Sum(nil)), grants: plans[id].grants + 1}
+	}
+	return plans, rows.Err()
 }

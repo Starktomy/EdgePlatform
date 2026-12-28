@@ -32,15 +32,15 @@
 客户,组织结算,GET,/api/v1/organizations/{org}/invoices,finance.read,正式设计
 客户,组织结算,GET,/api/v1/organizations/{org}/invoices/{id},finance.read,正式设计
 客户,组织结算,GET,/api/v1/organizations/{org}/wallet,finance.read,正式设计
-客户,组织结算,GET,/api/v1/organizations/{org}/transactions,finance.read,正式设计
-客户,组织结算,GET,/api/v1/organizations/{org}/contracts,finance.read,正式设计
-客户,组织结算,GET,/api/v1/organizations/{org}/payment-methods,finance.read,正式设计
+客户,组织结算,GET,/api/v1/organizations/{org}/transactions,finance.read,本地已实现
+客户,组织结算,GET,/api/v1/organizations/{org}/contracts,finance.read,本地已实现
+客户,组织结算,GET,/api/v1/organizations/{org}/payment-methods,finance.read,本地已实现
 客户,组织结算,GET,/api/v1/organizations/{org}/commissions,finance.read,正式设计
 客户,组织结算,GET,/api/v1/organizations/{org}/invites,finance.read,正式设计
 客户,组织结算,GET,/api/v1/organizations/{org}/redemptions,finance.read,正式设计
 客户,组织结算,POST,/api/v1/organizations/{org}/quotes,finance.manage,本地已实现
 客户,组织结算,POST,/api/v1/organizations/{org}/orders,finance.manage,本地已实现
-客户,组织结算,POST,/api/v1/organizations/{org}/orders/{id}/checkout,finance.manage,正式设计
+客户,组织结算,POST,/api/v1/organizations/{org}/orders/{id}/checkout,finance.manage,本地已实现
 客户,组织结算,POST,/api/v1/organizations/{org}/orders/{id}/cancellations,finance.manage,正式设计
 客户,组织结算,POST,/api/v1/organizations/{org}/orders/{id}/refund-requests,finance.manage,正式设计
 客户,组织结算,POST,/api/v1/organizations/{org}/contracts/{id}/renewals,finance.manage,正式设计
@@ -53,7 +53,7 @@
 客户,组织结算,POST,/api/v1/organizations/{org}/payout-requests,finance.manage,正式设计
 客户,自助服务,GET,/api/v1/projects/{project}/overview,project.read,正式设计
 客户,自助服务,GET,/api/v1/projects/{project}/usage,project.read,正式设计
-客户,自助服务,GET,/api/v1/projects/{project}/entitlements,project.read,正式设计
+客户,自助服务,GET,/api/v1/projects/{project}/entitlements,project.read,本地已实现
 客户,自助服务,GET,/api/v1/projects/{project}/jobs/{id},project.read,正式设计
 客户,自助服务,GET,/api/v1/projects/{project}/audit,project.read,正式设计
 客户,自助服务,GET,/api/v1/projects/{project}/alerts,project.read,正式设计
@@ -127,7 +127,7 @@
 员工,运营,POST,/api/v1/admin/orders/{id}/reconciliations,staff.finance,正式设计
 员工,运营,POST,/api/v1/admin/refunds,staff.finance,正式设计
 员工,运营,POST,/api/v1/admin/payout-reviews,staff.finance,正式设计
-员工,运营,GET,/api/v1/admin/payments,staff.finance,正式设计
+员工,运营,GET,/api/v1/admin/payments,staff.finance,本地已实现
 员工,运营,POST,/api/v1/admin/payment-channels,staff.finance,正式设计
 员工,运营,POST,/api/v1/admin/credit-adjustments,staff.finance,正式设计
 员工,运营,GET,/api/v1/admin/campaigns,staff.growth,正式设计

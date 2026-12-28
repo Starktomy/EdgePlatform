@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
-import OrderTable from '../../../packages/ui/OrderTable.vue'
-import { request, pages, message, RequestError, type Page } from '../../../packages/ui/http'
-import { money, type Order } from '../../../packages/ui/format'
-import { pager } from '../../../packages/ui/pager'
+import OrganizationLedger from './OrganizationLedger.vue'
+import { request, pages, message, RequestError } from '../../../packages/ui/http'
+import { money } from '../../../packages/ui/format'
 
 type Scope = { id: string; name: string }
 type Price = { id: string; period_key: string; currency: string; amount_minor: string }
@@ -22,6 +21,8 @@ const offers = ref<{ name: string; category: string; price: Price }[]>([])
 const priceID = ref('')
 const quantity = ref(1)
 const offer = computed(() => offers.value.find(v => v.price.id === priceID.value))
+const ledger = ref<InstanceType<typeof OrganizationLedger>>()
+const planNames = ref<Record<string, string>>({})
 const quote = ref<Quote>()
 const created = ref('')
 const busy = ref(false)
@@ -33,9 +34,6 @@ const prefix = computed(() => base + '/' + encodeURIComponent(org.value))
 const controller = new AbortController()
 const { signal } = controller
 onScopeDispose(() => controller.abort())
-const { resetPage, items, loading, error: loadError, hasPrevious, hasNext, page, refresh, next, previous } =
-  pager<Order>((cursor, signal) => request<Page<Order>>(prefix.value + '/orders' +
-    (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''), { signal }), () => emit('expired'))
 
 function handle(err: unknown) {
   if (err instanceof RequestError && err.status === 401) emit('expired')
@@ -51,6 +49,7 @@ async function init() {
       pages<Scope>(base, signal), pages<Plan>('/api/v1/public/catalog', signal)
     ])
     organizations.value = orgs
+    planNames.value = Object.fromEntries(plans.map(p => [p.id, p.name]))
     offers.value = plans.flatMap(plan => plan.prices.map(price => ({
       name: plan.name, category: plan.products.map(p => categories[p] ?? p).join(' · '), price
     })))
@@ -66,9 +65,7 @@ watch(org, async (id, _, cleanup) => {
   cleanup(() => scoped.abort())
   projects.value = []
   project.value = created.value = error.value = ''
-  resetPage()
   if (!id) return
-  void refresh()
   try {
     const list = await pages<Scope>(prefix.value + '/projects', scoped.signal)
     if (scoped.signal.aborted) return
@@ -103,7 +100,7 @@ async function submit() {
     })
     created.value = result.resource_id
     quote.value = undefined
-    await refresh()
+    await ledger.value?.refreshOrders()
   } catch (err) {
     if (signal.aborted) return
     if (err instanceof RequestError && err.status === 409 && err.code === 'quote_expired') quote.value = undefined
@@ -170,8 +167,8 @@ async function submit() {
         </div>
       </form>
       <p class="error" v-if="error" role="alert">{{ error }}</p>
-      <OrderTable :items :loading :hasPrevious :hasNext :page :projectNames :error="loadError"
-        @next="next" @previous="previous" @refresh="refresh"/>
+      <OrganizationLedger ref="ledger" :key="org" :prefix :project :projectNames :planNames :csrf
+        @expired="emit('expired')"/>
     </template>
   </main>
 </template>

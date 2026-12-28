@@ -1,5 +1,6 @@
 """Exercise all local API operations over TLS, using only the disposable dev stack."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from http.client import HTTPSConnection
 import json
 from pathlib import Path
@@ -7,6 +8,7 @@ import re
 import secrets
 import ssl
 import sys
+from time import monotonic, sleep
 from urllib.parse import urlsplit
 
 from jsonschema import Draft4Validator
@@ -28,6 +30,7 @@ visited = set()
 def verify_contract(method, path, reply, status):
     route = re.sub(r'/[0-9a-f]{32}(?=/|$)', '/{id}', path.split('?')[0])
     route = route.replace('/organizations/{id}', '/organizations/{org}')
+    route = route.replace('/projects/{id}', '/projects/{project}')
     key = (method.lower(), '/api/v1' + route)
     op = operations[key]
     response = op['responses']['200' if status == 200 else 'default']
@@ -169,7 +172,86 @@ assert 'next_cursor' not in last
 assert {p['items'][0]['id'] for p in (page, last)} == {order_id, other}
 a.request(orders + '?cursor=' + cursor + 'x', want=400)
 b.request(b.org + '/orders?cursor=' + cursor, want=400)
-print("OK  Register, tenant isolation, quote, 6 concurrent checkouts, order detail and pagination")
+print("OK  Register, tenant isolation, quote, 6 concurrent order submissions, order detail and pagination")
+
+def completed(customer, order):
+    deadline = monotonic() + 8
+    while monotonic() < deadline:
+        state = customer.request(customer.org + '/orders/' + order)['state']
+        if state == 'completed':
+            return
+        assert state in {'paid', 'fulfilling'}, state
+        sleep(0.08)
+    raise AssertionError("worker did not finish in time")
+
+
+def all_rows(browser, path):
+    items = []
+    next_path = path + '?limit=1'
+    while next_path:
+        page = browser.request(next_path)
+        assert len(page['items']) <= 1
+        items.extend(page['items'])
+        assert len(items) <= 10
+        cursor = page.get('next_cursor')
+        next_path = path + '?limit=1&cursor=' + cursor if cursor else None
+    assert len({r['id'] for r in items}) == len(items)
+    return items
+
+
+methods = a.org + '/payment-methods'
+method, = a.request(methods)['items']
+assert method['name'] == '本地模拟支付'
+pay = dict(method_id=method['id'])
+endpoint = orders + '/' + order_id + '/checkout'
+contracts = a.org + '/contracts'
+transactions = a.org + '/transactions'
+rights = '/projects/' + a.project + '/entitlements'
+for path in (methods, contracts, transactions):
+    b.request(path, want=403)
+b.request(rights, want=404)
+b.request(endpoint, pay, want=403)
+b.request(b.org + '/orders/' + order_id + '/checkout', pay, want=404)
+a.request(endpoint, dict(pay, amount_minor='1'), want=400)
+a.request(endpoint, dict(method_id='0' * 32), want=404)
+a.request(endpoint, pay, headers={'X-CSRF-Token': b.csrf}, want=403)
+assert all(a.request(path)['items'] == [] for path in (contracts, transactions, rights))
+with ThreadPoolExecutor(max_workers=6) as pool:
+    attempts = list(pool.map(lambda _: a.request(endpoint, pay, key='pay-1'), range(6)))
+assert all(attempt == attempts[0] and attempt['state'] == 'succeeded' for attempt in attempts)
+completed(a, order_id)
+assert a.request(endpoint, pay, key='pay-1') == attempts[0]
+a.request(endpoint, pay, key='new-key', want=409)
+a.request(orders + '/' + other + '/checkout', pay, key='pay-1', want=409)
+record, = all_rows(a, transactions)
+assert record['order_id'] == order_id and record['amount_minor'] == '5800'
+assert record['currency'] == 'CNY'
+assert len(all_rows(a, contracts)) == len(all_rows(a, rights)) == 2
+
+combo = dict(draft, items=[dict(price_id=plan['prices'][0]['id'], quantity=1) for plan in plans[1:]])
+combo_quote = a.request(quotes, combo)
+combo_id = a.request(orders, dict(quote_id=combo_quote['id']))['resource_id']
+a.request(orders + '/' + combo_id + '/checkout', pay, key='pay-2')
+completed(a, combo_id)
+paid = {order_id: '5800', combo_id: '11800'}
+receipts = all_rows(a, transactions)
+assert {v['order_id']: v['amount_minor'] for v in receipts} == paid and len(receipts) == 2
+by_contract = {c['id']: c for c in all_rows(a, contracts)}
+grants = all_rows(a, rights)
+assert len(by_contract) == len(grants) == 4
+assert sorted(r['kind'] for r in grants) == ['cdn', 'forward', 'subscription', 'subscription']
+for right in grants:
+    contract = by_contract[right['contract_id']]
+    assert contract['state'] == right['state'] == 'active' and not contract['auto_renew']
+    assert contract['project_id'] == a.project and contract['order_id'] in paid
+    assert contract['expires_at'] == right['valid_until']
+    posted = next(v['posted_at'] for v in receipts if v['order_id'] == contract['order_id'])
+    duration = datetime.fromisoformat(right['valid_until']) - datetime.fromisoformat(posted)
+    assert 28 <= duration.days <= 31
+assert b.request(b.org + '/contracts')['items'] == b.request(b.org + '/transactions')['items'] == []
+assert b.request('/projects/' + b.project + '/entitlements')['items'] == []
+assert a.request(orders + '/' + other)['state'] == 'pending'
+print('OK  Concurrent sandbox payment, duplicate rejection, monthly grants, contracts and receipts')
 
 staff = Browser(console)
 email = 'finance@example.test'
@@ -177,12 +259,17 @@ login = dict(email=email, password=(directory / 'staff-password').read_text().st
 result = staff.request('/admin/auth/sessions', login)
 assert result['status'] == 'mfa_required' and not staff.cookie
 staff.request('/admin/orders', want=401)
+staff.request('/admin/payments', want=401)
 staff.request('/admin/orders', headers={'Cookie': a.cookie.replace(a.name, staff.name)}, want=401)
 proof = dict(challenge_id=result['challenge_id'], code=code(email, 'staff_mfa'))
 staff.request('/admin/auth/mfa', proof)
 staff.request('/admin/auth/mfa', proof, want=401)
 assert 'finance' in staff.profile()['roles']
-assert {o['id'] for o in staff.request('/admin/orders')['items']} == {other, order_id}
+assert {o['id']: o['state'] for o in staff.request('/admin/orders')['items']} == {
+    other: 'pending', order_id: 'completed', combo_id: 'completed'}
+payments = all_rows(staff, '/admin/payments')
+assert len(payments) == 2 and all(v['state'] == 'booked' for v in payments)
+assert {v['order_id']: v['amount_minor'] for v in payments} == paid
 a.request('/me', headers={'Cookie': staff.cookie.replace(staff.name, a.name)}, want=401)
 staff.request('/admin/orders?cursor=' + cursor, want=400)
 for browser in (a, b, staff):

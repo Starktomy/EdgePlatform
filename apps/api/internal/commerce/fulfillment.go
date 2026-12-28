@@ -1,0 +1,180 @@
+package commerce
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"edge.local/platform/apps/api/internal/lifecycle"
+)
+
+type paidEvent struct {
+	id, order, payment string
+}
+
+// FulfillNext processes at most one local order.paid event. The bool indicates
+// whether a row was claimed, even if processing failed. This simulation only
+// grants database entitlements. It neither schedules nor contacts any device.
+func (s *Service) FulfillNext(ctx context.Context) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	var ev paidEvent
+	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(event_id)), LOWER(HEX(aggregate_id)), payload_ref
+ FROM event_outbox WHERE destination='fulfillment' AND event_type='order.paid' AND seq=1
+ AND delivered_at IS NULL AND due_at<=UTC_TIMESTAMP(6)
+ AND (claim_until IS NULL OR claim_until<=UTC_TIMESTAMP(6))
+ ORDER BY due_at,event_id LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&ev.id, &ev.order, &ev.payment)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	// Keep the outbox lock across rollback so another worker cannot race the
+	// retry schedule. A crash at any point rolls back the whole transaction.
+	if _, err = tx.ExecContext(ctx, "SAVEPOINT before_fulfillment"); err != nil {
+		return true, err
+	}
+	err = ev.apply(ctx, tx)
+	if err == nil {
+		_, err = tx.ExecContext(ctx, `UPDATE event_outbox
+ SET delivered_at=UTC_TIMESTAMP(6),attempts=LEAST(attempts+1,4294967295),claimed_by=NULL,claim_until=NULL
+ WHERE event_id=UNHEX(?)`, ev.id)
+	}
+	if err != nil {
+		if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT before_fulfillment"); rollbackErr != nil {
+			return true, errors.Join(err, rollbackErr)
+		}
+		// Delay poison events without blocking later orders. Back off from
+		// five seconds to five minutes using the database clock.
+		if _, retryErr := tx.ExecContext(ctx, `UPDATE event_outbox
+ SET due_at=TIMESTAMPADD(SECOND,LEAST(300,5 << LEAST(attempts,6)),UTC_TIMESTAMP(6)),
+ attempts=LEAST(attempts+1,4294967295),claimed_by=NULL,claim_until=NULL WHERE event_id=UNHEX(?)`, ev.id); retryErr != nil {
+			return true, errors.Join(err, retryErr)
+		}
+		return true, errors.Join(fmt.Errorf("fulfillment event %s: %w", ev.id, err), tx.Commit())
+	}
+	return true, tx.Commit()
+}
+
+func (ev paidEvent) apply(ctx context.Context, tx *sql.Tx) error {
+	if !validID(ev.payment) {
+		return ErrConflict
+	}
+	// All replicas consume the same source. Bind the inbox entry to the
+	// complete envelope so a reused event ID cannot switch orders or payments.
+	source := sha256.Sum256([]byte("edge/commerce/fulfillment"))
+	digest := sha256.Sum256([]byte("order.paid/1/" + ev.id + "/" + ev.order + "/" + ev.payment))
+	var prior []byte
+	err := tx.QueryRowContext(ctx, `SELECT digest FROM event_inbox
+ WHERE source_id=? AND event_id=UNHEX(?) FOR UPDATE`, source[:16], ev.id).Scan(&prior)
+	if err == nil {
+		if !bytes.Equal(prior, digest[:]) {
+			return ErrConflict
+		}
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+
+	var org, project, until string
+	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(o.org_id)),LOWER(HEX(o.project_id)),
+ CAST(DATE_ADD(j.posted_at,INTERVAL 1 MONTH) AS CHAR)
+ FROM orders o
+ JOIN payments p ON p.id=UNHEX(?) AND p.order_id=o.id AND p.state='booked'
+ AND p.currency=o.currency AND p.amount_minor=o.amount_minor
+ JOIN journal_entries j ON j.org_id=o.org_id AND j.currency=o.currency
+ AND j.reason='payment.booked' AND j.source_key=?
+ WHERE o.id=UNHEX(?) AND o.state='paid' AND o.currency='CNY' AND o.amount_minor>0 FOR UPDATE`,
+		ev.payment, ev.payment, ev.order).Scan(&org, &project, &until)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrConflict
+	}
+	if err != nil {
+		return err
+	}
+	units, grants, err := checkPurchasedItems(ctx, tx, ev.order)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO event_inbox(source_id,event_id,digest,accepted_at)
+ VALUES(?,UNHEX(?),?,UTC_TIMESTAMP(6))`, source[:16], ev.id, digest[:]); err != nil {
+		return err
+	}
+	if err = ev.deliver(ctx, tx, project, until, units, grants); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO platform_audit
+ (id,org_id,principal,action,resource_id,request_id,after_digest,recorded_at)
+ VALUES(UNHEX(?),UNHEX(?),'worker:fulfillment','order.completed',UNHEX(?),UNHEX(?),?,UTC_TIMESTAMP(6))`,
+		newID(), org, ev.order, ev.id, digest[:])
+	return err
+}
+
+// Apply each lifecycle edge explicitly. Set-based writes keep the number of
+// database round trips independent of the number of units in the order.
+// Drive UPDATEs from the order's items via the indexed joins. An optimizer
+// scan of the target table can lock other workers' uncommitted inserts.
+func (ev paidEvent) deliver(ctx context.Context, tx *sql.Tx, project, until string, units, grants int64) error {
+	const scope = " WHERE i.project_id=UNHEX(?) AND i.order_id=UNHEX(?)"
+	const order = "UPDATE orders SET state=? WHERE project_id=UNHEX(?) AND id=UNHEX(?) AND state=?"
+	const fulfillment = `UPDATE order_items i STRAIGHT_JOIN fulfillments f FORCE INDEX (item_id) ON i.id=f.item_id
+ SET f.state=?` + scope + " AND f.state=?"
+	for _, step := range []struct {
+		table, from, to string
+		count           int64
+		query           string
+	}{
+		{"orders", "paid", "fulfilling", 1, order},
+		{"contracts", "", "pending", units, `INSERT INTO contracts
+ (id,project_id,original_item,plan_version,state,valid_until)
+ SELECT RANDOM_BYTES(16),i.project_id,i.id,i.plan_version,?,? FROM order_items i` + scope},
+		{"entitlements", "", "pending", grants, `INSERT INTO entitlements
+ (id,project_id,contract_id,plan_version,line_no,kind,revision,state)
+ SELECT RANDOM_BYTES(16),i.project_id,c.id,c.plan_version,p.line_no,p.kind,1,?
+ FROM order_items i JOIN contracts c ON c.original_item=i.id JOIN plan_items p ON p.plan_version=c.plan_version` + scope},
+		{"fulfillments", "", "queued", grants, `INSERT INTO fulfillments
+ (id,project_id,item_id,entitlement_id,state)
+ SELECT RANDOM_BYTES(16),i.project_id,i.id,e.id,? FROM order_items i
+ JOIN contracts c ON c.original_item=i.id JOIN entitlements e ON e.contract_id=c.id` + scope},
+		{"fulfillments", "queued", "applying", grants, fulfillment},
+		{"contracts", "pending", "active", units, `UPDATE order_items i STRAIGHT_JOIN contracts c FORCE INDEX (original_item) ON i.id=c.original_item
+ SET c.state=?` + scope + " AND c.state=?"},
+		{"entitlements", "pending", "active", grants, `UPDATE order_items i
+ STRAIGHT_JOIN contracts c FORCE INDEX (original_item) ON i.id=c.original_item STRAIGHT_JOIN entitlements e FORCE INDEX (contract_id) ON c.id=e.contract_id
+ SET e.state=?` + scope + " AND e.state=?"},
+		{"fulfillments", "applying", "ready", grants, fulfillment},
+		{"orders", "fulfilling", "completed", 1, order},
+	} {
+		if !lifecycle.Allowed(step.table, step.from, step.to) {
+			return ErrConflict
+		}
+		args := []any{step.to, project, ev.order}
+		if step.from != "" {
+			args = append(args, step.from)
+		} else if step.table == "contracts" {
+			args = []any{step.to, until, project, ev.order}
+		}
+		res, err := tx.ExecContext(ctx, step.query, args...)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != step.count {
+			return ErrConflict
+		}
+	}
+	return nil
+}

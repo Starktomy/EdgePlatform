@@ -3,9 +3,10 @@ import { computed, onMounted, ref } from 'vue'
 import AuthPanel from '../../../packages/ui/AuthPanel.vue'
 import Brand from '../../../packages/ui/Brand.vue'
 import OrderTable from '../../../packages/ui/OrderTable.vue'
-import { request, message, RequestError, type Page } from '../../../packages/ui/http'
+import SettlementTable, { type Settlement } from '../../../packages/ui/SettlementTable.vue'
+import { request, message, RequestError } from '../../../packages/ui/http'
 import { type Order } from '../../../packages/ui/format'
-import { pager } from '../../../packages/ui/pager'
+import { collection } from '../../../packages/ui/pager'
 
 type Profile = { email: string; csrf_token: string; session_id: string; roles: string[] }
 const profile = ref<Profile>()
@@ -18,19 +19,16 @@ const challenge = ref('')
 const error = ref('')
 const busy = ref(false)
 const base = '/api/v1/admin'
-const { resetPage, items, loading, error: loadError, hasPrevious, hasNext, page, refresh, next, previous } =
-  pager<Order>((cursor, signal) => request<Page<Order>>(base + '/orders' +
-    (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''), { signal }), expired)
+const orders = collection<Order>(() => canReadOrders.value ? base + '/orders' : '', expired)
+const payments = collection<Settlement>(() => canReadOrders.value ? base + '/payments' : '', expired)
 
 function expired() {
   profile.value = undefined
-  resetPage()
   error.value = '登录已失效，请重新登录。'
 }
 
 async function restore() {
   profile.value = await request<Profile>(base + '/me')
-  if (canReadOrders.value) await refresh()
 }
 
 onMounted(async () => {
@@ -80,7 +78,6 @@ async function logout() {
     })
     profile.value = undefined
     email.value = ''
-    resetPage()
   } catch (err) {
     if (err instanceof RequestError && err.status === 401) expired()
     else error.value = message(err)
@@ -117,22 +114,24 @@ async function logout() {
       <Brand>运营控制台</Brand>
       <div class="row account">
         <span>{{ profile.email }}</span>
-        <button class="quiet" @click="logout" :disabled="busy || loading">退出登录</button>
+        <button class="quiet" @click="logout" :disabled="busy">退出登录</button>
       </div>
     </div></header>
     <main class="wrap dashboard">
       <template v-if="canReadOrders">
         <div class="eyebrow">财务管理</div>
         <h1>平台订单</h1>
-        <p class="muted">查看各项目提交的订单、应付金额与处理状态。</p>
+        <p class="muted">核对各项目订单、收款金额与入账状态。</p>
       </template>
       <template v-else>
         <h1>运营控制台</h1>
         <p class="muted">当前账户没有平台订单查看权限。</p>
       </template>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <OrderTable v-if="canReadOrders" :items :loading :hasPrevious :hasNext :page :error="loadError"
-        @next="next" @previous="previous" @refresh="refresh"/>
+      <template v-if="canReadOrders">
+        <OrderTable :list="orders"/>
+        <SettlementTable :list="payments" staff/>
+      </template>
     </main>
   </template>
 </template>

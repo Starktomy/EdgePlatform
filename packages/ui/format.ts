@@ -21,7 +21,14 @@ export function money(amountMinor: string, currency: string): string {
 const states: Record<string, string> = {
   pending: '待付款', paid: '已支付', fulfilling: '开通中', partial: '部分开通',
   completed: '已完成', cancelled: '已取消', expired: '已过期', credited: '已折抵',
-  refunding: '退款中', refunded: '已退款', partial_refund: '部分退款', review: '核对中'
+  refunding: '退款中', refunded: '已退款', partial_refund: '部分退款', review: '核对中',
+  active: '生效中', booked: '已入账', suspended: '已暂停', revoked: '已撤销', terminated: '已终止'
 }
 
 export const stateName = (state: string) => states[state] ?? state
+
+export function localTime(value: string | null): string {
+  if (!value) return '—'
+  const time = new Date(value)
+  return Number.isNaN(time.getTime()) ? '—' : time.toLocaleString('zh-CN', { hour12: false })
+}

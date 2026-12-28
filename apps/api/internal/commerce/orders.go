@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 
@@ -183,4 +184,83 @@ func (s *Service) AdminOrdersPage(ctx context.Context, afterID string, limit int
 		return scanOrders(s.db.QueryContext(ctx, selectOrders+" ORDER BY id LIMIT ?", limit+1))
 	}
 	return scanOrders(s.db.QueryContext(ctx, selectOrders+" WHERE id>UNHEX(?) ORDER BY id LIMIT ?", afterID, limit+1))
+}
+
+// Match the multiset of individual units, not just their grand total. Catalog
+// prices and quote expiry no longer apply after checkout.
+func checkPurchasedItems(ctx context.Context, tx *sql.Tx, orderID string) (int64, int64, error) {
+	var amount uint64
+	var project string
+	var raw, digest []byte
+	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(o.project_id)),o.amount_minor,o.quote,q.quote_digest
+ FROM orders o JOIN quotes q ON q.id=o.quote_id AND q.org_id=o.org_id AND q.project_id=o.project_id
+ AND q.currency=o.currency AND q.amount_minor=o.amount_minor
+ WHERE o.id=UNHEX(?) LOCK IN SHARE MODE`, orderID).Scan(&project, &amount, &raw, &digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, ErrConflict
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	var snap snapshot
+	if json.Unmarshal(raw, &snap) != nil || snap.ProjectID != project || !validID(snap.Actor) {
+		return 0, 0, ErrConflict
+	}
+	encoded, err := json.Marshal(snap)
+	hash := sha256.Sum256(encoded)
+	if err != nil || !bytes.Equal(digest, hash[:]) {
+		return 0, 0, ErrConflict
+	}
+	if total, err := sum(snap.Lines); err != nil || total != amount {
+		return 0, 0, ErrConflict
+	}
+	type unit struct {
+		version string
+		price   uint64
+	}
+	expected := make(map[unit]int64)
+	var units, seen, grants int64
+	for _, l := range snap.Lines {
+		units += int64(l.Quantity)
+		if units > maxUnits || !validID(l.PriceID) || !validID(l.PlanVersion) || l.Period != "month" || l.Unit == 0 {
+			return 0, 0, ErrConflict
+		}
+		expected[unit{l.PlanVersion, l.Unit}] += int64(l.Quantity)
+	}
+	plans, err := planContents(ctx, tx, snap.Lines)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, l := range snap.Lines {
+		plan := plans[l.PlanVersion]
+		if plan.grants == 0 || plan.digest != l.Contents {
+			return 0, 0, ErrConflict
+		}
+		grants += plan.grants * int64(l.Quantity)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(i.plan_version)),i.amount_minor,i.action_key
+ FROM order_items i WHERE i.project_id=UNHEX(?) AND i.order_id=UNHEX(?) LOCK IN SHARE MODE`, project, orderID)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item unit
+		var action string
+		if err := rows.Scan(&item.version, &item.price, &action); err != nil {
+			return 0, 0, err
+		}
+		if action != "new" || expected[item] == 0 {
+			return 0, 0, ErrConflict
+		}
+		expected[item]--
+		seen++
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+	if seen != units || units == 0 {
+		return 0, 0, ErrConflict
+	}
+	return units, grants, nil
 }

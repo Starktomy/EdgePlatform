@@ -39,6 +39,7 @@ type Config struct {
 	Identity         *identity.Service
 	Commerce         *commerce.Service
 	Key              []byte
+	SandboxCheckout  bool
 }
 
 type server struct {
@@ -74,6 +75,9 @@ func New(cfg Config) (http.Handler, error) {
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || cfg.Origin != "https://"+u.Host || len(cfg.Key) < 32 || cfg.Identity == nil || cfg.Commerce == nil {
 		return nil, errors.New("invalid HTTP API configuration")
 	}
+	if cfg.SandboxCheckout && (cfg.Audience != Customer || u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1") {
+		return nil, errors.New("sandbox checkout requires a local customer origin")
+	}
 	cfg.Key = bytes.Clone(cfg.Key)
 	s := &server{Config: cfg, host: u.Host}
 	routes := http.NewServeMux()
@@ -85,6 +89,7 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "GET /api/v1/admin/me", true, s.profile)
 		s.route(routes, "DELETE /api/v1/admin/auth/sessions/{id}", true, s.logout)
 		s.route(routes, "GET /api/v1/admin/orders", true, s.adminOrders)
+		s.route(routes, "GET /api/v1/admin/payments", true, s.adminPayments)
 	case Customer:
 		s.cookie = "__Host-portal"
 		s.route(routes, "POST /api/v1/auth/email-challenges", false, s.challenge)
@@ -99,6 +104,13 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "POST /api/v1/organizations/{org}/orders", true, s.place)
 		s.route(routes, "GET /api/v1/organizations/{org}/orders", true, s.orders)
 		s.route(routes, "GET /api/v1/organizations/{org}/orders/{id}", true, s.detail)
+		s.route(routes, "GET /api/v1/organizations/{org}/contracts", true, s.contracts)
+		s.route(routes, "GET /api/v1/organizations/{org}/transactions", true, s.transactions)
+		s.route(routes, "GET /api/v1/projects/{project}/entitlements", true, s.rights)
+		if cfg.SandboxCheckout {
+			s.route(routes, "GET /api/v1/organizations/{org}/payment-methods", true, s.paymentMethods)
+			s.route(routes, "POST /api/v1/organizations/{org}/orders/{id}/checkout", true, s.checkout)
+		}
 	default:
 		return nil, errors.New("invalid audience")
 	}
@@ -367,7 +379,7 @@ func page[T any](s *server, r *request, list []T) (any, error) {
 	return result, nil
 }
 
-func (s *server) orderPage(r *request, fetch func(string, int) ([]commerce.Order, error)) (any, error) {
+func rowPage[T any](s *server, r *request, fetch func(string, int) ([]T, error), id func(T) string) (any, error) {
 	pos, limit, err := s.pagination(r)
 	if err != nil {
 		return nil, err
@@ -378,7 +390,7 @@ func (s *server) orderPage(r *request, fetch func(string, int) ([]commerce.Order
 	}
 	result := map[string]any{"items": rows[:min(limit, len(rows))]}
 	if len(rows) > limit {
-		result["next_cursor"] = s.signCursor(r, rows[limit-1].ID)
+		result["next_cursor"] = s.signCursor(r, id(rows[limit-1]))
 	}
 	return result, nil
 }
