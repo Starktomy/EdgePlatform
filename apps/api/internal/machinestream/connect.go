@@ -162,7 +162,7 @@ func (s *Service) handshake(ctx context.Context, p *transport, machineID, certDi
 		if err != nil {
 			return nil, err
 		}
-		if err := s.saveCapabilities(ctx, machineID, h.Capabilities); err != nil {
+		if err := s.saveCapabilities(ctx, c, h.Capabilities); err != nil {
 			s.release(c)
 			return nil, err
 		}

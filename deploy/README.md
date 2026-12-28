@@ -178,6 +178,8 @@ edge-node enroll --endpoints control-a.example.net:7443,control-b.example.net:74
 edge-node run --state /var/lib/edge-node
 ~~~
 
+**本版 EdgeAPI 和 EdgeNode 需要配套升级。** 节点在当前控制连接上提交带会话编号和代次的遥测。混用新旧版本时，设备信息、容量和模块状态可能停止刷新，路由健康也会等待新探测。升级后核对采样时间和各模块状态。
+
 节点在本地保存密钥和待确认回执。不要给不同机器复制同一状态目录。此命令只启动管理连接，路由、CDN 和代理还需配套的本机工作进程与状态目录。
 
 ## 滚动更新与回退

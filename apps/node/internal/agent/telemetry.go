@@ -17,7 +17,7 @@ const (
 // An old server can reject ReportTelemetry without affecting heartbeats or
 // configuration delivery. Samples never include paths, environment data,
 // process arguments, certificates, or private keys.
-func (s *store) reportTelemetry(ctx context.Context, client pb.MachineControlClient, boot []byte) {
+func (s *store) reportTelemetry(ctx context.Context, client pb.MachineControlClient, boot []byte, session *pb.Session) {
 	collector := sysinfo.NewCollector("edge-node/0.1")
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -29,6 +29,7 @@ func (s *store) reportTelemetry(ctx context.Context, client pb.MachineControlCli
 		}
 		snapshot := collector.Sample(time.Now())
 		message := &pb.Telemetry{
+			Session:         session,
 			BootId:          boot,
 			Sequence:        s.telemetrySequence.Add(1),
 			SampledAtUnixMs: time.Now().UnixMilli(),

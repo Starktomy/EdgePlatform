@@ -244,6 +244,7 @@ func TestTelemetryInventoryReport(t *testing.T) {
 		}
 	}
 	a.mu.Unlock()
+	accepted := welcome(1)
 	bootSeen := make(chan []byte, 1)
 	a.stream = func(conn pb.MachineControl_ConnectServer) error {
 		frame, err := conn.Recv()
@@ -255,7 +256,7 @@ func TestTelemetryInventoryReport(t *testing.T) {
 			return errors.New("missing telemetry capability")
 		}
 		bootSeen <- bytes.Clone(hello.BootId)
-		if conn.Send(welcome(1)) != nil {
+		if conn.Send(accepted) != nil {
 			return errors.New("welcome failed")
 		}
 		<-conn.Context().Done()
@@ -270,7 +271,7 @@ func TestTelemetryInventoryReport(t *testing.T) {
 		t.Fatal("telemetry sample was not reported")
 	}
 	boot := <-bootSeen
-	if !bytes.Equal(msg.BootId, boot) || msg.Sequence != 1 || msg.Inventory == nil || msg.Resources == nil ||
+	if !proto.Equal(msg.Session, accepted.Session) || !bytes.Equal(msg.BootId, boot) || msg.Sequence != 1 || msg.Inventory == nil || msg.Resources == nil ||
 		msg.Inventory.Hostname == "" || msg.Inventory.Os != runtime.GOOS || msg.Inventory.Arch != runtime.GOARCH ||
 		msg.Inventory.LogicalCpus == 0 || msg.Resources.MemoryUsedBytes > msg.Inventory.MemoryTotalBytes {
 		t.Fatalf("invalid sample: %+v", msg)

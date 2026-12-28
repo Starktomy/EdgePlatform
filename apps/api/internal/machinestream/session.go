@@ -186,6 +186,15 @@ func (s *Service) active(ctx context.Context, c *session, renew bool, work func(
 	if err != nil {
 		return err
 	}
+	if err := s.withLockedSession(ctx, tx, c, renew, work); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// withLockedSession checks the lease before and after work. The caller must
+// hold the machine row lock and commit only on success.
+func (s *Service) withLockedSession(ctx context.Context, tx *sql.Tx, c *session, renew bool, work func(*sql.Tx) error) error {
 	if err := s.check(ctx, tx, c); err != nil {
 		return err
 	}
@@ -206,10 +215,7 @@ func (s *Service) active(ctx context.Context, c *session, renew bool, work func(
 	}
 	// Work may have waited for another transaction. Recheck the clock
 	// before committing any side effect or acknowledging it on the wire.
-	if err := s.check(ctx, tx, c); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.check(ctx, tx, c)
 }
 
 // Cleanup survives cancellation of the RPC. The exact session and owner

@@ -2343,6 +2343,7 @@ type Telemetry struct {
 	Health          []*Health              `protobuf:"bytes,4,rep,name=health,proto3" json:"health,omitempty"`
 	Inventory       *Inventory             `protobuf:"bytes,5,opt,name=inventory,proto3" json:"inventory,omitempty"`
 	Resources       *ResourceUsage         `protobuf:"bytes,6,opt,name=resources,proto3" json:"resources,omitempty"`
+	Session         *Session               `protobuf:"bytes,7,opt,name=session,proto3" json:"session,omitempty"` // Current Welcome lease, required for persisted samples.
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -2415,6 +2416,13 @@ func (x *Telemetry) GetInventory() *Inventory {
 func (x *Telemetry) GetResources() *ResourceUsage {
 	if x != nil {
 		return x.Resources
+	}
+	return nil
+}
+
+func (x *Telemetry) GetSession() *Session {
+	if x != nil {
+		return x.Session
 	}
 	return nil
 }
@@ -3035,14 +3043,15 @@ const file_control_proto_rawDesc = "" +
 	"endpointId\"e\n" +
 	"\bUsageAck\x12\x19\n" +
 	"\bbatch_id\x18\x01 \x01(\fR\abatchId\x12>\n" +
-	"\vdisposition\x18\x02 \x01(\x0e2\x1c.edge.control.v1.DispositionR\vdisposition\"\x96\x02\n" +
+	"\vdisposition\x18\x02 \x01(\x0e2\x1c.edge.control.v1.DispositionR\vdisposition\"\xca\x02\n" +
 	"\tTelemetry\x12\x17\n" +
 	"\aboot_id\x18\x01 \x01(\fR\x06bootId\x12\x1a\n" +
 	"\bsequence\x18\x02 \x01(\x04R\bsequence\x12+\n" +
 	"\x12sampled_at_unix_ms\x18\x03 \x01(\x03R\x0fsampledAtUnixMs\x12/\n" +
 	"\x06health\x18\x04 \x03(\v2\x17.edge.control.v1.HealthR\x06health\x128\n" +
 	"\tinventory\x18\x05 \x01(\v2\x1a.edge.control.v1.InventoryR\tinventory\x12<\n" +
-	"\tresources\x18\x06 \x01(\v2\x1e.edge.control.v1.ResourceUsageR\tresources\"\x88\x02\n" +
+	"\tresources\x18\x06 \x01(\v2\x1e.edge.control.v1.ResourceUsageR\tresources\x122\n" +
+	"\asession\x18\a \x01(\v2\x18.edge.control.v1.SessionR\asession\"\x88\x02\n" +
 	"\tInventory\x12\x1a\n" +
 	"\bhostname\x18\x01 \x01(\tR\bhostname\x12\x0e\n" +
 	"\x02os\x18\x02 \x01(\tR\x02os\x12\x12\n" +
@@ -3225,26 +3234,27 @@ var file_control_proto_depIdxs = []int32{
 	35, // 34: edge.control.v1.Telemetry.health:type_name -> edge.control.v1.Health
 	33, // 35: edge.control.v1.Telemetry.inventory:type_name -> edge.control.v1.Inventory
 	34, // 36: edge.control.v1.Telemetry.resources:type_name -> edge.control.v1.ResourceUsage
-	9,  // 37: edge.control.v1.Health.active:type_name -> edge.control.v1.Version
-	0,  // 38: edge.control.v1.Health.module:type_name -> edge.control.v1.Module
-	36, // 39: edge.control.v1.Health.routing_peers:type_name -> edge.control.v1.RoutingPeerSample
-	5,  // 40: edge.control.v1.MachineControl.Enroll:input_type -> edge.control.v1.Enrollment
-	6,  // 41: edge.control.v1.MachineControl.Renew:input_type -> edge.control.v1.Renewal
-	13, // 42: edge.control.v1.MachineControl.Connect:input_type -> edge.control.v1.NodeFrame
-	26, // 43: edge.control.v1.MachineControl.Fetch:input_type -> edge.control.v1.ArtifactRequest
-	28, // 44: edge.control.v1.MachineControl.ReportUsage:input_type -> edge.control.v1.UsageBatch
-	32, // 45: edge.control.v1.MachineControl.ReportTelemetry:input_type -> edge.control.v1.Telemetry
-	7,  // 46: edge.control.v1.MachineControl.Enroll:output_type -> edge.control.v1.Certificate
-	7,  // 47: edge.control.v1.MachineControl.Renew:output_type -> edge.control.v1.Certificate
-	14, // 48: edge.control.v1.MachineControl.Connect:output_type -> edge.control.v1.ControlFrame
-	27, // 49: edge.control.v1.MachineControl.Fetch:output_type -> edge.control.v1.Chunk
-	31, // 50: edge.control.v1.MachineControl.ReportUsage:output_type -> edge.control.v1.UsageAck
-	37, // 51: edge.control.v1.MachineControl.ReportTelemetry:output_type -> edge.control.v1.TelemetryAck
-	46, // [46:52] is the sub-list for method output_type
-	40, // [40:46] is the sub-list for method input_type
-	40, // [40:40] is the sub-list for extension type_name
-	40, // [40:40] is the sub-list for extension extendee
-	0,  // [0:40] is the sub-list for field type_name
+	10, // 37: edge.control.v1.Telemetry.session:type_name -> edge.control.v1.Session
+	9,  // 38: edge.control.v1.Health.active:type_name -> edge.control.v1.Version
+	0,  // 39: edge.control.v1.Health.module:type_name -> edge.control.v1.Module
+	36, // 40: edge.control.v1.Health.routing_peers:type_name -> edge.control.v1.RoutingPeerSample
+	5,  // 41: edge.control.v1.MachineControl.Enroll:input_type -> edge.control.v1.Enrollment
+	6,  // 42: edge.control.v1.MachineControl.Renew:input_type -> edge.control.v1.Renewal
+	13, // 43: edge.control.v1.MachineControl.Connect:input_type -> edge.control.v1.NodeFrame
+	26, // 44: edge.control.v1.MachineControl.Fetch:input_type -> edge.control.v1.ArtifactRequest
+	28, // 45: edge.control.v1.MachineControl.ReportUsage:input_type -> edge.control.v1.UsageBatch
+	32, // 46: edge.control.v1.MachineControl.ReportTelemetry:input_type -> edge.control.v1.Telemetry
+	7,  // 47: edge.control.v1.MachineControl.Enroll:output_type -> edge.control.v1.Certificate
+	7,  // 48: edge.control.v1.MachineControl.Renew:output_type -> edge.control.v1.Certificate
+	14, // 49: edge.control.v1.MachineControl.Connect:output_type -> edge.control.v1.ControlFrame
+	27, // 50: edge.control.v1.MachineControl.Fetch:output_type -> edge.control.v1.Chunk
+	31, // 51: edge.control.v1.MachineControl.ReportUsage:output_type -> edge.control.v1.UsageAck
+	37, // 52: edge.control.v1.MachineControl.ReportTelemetry:output_type -> edge.control.v1.TelemetryAck
+	47, // [47:53] is the sub-list for method output_type
+	41, // [41:47] is the sub-list for method input_type
+	41, // [41:41] is the sub-list for extension type_name
+	41, // [41:41] is the sub-list for extension extendee
+	0,  // [0:41] is the sub-list for field type_name
 }
 
 func init() { file_control_proto_init() }

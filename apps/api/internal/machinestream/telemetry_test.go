@@ -11,10 +11,11 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-func telemetrySample(boot []byte, sequence uint64) *pb.Telemetry {
+func telemetrySample(session *pb.Session, boot []byte, sequence uint64) *pb.Telemetry {
 	now := time.Now().UnixMilli()
 	cdnTarget := &pb.Target{Module: pb.Module_CDN, ResourceId: random(16), AssignmentId: random(16)}
 	return &pb.Telemetry{
+		Session:         session,
 		BootId:          boot,
 		Sequence:        sequence,
 		SampledAtUnixMs: now,
@@ -36,7 +37,7 @@ func telemetrySample(boot []byte, sequence uint64) *pb.Telemetry {
 
 func TestTelemetryValidation(t *testing.T) {
 	boot := random(16)
-	if err := validateTelemetry(telemetrySample(boot, 1)); err != nil {
+	if err := validateTelemetry(telemetrySample(&pb.Session{SessionId: random(16), Epoch: 1}, boot, 1)); err != nil {
 		t.Fatal(err)
 	}
 	healthOnly := &pb.Telemetry{BootId: boot, Sequence: 1, SampledAtUnixMs: time.Now().UnixMilli()}
@@ -44,6 +45,10 @@ func TestTelemetryValidation(t *testing.T) {
 		t.Fatalf("old health-only client rejected: %v", err)
 	}
 	mutate := []func(*pb.Telemetry){
+		func(v *pb.Telemetry) { v.Session = nil },
+		func(v *pb.Telemetry) { v.Session.SessionId = random(15) },
+		func(v *pb.Telemetry) { v.Session.Epoch = 0 },
+		func(v *pb.Telemetry) { v.Session.ProtoReflect().SetUnknown([]byte{0x18, 1}) },
 		func(v *pb.Telemetry) { v.BootId = boot[:15] },
 		func(v *pb.Telemetry) { v.Sequence = 0 },
 		func(v *pb.Telemetry) { v.SampledAtUnixMs = time.Now().Add(-10 * time.Minute).UnixMilli() },
@@ -74,7 +79,7 @@ func TestTelemetryValidation(t *testing.T) {
 		},
 	}
 	for i, change := range mutate {
-		msg := telemetrySample(boot, 1)
+		msg := telemetrySample(&pb.Session{SessionId: random(16), Epoch: 1}, boot, 1)
 		change(msg)
 		if err := validateTelemetry(msg); err == nil {
 			t.Fatalf("invalid telemetry case %d accepted", i)
@@ -85,8 +90,10 @@ func TestTelemetryValidation(t *testing.T) {
 func TestTelemetryBindingDeduplicationAndCapabilities(t *testing.T) {
 	f := newFixture(t)
 	s := New(f.db, random(16), []string{"test"}, 2*time.Second, 30*time.Second)
+	active, err := s.acquire(f.ctx, f.machine, f.cert)
+	must(t, err)
 	boot := random(16)
-	first := telemetrySample(boot, 1)
+	first := telemetrySample(active.wire, boot, 1)
 	seen, err := s.ReportTelemetry(f.ctx, f.machine, f.cert, first)
 	must(t, err)
 	if seen != 1 {
@@ -114,15 +121,15 @@ func TestTelemetryBindingDeduplicationAndCapabilities(t *testing.T) {
 		t.Fatalf("duplicate sequence changed to %d", seen)
 	}
 	f.count(1, "SELECT COUNT(*) FROM capacity_samples")
-	second := telemetrySample(boot, 2)
+	second := telemetrySample(active.wire, boot, 2)
 	second.SampledAtUnixMs += 1000
-	prev := telemetrySample(boot, 1)
+	prev := telemetrySample(active.wire, boot, 1)
 	seen, err = s.ReportTelemetry(f.ctx, f.machine, f.cert, second)
 	must(t, err)
 	if seen != 2 {
 		t.Fatalf("new sequence = %d", seen)
 	}
-	third := telemetrySample(boot, 3)
+	third := telemetrySample(active.wire, boot, 3)
 	third.SampledAtUnixMs += 2000
 	third.Health = third.Health[:1]
 	seen, err = s.ReportTelemetry(f.ctx, f.machine, f.cert, third)
@@ -150,8 +157,8 @@ func TestTelemetryBindingDeduplicationAndCapabilities(t *testing.T) {
 
 	// A different boot resets the sequence namespace and replaces only the
 	// latest inventory. Historical samples remain available for observation.
-	rebooted := telemetrySample(random(16), 1)
-	rebooted.SampledAtUnixMs += 2000
+	rebooted := telemetrySample(active.wire, random(16), 1)
+	rebooted.SampledAtUnixMs = third.SampledAtUnixMs + 1000
 	seen, err = s.ReportTelemetry(f.ctx, f.machine, f.cert, rebooted)
 	must(t, err)
 	if seen != 1 {
@@ -160,16 +167,16 @@ func TestTelemetryBindingDeduplicationAndCapabilities(t *testing.T) {
 	f.count(1, "SELECT COUNT(*) FROM machine_inventory")
 	f.count(4, "SELECT COUNT(*) FROM capacity_samples")
 
-	_, err = s.ReportTelemetry(f.ctx, random(16), f.cert, telemetrySample(boot, 3))
+	_, err = s.ReportTelemetry(f.ctx, random(16), f.cert, telemetrySample(active.wire, boot, 3))
 	if status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("wrong machine accepted: %v", err)
 	}
-	_, err = s.ReportTelemetry(f.ctx, f.machine, random(32), telemetrySample(boot, 3))
+	_, err = s.ReportTelemetry(f.ctx, f.machine, random(32), telemetrySample(active.wire, boot, 3))
 	if status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("wrong certificate accepted: %v", err)
 	}
 
-	err = s.saveCapabilities(f.ctx, f.machine, []string{"unknown", "telemetry_v1", "proxy_forward_v1", "cdn_https_v1", "link_probe", "link_probe"})
+	err = s.saveCapabilities(f.ctx, active, []string{"unknown", "telemetry_v1", "proxy_forward_v1", "cdn_https_v1", "link_probe", "link_probe"})
 	must(t, err)
 	var raw []byte
 	must(t, f.db.QueryRowContext(f.ctx, "SELECT capabilities FROM machines WHERE id=?", f.machine).Scan(&raw))
@@ -186,7 +193,7 @@ func TestTelemetryBindingDeduplicationAndCapabilities(t *testing.T) {
 	}
 
 	f.exec("UPDATE machine_credentials SET revoked_at=UTC_TIMESTAMP(6) WHERE cert_digest=?", f.cert)
-	_, err = s.ReportTelemetry(f.ctx, f.machine, f.cert, telemetrySample(random(16), 1))
+	_, err = s.ReportTelemetry(f.ctx, f.machine, f.cert, telemetrySample(active.wire, random(16), 1))
 	if status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("revoked certificate accepted: %v", err)
 	}
@@ -195,6 +202,8 @@ func TestTelemetryBindingDeduplicationAndCapabilities(t *testing.T) {
 func TestTelemetrySamplesRemainBounded(t *testing.T) {
 	f := newFixture(t)
 	s := New(f.db, random(16), []string{"test"}, 2*time.Second, 30*time.Second)
+	active, err := s.acquire(f.ctx, f.machine, f.cert)
+	must(t, err)
 	tx, err := f.db.BeginTx(f.ctx, nil)
 	must(t, err)
 	for i := 0; i < telemetryMaxSample; i++ {
@@ -206,7 +215,7 @@ func TestTelemetrySamplesRemainBounded(t *testing.T) {
 		must(t, err)
 	}
 	must(t, tx.Commit())
-	msg := telemetrySample(random(16), 1)
+	msg := telemetrySample(active.wire, random(16), 1)
 	msg.SampledAtUnixMs = time.Now().UnixMilli()
 	_, err = s.ReportTelemetry(f.ctx, f.machine, f.cert, msg)
 	must(t, err)
@@ -216,4 +225,43 @@ func TestTelemetrySamplesRemainBounded(t *testing.T) {
 	if len(oldest) != 16 {
 		t.Fatal("missing oldest sample")
 	}
+}
+
+func TestTelemetryAndHelloFollowControlLease(t *testing.T) {
+	f := newFixture(t)
+	a := New(f.db, random(16), []string{"a", "b"}, 2*time.Second, 30*time.Second)
+	b := New(f.db, random(16), []string{"a", "b"}, 2*time.Second, 30*time.Second)
+	old, err := a.acquire(f.ctx, f.machine, f.cert)
+	must(t, err)
+	late := telemetrySample(old.wire, random(16), 3)
+	late.Inventory.Hostname = "superseded"
+	cur, err := b.acquire(f.ctx, f.machine, f.cert)
+	must(t, err)
+	must(t, b.saveCapabilities(f.ctx, cur, []string{"link_probe"}))
+	if err := a.saveCapabilities(f.ctx, old, []string{"routing_bird_v1"}); status.Code(err) != codes.Aborted {
+		t.Fatalf("stale Hello result = %v", err)
+	}
+	f.count(1, `SELECT COUNT(*) FROM machines WHERE id=? AND capabilities='["link_probe"]'`, f.machine)
+	fresh := telemetrySample(cur.wire, random(16), 1)
+	_, err = b.ReportTelemetry(f.ctx, f.machine, f.cert, fresh)
+	must(t, err)
+	late.SampledAtUnixMs = fresh.SampledAtUnixMs + 1
+	late.Health = nil
+	rejected := func(s *Service, sess *pb.Session) {
+		t.Helper()
+		late.Session = sess
+		if seen, err := s.ReportTelemetry(f.ctx, f.machine, f.cert, late); seen != 0 || status.Code(err) != codes.Unauthenticated {
+			t.Fatalf("obsolete or mismatched session returned %d, %v", seen, err)
+		}
+	}
+	rejected(a, old.wire)
+	rejected(b, old.wire)
+	rejected(a, cur.wire)
+	rejected(b, &pb.Session{SessionId: cur.wire.SessionId, Epoch: old.wire.Epoch})
+	rejected(b, &pb.Session{SessionId: old.wire.SessionId, Epoch: cur.wire.Epoch})
+	f.exec("UPDATE machine_sessions SET lease_until=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE machine_id=?", f.machine)
+	rejected(b, cur.wire)
+	f.count(1, "SELECT COUNT(*) FROM machine_inventory WHERE hostname='edge-test' AND boot_id=?", fresh.BootId)
+	f.count(2, "SELECT COUNT(*) FROM machine_worker_health")
+	f.count(1, "SELECT COUNT(*) FROM capacity_samples")
 }

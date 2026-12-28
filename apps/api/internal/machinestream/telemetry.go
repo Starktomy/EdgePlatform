@@ -30,7 +30,7 @@ const (
 // saveCapabilities stores only the bounded, known strings advertised by the
 // authenticated agent. It is diagnostic metadata, not authorization to deploy
 // a module; every release remains independently authorized.
-func (s *Service) saveCapabilities(ctx context.Context, machine []byte, reported []string) error {
+func (s *Service) saveCapabilities(ctx context.Context, c *session, reported []string) error {
 	known := make([]string, 0, 5)
 	for _, capability := range []string{policy.CDNCapability, "proxy_forward_v1", "singbox_v1", "routing_bird_v1", "link_probe", telemetryCapability} {
 		if slices.Contains(reported, capability) {
@@ -41,12 +41,14 @@ func (s *Service) saveCapabilities(ctx context.Context, machine []byte, reported
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, "UPDATE machines SET capabilities=? WHERE id=?", raw, machine)
-	return err
+	return s.active(ctx, c, false, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE machines SET capabilities=? WHERE id=?", raw, c.machine)
+		return err
+	})
 }
 
 // ReportTelemetry binds a sample to the authenticated machine and its current
-// credential. Inventory is retained once per machine; time series are bounded
+// control lease. Inventory is retained once per machine; time series are bounded
 // and deduplicated by sequence or identical sample time.
 func (s *Service) ReportTelemetry(ctx context.Context, machine, cert []byte, msg *pb.Telemetry) (uint64, error) {
 	if len(machine) != 16 || len(cert) != 32 || msg == nil {
@@ -60,38 +62,54 @@ func (s *Service) ReportTelemetry(ctx context.Context, machine, cert []byte, msg
 		// inventory row from missing data.
 		return msg.Sequence, nil
 	}
-	if msg.Inventory == nil || msg.Resources == nil {
-		return 0, errInvalidTelemetry
-	}
 	tx, err := s.transaction(ctx)
 	if err != nil {
-		return 0, status.Error(codes.Unavailable, "telemetry unavailable")
+		return 0, errTelemetryUnavailable
 	}
 	defer tx.Rollback()
-	var ok int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM machines m JOIN machine_credentials k
- ON k.machine_id=m.id AND k.auth_epoch=m.auth_epoch
- WHERE m.id=? AND k.cert_digest=? AND k.revoked_at IS NULL AND k.expires_at>UTC_TIMESTAMP(6)
- AND m.lifecycle IN ('enrolled','online','unknown') FOR UPDATE`, machine, cert).Scan(&ok)
+	// The independent telemetry RPC has no in-memory Connect session. Lock
+	// the machine first, then apply the same owner, credential and time checks
+	// as the control stream. Samples never extend the lease.
+	c := &session{machine: machine, cert: cert, wire: msg.Session}
+	err = tx.QueryRowContext(ctx, `SELECT org_id,auth_epoch FROM machines
+ WHERE id=? AND session_epoch=? FOR UPDATE`, machine, msg.Session.Epoch).Scan(&c.org, &c.authEpoch)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, status.Error(codes.Unauthenticated, "machine credentials rejected")
+		return 0, errIdentity
 	}
 	if err != nil {
-		return 0, status.Error(codes.Unavailable, "telemetry unavailable")
+		return 0, errTelemetryUnavailable
 	}
+	var seen uint64
+	err = s.withLockedSession(ctx, tx, c, false, func(tx *sql.Tx) error {
+		var saveErr error
+		seen, saveErr = persistTelemetry(ctx, tx, machine, msg)
+		return saveErr
+	})
+	switch {
+	case errors.Is(err, errStale), errors.Is(err, errExpired):
+		return 0, errIdentity
+	case errors.Is(err, errInvalidTelemetry):
+		return 0, errInvalidTelemetry
+	case err != nil:
+		return 0, errTelemetryUnavailable
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, errTelemetryUnavailable
+	}
+	return seen, nil
+}
+
+func persistTelemetry(ctx context.Context, tx *sql.Tx, machine []byte, msg *pb.Telemetry) (uint64, error) {
 	var oldBoot []byte
 	var oldSequence uint64
 	var oldSampledText string
-	err = tx.QueryRowContext(ctx, `SELECT boot_id,sequence, DATE_FORMAT(sampled_at,'%Y-%m-%dT%H:%i:%s.%fZ')
+	err := tx.QueryRowContext(ctx, `SELECT boot_id,sequence, DATE_FORMAT(sampled_at,'%Y-%m-%dT%H:%i:%s.%fZ')
  FROM machine_inventory WHERE machine_id=? FOR UPDATE`, machine).Scan(&oldBoot, &oldSequence, &oldSampledText)
 	if err == nil && len(oldBoot) == len(msg.BootId) && string(oldBoot) == string(msg.BootId) && msg.Sequence <= oldSequence {
-		if err := tx.Commit(); err != nil {
-			return 0, status.Error(codes.Unavailable, "telemetry unavailable")
-		}
 		return oldSequence, nil
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, status.Error(codes.Unavailable, "telemetry unavailable")
+		return 0, err
 	}
 	inv, res := msg.Inventory, msg.Resources
 	sampled := time.UnixMilli(msg.SampledAtUnixMs).UTC()
@@ -99,7 +117,7 @@ func (s *Service) ReportTelemetry(ctx context.Context, machine, cert []byte, msg
 	if oldSampledText != "" {
 		oldSampled, err = time.Parse(time.RFC3339Nano, oldSampledText)
 		if err != nil {
-			return 0, status.Error(codes.Unavailable, "telemetry unavailable")
+			return 0, err
 		}
 	}
 	if len(oldBoot) == len(msg.BootId) && string(oldBoot) == string(msg.BootId) && !sampled.After(oldSampled) {
@@ -117,11 +135,11 @@ func (s *Service) ReportTelemetry(ctx context.Context, machine, cert []byte, msg
 		machine, msg.BootId, msg.Sequence, inv.AgentVersion, inv.Hostname, inv.Os, inv.Arch,
 		inv.LogicalCpus, inv.CpuModel, inv.MemoryTotalBytes, inv.DiskTotalBytes, sampled)
 	if err != nil {
-		return 0, status.Error(codes.Unavailable, "telemetry unavailable")
+		return 0, err
 	}
 	id := make([]byte, 16)
 	if _, err = rand.Read(id); err != nil {
-		return 0, status.Error(codes.Unavailable, "telemetry unavailable")
+		return 0, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO capacity_samples
  (id,machine_id,sampled_at,cpu_millis,ram_bytes,disk_bytes,open_fds)
@@ -130,7 +148,7 @@ func (s *Service) ReportTelemetry(ctx context.Context, machine, cert []byte, msg
  disk_bytes=VALUES(disk_bytes),open_fds=VALUES(open_fds)`, id, machine, sampled,
 		res.CpuMillis, res.MemoryUsedBytes, res.DiskUsedBytes, res.OpenFds)
 	if err != nil {
-		return 0, status.Error(codes.Unavailable, "telemetry unavailable")
+		return 0, err
 	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM capacity_samples
  WHERE machine_id=? AND sampled_at < (
@@ -140,18 +158,18 @@ func (s *Service) ReportTelemetry(ctx context.Context, machine, cert []byte, msg
    ) old_samples
  )`, machine, machine, telemetryMaxSample-1)
 	if err != nil {
-		return 0, status.Error(codes.Unavailable, "telemetry unavailable")
+		return 0, err
 	}
 	if err := persistWorkerHealth(ctx, tx, machine, msg.Health); err != nil {
-		return 0, status.Error(codes.Unavailable, "telemetry unavailable")
-	}
-	if err = tx.Commit(); err != nil {
-		return 0, status.Error(codes.Unavailable, "telemetry unavailable")
+		return 0, err
 	}
 	return msg.Sequence, nil
 }
 
-var errInvalidTelemetry = status.Error(codes.InvalidArgument, "invalid telemetry")
+var (
+	errInvalidTelemetry     = status.Error(codes.InvalidArgument, "invalid telemetry")
+	errTelemetryUnavailable = status.Error(codes.Unavailable, "telemetry unavailable")
+)
 
 func validateTelemetry(msg *pb.Telemetry) error {
 	if len(msg.BootId) != 16 || msg.Sequence == 0 || msg.SampledAtUnixMs <= 0 ||
@@ -172,7 +190,8 @@ func validateTelemetry(msg *pb.Telemetry) error {
 	if msg.Inventory == nil && msg.Resources == nil {
 		return nil
 	}
-	if msg.Inventory == nil || msg.Resources == nil {
+	if msg.Inventory == nil || msg.Resources == nil || msg.Session == nil ||
+		len(msg.Session.SessionId) != 16 || msg.Session.Epoch == 0 || len(msg.Session.ProtoReflect().GetUnknown()) != 0 {
 		return errInvalidTelemetry
 	}
 	inv, res := msg.Inventory, msg.Resources

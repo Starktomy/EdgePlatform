@@ -244,7 +244,7 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 	log.Printf("control connected epoch=%d", s.Epoch)
 	telemetryCtx, stopTelemetry := context.WithCancel(ctx)
 	defer stopTelemetry()
-	go s.reportTelemetry(telemetryCtx, client, boot)
+	go s.reportTelemetry(telemetryCtx, client, boot, w.Session)
 	uploadCtx, stopUpload := context.WithCancel(ctx)
 	uploadDone := make(chan struct{})
 	go func() {

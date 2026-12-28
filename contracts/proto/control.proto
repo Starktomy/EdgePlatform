@@ -221,6 +221,7 @@ message Telemetry {
   repeated Health health = 4;
   Inventory inventory = 5;
   ResourceUsage resources = 6;
+  Session session = 7; // Current Welcome lease, required for persisted samples.
 }
 message Inventory {
   string hostname = 1;
