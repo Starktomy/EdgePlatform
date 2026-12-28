@@ -354,6 +354,8 @@ FOREIGN KEY(assignment_id) REFERENCES assignments(id)
 | `instruction` | 序列化的版本指令 | `VARBINARY(1024) NOT NULL` | `[]byte` |
 | `cdn_manifest` | HTTPS 站点配置及证书指纹，不含私钥 | `MEDIUMBLOB` | `[]byte` |
 | `expires_at` | 到期时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+| `renew_seconds` | 快照续期时长（秒），零表示不自动续期 | `INT UNSIGNED NOT NULL DEFAULT 0 CHECK(renew_seconds=0 OR renew_seconds BETWEEN 60 AND 86400)` | `uint32` |
+| `renew_at` | 快照下次续期检查时间 | `DATETIME(6)` | `*time.Time` |
 | `first_epoch` | 首次下发时的设备会话代次 | `BIGINT UNSIGNED` | `*uint64` |
 | `last_dispatch_epoch` | 最近下发时的设备会话代次 | `BIGINT UNSIGNED` | `*uint64` |
 | `receipt_id` | 回执 | `BINARY(16) UNIQUE` | `[]byte` |
@@ -364,6 +366,7 @@ FOREIGN KEY(assignment_id) REFERENCES assignments(id)
 | `received_at` | 接收时间 | `DATETIME(6)` | `*time.Time` |
 
 ```sql
+KEY(renew_at,operation_id)
 UNIQUE(machine_id,revision)
 CHECK(first_epoch<=last_dispatch_epoch)
 FOREIGN KEY(machine_id,assignment_id) REFERENCES assignments(machine_id,id)

@@ -229,6 +229,7 @@ func run() error {
 		go func() { failures <- srv.ServeTLS(listener, "", "") }()
 	}
 	go cdnSites.RunACME(ctx, 15*time.Second)
+	go cdnSites.RunLeaseRenewals(ctx)
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)

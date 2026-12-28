@@ -189,12 +189,12 @@ def _enroll_node(directory, operator, work, suffix):
     return machine
 
 
-def _publish(cdn_staff, machine, listen, key, *, revision):
+def _publish(cdn_staff, machine, listen, key, *, revision, renew=False):
     initial = cdn_staff.request(
         f"/admin/cdn/machines/{machine}/releases",
-        {"listen": listen, "expires_in_seconds": 300}, key=key,
+        {"listen": listen, "expires_in_seconds": 300, "auto_renew": renew}, key=key,
     )
-    assert initial["revision"] == str(revision), initial
+    assert initial["revision"] == str(revision) and initial["auto_renew"] is renew, initial
     release = _wait_for(
         "CDN release receipt",
         lambda: cdn_staff.request(f"/admin/cdn/machines/{machine}/releases"),
@@ -325,16 +325,29 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
                                    headers={"If-Match": detail["revision"]},
                                    key=f"cdn-delivery-origin-{suffix}")
         assert int(changed["revision"]) > int(detail["revision"])
-        _publish(cdn_staff, machine, listen, f"cdn-delivery-release-3-{suffix}", revision=3)
+        published = _publish(cdn_staff, machine, listen, f"cdn-delivery-release-3-{suffix}", revision=3, renew=True)
         assert customer.request(site_path + "/deployment")["state"] == "verified"
         assert _curl(cert, domain, listen_port) == (200, b"beta/", b"miss")
         assert _curl(cert, domain, listen_port) == (200, b"beta/", b"hit")
+
+        # Advance the scheduler only. Dispatch, HTTPS checks and the receipt
+        # all run through the live control stream and the Rust process.
+        _dev_db_execute("UPDATE cdn_releases SET renew_at=UTC_TIMESTAMP(6) "
+                        f"WHERE machine_id=UNHEX('{machine}') AND revision=3")
+        renewed = _wait_for(
+            "automatic lease renewal",
+            lambda: cdn_staff.request(f"/admin/cdn/machines/{machine}/releases"),
+            lambda status: status["revision"] == "4" and status["verified"],
+        )
+        assert renewed["auto_renew"] and renewed["expires_at"] > published["expires_at"]
+        assert _curl(cert, domain, listen_port) == (200, b"beta/", b"hit")
+        print("OK  Verified CDN lease renews through EdgeNode and preserves the cached object")
 
         detail = customer.request(site_path)
         customer.request(site_path, {"enabled": False}, method="PATCH",
                          headers={"If-Match": detail["revision"]},
                          key=f"cdn-delivery-disable-{suffix}")
-        _publish(cdn_staff, machine, listen, f"cdn-delivery-release-4-{suffix}", revision=4)
+        _publish(cdn_staff, machine, listen, f"cdn-delivery-release-5-{suffix}", revision=5)
         assert customer.request(site_path + "/deployment")["state"] == "disabled"
         assert rust.process.poll() is None
         _curl(cert, domain, listen_port, expect_ok=False)

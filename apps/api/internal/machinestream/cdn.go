@@ -120,7 +120,7 @@ func PublishCDNPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, base uint
 			return PublishedCDN{}, err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE cdn_releases SET cdn_manifest=NULL WHERE machine_id=? AND revision<? AND cdn_manifest IS NOT NULL`, machine, revision); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE cdn_releases SET cdn_manifest=NULL,renew_at=NULL WHERE machine_id=? AND revision<? AND cdn_manifest IS NOT NULL`, machine, revision); err != nil {
 		return PublishedCDN{}, err
 	}
 	return PublishedCDN{AssignmentID: bytes.Clone(assignment), ResourceID: bytes.Clone(resource), Revision: revision}, nil

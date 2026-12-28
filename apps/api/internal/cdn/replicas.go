@@ -23,6 +23,7 @@ type ReplicaInput struct {
 	PublicCacheTTLSeconds uint32
 	DeniedPaths           []string
 	ExpiresInSeconds      uint32
+	AutoRenew             bool
 }
 
 type ReplicaStatus struct {
@@ -32,6 +33,7 @@ type ReplicaStatus struct {
 	State       string `json:"state"`
 	Revision    string `json:"revision"`
 	Verified    bool   `json:"verified"`
+	AutoRenew   bool   `json:"auto_renew"`
 	ExpiresAt   string `json:"expires_at,omitempty"`
 }
 
@@ -39,7 +41,7 @@ func (s *Service) Replicate(ctx context.Context, actor, siteID, key string, inpu
 	if !validID(actor) || !validID(siteID) || !validKey(key) {
 		return ReplicaStatus{}, ErrInvalid
 	}
-	listen, err := parseReleaseInput(ReleaseInput{Listen: input.Listen, ExpiresInSeconds: input.ExpiresInSeconds})
+	listen, err := parseReleaseInput(ReleaseInput{Listen: input.Listen, ExpiresInSeconds: input.ExpiresInSeconds, AutoRenew: input.AutoRenew})
 	if err != nil {
 		return ReplicaStatus{}, err
 	}
@@ -53,7 +55,7 @@ func (s *Service) Replicate(ctx context.Context, actor, siteID, key string, inpu
 	if err != nil {
 		return ReplicaStatus{}, ErrInvalid
 	}
-	digest := sha256.Sum256(append([]byte("cdn.replica.create|"+siteID+"|"+listen.String()+"|"+strconv.FormatUint(uint64(input.ExpiresInSeconds), 10)+"|"), canonical...))
+	digest := sha256.Sum256(append([]byte("cdn.replica.create|"+siteID+"|"+listen.String()+"|"+leaseKey(input.ExpiresInSeconds, input.AutoRenew)+"|"), canonical...))
 	ctx = WithRequestID(ctx, auditRequestID(ctx))
 	tx, err := s.begin(ctx, true)
 	if err != nil {
@@ -154,7 +156,7 @@ func (s *Service) Replicate(ctx context.Context, actor, siteID, key string, inpu
 		return ReplicaStatus{}, err
 	}
 	expires := time.Now().UTC().Truncate(time.Second).Add(time.Duration(input.ExpiresInSeconds) * time.Second)
-	published, err := machinestream.PublishCDNPlanTx(ctx, tx, mustBytes16(placementInput.MachineID), base, plan, expires)
+	published, err := publishLeasedTx(ctx, tx, mustBytes16(placementInput.MachineID), base, plan, expires, renewSeconds(input.ExpiresInSeconds, input.AutoRenew))
 	if err != nil {
 		if errors.Is(err, machinestream.ErrCDNConflict) || errors.Is(err, machinestream.ErrCDNUnavailable) {
 			return ReplicaStatus{}, ruleError("release_conflict", "区域发布版本冲突", ErrConflict)
@@ -179,8 +181,8 @@ func (s *Service) Replicate(ctx context.Context, actor, siteID, key string, inpu
 	return status, nil
 }
 
-func (s *Service) PublishSiteReplicas(ctx context.Context, actor, siteID, key string, expiresInSeconds uint32) ([]ReplicaStatus, error) {
-	if !validID(actor) || !validID(siteID) || !validKey(key) || expiresInSeconds < 15 || expiresInSeconds > 86400 {
+func (s *Service) PublishSiteReplicas(ctx context.Context, actor, siteID, key string, expiresInSeconds uint32, autoRenew bool) ([]ReplicaStatus, error) {
+	if !validID(actor) || !validID(siteID) || !validKey(key) || autoRenew && expiresInSeconds < minRenewSeconds || expiresInSeconds < minReleaseSeconds || expiresInSeconds > maxReleaseSeconds {
 		return nil, ErrInvalid
 	}
 	ctx = WithRequestID(ctx, auditRequestID(ctx))
@@ -196,7 +198,7 @@ func (s *Service) PublishSiteReplicas(ctx context.Context, actor, siteID, key st
 		return nil, err
 	}
 	const action = "cdn.replica.publish"
-	digest := sha256.Sum256([]byte(action + "|" + siteID + "|" + strconv.FormatUint(uint64(expiresInSeconds), 10)))
+	digest := sha256.Sum256([]byte(action + "|" + siteID + "|" + leaseKey(expiresInSeconds, autoRenew)))
 	if found, result, err := idempotency(ctx, tx, actor, siteID, action, key, digest, true); err != nil {
 		return nil, err
 	} else if found {
@@ -238,7 +240,7 @@ func (s *Service) PublishSiteReplicas(ctx context.Context, actor, siteID, key st
 		if buildErr != nil {
 			return nil, buildErr
 		}
-		published, publishErr := machinestream.PublishCDNPlanTx(ctx, tx, machineRaw, base, plan, expires)
+		published, publishErr := publishLeasedTx(ctx, tx, machineRaw, base, plan, expires, renewSeconds(expiresInSeconds, autoRenew))
 		if publishErr != nil {
 			return nil, publishErr
 		}
@@ -335,12 +337,12 @@ func replicaAtTx(ctx context.Context, tx *sql.Tx, siteID, machineID string, revi
 	var expired bool
 	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(p.id)),LOWER(HEX(p.machine_id)),m.fault_domain,
  COALESCE(r.revision,0),r.verified,COALESCE(DATE_FORMAT(r.expires_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
- COALESCE(r.expires_at<=UTC_TIMESTAMP(6),FALSE)
+ COALESCE(r.expires_at<=UTC_TIMESTAMP(6),FALSE),COALESCE(r.renew_seconds>0,FALSE)
  FROM cdn_placements p JOIN machines m ON m.id=p.machine_id
  LEFT JOIN cdn_releases r ON r.machine_id=p.machine_id AND r.revision=COALESCE(NULLIF(?,0),(SELECT MAX(x.revision) FROM cdn_releases x WHERE x.machine_id=p.machine_id))
  AND EXISTS(SELECT 1 FROM cdn_release_sites rs WHERE rs.operation_id=r.operation_id AND rs.site_id=p.site_id)
  WHERE p.site_id=UNHEX(?) AND p.machine_id=UNHEX(?)`, revision, siteID, machineID).
-		Scan(&status.PlacementID, &status.MachineID, &status.FaultDomain, &status.Revision, &verified, &expires, &expired)
+		Scan(&status.PlacementID, &status.MachineID, &status.FaultDomain, &status.Revision, &verified, &expires, &expired, &status.AutoRenew)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReplicaStatus{}, ErrNotFound
 	}

@@ -21054,11 +21054,34 @@
             "type": "integer",
             "minimum": 15,
             "maximum": 86400
+          },
+          "auto_renew": {
+            "type": "boolean",
+            "default": false,
+            "description": "Renew verified machine snapshots while authorized. Requires expires_in_seconds of at least 60. Omit or set false for a fixed expiry."
           }
         },
         "required": [
           "listen",
           "expires_in_seconds"
+        ],
+        "anyOf": [
+          {
+            "properties": {
+              "auto_renew": {
+                "enum": [
+                  false
+                ]
+              }
+            }
+          },
+          {
+            "properties": {
+              "expires_in_seconds": {
+                "minimum": 60
+              }
+            }
+          }
         ]
       },
       "ReleaseStatus": {
@@ -21102,6 +21125,9 @@
           "error_code": {
             "type": "string",
             "maxLength": 64
+          },
+          "auto_renew": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -21111,7 +21137,8 @@
           "verified",
           "pending",
           "expired",
-          "expires_at"
+          "expires_at",
+          "auto_renew"
         ]
       },
       "CDNMachine": {
@@ -22440,6 +22467,9 @@
           "expires_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "auto_renew": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -22448,7 +22478,8 @@
           "fault_domain",
           "state",
           "revision",
-          "verified"
+          "verified",
+          "auto_renew"
         ]
       },
       "CDNReplicaPage": {
@@ -22498,6 +22529,11 @@
             "type": "integer",
             "minimum": 15,
             "maximum": 86400
+          },
+          "auto_renew": {
+            "type": "boolean",
+            "default": false,
+            "description": "Renew verified machine snapshots while authorized. Requires expires_in_seconds of at least 60. Omit or set false for a fixed expiry."
           }
         },
         "required": [
@@ -22505,6 +22541,24 @@
           "certificate_sha256",
           "listen",
           "expires_in_seconds"
+        ],
+        "anyOf": [
+          {
+            "properties": {
+              "auto_renew": {
+                "enum": [
+                  false
+                ]
+              }
+            }
+          },
+          {
+            "properties": {
+              "expires_in_seconds": {
+                "minimum": 60
+              }
+            }
+          }
         ]
       },
       "CDNReplicaPublishInput": {
@@ -22515,10 +22569,33 @@
             "type": "integer",
             "minimum": 15,
             "maximum": 86400
+          },
+          "auto_renew": {
+            "type": "boolean",
+            "default": false,
+            "description": "Renew verified machine snapshots while authorized. Requires expires_in_seconds of at least 60. Omit or set false for a fixed expiry."
           }
         },
         "required": [
           "expires_in_seconds"
+        ],
+        "anyOf": [
+          {
+            "properties": {
+              "auto_renew": {
+                "enum": [
+                  false
+                ]
+              }
+            }
+          },
+          {
+            "properties": {
+              "expires_in_seconds": {
+                "minimum": 60
+              }
+            }
+          }
         ]
       }
     },

@@ -102,13 +102,14 @@ func (s *server) cdnCreateRelease(r *request) (any, error) {
 	var body struct {
 		Listen           string `json:"listen"`
 		ExpiresInSeconds uint32 `json:"expires_in_seconds"`
+		AutoRenew        bool   `json:"auto_renew"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
 	status, err := s.CDN.PublishRelease(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
 		r.PathValue("machine"), r.Header.Get("Idempotency-Key"), cdn.ReleaseInput{
-			Listen: body.Listen, ExpiresInSeconds: body.ExpiresInSeconds,
+			Listen: body.Listen, ExpiresInSeconds: body.ExpiresInSeconds, AutoRenew: body.AutoRenew,
 		})
 	return status, cdnRuleProblem(err)
 }
@@ -134,6 +135,7 @@ func (s *server) cdnReplicate(r *request) (any, error) {
 		PublicCacheTTLSeconds uint32   `json:"public_cache_ttl_seconds"`
 		DeniedPaths           []string `json:"denied_paths"`
 		ExpiresInSeconds      uint32   `json:"expires_in_seconds"`
+		AutoRenew             bool     `json:"auto_renew"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -141,19 +143,20 @@ func (s *server) cdnReplicate(r *request) (any, error) {
 	return s.CDN.Replicate(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID, r.PathValue("site"),
 		r.Header.Get("Idempotency-Key"), cdn.ReplicaInput{
 			MachineID: body.MachineID, CertificateSHA256: body.CertificateSHA256, Listen: body.Listen,
-			PublicCacheTTLSeconds: body.PublicCacheTTLSeconds, DeniedPaths: body.DeniedPaths, ExpiresInSeconds: body.ExpiresInSeconds,
+			PublicCacheTTLSeconds: body.PublicCacheTTLSeconds, DeniedPaths: body.DeniedPaths, ExpiresInSeconds: body.ExpiresInSeconds, AutoRenew: body.AutoRenew,
 		})
 }
 
 func (s *server) cdnPublishReplicas(r *request) (any, error) {
 	var body struct {
 		ExpiresInSeconds uint32 `json:"expires_in_seconds"`
+		AutoRenew        bool   `json:"auto_renew"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
 	items, err := s.CDN.PublishSiteReplicas(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
-		r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.ExpiresInSeconds)
+		r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.ExpiresInSeconds, body.AutoRenew)
 	if err != nil {
 		return nil, err
 	}

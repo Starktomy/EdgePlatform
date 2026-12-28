@@ -614,15 +614,18 @@ func TestReplicateSitePublishesAllRegions(t *testing.T) {
 	if err != nil || len(statuses) != 2 {
 		t.Fatalf("replicas = %+v, %v", statuses, err)
 	}
-	published, err := f.svc.PublishSiteReplicas(WithRequestID(f.ctx, mustID(t)), f.staff, site.Site.ID, "publish-both", 300)
-	if err != nil || len(published) != 2 {
+	published, err := f.svc.PublishSiteReplicas(WithRequestID(f.ctx, mustID(t)), f.staff, site.Site.ID, "publish-both", 300, true)
+	if err != nil || len(published) != 2 || !published[0].AutoRenew || !published[1].AutoRenew {
 		t.Fatalf("fanout = %+v, %v", published, err)
 	}
-	replayed, err := f.svc.PublishSiteReplicas(f.ctx, f.staff, site.Site.ID, "publish-both", 300)
+	replayed, err := f.svc.PublishSiteReplicas(f.ctx, f.staff, site.Site.ID, "publish-both", 300, true)
 	if err != nil || len(replayed) != 2 || replayed[0].Revision != "2" {
 		t.Fatalf("fanout replay = %+v %v", replayed, err)
 	}
-	if _, err = f.svc.PublishSiteReplicas(f.ctx, f.staff, site.Site.ID, "publish-both", 600); !errors.Is(err, ErrConflict) {
+	if _, err = f.svc.PublishSiteReplicas(f.ctx, f.staff, site.Site.ID, "publish-both", 300, false); !errors.Is(err, ErrConflict) {
+		t.Fatalf("conflicting renewal policy %v", err)
+	}
+	if _, err = f.svc.PublishSiteReplicas(f.ctx, f.staff, site.Site.ID, "publish-both", 600, true); !errors.Is(err, ErrConflict) {
 		t.Fatalf("conflicting lifetime %v", err)
 	}
 	if _, err = f.svc.Replicate(f.ctx, f.staff, site.Site.ID, "replica-add", ReplicaInput{

@@ -26,6 +26,7 @@ const (
 type ReleaseInput struct {
 	Listen           string
 	ExpiresInSeconds uint32
+	AutoRenew        bool
 }
 
 type ReleaseStatus struct {
@@ -35,6 +36,7 @@ type ReleaseStatus struct {
 	Verified     bool   `json:"verified"`
 	Pending      bool   `json:"pending"`
 	Expired      bool   `json:"expired"`
+	AutoRenew    bool   `json:"auto_renew"`
 	ExpiresAt    string `json:"expires_at"`
 	ReceivedAt   string `json:"received_at,omitempty"`
 	ErrorCode    string `json:"error_code,omitempty"`
@@ -44,7 +46,7 @@ func parseReleaseInput(input ReleaseInput) (netip.AddrPort, error) {
 	listen, err := netip.ParseAddrPort(input.Listen)
 	if err != nil || !listen.IsValid() || listen.Port() == 0 || listen.Addr().Zone() != "" ||
 		listen.Addr().IsUnspecified() || listen.Addr().IsMulticast() ||
-		input.ExpiresInSeconds < minReleaseSeconds || input.ExpiresInSeconds > maxReleaseSeconds {
+		input.AutoRenew && input.ExpiresInSeconds < minRenewSeconds || input.ExpiresInSeconds < minReleaseSeconds || input.ExpiresInSeconds > maxReleaseSeconds {
 		return netip.AddrPort{}, ErrInvalid
 	}
 	return netip.AddrPortFrom(listen.Addr().Unmap(), listen.Port()), nil
@@ -61,9 +63,9 @@ func loadReleaseStatusTx(ctx context.Context, tx *sql.Tx, machine []byte, revisi
 	err := tx.QueryRowContext(ctx, `SELECT r.revision,LOWER(HEX(r.assignment_id)),r.verified,
  DATE_FORMAT(r.expires_at,'%Y-%m-%dT%H:%i:%s.%fZ'),
  COALESCE(DATE_FORMAT(r.received_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
- COALESCE(r.error_code,''),r.expires_at<=UTC_TIMESTAMP(6)
+ COALESCE(r.error_code,''),r.expires_at<=UTC_TIMESTAMP(6),r.renew_seconds>0
  FROM cdn_releases r WHERE r.machine_id=? AND r.revision=?`, machine, revision).
-		Scan(&value, &assignment, &verified, &expiresAt, &receivedAt, &status.ErrorCode, &expired)
+		Scan(&value, &assignment, &verified, &expiresAt, &receivedAt, &status.ErrorCode, &expired, &status.AutoRenew)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReleaseStatus{}, ErrNotFound
 	}
@@ -308,7 +310,7 @@ func (s *Service) PublishRelease(ctx context.Context, actor, machineID, key stri
 		return ReleaseStatus{}, ErrInvalid
 	}
 	digest := sha256.Sum256([]byte("cdn.release.create|" + machineID + "|" + listen.String() + "|" +
-		strconv.FormatUint(uint64(input.ExpiresInSeconds), 10)))
+		leaseKey(input.ExpiresInSeconds, input.AutoRenew)))
 	expires := time.Now().UTC().Truncate(time.Millisecond).Add(time.Duration(input.ExpiresInSeconds) * time.Second)
 	tx, err := s.begin(ctx, true)
 	if err != nil {
@@ -354,7 +356,7 @@ func (s *Service) PublishRelease(ctx context.Context, actor, machineID, key stri
 	if err != nil {
 		return ReleaseStatus{}, err
 	}
-	published, err := machinestream.PublishCDNPlanTx(ctx, tx, machine, base, plan, expires)
+	published, err := publishLeasedTx(ctx, tx, machine, base, plan, expires, renewSeconds(input.ExpiresInSeconds, input.AutoRenew))
 	if errors.Is(err, machinestream.ErrCDNConflict) {
 		return ReleaseStatus{}, ruleError("release_conflict", "站点发布版本已被其他操作更新，请刷新后重试", ErrConflict)
 	}

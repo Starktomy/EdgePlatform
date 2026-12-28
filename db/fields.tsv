@@ -457,3 +457,5 @@ record_type	DNS 记录类型
 ttl	记录缓存有效秒数
 lease_id	执行租约标识
 delivery_pending	等待生成节点发布版本
+renew_seconds	快照续期时长（秒），零表示不自动续期
+renew_at	快照下次续期检查时间

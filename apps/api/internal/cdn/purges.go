@@ -190,10 +190,11 @@ func amendPublishedSiteTx(ctx context.Context, tx *sql.Tx, machine []byte, siteI
 	var zero machinestream.PublishedCDN
 	var raw []byte
 	var revision uint64
-	err := tx.QueryRowContext(ctx, `SELECT r.revision,r.cdn_manifest FROM machines m JOIN assignments a ON a.machine_id=m.id
+	var seconds uint32
+	err := tx.QueryRowContext(ctx, `SELECT r.revision,r.cdn_manifest,r.renew_seconds FROM machines m JOIN assignments a ON a.machine_id=m.id
  JOIN cdn_releases r ON r.assignment_id=a.id AND r.revision=a.desired_rev
  WHERE m.id=? AND a.module=3 AND a.retired_at IS NULL AND r.cdn_manifest IS NOT NULL
- AND r.expires_at>UTC_TIMESTAMP(6) AND (r.verified IS NULL OR r.verified=1) FOR UPDATE`, machine).Scan(&revision, &raw)
+ AND r.expires_at>UTC_TIMESTAMP(6) AND (r.verified IS NULL OR r.verified=1) FOR UPDATE`, machine).Scan(&revision, &raw, &seconds)
 	if errors.Is(err, sql.ErrNoRows) {
 		return zero, ruleError("release_unavailable", "节点尚无有效 CDN 发布", ErrConflict)
 	}
@@ -211,7 +212,7 @@ func amendPublishedSiteTx(ctx context.Context, tx *sql.Tx, machine []byte, siteI
 		if err = amend(site); err != nil {
 			return zero, err
 		}
-		return machinestream.PublishCDNPlanTx(ctx, tx, machine, revision, manifest.GetCdn(), time.UnixMilli(manifest.ExpiresAtMs).UTC())
+		return publishLeasedTx(ctx, tx, machine, revision, manifest.GetCdn(), time.UnixMilli(manifest.ExpiresAtMs).UTC(), seconds)
 	}
 	return zero, ruleError("site_not_published", "当前节点的已发布版本中没有该站点", ErrConflict)
 }

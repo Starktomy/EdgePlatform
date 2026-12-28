@@ -233,6 +233,8 @@ type CDNRelease struct {
 	Instruction        []byte     `db:"instruction" json:"-"`          // 序列化的版本指令
 	CdnManifest        []byte     `db:"cdn_manifest" json:"-"`         // HTTPS 站点配置及证书指纹，不含私钥
 	ExpiresAt          time.Time  `db:"expires_at" json:"-"`           // 到期时间
+	RenewSeconds       uint32     `db:"renew_seconds" json:"-"`        // 快照续期时长（秒），零表示不自动续期
+	RenewAt            *time.Time `db:"renew_at" json:"-"`             // 快照下次续期检查时间
 	FirstEpoch         *uint64    `db:"first_epoch" json:"-"`          // 首次下发时的设备会话代次
 	LastDispatchEpoch  *uint64    `db:"last_dispatch_epoch" json:"-"`  // 最近下发时的设备会话代次
 	ReceiptID          []byte     `db:"receipt_id" json:"-"`           // 回执
