@@ -243,9 +243,7 @@ func (s *Service) PutPlacement(ctx context.Context, actor, siteID, key, ifMatch 
 	if err != nil {
 		return Placement{}, err
 	}
-	var validCertificate bool
-	err = tx.QueryRowContext(ctx, `SELECT not_after>UTC_TIMESTAMP(6) FROM certificates
- WHERE fingerprint=UNHEX(?) AND project_id IS NULL FOR UPDATE`, input.CertificateSHA256).Scan(&validCertificate)
+	validCertificate, err := eligibleCertificateTx(ctx, tx, siteID, input.CertificateSHA256)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Placement{}, ruleError("certificate_not_registered", "请先登记节点本机已预置证书的指纹和有效期", ErrConflict)
 	}

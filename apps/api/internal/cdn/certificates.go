@@ -211,9 +211,16 @@ func (s *Service) CreateCertificate(ctx context.Context, actor, key string, inpu
 	return certificate, nil
 }
 
-func (s *Service) sealedCertificateForMachineTx(ctx context.Context, tx *sql.Tx, machineID, fingerprint string) ([]byte, error) {
+func (s *Service) sealedCertificateForMachineTx(ctx context.Context, tx *sql.Tx, machineID, siteID, fingerprint string, hosts []string) ([]byte, error) {
+	valid, err := eligibleCertificateTx(ctx, tx, siteID, fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	if !valid {
+		return nil, ErrConflict
+	}
 	var certificateID, chainSealed, keySealed []byte
-	err := tx.QueryRowContext(ctx, `SELECT m.certificate_id,m.chain_ref,m.private_key_ref
+	err = tx.QueryRowContext(ctx, `SELECT m.certificate_id,m.chain_ref,m.private_key_ref
  FROM certificate_materials m JOIN certificates c ON c.id=m.certificate_id WHERE c.fingerprint=UNHEX(?)`, fingerprint).
 		Scan(&certificateID, &chainSealed, &keySealed)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -229,6 +236,13 @@ func (s *Service) sealedCertificateForMachineTx(ctx context.Context, tx *sql.Tx,
 	privateKey, err := openMaterial(s.secret, "cdn-certificate-key", certificateID, keySealed)
 	if err != nil {
 		return nil, ErrInvalid
+	}
+	digest, err := hex.DecodeString(fingerprint)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	if _, err = device.CheckServerCertificate(chain, privateKey, digest, hosts, time.Now()); err != nil {
+		return nil, ruleError("certificate_host_mismatch", "证书与站点域名或密钥不匹配", ErrConflict)
 	}
 	packageRaw, err := certificatePackageJSON(fingerprint, chain, privateKey)
 	if err != nil || len(packageRaw) > 256<<10 {
@@ -288,4 +302,18 @@ func (s *Service) SiteCertificates(ctx context.Context, actor, project, siteID s
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+// Node-local certificates are registered by an operator. Managed private
+// material may be sealed only for the active binding of the owning site.
+func eligibleCertificateTx(ctx context.Context, tx *sql.Tx, siteID, fingerprint string) (bool, error) {
+	var valid bool
+	err := tx.QueryRowContext(ctx, `SELECT c.not_before<=UTC_TIMESTAMP(6) AND c.not_after>UTC_TIMESTAMP(6)
+ FROM certificates c WHERE c.fingerprint=UNHEX(?) AND (
+ (c.project_id IS NULL AND NOT EXISTS(SELECT 1 FROM certificate_materials m WHERE m.certificate_id=c.id))
+ OR EXISTS(SELECT 1 FROM certificate_bindings b JOIN domain_claims d ON d.id=b.claim_id
+ JOIN cdn_sites s ON s.id=d.site_id AND s.project_id=c.project_id
+ WHERE b.certificate_id=c.id AND b.retired_at IS NULL AND d.site_id=UNHEX(?) AND d.verified_at IS NOT NULL AND d.released_at IS NULL))
+ FOR UPDATE`, fingerprint, siteID).Scan(&valid)
+	return valid, err
 }

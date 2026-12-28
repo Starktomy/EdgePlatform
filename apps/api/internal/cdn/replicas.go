@@ -100,9 +100,7 @@ func (s *Service) Replicate(ctx context.Context, actor, siteID, key string, inpu
 	if err != nil {
 		return ReplicaStatus{}, err
 	}
-	var validCertificate bool
-	err = tx.QueryRowContext(ctx, `SELECT not_after>UTC_TIMESTAMP(6) FROM certificates
- WHERE fingerprint=UNHEX(?) AND project_id IS NULL FOR UPDATE`, placementInput.CertificateSHA256).Scan(&validCertificate)
+	validCertificate, err := eligibleCertificateTx(ctx, tx, siteID, placementInput.CertificateSHA256)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReplicaStatus{}, ruleError("certificate_not_registered", "请先登记区域节点证书", ErrConflict)
 	}

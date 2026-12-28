@@ -196,9 +196,7 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, machine string, l
 		if err != nil || len(certificate) != sha256.Size {
 			return nil, ErrInvalid
 		}
-		var validCertificate bool
-		err = tx.QueryRowContext(ctx, `SELECT not_after>UTC_TIMESTAMP(6) FROM certificates
- WHERE fingerprint=? AND project_id IS NULL FOR UPDATE`, certificate).Scan(&validCertificate)
+		validCertificate, err := eligibleCertificateTx(ctx, tx, site.ID, placement.CertificateSHA256)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ruleError("certificate_not_registered", "站点证书元数据不存在", ErrConflict)
 		}
@@ -236,7 +234,7 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, machine string, l
 			}
 			artifactSite.WafRef = rawPolicy
 		}
-		sealedCertificate, certificateErr := s.sealedCertificateForMachineTx(ctx, tx, machine, placement.CertificateSHA256)
+		sealedCertificate, certificateErr := s.sealedCertificateForMachineTx(ctx, tx, machine, site.ID, placement.CertificateSHA256, verified)
 		if certificateErr != nil {
 			return nil, certificateErr
 		}

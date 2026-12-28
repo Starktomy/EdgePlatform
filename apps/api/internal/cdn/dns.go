@@ -78,6 +78,7 @@ type storedDNSRecord struct {
 type dnsProvider interface {
 	Lookup(context.Context, string) ([]storedDNSRecord, error)
 	Replace(context.Context, string, string, []string, uint32) error
+	ChallengeTXT(context.Context, string, string, uint32, bool) error
 }
 
 func normalizeZone(value string) (string, error) {
@@ -846,4 +847,48 @@ func makeDNSRR(name, kind, value string, ttl uint32) (dns.RR, error) {
 	default:
 		return nil, ErrInvalid
 	}
+}
+
+// ChallengeTXT modifies only the ACME token, never the owner's entire RRset.
+func (r *rfc2136DNS) ChallengeTXT(ctx context.Context, name, value string, ttl uint32, add bool) error {
+	rr, err := makeDNSRR(name, "TXT", value, ttl)
+	if err != nil {
+		return err
+	}
+	update := new(dns.Msg)
+	update.SetUpdate(dns.Fqdn(r.zone))
+	if add {
+		update.Insert([]dns.RR{rr})
+	} else {
+		update.Remove([]dns.RR{rr})
+	}
+	answer, err := r.exchange(ctx, update)
+	if err != nil {
+		return err
+	}
+	if answer.Rcode != dns.RcodeSuccess {
+		return ErrConflict
+	}
+	return nil
+}
+
+func (c *cloudflareZoneDNS) ChallengeTXT(ctx context.Context, name, value string, ttl uint32, add bool) error {
+	zone, err := c.zoneID(ctx)
+	if err != nil {
+		return err
+	}
+	path := "/zones/" + zone + "/dns_records"
+	if add {
+		return c.client.api(ctx, http.MethodPost, path, map[string]any{"type": "TXT", "name": name, "content": strconv.Quote(value), "ttl": ttl}, nil)
+	}
+	var records []struct{ ID, Name, Type, Content string }
+	if err = c.client.api(ctx, http.MethodGet, path+"?type=TXT&name="+name+"&per_page=500", nil, &records); err != nil {
+		return err
+	}
+	for _, rr := range records {
+		if strings.EqualFold(rr.Name, name) && rr.Type == "TXT" && (rr.Content == value || rr.Content == strconv.Quote(value)) {
+			return c.client.api(ctx, http.MethodDelete, path+"/"+rr.ID, nil, nil)
+		}
+	}
+	return nil
 }

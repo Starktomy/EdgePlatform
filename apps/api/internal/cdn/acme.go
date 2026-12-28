@@ -3,21 +3,24 @@ package cdn
 import (
 	"context"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"database/sql"
+	"edge.local/platform/contracts/device"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"net"
 	"net/http"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/crypto/acme"
@@ -37,7 +40,8 @@ type acmeIssuer interface {
 }
 
 type acmeAuthority struct {
-	key       ed25519.PrivateKey
+	key       *ecdsa.PrivateKey
+	resolver  TXTResolver
 	directory string
 }
 
@@ -49,8 +53,18 @@ func newACMEIssuer(secret []byte) acmeIssuer {
 	if directory == "" {
 		directory = acme.LetsEncryptURL
 	}
-	seed := sha256.Sum256(append([]byte("edge-cdn-acme-account-v1\x00"), secret...))
-	return &acmeAuthority{key: ed25519.NewKeyFromSeed(seed[:]), directory: directory}
+	// All replicas use the same account and the ACME client's ES256 JWS implementation.
+	for attempt := 0; attempt < 8; attempt++ {
+		raw, err := hkdf.Key(sha256.New, secret, nil, "edge-cdn-acme-account-p256-v1/"+strconv.Itoa(attempt), 32)
+		if err != nil {
+			return nil
+		}
+		key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), raw)
+		if err == nil {
+			return &acmeAuthority{key: key, directory: directory, resolver: net.DefaultResolver}
+		}
+	}
+	return nil
 }
 
 func (a *acmeAuthority) Issue(ctx context.Context, domain string, present func(context.Context, string) error, cleanup func(context.Context) error) (issuedCertificate, error) {
@@ -62,11 +76,25 @@ func (a *acmeAuthority) Issue(ctx context.Context, domain string, present func(c
 	if err != nil {
 		return issuedCertificate{}, err
 	}
+	presented := false
+	if cleanup != nil {
+		defer func() {
+			if !presented {
+				return
+			}
+			cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer stop()
+			_ = cleanup(cleanupCtx)
+		}()
+	}
 	var pending []string
 	for _, url := range order.AuthzURLs {
 		authorization, err := client.GetAuthorization(ctx, url)
 		if err != nil {
 			return issuedCertificate{}, err
+		}
+		if authorization.Identifier.Type != "dns" || !strings.EqualFold(authorization.Identifier.Value, domain) || authorization.Wildcard {
+			return issuedCertificate{}, ErrInvalid
 		}
 		if authorization.Status == acme.StatusValid {
 			continue
@@ -85,7 +113,11 @@ func (a *acmeAuthority) Issue(ctx context.Context, domain string, present func(c
 		if err != nil {
 			return issuedCertificate{}, err
 		}
+		presented = true
 		if err = present(ctx, value); err != nil {
+			return issuedCertificate{}, err
+		}
+		if err = a.waitForTXT(ctx, "_acme-challenge."+domain, value); err != nil {
 			return issuedCertificate{}, err
 		}
 		pending = append(pending, url)
@@ -93,17 +125,17 @@ func (a *acmeAuthority) Issue(ctx context.Context, domain string, present func(c
 			return issuedCertificate{}, err
 		}
 	}
-	if cleanup != nil {
-		defer func() {
-			cleanupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			_ = cleanup(cleanupCtx)
-		}()
-	}
 	for _, url := range pending {
 		if _, err := client.WaitAuthorization(ctx, url); err != nil {
 			return issuedCertificate{}, err
 		}
+	}
+	order, err = client.WaitOrder(ctx, order.URI)
+	if err != nil {
+		return issuedCertificate{}, err
+	}
+	if order.Status != acme.StatusReady || order.FinalizeURL == "" {
+		return issuedCertificate{}, ErrConflict
 	}
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -131,6 +163,22 @@ func (a *acmeAuthority) Issue(ctx context.Context, domain string, present func(c
 		Fingerprint: sha256.Sum256(chain[0]), NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter}, nil
 }
 
+func (a *acmeAuthority) waitForTXT(ctx context.Context, name, value string) error {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		records, err := a.resolver.LookupTXT(ctx, name+".")
+		if err == nil && slices.Contains(records, value) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
 type ACMEOrder struct {
 	ID            string `json:"id"`
 	ClaimID       string `json:"claim_id"`
@@ -141,10 +189,10 @@ type ACMEOrder struct {
 }
 
 func (s *Service) CreateACMEOrder(ctx context.Context, actor, project, siteID, claimID, connectionID, key string) (ACMEOrder, error) {
-	if !validID(actor) || !validID(project) || !validID(siteID) || !validID(claimID) || !validKey(key) {
+	if !validID(actor) || !validID(project) || !validID(siteID) || !validID(claimID) || (connectionID != "" && !validID(connectionID)) || !validKey(key) {
 		return ACMEOrder{}, ErrInvalid
 	}
-	tx, err := s.begin(ctx, false)
+	tx, err := s.begin(ctx, true)
 	if err != nil {
 		return ACMEOrder{}, err
 	}
@@ -155,7 +203,7 @@ func (s *Service) CreateACMEOrder(ctx context.Context, actor, project, siteID, c
 	var domain string
 	err = tx.QueryRowContext(ctx, `SELECT CAST(d.canonical_name AS CHAR) FROM domain_claims d
  JOIN cdn_sites s ON s.id=d.site_id WHERE d.id=UNHEX(?) AND d.site_id=UNHEX(?) AND s.project_id=UNHEX(?)
- AND d.verified_at IS NOT NULL AND d.released_at IS NULL`, claimID, siteID, project).Scan(&domain)
+ AND d.verified_at IS NOT NULL AND d.released_at IS NULL FOR UPDATE`, claimID, siteID, project).Scan(&domain)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ACMEOrder{}, ErrNotFound
 	}
@@ -168,13 +216,19 @@ func (s *Service) CreateACMEOrder(ctx context.Context, actor, project, siteID, c
 			return ACMEOrder{}, err
 		}
 	}
-	var connectionExists int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM dns_connections WHERE id=UNHEX(?) AND project_id=UNHEX(?) AND state='valid'`,
-		connectionID, project).Scan(&connectionExists)
+	var zone string
+	err = tx.QueryRowContext(ctx, `SELECT zone FROM dns_connections WHERE id=UNHEX(?) AND project_id=UNHEX(?) AND state='valid'`,
+		connectionID, project).Scan(&zone)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ACMEOrder{}, ErrNotFound
 	}
 	if err != nil {
+		return ACMEOrder{}, err
+	}
+	if !withinDNSZone(domain, zone) || len("_acme-challenge."+domain) > 253 {
+		return ACMEOrder{}, ErrConflict
+	}
+	if err = singleACMEHost(ctx, tx, siteID); err != nil {
 		return ACMEOrder{}, err
 	}
 	var existing ACMEOrder
@@ -196,6 +250,9 @@ func (s *Service) CreateACMEOrder(ctx context.Context, actor, project, siteID, c
  AND state IN ('pending','validating','retry') ORDER BY id LIMIT 1 FOR UPDATE`, claimID).
 		Scan(&existing.ID, &existing.ClaimID, &existing.ConnectionID, &existing.State, &existing.CertificateID)
 	if err == nil {
+		if existing.ConnectionID != connectionID {
+			return ACMEOrder{}, ErrConflict
+		}
 		_ = tx.Commit()
 		return existing, nil
 	}
@@ -210,7 +267,7 @@ func (s *Service) CreateACMEOrder(ctx context.Context, actor, project, siteID, c
 	_, err = tx.ExecContext(ctx, `INSERT INTO acme_orders
  (id,claim_id,account_ref,connection_id,challenge_type,request_key,state,retry_at)
  VALUES(UNHEX(?),UNHEX(?),?,UNHEX(?),'dns-01',?,'pending',UTC_TIMESTAMP(6))`,
-		id, claimID, []byte("service-key-v1"), connectionID, requestKey)
+		id, claimID, []byte("p256-v1"), connectionID, requestKey)
 	if err != nil {
 		return ACMEOrder{}, err
 	}
@@ -231,7 +288,7 @@ func selectDNSConnectionTx(ctx context.Context, tx *sql.Tx, project, domain stri
 		if err := rows.Scan(&id, &zone); err != nil {
 			return "", err
 		}
-		if domain == zone || strings.HasSuffix(domain, "."+zone) {
+		if withinDNSZone(domain, zone) {
 			return id, nil
 		}
 	}
@@ -259,9 +316,12 @@ func (s *Service) ProcessACMEOrders(ctx context.Context, limit int) (int, error)
 	if s.issuer == nil || limit < 1 || limit > 32 {
 		return 0, ErrInvalid
 	}
+	if err := s.scheduleRenewals(ctx, limit); err != nil {
+		return 0, err
+	}
 	var ids []string
 	rows, err := s.db.QueryContext(ctx, `SELECT LOWER(HEX(id)) FROM acme_orders
- WHERE state IN ('pending','retry') AND (retry_at IS NULL OR retry_at<=UTC_TIMESTAMP(6)) ORDER BY retry_at,id LIMIT ?`, limit)
+ WHERE state IN ('pending','retry','validating') AND (retry_at IS NULL OR retry_at<=UTC_TIMESTAMP(6)) ORDER BY retry_at,id LIMIT ?`, limit)
 	if err != nil {
 		return 0, err
 	}
@@ -273,39 +333,64 @@ func (s *Service) ProcessACMEOrders(ctx context.Context, limit int) (int, error)
 		}
 		ids = append(ids, id)
 	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
 	if err := rows.Close(); err != nil {
 		return 0, err
 	}
 	processed := 0
 	for _, id := range ids {
-		result, err := s.db.ExecContext(ctx, `UPDATE acme_orders SET state='validating',retry_at=NULL
- WHERE id=UNHEX(?) AND state IN ('pending','retry') AND (retry_at IS NULL OR retry_at<=UTC_TIMESTAMP(6))`, id)
+		lease, err := newID()
 		if err != nil {
 			return processed, err
 		}
-		affected, _ := result.RowsAffected()
-		if affected != 1 {
+		result, err := s.db.ExecContext(ctx, `UPDATE acme_orders SET state='validating',lease_id=UNHEX(?),retry_at=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE
+ WHERE id=UNHEX(?) AND state IN ('pending','retry','validating') AND (retry_at IS NULL OR retry_at<=UTC_TIMESTAMP(6))`, lease, id)
+		if err != nil {
+			return processed, err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return processed, err
+		} else if n != 1 {
 			continue
 		}
 		processed++
-		if err := s.processACMEOrder(ctx, id); err != nil {
-			_, _ = s.db.ExecContext(context.Background(), `UPDATE acme_orders SET state='retry',retry_at=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE WHERE id=UNHEX(?)`, id)
+		if issueErr := s.processACMEOrder(ctx, id, lease); issueErr != nil {
+			next := "retry"
+			if errors.Is(issueErr, sql.ErrNoRows) || errors.Is(issueErr, ErrInvalid) {
+				next = "failed"
+			}
+			if _, err = s.db.ExecContext(ctx, `UPDATE acme_orders SET state=?,lease_id=NULL,retry_at=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE
+ WHERE id=UNHEX(?) AND state='validating' AND lease_id=UNHEX(?)`, next, id, lease); err != nil {
+				return processed, err
+			}
 		}
+	}
+	if err = s.publishIssuedCertificates(ctx, limit); err != nil {
+		return processed, err
 	}
 	return processed, nil
 }
 
-func (s *Service) processACMEOrder(ctx context.Context, orderID string) error {
+func (s *Service) processACMEOrder(ctx context.Context, orderID, lease string) error {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	var claimID, connectionID, domain, providerName, zone string
 	var sealed []byte
 	err := s.db.QueryRowContext(ctx, `SELECT LOWER(HEX(o.claim_id)),LOWER(HEX(o.connection_id)),CAST(d.canonical_name AS CHAR),
  c.provider,c.zone,c.credential_ref FROM acme_orders o JOIN domain_claims d ON d.id=o.claim_id
- JOIN dns_connections c ON c.id=o.connection_id WHERE o.id=UNHEX(?)`, orderID).
+ JOIN cdn_sites s ON s.id=d.site_id JOIN dns_connections c ON c.id=o.connection_id AND c.project_id=s.project_id
+ WHERE o.id=UNHEX(?) AND o.state='validating' AND o.lease_id=UNHEX(?) AND c.state='valid'
+ AND d.verified_at IS NOT NULL AND d.released_at IS NULL
+ AND NOT EXISTS(SELECT 1 FROM domain_claims other WHERE other.site_id=d.site_id AND other.id<>d.id AND other.verified_at IS NOT NULL AND other.released_at IS NULL)`, orderID, lease).
 		Scan(&claimID, &connectionID, &domain, &providerName, &zone, &sealed)
 	if err != nil {
 		return err
+	}
+	if !withinDNSZone(domain, zone) {
+		return ErrInvalid
 	}
 	credentials, err := s.openDNS(mustBytes16(connectionID), sealed)
 	if err != nil {
@@ -316,38 +401,51 @@ func (s *Service) processACMEOrder(ctx context.Context, orderID string) error {
 		return err
 	}
 	recordName := "_acme-challenge." + domain
-	var mu sync.Mutex
-	var original []string
+	added := map[string]bool{}
 	present := func(call context.Context, value string) error {
-		mu.Lock()
-		defer mu.Unlock()
 		records, err := provider.Lookup(call, recordName)
 		if err != nil {
 			return err
 		}
-		original = original[:0]
+		ttl := uint32(60)
 		for _, record := range records {
-			if strings.EqualFold(record.Type, "TXT") && strings.EqualFold(record.Name, recordName) {
-				original = append(original, record.Data...)
+			if strings.EqualFold(record.Name, recordName) && record.Type == "TXT" {
+				if slices.Contains(record.Data, value) {
+					return nil
+				}
+				ttl = record.TTL
 			}
 		}
-		values := append(append([]string(nil), original...), value)
-		return provider.Replace(call, recordName, "TXT", values, 60)
+		if err = provider.ChallengeTXT(call, recordName, value, ttl, true); err != nil {
+			return err
+		}
+		added[value] = true
+		return nil
 	}
 	cleanup := func(call context.Context) error {
-		mu.Lock()
-		values := append([]string(nil), original...)
-		mu.Unlock()
-		return provider.Replace(call, recordName, "TXT", values, 60)
+		for value := range added {
+			if err := provider.ChallengeTXT(call, recordName, value, 0, false); err != nil {
+				return err
+			}
+			delete(added, value)
+		}
+		return nil
 	}
+	defer func() {
+		if len(added) > 0 {
+			cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer stop()
+			_ = cleanup(cleanupCtx)
+		}
+	}()
 	issued, err := s.issuer.Issue(ctx, domain, present, cleanup)
 	if err != nil {
 		return err
 	}
-	return s.storeIssuedCertificate(ctx, orderID, claimID, issued)
+	return s.storeIssuedCertificate(ctx, orderID, lease, claimID, domain, issued)
 }
 
-func (s *Service) storeIssuedCertificate(ctx context.Context, orderID, claimID string, issued issuedCertificate) error {
+func (s *Service) storeIssuedCertificate(ctx context.Context, orderID, lease, claimID, domain string, issued issuedCertificate) error {
 	if len(issued.ChainDER) == 0 || len(issued.PrivateKeyPEM) == 0 || len(issued.ChainDER) > 16 {
 		return ErrInvalid
 	}
@@ -355,6 +453,11 @@ func (s *Service) storeIssuedCertificate(ctx context.Context, orderID, claimID s
 	for _, der := range issued.ChainDER {
 		chainPEM = append(chainPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
 	}
+	leaf, err := device.CheckServerCertificate(chainPEM, issued.PrivateKeyPEM, issued.Fingerprint[:], []string{domain}, time.Now())
+	if err != nil {
+		return ErrInvalid
+	}
+	issued.NotBefore, issued.NotAfter = leaf.NotBefore, leaf.NotAfter
 	certificateID, err := newID()
 	if err != nil {
 		return err
@@ -373,9 +476,25 @@ func (s *Service) storeIssuedCertificate(ctx context.Context, orderID, claimID s
 		return err
 	}
 	defer tx.Rollback()
+	var site, project, zone string
+	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(d.site_id)),LOWER(HEX(s.project_id)),c.zone FROM acme_orders o
+ JOIN domain_claims d ON d.id=o.claim_id JOIN cdn_sites s ON s.id=d.site_id
+ JOIN dns_connections c ON c.id=o.connection_id AND c.project_id=s.project_id
+ WHERE o.id=UNHEX(?) AND o.lease_id=UNHEX(?) AND o.state='validating' AND o.retry_at>UTC_TIMESTAMP(6)
+ AND d.id=UNHEX(?) AND d.canonical_name=? AND d.verified_at IS NOT NULL AND d.released_at IS NULL AND c.state='valid' FOR UPDATE`,
+		orderID, lease, claimID, domain).Scan(&site, &project, &zone)
+	if err != nil {
+		return err
+	}
+	if !withinDNSZone(domain, zone) {
+		return ErrInvalid
+	}
+	if err = singleACMEHost(ctx, tx, site); err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO certificates
  (id,project_id,fingerprint,label,chain_ref,private_key_ref,not_before,not_after)
- VALUES(UNHEX(?),NULL,UNHEX(?),'ACME',?,?,?,?)`, certificateID, fingerprint,
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),'ACME',?,?,?,?)`, certificateID, project, fingerprint,
 		[]byte("certificate-material"), []byte("certificate-material"), issued.NotBefore, issued.NotAfter)
 	if err != nil {
 		if isDuplicate(err) {
@@ -389,7 +508,7 @@ func (s *Service) storeIssuedCertificate(ctx context.Context, orderID, claimID s
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE cdn_placements p JOIN domain_claims d ON d.site_id=p.site_id
- SET p.certificate_sha256=UNHEX(?),p.updated_at=UTC_TIMESTAMP(6) WHERE d.id=UNHEX(?)`, fingerprint, claimID)
+ SET p.certificate_sha256=UNHEX(?),p.revision=p.revision+1,p.updated_at=UTC_TIMESTAMP(6) WHERE d.id=UNHEX(?)`, fingerprint, claimID)
 	if err != nil {
 		return err
 	}
@@ -398,13 +517,16 @@ func (s *Service) storeIssuedCertificate(ctx context.Context, orderID, claimID s
 	if err != nil {
 		return err
 	}
-	bindingID, _ := newID()
+	bindingID, err := newID()
+	if err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO certificate_bindings(id,claim_id,certificate_id,activated_at)
  VALUES(UNHEX(?),UNHEX(?),UNHEX(?),UTC_TIMESTAMP(6))`, bindingID, claimID, certificateID)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE acme_orders SET state='issued',certificate_id=UNHEX(?),retry_at=NULL WHERE id=UNHEX(?)`, certificateID, orderID)
+	_, err = tx.ExecContext(ctx, `UPDATE acme_orders SET state='issued',certificate_id=UNHEX(?),lease_id=NULL,delivery_pending=TRUE,retry_at=NULL WHERE id=UNHEX(?)`, certificateID, orderID)
 	if err != nil {
 		return err
 	}

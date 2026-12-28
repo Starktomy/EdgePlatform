@@ -258,8 +258,13 @@ FOREIGN KEY(certificate_id) REFERENCES certificates(id)
 | `state` | 业务状态 | `VARCHAR(96) NOT NULL` | `string` |
 | `retry_at` | 重试时间 | `DATETIME(6)` | `*time.Time` |
 | `certificate_id` | 服务证书 | `BINARY(16)` | `[]byte` |
+| `lease_id` | 执行租约标识 | `BINARY(16)` | `[]byte` |
+| `delivery_pending` | 等待生成节点发布版本 | `BOOLEAN NOT NULL DEFAULT FALSE` | `bool` |
+| `live_slot` | 在用占位 | `TINYINT AS (IF(state IN ('pending','validating','retry'),1,NULL)) STORED` | `*int8` |
 
 ```sql
+UNIQUE(claim_id,live_slot)
+KEY(state,retry_at)
 UNIQUE(claim_id,request_key)
 FOREIGN KEY(claim_id) REFERENCES domain_claims(id)
 FOREIGN KEY(certificate_id) REFERENCES certificates(id)

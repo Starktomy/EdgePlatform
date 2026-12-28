@@ -3,6 +3,7 @@ package cdn
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -117,4 +118,23 @@ func TestDNSRejectsUnmanagedNameAndNonPublicUpdateServer(t *testing.T) {
 			t.Errorf("accepted out of zone name %s", name)
 		}
 	}
+}
+
+func (f *fakeDNSProvider) ChallengeTXT(ctx context.Context, name, value string, ttl uint32, add bool) error {
+	var values []string
+	for _, rr := range f.records {
+		if rr.Name != name || rr.Type != "TXT" {
+			continue
+		}
+		ttl = rr.TTL
+		for _, v := range rr.Data {
+			if v != value {
+				values = append(values, v)
+			}
+		}
+	}
+	if add && !slices.Contains(values, value) {
+		values = append(values, value)
+	}
+	return f.Replace(ctx, name, "TXT", values, ttl)
 }

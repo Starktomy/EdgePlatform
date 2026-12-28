@@ -455,3 +455,5 @@ reachable	工作进程是否可达
 record_name	规范化 DNS 记录名称
 record_type	DNS 记录类型
 ttl	记录缓存有效秒数
+lease_id	执行租约标识
+delivery_pending	等待生成节点发布版本

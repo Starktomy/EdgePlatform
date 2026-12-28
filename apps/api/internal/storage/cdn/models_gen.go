@@ -167,15 +167,18 @@ func (CertificateBinding) TableName() string { return "certificate_bindings" }
 
 // ACMEOrder stores acme_orders. 证书申请与续期去重
 type ACMEOrder struct {
-	ID            []byte     `db:"id" json:"-"`             // 主键
-	ClaimID       []byte     `db:"claim_id" json:"-"`       // 域名认领
-	AccountRef    []byte     `db:"account_ref" json:"-"`    // 账户材料引用
-	ConnectionID  []byte     `db:"connection_id" json:"-"`  // DNS授权
-	ChallengeType string     `db:"challenge_type" json:"-"` // 挑战类型
-	RequestKey    []byte     `db:"request_key" json:"-"`    // 请求幂等键
-	State         string     `db:"state" json:"-"`          // 业务状态
-	RetryAt       *time.Time `db:"retry_at" json:"-"`       // 重试时间
-	CertificateID []byte     `db:"certificate_id" json:"-"` // 服务证书
+	ID              []byte     `db:"id" json:"-"`                        // 主键
+	ClaimID         []byte     `db:"claim_id" json:"-"`                  // 域名认领
+	AccountRef      []byte     `db:"account_ref" json:"-"`               // 账户材料引用
+	ConnectionID    []byte     `db:"connection_id" json:"-"`             // DNS授权
+	ChallengeType   string     `db:"challenge_type" json:"-"`            // 挑战类型
+	RequestKey      []byte     `db:"request_key" json:"-"`               // 请求幂等键
+	State           string     `db:"state" json:"-"`                     // 业务状态
+	RetryAt         *time.Time `db:"retry_at" json:"-"`                  // 重试时间
+	CertificateID   []byte     `db:"certificate_id" json:"-"`            // 服务证书
+	LeaseID         []byte     `db:"lease_id" json:"-"`                  // 执行租约标识
+	DeliveryPending bool       `db:"delivery_pending" json:"-"`          // 等待生成节点发布版本
+	LiveSlot        *int8      `db:"live_slot" json:"-" readonly:"true"` // 在用占位
 }
 
 func (ACMEOrder) TableName() string { return "acme_orders" }
