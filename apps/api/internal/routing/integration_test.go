@@ -347,3 +347,30 @@ func TestImportAndExportPolicy(t *testing.T) {
 		t.Fatal("export of a non-origin subnet was allowed")
 	}
 }
+
+func TestDefaultImportRequiresExplicitFIBModeAndFamily(t *testing.T) {
+	cfg := routingConfig()
+	cfg.Peers[0].ImportPrefixes = []string{"::/0"}
+	for _, mode := range []string{"none", "filtered", "full", "default"} {
+		cfg.FIBMode = mode
+		if _, _, _, err := normalizeConfig(cfg); (err == nil) != (mode == "default") {
+			t.Fatalf("unexpected default route handling for %s: %v", mode, err)
+		}
+	}
+	cfg.Peers[0].ImportFullTable = true
+	if _, _, _, err := normalizeConfig(cfg); err == nil {
+		t.Fatal("ambiguous default policy")
+	}
+	cfg.Peers[0].ImportFullTable = false
+	for _, bad := range []string{"0.0.0.0/0", "::/1", "2001:db8::/0"} {
+		cfg.Peers[0].ImportPrefixes = []string{bad}
+		if _, _, _, err := normalizeConfig(cfg); err == nil {
+			t.Fatalf("accepted invalid prefix %s", bad)
+		}
+	}
+	cfg.Peers[0].ImportPrefixes = nil
+	cfg.OriginPrefixes = []string{"::/0"}
+	if _, _, _, err := normalizeConfig(cfg); err == nil {
+		t.Fatal("originated a default")
+	}
+}

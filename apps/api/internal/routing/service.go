@@ -118,6 +118,8 @@ func normalizeConfig(input Config) (Config, PlanSummary, [32]byte, error) {
 	}
 	summary := PlanSummary{Enabled: input.Enabled, BGPEnabled: input.BGPEnabled, LocalASN: input.LocalASN,
 		RouterID: input.RouterID, FIBMode: input.FIBMode, Peers: []peerSummary{}, OriginPrefixes: append([]string{}, input.OriginPrefixes...)}
+	// A failed validation must not erase a caller's filters on retry.
+	input.Peers = slices.Clone(input.Peers)
 	seenIP := make(map[string]bool)
 	for index := range input.Peers {
 		peer := &input.Peers[index]
@@ -146,7 +148,7 @@ func normalizeConfig(input Config) (Config, PlanSummary, [32]byte, error) {
 		if remote.Is6() {
 			familyBits = 128
 		}
-		peer.ImportPrefixes, err = normalizePrefixes(peer.ImportPrefixes, familyBits, true)
+		peer.ImportPrefixes, err = normalizePrefixes(peer.ImportPrefixes, familyBits, input.FIBMode != "default")
 		if err != nil || len(peer.ImportPrefixes) > maxPeerPrefixes || peer.ImportFullTable && len(peer.ImportPrefixes) > 0 {
 			return empty, emptySummary, zero, ErrInvalid
 		}
@@ -203,7 +205,7 @@ func normalizePrefixes(values []string, familyBits int, rejectDefault bool) ([]s
 	seen := make(map[string]bool, len(values))
 	for _, raw := range values {
 		prefix, err := netip.ParsePrefix(raw)
-		if err != nil || !prefix.IsValid() || prefix.Addr().IsUnspecified() || prefix.Addr().IsMulticast() ||
+		if err != nil || !prefix.IsValid() || prefix.Addr().IsUnspecified() && prefix.Bits() != 0 || prefix.Addr().IsMulticast() ||
 			prefix != prefix.Masked() || prefix.Addr().Is4In6() || prefix.Addr().Zone() != "" || rejectDefault && prefix.Bits() == 0 ||
 			familyBits != 0 && (prefix.Addr().Is6() && familyBits != 128 || prefix.Addr().Is4() && familyBits != 32) {
 			return nil, ErrInvalid

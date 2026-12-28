@@ -41,7 +41,7 @@ func Render(cfg Config) ([]byte, error) {
 	slices.SortFunc(origin, netip.Prefix.Compare)
 	origin = slices.Compact(origin)
 	for _, prefix := range origin {
-		if !prefix.IsValid() || prefix.Addr().IsUnspecified() || prefix.Bits() == 0 {
+		if validatePrefixes([]netip.Prefix{prefix}, prefix.Addr().Is6(), false) != nil {
 			return nil, fmt.Errorf("invalid origin prefix")
 		}
 	}
@@ -61,7 +61,7 @@ func Render(cfg Config) ([]byte, error) {
 	}
 	seen := make(map[string]bool)
 	for i, peer := range cfg.Peers {
-		if err := validatePeer(peer); err != nil {
+		if err := validatePeer(peer, cfg.FibMode == "default"); err != nil {
 			return nil, fmt.Errorf("peer %d: %w", i, err)
 		}
 		if seen[peer.RemoteIP.String()] {
@@ -118,7 +118,7 @@ func validFibMode(mode string) bool {
 	}
 }
 
-func validatePeer(peer Peer) error {
+func validatePeer(peer Peer, allowDefault bool) error {
 	if !peer.LocalIP.IsValid() || !peer.RemoteIP.IsValid() || peer.LocalIP.IsUnspecified() ||
 		peer.RemoteIP.IsUnspecified() || peer.LocalIP.Is6() != peer.RemoteIP.Is6() ||
 		peer.RemoteASN == 0 || peer.MaxPrefixes == 0 || peer.MaxPrefixes > 10_000_000 ||
@@ -131,18 +131,20 @@ func validatePeer(peer Peer) error {
 	if len(peer.MD5) > 80 || strings.ContainsAny(peer.MD5, "\\\"\x00\r\n") || !isPrintableASCII(peer.MD5) {
 		return fmt.Errorf("invalid BGP MD5 password")
 	}
-	if err := validatePrefixes(peer.Import, peer.RemoteIP.Is6()); err != nil {
+	if err := validatePrefixes(peer.Import, peer.RemoteIP.Is6(), allowDefault); err != nil {
 		return fmt.Errorf("invalid import filter: %w", err)
 	}
-	if err := validatePrefixes(peer.Export, peer.RemoteIP.Is6()); err != nil {
+	if err := validatePrefixes(peer.Export, peer.RemoteIP.Is6(), false); err != nil {
 		return fmt.Errorf("invalid export filter: %w", err)
 	}
 	return nil
 }
 
-func validatePrefixes(prefixes []netip.Prefix, v6 bool) error {
+func validatePrefixes(prefixes []netip.Prefix, v6, allowDefault bool) error {
 	for _, prefix := range prefixes {
-		if !prefix.IsValid() || prefix.Addr().Is6() != v6 || prefix.Bits() == 0 {
+		if !prefix.IsValid() || prefix.Addr().Is6() != v6 || prefix.Addr().Is4In6() ||
+			prefix != prefix.Masked() || prefix.Addr().IsMulticast() ||
+			prefix.Bits() == 0 && !allowDefault || prefix.Bits() != 0 && prefix.Addr().IsUnspecified() {
 			return fmt.Errorf("prefix %s does not match neighbor family", prefix)
 		}
 	}

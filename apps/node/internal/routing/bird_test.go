@@ -64,11 +64,17 @@ func TestBIRDParser(t *testing.T) {
 					{LocalIP: netip.MustParseAddr("2001:db8::1"), RemoteIP: netip.MustParseAddr("2001:db8::2"), RemoteASN: 64514, Multihop: 2, MaxPrefixes: 100000,
 						Export: []netip.Prefix{netip.MustParsePrefix("2001:db8:100::/48")}, BFD: true, MD5: "test-pass"},
 				}}
+			if mode == "default" {
+				cfg.Peers[1].Import = []netip.Prefix{netip.MustParsePrefix("::/0")}
+			}
 			data, err := Render(cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
 			content := string(data)
+			if strings.Contains(content, "if net ~ [::/0] then accept; reject;") != (mode == "default") {
+				t.Fatalf("unexpected default import: %s", content)
+			}
 			if strings.Contains(content, "export all;") != (mode == "full") || strings.Count(content, "protocol bfd ") != 1 ||
 				!strings.Contains(content, "filter edge_export_edge_peer_c0000202 { reject; }") ||
 				!strings.Contains(content, "source = RTS_STATIC && net ~") || !strings.Contains(content, "if net.len > 0") {
@@ -86,5 +92,27 @@ func TestBIRDParser(t *testing.T) {
 				t.Fatalf("BIRD parser: %v: %s", err, output)
 			}
 		})
+	}
+}
+
+func TestExplicitDefaultRouteImport(t *testing.T) {
+	cfg := Config{RouterID: netip.MustParseAddr("192.0.2.1"), LocalASN: 64512, FibMode: "default"}
+	cfg.Peers = []Peer{{LocalIP: cfg.RouterID, RemoteIP: netip.MustParseAddr("192.0.2.2"), RemoteASN: 64513, MaxPrefixes: 10, Multihop: 1}}
+	peer := &cfg.Peers[0]
+	peer.Import = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
+	out, err := Render(cfg)
+	if err != nil || !bytes.Contains(out, []byte("if net ~ [0.0.0.0/0] then accept; reject;")) {
+		t.Fatalf("missing explicit default import: %s %v", out, err)
+	}
+	peer.Export = peer.Import
+	if _, err := Render(cfg); err == nil {
+		t.Fatal("default export was accepted")
+	}
+	peer.Export = nil
+	for _, bad := range []string{"::/0", "192.0.2.1/0", "0.0.0.0/1", "192.0.2.1/24"} {
+		peer.Import[0] = netip.MustParsePrefix(bad)
+		if _, err := Render(cfg); err == nil {
+			t.Fatalf("accepted invalid prefix %s", bad)
+		}
 	}
 }

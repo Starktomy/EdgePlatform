@@ -20147,6 +20147,7 @@
                     },
                     "import_prefixes": {
                       "type": "array",
+                      "description": "Exact prefixes matching the peer family. A default route requires fib_mode=default and the explicit 0.0.0.0/0 or ::/0 prefix. An empty list without import_full_table denies all imports.",
                       "maxItems": 4096,
                       "items": {
                         "type": "string"
