@@ -22,7 +22,7 @@ EdgeNode ── 主动建立 gRPC 连接 ─────────────
 
 ## 构建和安装
 
-在仓库根目录构建。需要 Linux、Go 1.27.5、Python 3.11+、Node.js 22.12+、npm 和 GNU Make。发布包包含 API、两个网站、建表文件、配置样例、密钥脚本、systemd 单元、HAProxy 配置和本手册。节点及其工作进程单独发布。
+在仓库根目录构建。需要 Linux、Go 1.27.5、Python 3.11+、Node.js 22.12+、npm 和 GNU Make。发布包包含 API、两个网站、建表文件、配置样例、密钥脚本、systemd 单元、HAProxy 配置和本手册。节点使用 `make node-bundle` 单独发布，包内包含配套的 `edge-node.service` 和安装说明。节点本版必须和 EdgeAPI 配套升级。
 
 ~~~bash
 npm --prefix apps/portal ci
@@ -220,6 +220,7 @@ mariadb --defaults-file=/secure/restore.cnf --binary-mode --database=edge_restor
 | 命令 | 核验内容 |
 | --- | --- |
 | `make api-bundle-smoke` | 从包内解压、校验权限与清单、运行密钥脚本、加载模板、两份独立控制证书、两站和跨副本登录 |
+| `make node-bundle-smoke` | 从包内解压、校验 EdgeNode 清单、权限、SHA256 和低权限 systemd 单元 |
 | `make replica-smoke` | 迁移、MFA、分页、幂等、强停副本、整套重启、设备重连和跨副本注销 |
 | `make ingress-smoke` | 使用真实 HAProxy，验证前后端 TLS、Host 过滤、来源重写、轮流强停两个后端和数据库连接恢复。可设 `HAPROXY_BIN` |
 | `make database-restart-smoke` | 使用独立的临时 MariaDB 服务和 TLS 账号，验证证书、只读、停机、重启及节点新回执。`MARIADB_BASEDIR` 默认 `/usr`，需包含 `bin/mariadb-install-db`、`sbin/mariadbd` 和系统表脚本，`localhost` 须解析为回环地址 |

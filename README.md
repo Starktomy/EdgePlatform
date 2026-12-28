@@ -81,7 +81,7 @@ flowchart TB
 
 ### 多副本部署
 
-在安装好前端依赖的 Linux 构建机上运行 `make api-bundle`。发布包为 `dist/edge-api-linux-<架构>.tar.gz`，包含 Go 二进制、两站静态文件、`schema.sql`、密钥脚本、配置样例、systemd 单元和 HAProxy 模板。
+在安装好前端依赖的 Linux 构建机上运行 `make api-bundle`。发布包为 `dist/edge-api-linux-<架构>.tar.gz`，包含 Go 二进制、两站静态文件、`schema.sql`、密钥脚本、配置样例、systemd 单元和 HAProxy 模板。节点单独运行 `make node-bundle`，生成只包含 EdgeNode 管理进程、校验清单和低权限 systemd 单元的 `dist/edge-node-linux-<架构>.tar.gz`。
 
 1. 准备同一个 MariaDB 写入口，使用 `edge-api migrate` 初始化空库。当前提供 v1 基线，尚无从旧版无迁移记录数据库直接升级的路径。
 2. 在不同主机上部署至少两个 `edge-api serve`。两台使用相同的应用主密钥、设备 CA 和网站域名，各自持有独立的设备服务证书。通过 `edge-api create-staff` 创建员工账号，配置 TLS 邮件中继投递验证码。
@@ -140,6 +140,7 @@ make check
 | `make node-restart-smoke` | 同时强停节点和 API，验证回执在入库前重发、入库后去重 | `replica-smoke` 环境 |
 | `make restore-smoke` | 跨库导入、吊销与注销保留、原设备完成排队任务 | `replica-smoke` 环境和 mariadb-dump |
 | `make api-bundle-smoke` | 构建、解压、校验清单和模板，启动包内两套服务 | `replica-smoke` 环境、Python 3.11.4+ 和 sha256sum |
+| `make node-bundle-smoke` | 构建独立 EdgeNode 包，校验清单、权限和 systemd 单元 | Go、Python 3.11+、systemd-analyze |
 | `make browser` | 客户下单、员工二次验证、节点接入等浏览器操作 | 先执行 `npm --prefix tests/browser ci`，用 `CHROME_PATH` 指定 Chromium |
 | `make cdn-check` | Rust 格式、Clippy 和单元测试 | Rust / Cargo 1.93+ 及 [CDN 构建依赖](apps/cdn/README.md) |
 | `make cdn-smoke` | 真实 Rust 进程、HTTPS 回源、缓存、WAF、清理和用量回传 | `smoke` 环境、CDN 构建依赖、支持 HTTP/2 的 curl |
