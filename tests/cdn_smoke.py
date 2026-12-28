@@ -15,6 +15,14 @@ class Origin(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self):
+        # A direct origin probe has no downstream request. Return a
+        # bodyless response after verifying the host and probe path.
+        if (self.path == '/' and self.headers.get('Host') == 'origin.test'
+                and self.headers.get('User-Agent') == 'edge-cdn-health/1'
+                and 'X-Forwarded-Proto' not in self.headers):
+            self.send_response(204)
+            self.end_headers()
+            return
         if self.headers.get('X-Forwarded-Proto') != 'https' or self.headers.get('Host') != 'origin.test':
             self.send_error(400)
             return
