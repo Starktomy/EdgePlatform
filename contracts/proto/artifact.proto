@@ -99,11 +99,20 @@ message Site {
   }
   repeated CDNOrigin origins = 16;
   repeated PurgeRule purges = 19;
+  repeated PrefetchRule prefetches = 21;
 }
 message PurgeRule {
   uint64 generation = 1;
   string path = 2;
   bool prefix = 3;
+}
+// A bounded, authenticated set of paths that the CDN worker must fetch
+// through its public cache path before it acknowledges this revision.
+message PrefetchRule {
+  bytes job_id = 1;
+  uint64 generation = 2;
+  repeated string paths = 3;
+  int64 deadline_unix_ms = 4;
 }
 message CDNOrigin {
   bytes address = 1;

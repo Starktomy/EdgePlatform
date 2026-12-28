@@ -4,9 +4,9 @@ use crate::{
         workload_server::{Workload, WorkloadServer},
     },
     pb,
-    snapshot::{Runtime, SCHEMA, Snapshot, now_ms},
+    snapshot::{Route, Runtime, SCHEMA, Snapshot, now_ms},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use openssl::{
     hash::MessageDigest,
@@ -15,6 +15,8 @@ use openssl::{
 };
 use pingora::{server::ShutdownWatch, services::background::BackgroundService};
 use std::{
+    collections::BTreeMap,
+    io::{BufRead, BufReader, Read, Write},
     net::TcpStream,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
@@ -90,8 +92,122 @@ fn check_tls(state: &Runtime, snap: &Snapshot) -> Result<()> {
     Ok(())
 }
 
+fn prefetch_response(state: &Runtime, route: &Route, host: &str, path: &str) -> Result<bool> {
+    let timeout = Duration::from_secs(2);
+    let tcp = TcpStream::connect_timeout(&state.cfg.listen, timeout)?;
+    tcp.set_read_timeout(Some(timeout))?;
+    tcp.set_write_timeout(Some(timeout))?;
+    let mut ctx = SslConnector::builder(SslMethod::tls())?;
+    ctx.cert_store_mut().add_cert(route.chain[0].clone())?;
+    ctx.cert_store_mut()
+        .set_flags(X509VerifyFlags::PARTIAL_CHAIN)?;
+    let mut stream = ctx.build().connect(host, tcp)?;
+    let token = state.prefetch_token();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: edge-cdn-prefetch\r\nX-Edge-Internal-Prefetch: {token}\r\n\r\n"
+    )?;
+    stream.flush()?;
+    let mut reader = BufReader::new(stream);
+    let mut status = String::new();
+    ensure!(
+        reader.read_line(&mut status)? > 0 && status.len() <= 128,
+        "missing response status"
+    );
+    let mut fields = status.split_ascii_whitespace();
+    ensure!(fields.next().is_some_and(|value| value.starts_with("HTTP/")), "invalid response status");
+    let code: u16 = fields
+        .next()
+        .context("missing response status")?
+        .parse()?;
+    ensure!((200..300).contains(&code), "prefetch received non-success status");
+    let mut headers = 0usize;
+    let mut cache_hit = false;
+    loop {
+        let mut line = String::new();
+        ensure!(reader.read_line(&mut line)? > 0, "truncated response headers");
+        headers += line.len();
+        ensure!(headers <= 64 << 10, "response headers too large");
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("x-edge-cache")
+            && value.trim() == "HIT"
+        {
+            cache_hit = true;
+        }
+    }
+    let mut body = 0usize;
+    let mut buffer = [0u8; 16 << 10];
+    loop {
+        let count = reader.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        body = body.saturating_add(count);
+        ensure!(body <= 256 << 20, "prefetch response too large");
+    }
+    Ok(cache_hit)
+}
+
+fn prefetch_request(state: &Runtime, route: &Route, host: &str, path: &str) -> Result<()> {
+    prefetch_response(state, route, host, path)?;
+    ensure!(
+        prefetch_response(state, route, host, path)?,
+        "prefetch response was not cached"
+    );
+    Ok(())
+}
+
+fn prefetch(state: &Runtime, snapshot: &Snapshot) -> Vec<pb::PrefetchResult> {
+    let mut sites = BTreeMap::<[u8; 16], (String, Arc<Route>)>::new();
+    for (host, route) in &snapshot.routes {
+        sites
+            .entry(route.binding.site)
+            .or_insert_with(|| (host.clone(), route.clone()));
+    }
+    let started = Instant::now();
+    let mut results = Vec::new();
+    for (_, (host, route)) in sites {
+        for rule in &route.prefetches {
+            let mut completed = now_ms() < rule.deadline_unix_ms;
+            for path in &rule.paths {
+                if !completed
+                    || now_ms() >= rule.deadline_unix_ms
+                    || started.elapsed() >= Duration::from_secs(30)
+                {
+                    completed = false;
+                    break;
+                }
+                if prefetch_request(state, &route, &host, path).is_err() {
+                    completed = false;
+                    break;
+                }
+            }
+            results.push(pb::PrefetchResult {
+                job_id: rule.job_id.clone(),
+                completed,
+                error_code: if completed {
+                    String::new()
+                } else if now_ms() >= rule.deadline_unix_ms
+                    || started.elapsed() >= Duration::from_secs(30)
+                {
+                    "prefetch_timeout".into()
+                } else {
+                    "prefetch_failed".into()
+                },
+            });
+        }
+    }
+    results
+}
+
 impl Runtime {
-    fn apply(&self, r: local::ExecuteRequest) -> Result<(), &'static str> {
+    fn apply(
+        &self,
+        r: local::ExecuteRequest,
+    ) -> Result<Vec<pb::PrefetchResult>, &'static str> {
         let mut guard = self.last.lock().map_err(|_| "state_unavailable")?;
         let i = r.instruction.as_ref().ok_or("missing_instruction")?;
         let v = i.desired.as_ref().ok_or("missing_version")?;
@@ -127,7 +243,13 @@ impl Runtime {
                 if now_ms() / 1000 >= i.execute_before_unix || !next.live() {
                     return Err("expired_snapshot");
                 }
-                self.persist(&r, &next).map_err(|_| "checkpoint_failed")
+                let results = prefetch(self, &next);
+                if now_ms() / 1000 >= i.execute_before_unix || !next.live() {
+                    return Err("expired_snapshot");
+                }
+                self.persist(&r, &next)
+                    .map_err(|_| "checkpoint_failed")?;
+                Ok(results)
             });
         if outcome.is_err() {
             self.current.store(previous);
@@ -200,9 +322,10 @@ impl Workload for Arc<Runtime> {
             ..Default::default()
         };
         match outcome {
-            Ok(()) => {
+            Ok(prefetches) => {
                 result.state = pb::ResultState::Verified as i32;
                 result.evidence_sha256 = i.desired.unwrap().content_sha256;
+                result.prefetches = prefetches;
             }
             Err(code) => {
                 result.state = pb::ResultState::Failed as i32;

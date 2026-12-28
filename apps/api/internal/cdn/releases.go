@@ -247,6 +247,9 @@ func (s *Service) compileSiteForMachineTx(ctx context.Context, tx *sql.Tx, machi
 	if err := compilePurgesTx(ctx, tx, artifactSite); err != nil {
 		return nil, err
 	}
+	if err := compilePrefetchesTx(ctx, tx, artifactSite); err != nil {
+		return nil, err
+	}
 	wafPolicy, err := compileWAFTx(ctx, tx, site.ID)
 	if err != nil {
 		return nil, err

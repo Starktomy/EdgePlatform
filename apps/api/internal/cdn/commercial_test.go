@@ -263,6 +263,14 @@ func TestPrefetchCreatesReceiptTargetedCacheJob(t *testing.T) {
 	}
 	f.count(2, `SELECT COUNT(*) FROM cache_job_targets t JOIN cache_jobs c ON c.job_id=t.job_id
  WHERE c.action_key='prefetch' AND t.revision=2 AND t.state='running'`)
+	for _, machine := range []string{primary, secondary} {
+		plan := f.releaseManifest(machine, f.latestReleaseRevision(machine))
+		published := planSite(plan, site.Site.ID)
+		if published == nil || len(published.Prefetches) != 1 || published.Prefetches[0].Generation != 1 ||
+			strings.Join(published.Prefetches[0].Paths, ",") != "/assets/app.js,/index.html" {
+			t.Fatalf("prefetch snapshot = %+v", published)
+		}
+	}
 	replay, err := f.svc.Prefetch(f.ctx, f.actor, f.project, site.Site.ID, "prefetch-job",
 		[]string{"/assets/app.js", "/index.html"})
 	if err != nil || replay.ID != job.ID {

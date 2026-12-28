@@ -107,6 +107,7 @@ pub struct Request {
     fill: Option<Fill>,
     hit: bool,
     counted: Option<Arc<Runtime>>,
+    internal_prefetch: bool,
 }
 impl Drop for Request {
     fn drop(&mut self) {
@@ -214,6 +215,14 @@ impl ProxyHttp for Cdn {
         {
             return reject(s, 403).await;
         }
+        let mut prefetch_headers = req.headers.get_all("x-edge-internal-prefetch").iter();
+        c.internal_prefetch = match (prefetch_headers.next(), prefetch_headers.next()) {
+            (Some(value), None) => value
+                .to_str()
+                .ok()
+                .is_some_and(|value| self.state.matches_prefetch_token(value)),
+            _ => false,
+        };
         let client_ip = s
             .client_addr()
             .and_then(|addr| addr.as_inet())
@@ -344,6 +353,7 @@ impl ProxyHttp for Cdn {
             "connection",
             "keep-alive",
             "upgrade",
+            "x-edge-internal-prefetch",
         ] {
             req.remove_header(h);
         }
@@ -398,7 +408,9 @@ impl ProxyHttp for Cdn {
         {
             self.cache.finish_async(fill).await;
         }
-        if let (Some(route), Some(context)) = (c.route.as_ref(), c.meter) {
+        if !c.internal_prefetch
+            && let (Some(route), Some(context)) = (c.route.as_ref(), c.meter)
+        {
             self.metering.record(
                 context,
                 route.binding.entitlement,

@@ -102,3 +102,24 @@ func TestCDNReleaseFencingAndReplay(t *testing.T) {
 	acknowledge(conflict, pb.Disposition_STORED)
 	f.count(2, "SELECT active_rev FROM assignments WHERE module=3")
 }
+
+func TestPrefetchReceiptMustCoverThePublishedManifest(t *testing.T) {
+	job := random(16)
+	manifest := &artifact.Manifest{Payload: &artifact.Manifest_Cdn{Cdn: &artifact.CDNPlan{Sites: []*artifact.Site{{
+		Prefetches: []*artifact.PrefetchRule{{JobId: job, Generation: 1, Paths: []string{"/index.html"}}},
+	}}}}}
+	raw, err := proto.Marshal(manifest)
+	must(t, err)
+	result := &pb.Result{State: pb.ResultState_VERIFIED}
+	if validPrefetchReceipt(result, raw) {
+		t.Fatal("verified receipt omitted the active prefetch job")
+	}
+	result.Prefetches = []*pb.PrefetchResult{{JobId: job, Completed: false, ErrorCode: "prefetch_failed"}}
+	if !validPrefetchReceipt(result, raw) {
+		t.Fatal("independent prefetch failure rejected")
+	}
+	result.Prefetches[0].JobId = random(16)
+	if validPrefetchReceipt(result, raw) {
+		t.Fatal("receipt reported a job outside the manifest")
+	}
+}

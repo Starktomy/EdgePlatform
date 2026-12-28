@@ -167,6 +167,12 @@ message Result {
   uint64 coordinator_epoch = 9;
   repeated BackboneKey backbone_keys = 10; // Only for BACKBONE_KEY_PREPARED.
   edge.access.v1.AccessEvidence access = 11; // PROXY only
+  repeated PrefetchResult prefetches = 12; // CDN only; actual cache-warm results.
+}
+message PrefetchResult {
+  bytes job_id = 1;
+  bool completed = 2;
+  string error_code = 3;
 }
 message ReceiptAck {
   bytes receipt_id = 1;

@@ -223,13 +223,13 @@ func (s *Service) cdnReceipt(ctx context.Context, c *session, r *pb.Result) (*pb
 	}
 	ack := &pb.ReceiptAck{ReceiptId: r.ReceiptId, Disposition: pb.Disposition_QUARANTINE}
 	err := s.active(ctx, c, false, func(tx *sql.Tx) error {
-		var raw, stored, previous []byte
+		var raw, manifestRaw, stored, previous []byte
 		var first, last, seen uint64
 		var expired bool
-		err := tx.QueryRowContext(ctx, `SELECT instruction,first_epoch,last_dispatch_epoch,receipt_id,result_digest,
+		err := tx.QueryRowContext(ctx, `SELECT instruction,cdn_manifest,first_epoch,last_dispatch_epoch,receipt_id,result_digest,
         COALESCE(executed_under_epoch,0),expires_at<=UTC_TIMESTAMP(6)
         FROM cdn_releases WHERE operation_id=? AND machine_id=? AND first_epoch IS NOT NULL FOR UPDATE`, r.OperationId, c.machine).
-			Scan(&raw, &first, &last, &stored, &previous, &seen, &expired)
+			Scan(&raw, &manifestRaw, &first, &last, &stored, &previous, &seen, &expired)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -240,7 +240,8 @@ func (s *Service) cdnReceipt(ctx context.Context, c *session, r *pb.Result) (*pb
 		if err = proto.Unmarshal(raw, &i); err != nil {
 			return err
 		}
-		if !policy.ValidCDNReceipt(r, &i) || r.ExecutedUnderEpoch < first || r.ExecutedUnderEpoch > last || last > c.wire.Epoch {
+		if !policy.ValidCDNReceipt(r, &i) || !validPrefetchReceipt(r, manifestRaw) ||
+			r.ExecutedUnderEpoch < first || r.ExecutedUnderEpoch > last || last > c.wire.Epoch {
 			return nil
 		}
 		encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(r)
@@ -280,6 +281,11 @@ func (s *Service) cdnReceipt(ctx context.Context, c *session, r *pb.Result) (*pb
 		}
 		if err = settleCacheJobs(ctx, tx, v.Target.AssignmentId, v.Revision, ok); err != nil {
 			return err
+		}
+		if ok {
+			if err = settlePrefetchJobs(ctx, tx, v.Target.AssignmentId, r.Prefetches); err != nil {
+				return err
+			}
 		}
 		ack.Disposition = pb.Disposition_STORED
 		return nil
@@ -336,17 +342,22 @@ func updateCDNSiteVersionReceipts(ctx context.Context, tx *sql.Tx, operation []b
 // A newer full snapshot carries all previous purge generations. Settle only
 // after each targeted assignment has acknowledged a covering revision.
 func settleCacheJobs(ctx context.Context, tx *sql.Tx, assignment []byte, revision uint64, verified bool) error {
-	rows, err := tx.QueryContext(ctx, `SELECT job_id FROM cache_job_targets
- WHERE assignment_id=? AND revision<=? AND state='running' ORDER BY job_id`, assignment, revision)
+	rows, err := tx.QueryContext(ctx, `SELECT t.job_id,c.action_key FROM cache_job_targets t
+ JOIN cache_jobs c ON c.job_id=t.job_id
+ WHERE t.assignment_id=? AND t.revision<=? AND t.state='running' ORDER BY t.job_id`, assignment, revision)
 	if err != nil {
 		return err
 	}
 	var jobs [][]byte
 	for rows.Next() {
 		var id []byte
-		if err = rows.Scan(&id); err != nil {
+		var action string
+		if err = rows.Scan(&id, &action); err != nil {
 			rows.Close()
 			return err
+		}
+		if verified && action == "prefetch" {
+			continue
 		}
 		jobs = append(jobs, id)
 	}
@@ -371,6 +382,66 @@ func settleCacheJobs(ctx context.Context, tx *sql.Tx, assignment []byte, revisio
 		if _, err = tx.ExecContext(ctx, `UPDATE jobs SET state=CASE WHEN deadline<=UTC_TIMESTAMP(6) OR ?=0 THEN 'failed'
  WHEN NOT EXISTS(SELECT 1 FROM cache_job_targets WHERE job_id=? AND state<>'completed') THEN 'completed'
  ELSE 'running' END WHERE id=?`, verified, id, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validPrefetchReceipt(r *pb.Result, manifestRaw []byte) bool {
+	if r.State != pb.ResultState_VERIFIED {
+		return len(r.Prefetches) == 0
+	}
+	if len(manifestRaw) == 0 {
+		return len(r.Prefetches) == 0
+	}
+	var manifest artifact.Manifest
+	if proto.Unmarshal(manifestRaw, &manifest) != nil || manifest.GetCdn() == nil {
+		return false
+	}
+	expected := make(map[string]bool)
+	for _, site := range manifest.GetCdn().Sites {
+		for _, rule := range site.GetPrefetches() {
+			if len(rule.JobId) != 16 || expected[string(rule.JobId)] {
+				return false
+			}
+			expected[string(rule.JobId)] = true
+		}
+	}
+	if len(expected) != len(r.Prefetches) {
+		return false
+	}
+	for _, result := range r.Prefetches {
+		if !expected[string(result.JobId)] {
+			return false
+		}
+		delete(expected, string(result.JobId))
+	}
+	return len(expected) == 0
+}
+
+// Prefetch receipt reports are independent from configuration success: a
+// missing origin path fails its cache job without discarding a valid snapshot.
+func settlePrefetchJobs(ctx context.Context, tx *sql.Tx, assignment []byte, results []*pb.PrefetchResult) error {
+	for _, result := range results {
+		state := "failed"
+		if result.Completed {
+			state = "completed"
+		}
+		update, err := tx.ExecContext(ctx, `UPDATE cache_job_targets SET state=?
+ WHERE job_id=? AND assignment_id=? AND state='running'`,
+			state, result.JobId, assignment)
+		if err != nil {
+			return err
+		}
+		affected, err := update.RowsAffected()
+		if err != nil || affected != 1 {
+			return ErrCDNInvalid
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE jobs SET state=CASE
+ WHEN deadline<=UTC_TIMESTAMP(6) OR EXISTS(SELECT 1 FROM cache_job_targets WHERE job_id=? AND state='failed') THEN 'failed'
+ WHEN NOT EXISTS(SELECT 1 FROM cache_job_targets WHERE job_id=? AND state<>'completed') THEN 'completed'
+ ELSE 'running' END WHERE id=?`, result.JobId, result.JobId, result.JobId); err != nil {
 			return err
 		}
 	}

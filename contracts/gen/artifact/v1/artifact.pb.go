@@ -127,7 +127,7 @@ func (x WAFRule_Kind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use WAFRule_Kind.Descriptor instead.
 func (WAFRule_Kind) EnumDescriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{10, 0}
+	return file_artifact_proto_rawDescGZIP(), []int{11, 0}
 }
 
 type WAFRule_Action int32
@@ -176,7 +176,7 @@ func (x WAFRule_Action) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use WAFRule_Action.Descriptor instead.
 func (WAFRule_Action) EnumDescriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{10, 1}
+	return file_artifact_proto_rawDescGZIP(), []int{11, 1}
 }
 
 // Fetch returns immutable bytes. The envelope and instruction must bind the same
@@ -884,9 +884,10 @@ type Site struct {
 	// Types that are valid to be assigned to Backend:
 	//
 	//	*Site_HttpOrigin
-	Backend       isSite_Backend `protobuf_oneof:"backend"`
-	Origins       []*CDNOrigin   `protobuf:"bytes,16,rep,name=origins,proto3" json:"origins,omitempty"`
-	Purges        []*PurgeRule   `protobuf:"bytes,19,rep,name=purges,proto3" json:"purges,omitempty"`
+	Backend       isSite_Backend  `protobuf_oneof:"backend"`
+	Origins       []*CDNOrigin    `protobuf:"bytes,16,rep,name=origins,proto3" json:"origins,omitempty"`
+	Purges        []*PurgeRule    `protobuf:"bytes,19,rep,name=purges,proto3" json:"purges,omitempty"`
+	Prefetches    []*PrefetchRule `protobuf:"bytes,21,rep,name=prefetches,proto3" json:"prefetches,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1049,6 +1050,13 @@ func (x *Site) GetPurges() []*PurgeRule {
 	return nil
 }
 
+func (x *Site) GetPrefetches() []*PrefetchRule {
+	if x != nil {
+		return x.Prefetches
+	}
+	return nil
+}
+
 type isSite_Backend interface {
 	isSite_Backend()
 }
@@ -1119,6 +1127,76 @@ func (x *PurgeRule) GetPrefix() bool {
 	return false
 }
 
+// A bounded, authenticated set of paths that the CDN worker must fetch
+// through its public cache path before it acknowledges this revision.
+type PrefetchRule struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	JobId          []byte                 `protobuf:"bytes,1,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
+	Generation     uint64                 `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	Paths          []string               `protobuf:"bytes,3,rep,name=paths,proto3" json:"paths,omitempty"`
+	DeadlineUnixMs int64                  `protobuf:"varint,4,opt,name=deadline_unix_ms,json=deadlineUnixMs,proto3" json:"deadline_unix_ms,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *PrefetchRule) Reset() {
+	*x = PrefetchRule{}
+	mi := &file_artifact_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PrefetchRule) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PrefetchRule) ProtoMessage() {}
+
+func (x *PrefetchRule) ProtoReflect() protoreflect.Message {
+	mi := &file_artifact_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PrefetchRule.ProtoReflect.Descriptor instead.
+func (*PrefetchRule) Descriptor() ([]byte, []int) {
+	return file_artifact_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *PrefetchRule) GetJobId() []byte {
+	if x != nil {
+		return x.JobId
+	}
+	return nil
+}
+
+func (x *PrefetchRule) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *PrefetchRule) GetPaths() []string {
+	if x != nil {
+		return x.Paths
+	}
+	return nil
+}
+
+func (x *PrefetchRule) GetDeadlineUnixMs() int64 {
+	if x != nil {
+		return x.DeadlineUnixMs
+	}
+	return 0
+}
+
 type CDNOrigin struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Address []byte                 `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
@@ -1133,7 +1211,7 @@ type CDNOrigin struct {
 
 func (x *CDNOrigin) Reset() {
 	*x = CDNOrigin{}
-	mi := &file_artifact_proto_msgTypes[8]
+	mi := &file_artifact_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1145,7 +1223,7 @@ func (x *CDNOrigin) String() string {
 func (*CDNOrigin) ProtoMessage() {}
 
 func (x *CDNOrigin) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[8]
+	mi := &file_artifact_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1158,7 +1236,7 @@ func (x *CDNOrigin) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CDNOrigin.ProtoReflect.Descriptor instead.
 func (*CDNOrigin) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{8}
+	return file_artifact_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *CDNOrigin) GetAddress() []byte {
@@ -1206,7 +1284,7 @@ type WAFPolicy struct {
 
 func (x *WAFPolicy) Reset() {
 	*x = WAFPolicy{}
-	mi := &file_artifact_proto_msgTypes[9]
+	mi := &file_artifact_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1218,7 +1296,7 @@ func (x *WAFPolicy) String() string {
 func (*WAFPolicy) ProtoMessage() {}
 
 func (x *WAFPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[9]
+	mi := &file_artifact_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1231,7 +1309,7 @@ func (x *WAFPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WAFPolicy.ProtoReflect.Descriptor instead.
 func (*WAFPolicy) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{9}
+	return file_artifact_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *WAFPolicy) GetMode() string {
@@ -1260,7 +1338,7 @@ type WAFRule struct {
 
 func (x *WAFRule) Reset() {
 	*x = WAFRule{}
-	mi := &file_artifact_proto_msgTypes[10]
+	mi := &file_artifact_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1272,7 +1350,7 @@ func (x *WAFRule) String() string {
 func (*WAFRule) ProtoMessage() {}
 
 func (x *WAFRule) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[10]
+	mi := &file_artifact_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1285,7 +1363,7 @@ func (x *WAFRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WAFRule.ProtoReflect.Descriptor instead.
 func (*WAFRule) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{10}
+	return file_artifact_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *WAFRule) GetPriority() uint32 {
@@ -1327,7 +1405,7 @@ type ProxyPlan struct {
 
 func (x *ProxyPlan) Reset() {
 	*x = ProxyPlan{}
-	mi := &file_artifact_proto_msgTypes[11]
+	mi := &file_artifact_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1339,7 +1417,7 @@ func (x *ProxyPlan) String() string {
 func (*ProxyPlan) ProtoMessage() {}
 
 func (x *ProxyPlan) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[11]
+	mi := &file_artifact_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1352,7 +1430,7 @@ func (x *ProxyPlan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProxyPlan.ProtoReflect.Descriptor instead.
 func (*ProxyPlan) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{11}
+	return file_artifact_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ProxyPlan) GetInbounds() []*Inbound {
@@ -1399,7 +1477,7 @@ type Inbound struct {
 
 func (x *Inbound) Reset() {
 	*x = Inbound{}
-	mi := &file_artifact_proto_msgTypes[12]
+	mi := &file_artifact_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1411,7 +1489,7 @@ func (x *Inbound) String() string {
 func (*Inbound) ProtoMessage() {}
 
 func (x *Inbound) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[12]
+	mi := &file_artifact_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1424,7 +1502,7 @@ func (x *Inbound) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Inbound.ProtoReflect.Descriptor instead.
 func (*Inbound) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{12}
+	return file_artifact_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *Inbound) GetEndpointId() []byte {
@@ -1540,7 +1618,7 @@ type SingBoxOptions struct {
 
 func (x *SingBoxOptions) Reset() {
 	*x = SingBoxOptions{}
-	mi := &file_artifact_proto_msgTypes[13]
+	mi := &file_artifact_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1552,7 +1630,7 @@ func (x *SingBoxOptions) String() string {
 func (*SingBoxOptions) ProtoMessage() {}
 
 func (x *SingBoxOptions) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[13]
+	mi := &file_artifact_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1565,7 +1643,7 @@ func (x *SingBoxOptions) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SingBoxOptions.ProtoReflect.Descriptor instead.
 func (*SingBoxOptions) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{13}
+	return file_artifact_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *SingBoxOptions) GetMethod() string {
@@ -1793,7 +1871,7 @@ const file_artifact_proto_rawDesc = "" +
 	"\tlisteners\x18\x01 \x03(\v2\x1a.edge.artifact.v1.ListenerR\tlisteners\x12,\n" +
 	"\x05sites\x18\x02 \x03(\v2\x16.edge.artifact.v1.SiteR\x05sites\x12(\n" +
 	"\x10removed_site_ids\x18\x03 \x03(\fR\x0eremovedSiteIds\x122\n" +
-	"\x15platform_baseline_ref\x18\x04 \x01(\fR\x13platformBaselineRef\"\xbd\x05\n" +
+	"\x15platform_baseline_ref\x18\x04 \x01(\fR\x13platformBaselineRef\"\xfd\x05\n" +
 	"\x04Site\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\fR\x02id\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x04R\brevision\x12%\n" +
@@ -1815,14 +1893,24 @@ const file_artifact_proto_rawDesc = "" +
 	"\vhttp_origin\x18\x14 \x01(\v2\x1b.edge.artifact.v1.CDNOriginH\x00R\n" +
 	"httpOrigin\x125\n" +
 	"\aorigins\x18\x10 \x03(\v2\x1b.edge.artifact.v1.CDNOriginR\aorigins\x123\n" +
-	"\x06purges\x18\x13 \x03(\v2\x1b.edge.artifact.v1.PurgeRuleR\x06purgesB\t\n" +
+	"\x06purges\x18\x13 \x03(\v2\x1b.edge.artifact.v1.PurgeRuleR\x06purges\x12>\n" +
+	"\n" +
+	"prefetches\x18\x15 \x03(\v2\x1e.edge.artifact.v1.PrefetchRuleR\n" +
+	"prefetchesB\t\n" +
 	"\abackend\"W\n" +
 	"\tPurgeRule\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x01 \x01(\x04R\n" +
 	"generation\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x16\n" +
-	"\x06prefix\x18\x03 \x01(\bR\x06prefix\"\x80\x01\n" +
+	"\x06prefix\x18\x03 \x01(\bR\x06prefix\"\x85\x01\n" +
+	"\fPrefetchRule\x12\x15\n" +
+	"\x06job_id\x18\x01 \x01(\fR\x05jobId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x02 \x01(\x04R\n" +
+	"generation\x12\x14\n" +
+	"\x05paths\x18\x03 \x03(\tR\x05paths\x12(\n" +
+	"\x10deadline_unix_ms\x18\x04 \x01(\x03R\x0edeadlineUnixMs\"\x80\x01\n" +
 	"\tCDNOrigin\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\fR\aaddress\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\rR\x04port\x12\x12\n" +
@@ -1907,7 +1995,7 @@ func file_artifact_proto_rawDescGZIP() []byte {
 }
 
 var file_artifact_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_artifact_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_artifact_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_artifact_proto_goTypes = []any{
 	(Listener_Transport)(0),  // 0: edge.artifact.v1.Listener.Transport
 	(WAFRule_Kind)(0),        // 1: edge.artifact.v1.WAFRule.Kind
@@ -1920,44 +2008,46 @@ var file_artifact_proto_goTypes = []any{
 	(*CDNPlan)(nil),          // 8: edge.artifact.v1.CDNPlan
 	(*Site)(nil),             // 9: edge.artifact.v1.Site
 	(*PurgeRule)(nil),        // 10: edge.artifact.v1.PurgeRule
-	(*CDNOrigin)(nil),        // 11: edge.artifact.v1.CDNOrigin
-	(*WAFPolicy)(nil),        // 12: edge.artifact.v1.WAFPolicy
-	(*WAFRule)(nil),          // 13: edge.artifact.v1.WAFRule
-	(*ProxyPlan)(nil),        // 14: edge.artifact.v1.ProxyPlan
-	(*Inbound)(nil),          // 15: edge.artifact.v1.Inbound
-	(*SingBoxOptions)(nil),   // 16: edge.artifact.v1.SingBoxOptions
-	(*v1.Version)(nil),       // 17: edge.control.v1.Version
-	(*v1.RoutingIntent)(nil), // 18: edge.control.v1.RoutingIntent
-	(*v1.BackboneLink)(nil),  // 19: edge.control.v1.BackboneLink
-	(*v11.AccessBundle)(nil), // 20: edge.access.v1.AccessBundle
+	(*PrefetchRule)(nil),     // 11: edge.artifact.v1.PrefetchRule
+	(*CDNOrigin)(nil),        // 12: edge.artifact.v1.CDNOrigin
+	(*WAFPolicy)(nil),        // 13: edge.artifact.v1.WAFPolicy
+	(*WAFRule)(nil),          // 14: edge.artifact.v1.WAFRule
+	(*ProxyPlan)(nil),        // 15: edge.artifact.v1.ProxyPlan
+	(*Inbound)(nil),          // 16: edge.artifact.v1.Inbound
+	(*SingBoxOptions)(nil),   // 17: edge.artifact.v1.SingBoxOptions
+	(*v1.Version)(nil),       // 18: edge.control.v1.Version
+	(*v1.RoutingIntent)(nil), // 19: edge.control.v1.RoutingIntent
+	(*v1.BackboneLink)(nil),  // 20: edge.control.v1.BackboneLink
+	(*v11.AccessBundle)(nil), // 21: edge.access.v1.AccessBundle
 }
 var file_artifact_proto_depIdxs = []int32{
-	17, // 0: edge.artifact.v1.Manifest.desired:type_name -> edge.control.v1.Version
+	18, // 0: edge.artifact.v1.Manifest.desired:type_name -> edge.control.v1.Version
 	5,  // 1: edge.artifact.v1.Manifest.routing:type_name -> edge.artifact.v1.RouterPlan
 	8,  // 2: edge.artifact.v1.Manifest.cdn:type_name -> edge.artifact.v1.CDNPlan
-	14, // 3: edge.artifact.v1.Manifest.proxy:type_name -> edge.artifact.v1.ProxyPlan
+	15, // 3: edge.artifact.v1.Manifest.proxy:type_name -> edge.artifact.v1.ProxyPlan
 	0,  // 4: edge.artifact.v1.Listener.transport:type_name -> edge.artifact.v1.Listener.Transport
-	18, // 5: edge.artifact.v1.RouterPlan.intent:type_name -> edge.control.v1.RoutingIntent
+	19, // 5: edge.artifact.v1.RouterPlan.intent:type_name -> edge.control.v1.RoutingIntent
 	6,  // 6: edge.artifact.v1.RouterPlan.peers:type_name -> edge.artifact.v1.Peer
 	7,  // 7: edge.artifact.v1.RouterPlan.links:type_name -> edge.artifact.v1.Link
-	19, // 8: edge.artifact.v1.Link.intent:type_name -> edge.control.v1.BackboneLink
+	20, // 8: edge.artifact.v1.Link.intent:type_name -> edge.control.v1.BackboneLink
 	4,  // 9: edge.artifact.v1.CDNPlan.listeners:type_name -> edge.artifact.v1.Listener
 	9,  // 10: edge.artifact.v1.CDNPlan.sites:type_name -> edge.artifact.v1.Site
-	11, // 11: edge.artifact.v1.Site.http_origin:type_name -> edge.artifact.v1.CDNOrigin
-	11, // 12: edge.artifact.v1.Site.origins:type_name -> edge.artifact.v1.CDNOrigin
+	12, // 11: edge.artifact.v1.Site.http_origin:type_name -> edge.artifact.v1.CDNOrigin
+	12, // 12: edge.artifact.v1.Site.origins:type_name -> edge.artifact.v1.CDNOrigin
 	10, // 13: edge.artifact.v1.Site.purges:type_name -> edge.artifact.v1.PurgeRule
-	13, // 14: edge.artifact.v1.WAFPolicy.rules:type_name -> edge.artifact.v1.WAFRule
-	1,  // 15: edge.artifact.v1.WAFRule.kind:type_name -> edge.artifact.v1.WAFRule.Kind
-	2,  // 16: edge.artifact.v1.WAFRule.action:type_name -> edge.artifact.v1.WAFRule.Action
-	15, // 17: edge.artifact.v1.ProxyPlan.inbounds:type_name -> edge.artifact.v1.Inbound
-	20, // 18: edge.artifact.v1.ProxyPlan.access:type_name -> edge.access.v1.AccessBundle
-	4,  // 19: edge.artifact.v1.Inbound.listener:type_name -> edge.artifact.v1.Listener
-	16, // 20: edge.artifact.v1.Inbound.singbox:type_name -> edge.artifact.v1.SingBoxOptions
-	21, // [21:21] is the sub-list for method output_type
-	21, // [21:21] is the sub-list for method input_type
-	21, // [21:21] is the sub-list for extension type_name
-	21, // [21:21] is the sub-list for extension extendee
-	0,  // [0:21] is the sub-list for field type_name
+	11, // 14: edge.artifact.v1.Site.prefetches:type_name -> edge.artifact.v1.PrefetchRule
+	14, // 15: edge.artifact.v1.WAFPolicy.rules:type_name -> edge.artifact.v1.WAFRule
+	1,  // 16: edge.artifact.v1.WAFRule.kind:type_name -> edge.artifact.v1.WAFRule.Kind
+	2,  // 17: edge.artifact.v1.WAFRule.action:type_name -> edge.artifact.v1.WAFRule.Action
+	16, // 18: edge.artifact.v1.ProxyPlan.inbounds:type_name -> edge.artifact.v1.Inbound
+	21, // 19: edge.artifact.v1.ProxyPlan.access:type_name -> edge.access.v1.AccessBundle
+	4,  // 20: edge.artifact.v1.Inbound.listener:type_name -> edge.artifact.v1.Listener
+	17, // 21: edge.artifact.v1.Inbound.singbox:type_name -> edge.artifact.v1.SingBoxOptions
+	22, // [22:22] is the sub-list for method output_type
+	22, // [22:22] is the sub-list for method input_type
+	22, // [22:22] is the sub-list for extension type_name
+	22, // [22:22] is the sub-list for extension extendee
+	0,  // [0:22] is the sub-list for field type_name
 }
 
 func init() { file_artifact_proto_init() }
@@ -1979,7 +2069,7 @@ func file_artifact_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_artifact_proto_rawDesc), len(file_artifact_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   14,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

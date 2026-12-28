@@ -849,6 +849,9 @@ func (s *Service) Prefetch(ctx context.Context, actor, project, siteID, key stri
 	if status.State != "verified" {
 		return ReleaseJob{}, ruleError("deployment_not_ready", "请先发布当前站点版本并等待全部节点回执", ErrConflict)
 	}
+	if err = checkPrefetchCapacityTx(ctx, tx, siteID, len(paths)); err != nil {
+		return ReleaseJob{}, ruleError("prefetch_queue_full", "预热任务过多，请等待现有任务完成后重试", err)
+	}
 	var generation uint64
 	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(generation),0)+1 FROM cache_jobs
  WHERE site_id=UNHEX(?) AND action_key='prefetch'`, siteID).Scan(&generation); err != nil {
@@ -879,7 +882,9 @@ func (s *Service) Prefetch(ctx context.Context, actor, project, siteID, key stri
 		return ReleaseJob{}, ruleError("site_not_placed", "站点尚未放置到 CDN 节点", ErrConflict)
 	}
 	for _, machine := range machines {
-		published, err := s.amendPublishedSiteTx(ctx, tx, mustBytes16(machine), siteID, func(*artifact.Site) error { return nil })
+		published, err := s.amendPublishedSiteTx(ctx, tx, mustBytes16(machine), siteID, func(site *artifact.Site) error {
+			return compilePrefetchesTx(ctx, tx, site)
+		})
 		if err != nil {
 			return ReleaseJob{}, err
 		}

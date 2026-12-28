@@ -183,6 +183,13 @@ pub struct PurgeRule {
 }
 
 #[derive(Clone)]
+pub struct PrefetchRule {
+    pub job_id: Vec<u8>,
+    pub paths: Vec<String>,
+    pub deadline_unix_ms: i64,
+}
+
+#[derive(Clone)]
 pub struct OriginRoute {
     pub address: SocketAddr,
     pub host: String,
@@ -239,6 +246,7 @@ pub struct Route {
     pub namespace: [u8; 32],
     pub denied: Vec<String>,
     pub purges: Vec<PurgeRule>,
+	pub prefetches: Vec<PrefetchRule>,
     pub waf: Option<crate::waf::Policy>,
     pub fingerprint: Vec<u8>,
     pub expires: i64,
@@ -545,6 +553,7 @@ pub struct Runtime {
     pub last: Mutex<Option<local::ExecuteRequest>>,
     pub draining: AtomicBool,
     pub inflight: AtomicU64,
+    prefetch_token: [u8; 32],
 }
 
 fn load_route(
@@ -603,6 +612,34 @@ fn load_route(
             generation: rule.generation,
             path: rule.path.clone(),
             prefix: rule.prefix,
+        });
+    }
+    let mut prefetches = Vec::with_capacity(s.prefetches.len());
+    let mut prefetch_paths = 0usize;
+    ensure!(s.prefetches.len() <= 16, "too many prefetch rules");
+    for rule in &s.prefetches {
+        ensure!(
+            rule.job_id.len() == 16
+                && rule.generation > 0
+                && rule.deadline_unix_ms > 0
+                && !rule.paths.is_empty(),
+            "invalid prefetch rule"
+        );
+        prefetch_paths = prefetch_paths.saturating_add(rule.paths.len());
+        ensure!(prefetch_paths <= 512, "too many prefetch paths");
+        for path in &rule.paths {
+            ensure!(
+                path.starts_with('/')
+                    && path.len() <= 2048
+                    && !path.contains('*')
+                    && valid_path(path),
+                "invalid prefetch path"
+            );
+        }
+        prefetches.push(PrefetchRule {
+            job_id: rule.job_id.clone(),
+            paths: rule.paths.clone(),
+            deadline_unix_ms: rule.deadline_unix_ms,
         });
     }
     let raw_origins: Vec<&artifact::CdnOrigin> = if s.origins.is_empty() {
@@ -739,6 +776,7 @@ fn load_route(
         namespace,
         denied: s.denied_paths.clone(),
         purges,
+        prefetches,
         waf,
         fingerprint: s.certificate_sha256.clone(),
         expires,
@@ -779,13 +817,31 @@ impl Runtime {
             }
             last = Some(r);
         }
+        let mut prefetch_token = [0u8; 32];
+        openssl::rand::rand_bytes(&mut prefetch_token)?;
         Ok(Self {
             cfg,
             current: ArcSwapOption::from(active),
             last: Mutex::new(last),
             draining: AtomicBool::new(false),
             inflight: AtomicU64::new(0),
+            prefetch_token,
         })
+    }
+
+    pub fn prefetch_token(&self) -> String {
+        hex::encode(self.prefetch_token)
+    }
+
+    pub fn matches_prefetch_token(&self, value: &str) -> bool {
+        let Some(candidate) = hex::decode(value).ok().filter(|v| v.len() == self.prefetch_token.len()) else {
+            return false;
+        };
+        candidate
+            .iter()
+            .zip(self.prefetch_token)
+            .fold(0u8, |difference, (left, right)| difference | (left ^ right))
+            == 0
     }
 
     pub fn load(
@@ -1385,4 +1441,29 @@ mod tests {
         assert_ne!(namespace(&reopened), first);
         assert_ne!(namespace(&reopened), second);
     }
+    #[test]
+    fn prefetch_rules_are_bounded_and_bound_to_a_job() {
+        let state = TempState::new("prefetch-validation");
+        let fingerprint = certificate(&state);
+        let cfg = config(&state);
+        let r = request(&state, &fingerprint, 1, [0xac; 16], 18092);
+        let raw = fs::read(state.0.join("artifacts").join(hex::encode(r.local_handle))).unwrap();
+        let manifest = artifact::Manifest::decode(raw.as_slice()).unwrap();
+        let Some(artifact::manifest::Payload::Cdn(mut plan)) = manifest.payload else {
+            panic!("missing CDN plan")
+        };
+        let site = &mut plan.sites[0];
+        site.prefetches = vec![artifact::PrefetchRule {
+            job_id: vec![0x31; 16],
+            generation: 1,
+            paths: vec!["/index.html".into()],
+            deadline_unix_ms: now_ms() + 60_000,
+        }];
+        let route = load_route(&cfg, site, None, None).unwrap();
+        assert_eq!(route.prefetches.len(), 1);
+        assert_eq!(route.prefetches[0].paths, ["/index.html"]);
+        site.prefetches[0].paths = vec!["/assets/*".into()];
+        assert!(load_route(&cfg, site, None, None).is_err());
+    }
+
 }
