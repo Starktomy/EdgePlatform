@@ -1,0 +1,384 @@
+// Package httpapi hosts isolated same-origin APIs for the portal and staff console.
+package httpapi
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"edge.local/platform/apps/api/internal/commerce"
+	"edge.local/platform/apps/api/internal/identity"
+)
+
+const (
+	Customer = "customer"
+	Staff    = "staff"
+)
+
+type Config struct {
+	Audience, Origin string
+	Static           fs.FS
+	Identity         *identity.Service
+	Commerce         *commerce.Service
+	Key              []byte
+}
+
+type server struct {
+	Config
+	cookie   string
+	host     string
+	throttle limiter
+}
+
+type operation func(*request) (any, error)
+type request struct {
+	w http.ResponseWriter
+	*http.Request
+	principal        identity.Principal
+	token, requestID string
+}
+type problem struct {
+	status       int
+	code, detail string
+}
+
+func (p problem) Error() string { return p.code }
+
+var (
+	invalid         = problem{400, "invalid_request", "请核对请求内容"}
+	forbidden       = problem{403, "forbidden", "无权执行此操作"}
+	unauthenticated = problem{401, "unauthenticated", "请重新登录"}
+	rateLimited     = problem{429, "rate_limited", "请求过于频繁，请稍后重试"}
+)
+
+func New(cfg Config) (http.Handler, error) {
+	u, err := url.Parse(cfg.Origin)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || cfg.Origin != "https://"+u.Host || len(cfg.Key) < 32 || cfg.Identity == nil || cfg.Commerce == nil {
+		return nil, errors.New("invalid HTTP API configuration")
+	}
+	cfg.Key = bytes.Clone(cfg.Key)
+	s := &server{Config: cfg, host: u.Host}
+	routes := http.NewServeMux()
+	switch s.Audience {
+	case Staff:
+		s.cookie = "__Host-console"
+		s.route(routes, "POST /api/v1/admin/auth/sessions", false, s.login)
+		s.route(routes, "POST /api/v1/admin/auth/mfa", false, s.verifyStaff)
+		s.route(routes, "GET /api/v1/admin/me", true, s.profile)
+		s.route(routes, "DELETE /api/v1/admin/auth/sessions/{id}", true, s.logout)
+		s.route(routes, "GET /api/v1/admin/orders", true, s.adminOrders)
+	case Customer:
+		s.cookie = "__Host-portal"
+		s.route(routes, "POST /api/v1/auth/email-challenges", false, s.challenge)
+		s.route(routes, "POST /api/v1/auth/registrations", false, s.register)
+		s.route(routes, "POST /api/v1/auth/sessions", false, s.login)
+		s.route(routes, "GET /api/v1/me", true, s.profile)
+		s.route(routes, "DELETE /api/v1/me/sessions/{id}", true, s.logout)
+		s.route(routes, "GET /api/v1/public/catalog", false, s.catalog)
+		s.route(routes, "GET /api/v1/organizations", true, s.organizations)
+		s.route(routes, "GET /api/v1/organizations/{org}/projects", true, s.projects)
+		s.route(routes, "POST /api/v1/organizations/{org}/quotes", true, s.quote)
+		s.route(routes, "POST /api/v1/organizations/{org}/orders", true, s.place)
+		s.route(routes, "GET /api/v1/organizations/{org}/orders", true, s.orders)
+		s.route(routes, "GET /api/v1/organizations/{org}/orders/{id}", true, s.detail)
+	default:
+		return nil, errors.New("invalid audience")
+	}
+	assets := http.FileServerFS(cfg.Static)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
+		if r.TLS == nil || !strings.EqualFold(r.Host, s.host) {
+			http.Error(w, "misdirected request", 421)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			routes.ServeHTTP(w, r)
+			return
+		}
+		if cfg.Static == nil || r.Method != "GET" && r.Method != "HEAD" {
+			http.NotFound(w, r)
+			return
+		}
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		if name != "" {
+			stat, err := fs.Stat(cfg.Static, name)
+			if err != nil || stat.IsDir() {
+				if !strings.Contains(r.Header.Get("Accept"), "text/html") || strings.HasPrefix(name, "assets/") {
+					http.NotFound(w, r)
+					return
+				}
+				r.URL.Path = "/"
+			}
+		}
+		assets.ServeHTTP(w, r)
+	}), nil
+}
+
+func (s *server) route(mux *http.ServeMux, pattern string, auth bool, op operation) {
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		id := make([]byte, 16)
+		if _, e := rand.Read(id); e != nil {
+			http.Error(w, "unavailable", 503)
+			return
+		}
+		req := &request{w: w, Request: r, requestID: hex.EncodeToString(id)}
+		w.Header().Set("X-Request-ID", req.requestID)
+		data, err := s.process(req, auth, op)
+		if err != nil {
+			p := classify(err)
+			w.Header().Set("Content-Type", "application/problem+json")
+			if p.status == 429 {
+				w.Header().Set("Retry-After", "60")
+			}
+			w.WriteHeader(p.status)
+			data = map[string]any{"code": p.code, "detail": p.detail, "request_id": req.requestID, "retryable": p.status == 429 || p.status == 503}
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		_ = json.NewEncoder(w).Encode(data)
+	})
+}
+
+func classify(err error) problem {
+	var p problem
+	switch {
+	case errors.As(err, &p):
+		return p
+	case errors.Is(err, identity.ErrDenied):
+		return problem{401, "invalid_credentials", "身份信息或验证码无效"}
+	case errors.Is(err, identity.ErrInvalid), errors.Is(err, commerce.ErrInvalid):
+		return invalid
+	case errors.Is(err, commerce.ErrDenied):
+		return forbidden
+	case errors.Is(err, commerce.ErrNotFound):
+		return problem{404, "not_found", "资源不存在"}
+	case errors.Is(err, commerce.ErrExpired):
+		return problem{409, "quote_expired", "报价已过期，请重新报价"}
+	case errors.Is(err, identity.ErrConflict), errors.Is(err, commerce.ErrConflict):
+		return problem{409, "conflict", "记录已存在或请求冲突"}
+	default:
+		return problem{500, "internal_error", "操作失败，请使用请求编号联系管理员"}
+	}
+}
+
+func (s *server) process(r *request, auth bool, op operation) (any, error) {
+	write := r.Method != "GET" && r.Method != "HEAD"
+	if write {
+		if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != s.Origin {
+			return nil, forbidden
+		}
+		if r.Method == "POST" {
+			kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil || kind != "application/json" {
+				return nil, problem{415, "json_required", "请使用 JSON 请求"}
+			}
+		}
+	}
+	if auth {
+		c, err := r.Cookie(s.cookie)
+		if err != nil {
+			return nil, unauthenticated
+		}
+		r.token = c.Value
+		r.principal, err = s.Identity.Authenticate(r.Context(), s.Audience, r.token)
+		if errors.Is(err, identity.ErrDenied) || errors.Is(err, identity.ErrInvalid) {
+			return nil, unauthenticated
+		}
+		if err != nil {
+			return nil, err
+		}
+		if write {
+			key := r.Header.Get("Idempotency-Key")
+			if len(r.Header.Values("Idempotency-Key")) != 1 || len(key) < 1 || len(key) > 96 || strings.ContainsAny(key, " \t") {
+				return nil, invalid
+			}
+			if len(r.Header.Values("X-CSRF-Token")) != 1 || r.principal.CSRFToken == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(r.principal.CSRFToken)) != 1 {
+				return nil, forbidden
+			}
+		}
+	} else if write {
+		ip, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil || !s.throttle.allow(ip, time.Now()) {
+			return nil, rateLimited
+		}
+	}
+	return op(r)
+}
+
+// Local bounded throttle for the development listener. The socket peer is trusted,
+// incoming forwarding headers are not used to identify clients.
+type limiter struct {
+	mu     sync.Mutex
+	window int64
+	counts map[string]int
+}
+
+func (l *limiter) allow(ip string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	slot := now.Unix() / 60
+	if l.counts == nil || slot > l.window {
+		l.window = slot
+		l.counts = make(map[string]int)
+	}
+	if _, ok := l.counts[ip]; !ok && len(l.counts) >= 4096 {
+		return false
+	}
+	if l.counts[ip] >= 24 {
+		return false
+	}
+	l.counts[ip]++
+	return true
+}
+
+// All HTTP object keys are lowercase, including nested quote lines.
+func uniqueFields(d *json.Decoder, depth int) error {
+	if depth > 16 {
+		return invalid
+	}
+	token, err := d.Token()
+	if err != nil {
+		return invalid
+	}
+	switch token {
+	case json.Delim('{'):
+		keys := map[string]bool{}
+		for d.More() {
+			k, err := d.Token()
+			str, ok := k.(string)
+			if err != nil || !ok || keys[str] || strings.ToLower(str) != str {
+				return invalid
+			}
+			keys[str] = true
+			if err := uniqueFields(d, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err = d.Token()
+	case json.Delim('['):
+		for d.More() {
+			if err := uniqueFields(d, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err = d.Token()
+	case nil:
+		return invalid
+	}
+	return err
+}
+
+func decode(r *request, out any) error {
+	raw, err := io.ReadAll(http.MaxBytesReader(r.w, r.Body, 64<<10))
+	if err != nil {
+		return problem{413, "body_too_large", "请求体过大"}
+	}
+	if !utf8.Valid(raw) {
+		return invalid
+	}
+	check := json.NewDecoder(bytes.NewReader(raw))
+	check.UseNumber()
+	if uniqueFields(check, 0) != nil {
+		return invalid
+	}
+	if _, err := check.Token(); err != io.EOF {
+		return invalid
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(out) != nil {
+		return invalid
+	}
+	return nil
+}
+
+func (s *server) signCursor(r *request, pos string) string {
+	mac := hmac.New(sha256.New, s.Key)
+	fmt.Fprintf(mac, "cursor\n%s\n%s\n%s\n%s", s.Audience, r.principal.ID, r.URL.Path, pos)
+	return pos + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (s *server) pagination(r *request) (string, int, error) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query["limit"]) > 1 || len(query["cursor"]) > 1 {
+		return "", 0, invalid
+	}
+	limit := 25
+	if query.Has("limit") {
+		limit, err = strconv.Atoi(query.Get("limit"))
+		if err != nil || limit <= 0 || limit > 100 {
+			return "", 0, invalid
+		}
+	}
+	var pos string
+	if query.Has("cursor") {
+		cur := query.Get("cursor")
+		pos, _, _ = strings.Cut(cur, ".")
+		if len(pos) == 0 || len(pos) > 32 || !hmac.Equal([]byte(s.signCursor(r, pos)), []byte(cur)) {
+			return "", 0, invalid
+		}
+	}
+	return pos, limit, nil
+}
+
+// Small directories and the public catalog use offset cursors. Orders use
+// keyset pagination below, so listing orders never reads the entire ledger.
+func page[T any](s *server, r *request, list []T) (any, error) {
+	pos, limit, err := s.pagination(r)
+	if err != nil {
+		return nil, err
+	}
+	start := 0
+	if pos != "" {
+		start, err = strconv.Atoi(pos)
+		if err != nil || start < 0 || start > len(list) {
+			return nil, invalid
+		}
+	}
+	if list == nil {
+		list = []T{}
+	}
+	end := min(start+limit, len(list))
+	result := map[string]any{"items": list[start:end]}
+	if end < len(list) {
+		result["next_cursor"] = s.signCursor(r, strconv.Itoa(end))
+	}
+	return result, nil
+}
+
+func (s *server) orderPage(r *request, fetch func(string, int) ([]commerce.Order, error)) (any, error) {
+	pos, limit, err := s.pagination(r)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := fetch(pos, limit)
+	if err != nil {
+		return nil, err
+	}
+	result := map[string]any{"items": rows[:min(limit, len(rows))]}
+	if len(rows) > limit {
+		result["next_cursor"] = s.signCursor(r, rows[limit-1].ID)
+	}
+	return result, nil
+}

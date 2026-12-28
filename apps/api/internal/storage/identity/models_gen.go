@@ -8,13 +8,13 @@ import (
 
 // Identity stores identities. 客户和员工独立认证主体
 type Identity struct {
-	ID        []byte    `db:"id" json:"-"`         // 主键
-	Audience  string    `db:"audience" json:"-"`   // 身份受众
-	EmailKey  []byte    `db:"email_key" json:"-"`  // 规范邮箱
-	SecretRef []byte    `db:"secret_ref" json:"-"` // 认证验证材料引用
-	AuthEpoch uint64    `db:"auth_epoch" json:"-"` // 凭据撤销代次
-	State     string    `db:"state" json:"-"`      // 业务状态
-	CreatedAt time.Time `db:"created_at" json:"-"` // 创建时间
+	ID           []byte    `db:"id" json:"-"`            // 主键
+	Audience     string    `db:"audience" json:"-"`      // 身份受众
+	EmailKey     []byte    `db:"email_key" json:"-"`     // 规范邮箱
+	PasswordHash []byte    `db:"password_hash" json:"-"` // 用户或员工登录密码哈希
+	AuthEpoch    uint64    `db:"auth_epoch" json:"-"`    // 凭据撤销代次
+	State        string    `db:"state" json:"-"`         // 业务状态
+	CreatedAt    time.Time `db:"created_at" json:"-"`    // 创建时间
 }
 
 func (Identity) TableName() string { return "identities" }

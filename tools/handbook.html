@@ -85,9 +85,10 @@ function show(){
  const dest=by('ops');dest.replaceChildren();
  for(const [v,p,m] of routes){
   if(by('role').value&&m['x-audience']!==by('role').value)continue;
-  if(![v,p,m['x-permission'],m.tags[0]].join(' ').toLowerCase().includes(by('find').value.toLowerCase()))continue;
+  const phase=m['x-implementation']==='local'?'本地已实现':m['x-reserved']?'预留':'设计';
+  if(![v,p,phase,m['x-permission'],m.tags[0]].join(' ').toLowerCase().includes(by('find').value.toLowerCase()))continue;
   const d=document.createElement('details'),h=document.createElement('summary'),c=document.createElement('code');
-  c.textContent=v+' '+p;h.append(c,document.createElement('br'),m['x-audience']+' · '+m['x-permission']+(m['x-reserved']?' · 预留':''));
+  c.textContent=v+' '+p;h.append(c,document.createElement('br'),m['x-audience']+' · '+m['x-permission']+' · '+phase);
   d.append(h);dest.append(d);
   d.ontoggle=()=>{
    if(!d.open||d.childElementCount>1)return;

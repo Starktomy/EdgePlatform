@@ -1,0 +1,187 @@
+// Package identity owns portal and console credentials and database-backed sessions.
+package identity
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"net/mail"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/go-sql-driver/mysql"
+	"golang.org/x/crypto/bcrypt"
+)
+
+var (
+	ErrInvalid  = errors.New("invalid identity input")
+	ErrDenied   = errors.New("authentication denied")
+	ErrConflict = errors.New("identity already exists")
+	errConfig   = errors.New("identity service is not configured")
+)
+
+const (
+	customer     = "customer"
+	staff        = "staff"
+	passwordCost = 12
+)
+
+type Service struct {
+	db   *sql.DB
+	key  []byte
+	send func(context.Context, string, string, string) error
+}
+
+// New expects an independent random key of at least 32 bytes, shared by all API instances.
+func New(db *sql.DB, key []byte, send func(context.Context, string, string, string) error) *Service {
+	return &Service{db: db, key: append([]byte(nil), key...), send: send}
+}
+
+type LoginResult struct {
+	Token                  string `json:"-"`
+	ChallengeID, CSRFToken string
+	ExpiresAt              time.Time
+}
+
+type Principal struct {
+	ID, Email, Name, SessionID, CSRFToken string
+	Roles                                 []string
+}
+
+func normalizeEmail(raw string) (string, error) {
+	email := strings.ToLower(strings.TrimSpace(raw))
+	address, err := mail.ParseAddress(email)
+	if err != nil || len(email) > 254 || address.Address != email || strings.ContainsAny(email, "\"\\") {
+		return "", ErrInvalid
+	}
+	local, domain, ok := strings.Cut(email, "@")
+	if !ok || len(local) > 64 || !strings.Contains(domain, ".") {
+		return "", ErrInvalid
+	}
+	for _, part := range strings.Split(domain, ".") {
+		if len(part) == 0 || len(part) > 63 || part[0] == '-' || part[len(part)-1] == '-' {
+			return "", ErrInvalid
+		}
+		for _, ch := range part {
+			if !(ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '-') {
+				return "", ErrInvalid
+			}
+		}
+	}
+	return email, nil
+}
+
+func validPassword(password string) bool {
+	return len(password) <= 72 && utf8.RuneCountInString(password) >= 12 && utf8.ValidString(password) && !strings.ContainsRune(password, 0)
+}
+
+func randomBytes(n int) []byte {
+	b := make([]byte, n)
+	rand.Read(b)
+	return b
+}
+
+// All parts are canonical text without embedded NUL bytes. Each use has a distinct domain.
+func (s *Service) mac(purpose string, parts ...string) []byte {
+	h := hmac.New(sha256.New, s.key)
+	h.Write([]byte(purpose))
+	for _, p := range parts {
+		h.Write([]byte{0})
+		h.Write([]byte(p))
+	}
+	return h.Sum(nil)
+}
+
+func (s *Service) csrf(audience, token string) string {
+	return base64.RawURLEncoding.EncodeToString(s.mac("csrf", audience, token))
+}
+
+func insertIdentity(ctx context.Context, tx *sql.Tx, audience, email, password string) ([]byte, error) {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), passwordCost)
+	if err != nil {
+		return nil, err
+	}
+	id := randomBytes(16)
+	_, err = tx.ExecContext(ctx, `INSERT INTO identities(id,audience,email_key,password_hash,auth_epoch,state,created_at)
+ VALUES(?,?,?,?,1,'active',UTC_TIMESTAMP(6))`, id, audience, email, hash)
+	var duplicate *mysql.MySQLError
+	if errors.As(err, &duplicate) && duplicate.Number == 1062 {
+		return nil, ErrConflict
+	}
+	return id, err
+}
+
+// CreateStaff is a trusted bootstrap operation. A zero scope denotes a platform grant.
+func (s *Service) CreateStaff(ctx context.Context, email, password string) error {
+	normalized, err := normalizeEmail(email)
+	if err != nil || !validPassword(password) {
+		return ErrInvalid
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	id, err := insertIdentity(ctx, tx, staff, normalized, password)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO staff_roles(id,identity_id,audience,role_key,scope_id) VALUES(?,?,'staff','finance',?)`, randomBytes(16), id, make([]byte, 16))
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Register consumes the proof and creates the complete workspace in one transaction.
+func (s *Service) Register(ctx context.Context, email, password, challengeID, code string) (string, error) {
+	email, err := normalizeEmail(email)
+	if err != nil || !validPassword(password) {
+		return "", ErrInvalid
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if _, err = s.consume(ctx, tx, registration, email, challengeID, code); err != nil {
+		return "", err
+	}
+	id, err := insertIdentity(ctx, tx, customer, email, password)
+	if err != nil {
+		if errors.Is(err, ErrConflict) {
+			// Consuming a valid proof is final even when another request has just registered.
+			if commitErr := tx.Commit(); commitErr != nil {
+				return "", commitErr
+			}
+		}
+		return "", err
+	}
+	org, project := randomBytes(16), randomBytes(16)
+	_, err = tx.ExecContext(ctx, `INSERT INTO organizations(id,name) VALUES(?,?)`, org, "个人组织")
+	if err != nil {
+		return "", err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO memberships(org_id,user_id,audience,role_key) VALUES(?,?,'customer','owner')`, org, id)
+	if err != nil {
+		return "", err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO projects(id,org_id,name) VALUES(?,?,?)`, project, org, "默认项目")
+	if err != nil {
+		return "", err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO project_roles(org_id,project_id,user_id,role_key) VALUES(?,?,?,'owner')`, org, project, id)
+	if err != nil {
+		return "", err
+	}
+	if err = tx.Commit(); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(id), nil
+}

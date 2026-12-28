@@ -3,7 +3,7 @@
   "info": {
     "title": "EdgePlatform API",
     "version": "1.0.0",
-    "description": "契约草案。x-reserved 操作默认禁用。所有作用域由服务器再次校验。"
+    "description": "x-implementation 为 local 的操作已在开发环境开放。其他操作为设计草案。x-reserved 操作默认禁用。所有作用域由服务器再次校验。"
   },
   "paths": {
     "/api/v1/public/catalog": {
@@ -58,7 +58,8 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/public/branding": {
@@ -246,7 +247,19 @@
               }
             }
           }
-        }
+        },
+        "x-implementation": "local",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
+          }
+        ]
       }
     },
     "/api/v1/auth/sessions": {
@@ -290,7 +303,19 @@
               }
             }
           }
-        }
+        },
+        "x-implementation": "local",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
+          }
+        ]
       }
     },
     "/api/v1/auth/email-challenges": {
@@ -334,7 +359,19 @@
               }
             }
           }
-        }
+        },
+        "x-implementation": "local",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
+          }
+        ]
       }
     },
     "/api/v1/auth/recoveries": {
@@ -504,7 +541,8 @@
               }
             }
           }
-        }
+        },
+        "x-implementation": "local"
       },
       "patch": {
         "operationId": "patch_api_v1_me",
@@ -688,7 +726,10 @@
             "in": "header",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[!-~]+$"
             }
           },
           {
@@ -697,17 +738,28 @@
             "required": true,
             "schema": {
               "type": "string"
-            }
+            },
+            "description": "开发环境仅支持注销当前会话，传 *。"
           },
           {
             "name": "X-CSRF-Token",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/me/password-changes": {
@@ -1095,7 +1147,8 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       },
       "post": {
         "operationId": "post_api_v1_organizations",
@@ -1413,7 +1466,8 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       },
       "post": {
         "operationId": "post_api_v1_organizations_org_projects",
@@ -1720,7 +1774,8 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       },
       "post": {
         "operationId": "post_api_v1_organizations_org_orders",
@@ -1781,18 +1836,31 @@
             "in": "header",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[!-~]+$"
             }
           },
           {
             "name": "X-CSRF-Token",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/organizations/{org}/orders/{id}": {
@@ -1848,7 +1916,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/organizations/{org}/invoices": {
@@ -2647,18 +2716,31 @@
             "in": "header",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[!-~]+$"
             }
           },
           {
             "name": "X-CSRF-Token",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/organizations/{org}/orders/{id}/checkout": {
@@ -7733,7 +7815,19 @@
               }
             }
           }
-        }
+        },
+        "x-implementation": "local",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
+          }
+        ]
       }
     },
     "/api/v1/admin/auth/mfa": {
@@ -7777,7 +7871,19 @@
               }
             }
           }
-        }
+        },
+        "x-implementation": "local",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
+          }
+        ]
       }
     },
     "/api/v1/admin/me": {
@@ -7815,7 +7921,8 @@
               }
             }
           }
-        }
+        },
+        "x-implementation": "local"
       }
     },
     "/api/v1/admin/auth/sessions/{id}": {
@@ -7868,7 +7975,10 @@
             "in": "header",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[!-~]+$"
             }
           },
           {
@@ -7877,17 +7987,28 @@
             "required": true,
             "schema": {
               "type": "string"
-            }
+            },
+            "description": "开发环境仅支持注销当前会话，传 *。"
           },
           {
             "name": "X-CSRF-Token",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/admin/customers": {
@@ -8684,7 +8805,8 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       },
       "post": {
         "operationId": "post_api_v1_admin_orders",
@@ -13628,13 +13750,24 @@
               "maxLength": 2048
             },
             "maxItems": 512
+          },
+          "session_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "csrf_token": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
           }
         },
         "required": [
           "id",
           "email",
           "name",
-          "roles"
+          "roles",
+          "session_id",
+          "csrf_token"
         ]
       },
       "Org": {
@@ -13729,13 +13862,21 @@
               "maxLength": 2048
             },
             "maxItems": 512
+          },
+          "prices": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/Price"
+            }
           }
         },
         "required": [
           "id",
           "name",
           "revision",
-          "products"
+          "products",
+          "prices"
         ]
       },
       "Brand": {
@@ -15300,8 +15441,8 @@
           },
           "quantity": {
             "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
+            "minimum": 1,
+            "maximum": 512
           },
           "contract_id": {
             "type": "string",
@@ -15407,9 +15548,10 @@
           "password": {
             "type": "string",
             "format": "password",
-            "minLength": 1,
-            "maxLength": 256,
-            "writeOnly": true
+            "minLength": 12,
+            "maxLength": 72,
+            "writeOnly": true,
+            "description": "至少 12 个 Unicode 字符，UTF-8 编码后最多 72 字节。"
           },
           "challenge_id": {
             "type": "string",
@@ -15418,16 +15560,18 @@
           "code": {
             "type": "string",
             "format": "password",
-            "minLength": 1,
-            "maxLength": 256,
-            "writeOnly": true
+            "minLength": 6,
+            "maxLength": 6,
+            "writeOnly": true,
+            "pattern": "^[0-9]{6}$"
           },
           "invite_code": {
             "type": "string",
             "format": "password",
             "minLength": 1,
             "maxLength": 256,
-            "writeOnly": true
+            "writeOnly": true,
+            "description": "规划字段，当前开发环境请省略。"
           }
         },
         "required": [
@@ -15448,16 +15592,18 @@
           "password": {
             "type": "string",
             "format": "password",
-            "minLength": 1,
-            "maxLength": 256,
-            "writeOnly": true
+            "minLength": 12,
+            "maxLength": 72,
+            "writeOnly": true,
+            "description": "至少 12 个 Unicode 字符，UTF-8 编码后最多 72 字节。"
           },
           "otp": {
             "type": "string",
             "format": "password",
             "minLength": 1,
             "maxLength": 256,
-            "writeOnly": true
+            "writeOnly": true,
+            "description": "规划字段，当前开发环境请省略。"
           }
         },
         "required": [
@@ -15476,7 +15622,8 @@
           "purpose": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 256,
+            "description": "开发环境请传 register。"
           }
         },
         "required": [
@@ -15939,7 +16086,8 @@
             "maxItems": 512,
             "items": {
               "$ref": "#/components/schemas/QuoteItem"
-            }
+            },
+            "description": "每份报价所有行的数量之和不超过 512。开发环境只支持人民币新购，use_balance 传 false，省略 coupon 和 contract_id。"
           },
           "currency": {
             "type": "string",
@@ -16975,9 +17123,10 @@
           "password": {
             "type": "string",
             "format": "password",
-            "minLength": 1,
-            "maxLength": 256,
-            "writeOnly": true
+            "minLength": 12,
+            "maxLength": 72,
+            "writeOnly": true,
+            "description": "至少 12 个 Unicode 字符，UTF-8 编码后最多 72 字节。"
           }
         },
         "required": [
@@ -16996,9 +17145,10 @@
           "code": {
             "type": "string",
             "format": "password",
-            "minLength": 1,
-            "maxLength": 256,
-            "writeOnly": true
+            "minLength": 6,
+            "maxLength": 6,
+            "writeOnly": true,
+            "pattern": "^[0-9]{6}$"
           }
         },
         "required": [
@@ -18364,6 +18514,35 @@
             "maxLength": 256
           }
         }
+      },
+      "Price": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "period_key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "currency": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "amount_minor": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          }
+        },
+        "required": [
+          "id",
+          "period_key",
+          "currency",
+          "amount_minor"
+        ]
       }
     },
     "securitySchemes": {

@@ -13,7 +13,7 @@
 | `id` | 主键 | `BINARY(16) PRIMARY KEY` | `[]byte` |
 | `audience` | 身份受众 | `ENUM('customer','staff') NOT NULL` | `string` |
 | `email_key` | 规范邮箱 | `VARBINARY(254) NOT NULL` | `[]byte` |
-| `secret_ref` | 认证验证材料引用 | `VARBINARY(512)` | `[]byte` |
+| `password_hash` | 用户或员工登录密码哈希 | `VARBINARY(512)` | `[]byte` |
 | `auth_epoch` | 凭据撤销代次 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
 | `state` | 业务状态 | `VARCHAR(24) NOT NULL DEFAULT 'active'` | `string` |
 | `created_at` | 创建时间 | `DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)` | `time.Time` |

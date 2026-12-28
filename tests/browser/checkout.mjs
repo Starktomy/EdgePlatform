@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { chromium } from 'playwright-core'
+
+const read = name => readFileSync(join(process.argv[2], name), 'utf8').trim()
+const [, portal, consoleURL] = read('api.log').match(
+  /Portal (https:\/\/localhost:\d+) +Console (https:\/\/127\.0\.0\.1:\d+)/)
+function code(email, purpose) {
+  return read('mailbox.jsonl').split('\n').map(JSON.parse)
+    .findLast(x => x.email === email && x.purpose === purpose).code
+}
+
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH })
+try {
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true, locale: 'zh-CN', timezoneId: 'Asia/Shanghai',
+    viewport: { width: 1390, height: 900 }
+  })
+  context.setDefaultTimeout(10000)
+  const errors = []
+  async function open(url) {
+    const page = await context.newPage()
+    page.on('pageerror', err => errors.push(err.name))
+    page.on('response', res => {
+      if (res.status() >= 400 && !(res.status() === 401 && res.url().endsWith('/me'))) {
+        errors.push(res.status())
+      }
+    })
+    await page.goto(url)
+    return page
+  }
+  const click = (page, name) => page.getByRole('button', { name, exact: true }).click()
+  async function credentials(page, email, password) {
+    await page.locator('input[name=email]').fill(email)
+    await page.locator('input[name=password]').fill(password)
+  }
+  async function capture(page, name) {
+    for (const width of [1390, 390]) {
+      await page.setViewportSize({ width, height: width > 500 ? 900 : 844 })
+      await page.evaluate(() => document.fonts.ready)
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
+      const file = name + (width > 500 ? '' : '-mobile') + '.png'
+      await page.screenshot({ path: join('dist', 'screenshots', file), fullPage: true })
+    }
+  }
+
+  const user = 'customer-' + randomBytes(3).toString('hex') + '@example.test'
+  const customer = await open(portal)
+  await click(customer, '注册新账户')
+  await credentials(customer, user, randomBytes(16).toString('hex'))
+  await click(customer, '获取验证码')
+  await customer.getByRole('status').waitFor()
+  await customer.locator('#code').fill(code(user, 'register'))
+  await click(customer, '注册并登录')
+  await click(customer, '获取报价')
+  const receipt = customer.waitForResponse(res =>
+    res.request().method() === 'POST' && res.url().endsWith('/orders'))
+  await click(customer, '确认下单')
+  const order = (await (await receipt).json()).resource_id
+  assert.match(order, /^[0-9a-f]{32}$/)
+  await customer.getByText('待付款').first().waitFor()
+  await customer.reload()
+  await customer.getByText(order).waitFor()
+  await capture(customer, 'EdgePortal')
+
+  const employee = await open(consoleURL)
+  const staff = 'finance@example.test'
+  await credentials(employee, staff, read('staff-password'))
+  await click(employee, '登录')
+  const field = employee.locator('input[name=code]')
+  await field.waitFor()
+  await field.fill(code(staff, 'staff_mfa'))
+  const orders = employee.waitForResponse(res => res.url().endsWith('/admin/orders'))
+  await click(employee, '验证并登录')
+  const [row] = (await (await orders).json()).items
+  assert.equal(row.id, order)
+  assert.equal(row.state, 'pending')
+  assert.equal(row.amount_minor, '2900')
+  await employee.getByText(order).waitFor()
+  await capture(employee, 'EdgeConsole')
+  await click(employee, '退出登录')
+  await employee.getByText('员工登录', { exact: true }).waitFor()
+  await click(customer, '退出登录')
+  await customer.getByText('登录工作台', { exact: true }).waitFor()
+  assert.deepEqual(errors, [])
+  console.log('OK  Chromium checkout, session restore, staff MFA, order, logout, desktop and mobile')
+} finally {
+  await browser.close()
+}

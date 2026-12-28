@@ -1,0 +1,195 @@
+package httpapi
+
+import (
+	"net/http"
+	"slices"
+	"time"
+
+	"edge.local/platform/apps/api/internal/commerce"
+	"edge.local/platform/apps/api/internal/identity"
+)
+
+func receipt(r *request, id, status string) map[string]string {
+	data := map[string]string{"request_id": r.requestID, "status": status}
+	if id != "" {
+		data["resource_id"] = id
+	}
+	return data
+}
+
+func (s *server) challenge(r *request) (any, error) {
+	var body struct {
+		Email   string `json:"email"`
+		Purpose string `json:"purpose"`
+	}
+	if e := decode(r, &body); e != nil {
+		return nil, e
+	}
+	if body.Purpose != "register" {
+		return nil, invalid
+	}
+	id, e := s.Identity.Challenge(r.Context(), body.Email)
+	return receipt(r, id, "challenge_sent"), e
+}
+
+func (s *server) register(r *request) (any, error) {
+	var body struct {
+		Email       string `json:"email"`
+		Password    string `json:"password"`
+		ChallengeID string `json:"challenge_id"`
+		Code        string `json:"code"`
+	}
+	if e := decode(r, &body); e != nil {
+		return nil, e
+	}
+	id, e := s.Identity.Register(r.Context(), body.Email, body.Password, body.ChallengeID, body.Code)
+	return receipt(r, id, "registered"), e
+}
+
+func (s *server) login(r *request) (any, error) {
+	var body struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if e := decode(r, &body); e != nil {
+		return nil, e
+	}
+	res, e := s.Identity.Login(r.Context(), s.Audience, body.Email, body.Password)
+	if e != nil {
+		return nil, e
+	}
+	if s.Audience == Staff {
+		if res.ChallengeID == "" || res.Token != "" {
+			return nil, forbidden
+		}
+		return map[string]any{"challenge_id": res.ChallengeID, "status": "mfa_required", "expires_at": res.ExpiresAt}, nil
+	}
+	return s.issue(r, res)
+}
+
+func (s *server) verifyStaff(r *request) (any, error) {
+	var body struct {
+		ChallengeID string `json:"challenge_id"`
+		Code        string `json:"code"`
+	}
+	if e := decode(r, &body); e != nil {
+		return nil, e
+	}
+	res, e := s.Identity.VerifyStaff(r.Context(), body.ChallengeID, body.Code)
+	if e != nil {
+		return nil, e
+	}
+	return s.issue(r, res)
+}
+
+func (s *server) cookieFor(value string, expiry time.Time) *http.Cookie {
+	return &http.Cookie{Name: s.cookie, Value: value, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode, Path: "/", Expires: expiry}
+}
+
+func (s *server) issue(r *request, res identity.LoginResult) (any, error) {
+	if res.Token == "" || res.CSRFToken == "" {
+		return nil, forbidden
+	}
+	http.SetCookie(r.w, s.cookieFor(res.Token, res.ExpiresAt))
+	return map[string]any{"status": "authenticated", "expires_at": res.ExpiresAt, "csrf_token": res.CSRFToken}, nil
+}
+
+func (s *server) profile(r *request) (any, error) {
+	p := r.principal
+	if p.Roles == nil {
+		p.Roles = []string{}
+	}
+	return map[string]any{"id": p.ID, "name": p.Name, "email": p.Email, "roles": p.Roles, "session_id": p.SessionID, "csrf_token": p.CSRFToken}, nil
+}
+
+func (s *server) logout(r *request) (any, error) {
+	if r.PathValue("id") != r.principal.SessionID {
+		return nil, forbidden
+	}
+	switch r.Header.Get("If-Match") {
+	case "":
+		return nil, problem{428, "precondition_required", "缺少会话条件"}
+	case "*":
+	default:
+		return nil, problem{412, "precondition_failed", "会话条件不匹配"}
+	}
+	if e := s.Identity.Logout(r.Context(), s.Audience, r.token); e != nil {
+		return nil, e
+	}
+	c := s.cookieFor("", time.Unix(1, 0))
+	c.MaxAge = -1
+	http.SetCookie(r.w, c)
+	return receipt(r, r.principal.SessionID, "revoked"), nil
+}
+
+func (s *server) catalog(r *request) (any, error) {
+	items, e := s.Commerce.Catalog(r.Context())
+	if e != nil {
+		return nil, e
+	}
+	return page(s, r, items)
+}
+
+func (s *server) organizations(r *request) (any, error) {
+	items, e := s.Commerce.Organizations(r.Context(), r.principal.ID)
+	if e != nil {
+		return nil, e
+	}
+	return page(s, r, items)
+}
+
+func (s *server) projects(r *request) (any, error) {
+	items, e := s.Commerce.Projects(r.Context(), r.principal.ID, r.PathValue("org"))
+	if e != nil {
+		return nil, e
+	}
+	return page(s, r, items)
+}
+
+func (s *server) quote(r *request) (any, error) {
+	var body struct {
+		ProjectID  string               `json:"project_id"`
+		Items      []commerce.QuoteItem `json:"items"`
+		Currency   string               `json:"currency"`
+		Coupon     string               `json:"coupon"`
+		UseBalance *bool                `json:"use_balance"`
+	}
+	if e := decode(r, &body); e != nil {
+		return nil, e
+	}
+	if body.UseBalance == nil {
+		return nil, invalid
+	}
+	in := commerce.QuoteInput{ProjectID: body.ProjectID, Items: body.Items, Currency: body.Currency, Coupon: body.Coupon, UseBalance: *body.UseBalance}
+	return s.Commerce.Quote(r.Context(), r.principal.ID, r.PathValue("org"), r.Header.Get("Idempotency-Key"), in)
+}
+
+func (s *server) place(r *request) (any, error) {
+	var body struct {
+		QuoteID string `json:"quote_id"`
+	}
+	if e := decode(r, &body); e != nil {
+		return nil, e
+	}
+	id, e := s.Commerce.Place(commerce.WithRequestID(r.Context(), r.requestID), r.principal.ID, r.PathValue("org"), r.Header.Get("Idempotency-Key"), body.QuoteID)
+	return receipt(r, id, "pending"), e
+}
+
+func (s *server) orders(r *request) (any, error) {
+	return s.orderPage(r, func(after string, limit int) ([]commerce.Order, error) {
+		return s.Commerce.OrdersPage(r.Context(), r.principal.ID, r.PathValue("org"), after, limit)
+	})
+}
+
+func (s *server) detail(r *request) (any, error) {
+	return s.Commerce.Detail(r.Context(), r.principal.ID, r.PathValue("org"), r.PathValue("id"))
+}
+
+func (s *server) adminOrders(r *request) (any, error) {
+	if !slices.Contains(r.principal.Roles, "finance") {
+		return nil, forbidden
+	}
+	return s.orderPage(r, func(after string, limit int) ([]commerce.Order, error) {
+		return s.Commerce.AdminOrdersPage(r.Context(), after, limit)
+	})
+}

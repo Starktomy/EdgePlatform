@@ -14,7 +14,11 @@ validate(spec)
 rows = list(csv.reader((root/'contracts/http/routes.csv').open(encoding='utf-8-sig')))[1:]
 ops = {(v.upper(), p): data for p, ver in spec['paths'].items() for v, data in ver.items()}
 assert len(ops) == len(rows) == len(set((r[2], r[3]) for r in rows))
+local_ops = {k for k, op in ops.items() if op.get("x-implementation") == "local"}
+http_server = (root / 'apps/api/internal/httpapi/http.go').read_text()
+assert local_ops == set(re.findall(r's\.route\(routes, "(\w+) ([^"]+)"', http_server))
 for audience, group, method, path, permission, mode in rows:
+    assert ((method, path) in local_ops) == (mode == '本地已实现')
     op = ops[(method, path)]
     assert op['x-permission'] == permission and op['x-audience'] == audience
     assert op['x-reserved'] == ('预留' in mode)
@@ -40,7 +44,7 @@ for f in [*root.glob('apps/*/go.mod'), *root.glob('apps/**/*.go'), *root.glob('c
           *root.glob('contracts/proto/*.proto')]:
     if not f.name.endswith('_test.go'):
         assert not re.search('xhttp|splithttp|xray', f.read_text(), re.I), f
-print(f'{len(ops)} HTTP operations / {len(spec["components"]["schemas"])} structures')
+print(f'{len(ops)} HTTP operations ({len(local_ops)} local) / {len(spec["components"]["schemas"])} structures')
 
 ddl = (root/'db/schema.sql').read_text()
 tables = {k:v for k,v in re.findall(r'CREATE TABLE (\w+) \(\n(.*?)\n\) DEFAULT', ddl, re.S)}

@@ -45,6 +45,7 @@ FOREIGN KEY(project_id) REFERENCES projects(id)
 
 ```sql
 UNIQUE(org_id,request_key)
+KEY orders_by_org(org_id,id)
 UNIQUE(project_id,id)
 FOREIGN KEY(org_id,project_id) REFERENCES projects(org_id,id)
 UNIQUE(quote_id)

@@ -1,0 +1,155 @@
+// Command edge-api runs the local dual-origin development stack.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+
+	"edge.local/platform/apps/api/internal/commerce"
+	"edge.local/platform/apps/api/internal/httpapi"
+	"edge.local/platform/apps/api/internal/identity"
+	"github.com/go-sql-driver/mysql"
+)
+
+func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func randomKey() []byte {
+	key := make([]byte, 32)
+	rand.Read(key)
+	return key
+}
+
+func run() error {
+	if len(os.Args) != 2 || os.Args[1] != "dev" {
+		return errors.New("usage: edge-api dev (see tools/dev.sh)")
+	}
+	socket, name, dir := os.Getenv("TEST_DB_SOCKET"), os.Getenv("EDGE_DEV_DB"), os.Getenv("EDGE_DEV_DIR")
+	if socket == "" || !regexp.MustCompile("^edge_dev_[a-f0-9]{16}$").MatchString(name) || !filepath.IsAbs(dir) {
+		return errors.New("invalid development settings")
+	}
+	cfg := mysql.NewConfig()
+	cfg.Net = "unix"
+	cfg.Addr = socket
+	cfg.DBName = name
+	cfg.User = os.Getenv("EDGE_DEV_DB_USER")
+	if cfg.User == "" {
+		cfg.User = "root"
+	}
+	cfg.ParseTime = true
+	cfg.Params = map[string]string{"time_zone": "'+00:00'"}
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return err
+	}
+	db := sql.OpenDB(connector)
+	defer db.Close()
+	db.SetMaxOpenConns(12)
+	db.SetMaxIdleConns(4)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := db.PingContext(ctx); err != nil {
+		return fmt.Errorf("test database: %w", err)
+	}
+	mail, err := os.OpenFile(filepath.Join(dir, "mailbox.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer mail.Close()
+	send := func(ctx context.Context, email, purpose, code string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return json.NewEncoder(mail).Encode(map[string]string{"email": email, "purpose": purpose, "code": code})
+	}
+	// Development uses fresh, independent keys per site and purpose.
+	portal := identity.New(db, randomKey(), send)
+	staff := identity.New(db, randomKey(), send)
+	shop := commerce.New(db)
+	if err := shop.SeedCatalog(ctx); err != nil {
+		return fmt.Errorf("seed catalog: %w", err)
+	}
+	password, err := os.ReadFile(filepath.Join(dir, "staff-password"))
+	if err != nil {
+		return err
+	}
+	if err := staff.CreateStaff(ctx, "finance@example.test", strings.TrimSpace(string(password))); err != nil {
+		return fmt.Errorf("create local finance identity: %w", err)
+	}
+	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"))
+	if err != nil {
+		return err
+	}
+	port := func(env, fallback string) string {
+		if p := os.Getenv(env); p != "" {
+			return p
+		}
+		return fallback
+	}
+	endpoints := []struct {
+		audience, host, port, dist string
+		identity                   *identity.Service
+	}{
+		{httpapi.Customer, "localhost", port("EDGE_PORTAL_PORT", "28443"), "apps/portal/dist", portal},
+		{httpapi.Staff, "127.0.0.1", port("EDGE_CONSOLE_PORT", "29443"), "apps/console/dist", staff},
+	}
+	var servers []*http.Server
+	var origins []string
+	failures := make(chan error, len(endpoints))
+	for _, ep := range endpoints {
+		if _, err := os.Stat(ep.dist + "/index.html"); err != nil {
+			return err
+		}
+		listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", ep.port))
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
+		_, port, _ := net.SplitHostPort(listener.Addr().String())
+		origin := "https://" + net.JoinHostPort(ep.host, port)
+		origins = append(origins, origin)
+		h, err := httpapi.New(httpapi.Config{
+			Audience: ep.audience, Origin: origin, Static: os.DirFS(ep.dist),
+			Identity: ep.identity, Commerce: shop, Key: randomKey(),
+		})
+		if err != nil {
+			return err
+		}
+		srv := &http.Server{
+			Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+			WriteTimeout: 20 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10,
+			TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
+		}
+		servers = append(servers, srv)
+		go func() { failures <- srv.ServeTLS(listener, "", "") }()
+	}
+	log.Printf("Portal %s   Console %s   Local test files %s", origins[0], origins[1], dir)
+	select {
+	case <-ctx.Done():
+	case err = <-failures:
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, s := range servers {
+		_ = s.Shutdown(shutdown)
+	}
+	return err
+}

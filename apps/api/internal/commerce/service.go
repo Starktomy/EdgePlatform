@@ -1,0 +1,185 @@
+// Package commerce provides tenant-scoped catalog, quote and pending-order use cases.
+package commerce
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"time"
+)
+
+var (
+	ErrInvalid  = errors.New("invalid commerce request")
+	ErrDenied   = errors.New("commerce action denied")
+	ErrConflict = errors.New("commerce request conflicts with existing state")
+	ErrNotFound = errors.New("commerce resource not found")
+	ErrExpired  = errors.New("quote has expired or its price is no longer offered")
+)
+
+type Service struct{ db *sql.DB }
+
+func New(db *sql.DB) *Service { return &Service{db: db} }
+
+type requestIDKey struct{}
+
+// WithRequestID connects audit entries to the HTTP request that created them.
+// Calls without a canonical request ID get a fresh ID at write time.
+func WithRequestID(ctx context.Context, requestID string) context.Context {
+	return context.WithValue(ctx, requestIDKey{}, requestID)
+}
+
+func auditRequestID(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey{}).(string)
+	if validID(id) {
+		return id
+	}
+	return newID()
+}
+
+type Organization struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+type Project struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	OrganizationID string `json:"organization_id"`
+}
+type Plan struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Revision string   `json:"revision"`
+	Products []string `json:"products"`
+	Prices   []Price  `json:"prices"`
+}
+type Price struct {
+	ID          string `json:"id"`
+	PeriodKey   string `json:"period_key"`
+	Currency    string `json:"currency"`
+	AmountMinor string `json:"amount_minor"`
+}
+type QuoteItem struct {
+	PriceID    string `json:"price_id"`
+	Quantity   uint32 `json:"quantity"`
+	ContractID string `json:"contract_id,omitempty"`
+}
+type QuoteInput struct {
+	ProjectID  string      `json:"project_id"`
+	Items      []QuoteItem `json:"items"`
+	Currency   string      `json:"currency"`
+	Coupon     string      `json:"coupon,omitempty"`
+	UseBalance bool        `json:"use_balance"`
+}
+type Quote struct {
+	ID          string    `json:"id"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	AmountMinor string    `json:"amount_minor"`
+	Currency    string    `json:"currency"`
+	Breakdown   []string  `json:"breakdown"`
+}
+type Order struct {
+	ID          string `json:"id"`
+	State       string `json:"state"`
+	Currency    string `json:"currency"`
+	AmountMinor string `json:"amount_minor"`
+	ProjectID   string `json:"project_id"`
+}
+
+func newID() string {
+	var id [16]byte
+	rand.Read(id[:])
+	return hex.EncodeToString(id[:])
+}
+func validID(id string) bool {
+	if len(id) != 32 || strings.ToLower(id) != id {
+		return false
+	}
+	_, e := hex.DecodeString(id)
+	return e == nil
+}
+
+func (s *Service) Organizations(ctx context.Context, userID string) ([]Organization, error) {
+	if !validID(userID) {
+		return nil, ErrInvalid
+	}
+	rows, e := s.db.QueryContext(ctx, `SELECT LOWER(HEX(o.id)), o.name
+ FROM memberships m JOIN organizations o ON m.org_id=o.id
+ JOIN identities i ON i.id=m.user_id AND i.audience=m.audience
+ WHERE m.user_id=UNHEX(?) AND i.state='active' AND m.audience='customer'
+ ORDER BY o.name,o.id`, userID)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	orgs := make([]Organization, 0)
+	for rows.Next() {
+		var o Organization
+		if e := rows.Scan(&o.ID, &o.Name); e != nil {
+			return nil, e
+		}
+		orgs = append(orgs, o)
+	}
+	return orgs, rows.Err()
+}
+
+// Serialize writes on the actor's membership. READ COMMITTED avoids locking
+// gaps between unrelated, as yet absent, idempotency keys.
+func (s *Service) begin(ctx context.Context, userID, orgID string, write, finance bool) (*sql.Tx, string, error) {
+	if !validID(userID) || !validID(orgID) {
+		return nil, "", ErrInvalid
+	}
+	var opts *sql.TxOptions
+	if write {
+		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	tx, e := s.db.BeginTx(ctx, opts)
+	if e != nil {
+		return nil, "", e
+	}
+	q := `SELECT m.role_key FROM memberships m
+ JOIN identities i ON i.id=m.user_id AND i.audience=m.audience
+ WHERE m.user_id=UNHEX(?) AND m.org_id=UNHEX(?) AND m.audience='customer' AND i.state='active'`
+	if write {
+		q += " FOR UPDATE"
+	}
+	var role string
+	e = tx.QueryRowContext(ctx, q, userID, orgID).Scan(&role)
+	if errors.Is(e, sql.ErrNoRows) || (e == nil && finance && !canBill(role)) {
+		e = ErrDenied
+	}
+	if e != nil {
+		tx.Rollback()
+		return nil, "", e
+	}
+	return tx, role, nil
+}
+
+func canBill(role string) bool { return role == "owner" || role == "admin" || role == "finance" }
+
+func (s *Service) Projects(ctx context.Context, userID, orgID string) ([]Project, error) {
+	tx, role, e := s.begin(ctx, userID, orgID, false, false)
+	if e != nil {
+		return nil, e
+	}
+	defer tx.Rollback()
+	rows, e := tx.QueryContext(ctx, `SELECT LOWER(HEX(p.id)),p.name FROM projects p
+ WHERE p.org_id=UNHEX(?) AND (? OR EXISTS (
+ SELECT 1 FROM project_roles r WHERE r.project_id=p.id AND r.org_id=p.org_id AND r.user_id=UNHEX(?)))
+ ORDER BY p.name,p.id`, orgID, canBill(role), userID)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	result := make([]Project, 0)
+	for rows.Next() {
+		p := Project{OrganizationID: orgID}
+		if e := rows.Scan(&p.ID, &p.Name); e != nil {
+			return nil, e
+		}
+		result = append(result, p)
+	}
+	return result, rows.Err()
+}

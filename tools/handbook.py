@@ -27,16 +27,18 @@ add('home', '架构总览', '''# EdgePlatform 技术手册
 - [查看代理调用与性能对照](#proxy)。订阅只使用 sing-box，HTTP 与 SOCKS5 使用 Go 正向代理处理器。
 - [查找全部数据模型](#models)。选择业务域可查看字段类型、中文含义、约束和索引。
 - [查接口与权限](#http)。支持按受众、动作、路径或权限搜索，并可展开请求响应结构。
-- [查看工程规范](#standards)和[实施顺序](#build)。当前交付为设计与可执行规则，尚未部署完整服务。''')
+- [查看工程规范](#standards)和[实施顺序](#build)。
+- [启动本地开发版](#development)。已支持客户注册、报价和下单，财务员工可查单。开发订单停在待付款。''')
 for section in re.split(r'(?m)^## (?=\d\d )', arch)[1:]:
     heading, content = section.split('\n', 1)
     add('ch'+heading[:2], heading, '# '+heading+'\n'+content, '业务与架构', 'docs/architecture.md')
 for key,title,path in [
+        ('development','本地运行与验收','docs/development.md'),
         ('proxy','代理调用与性能','docs/spec/proxy.md'),
         ('standards','工程与事务规范','docs/spec/standards.md'),
         ('build','实施与验收','docs/spec/implementation.md')]:
     add(key,title,(root/path).read_text(),'开发规范',path)
-add('http','接口与权限','# HTTP 接口与权限\n\n在每条操作上展开参数和响应定义。预留助手默认禁用。','开发规范')
+add('http','接口与权限','# HTTP 接口与权限\n\n搜索“本地已实现”可筛选已开放操作，展开查看参数和响应定义。预留助手默认禁用。','开发规范')
 graph=json.loads((root/'apps/api/internal/lifecycle/states.json').read_text())
 states=['# 状态转换表','','空状态表示新建，未列为起点的目标是终态。实际写入还须核对授权、业务条件和版本。']
 for t,edges in sorted(graph.items()):

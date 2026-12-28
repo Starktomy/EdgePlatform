@@ -241,6 +241,7 @@ outstanding	已发未核销额度
 owner	持有者
 owner_api	持有连接的API实例
 passive	被动模式
+password_hash	用户或员工登录密码哈希
 paths	缓存操作路径
 payload_ref	消息负载引用
 payment_id	支付交易
@@ -342,7 +343,6 @@ schema_version	格式版本
 scheme	回源协议
 scope_id	授权范围
 scopes	授权动作集
-secret_ref	认证验证材料引用
 security_mode	安全层配置
 sender_id	发信人
 sent_at	发送时间

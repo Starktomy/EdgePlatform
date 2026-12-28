@@ -1,0 +1,128 @@
+package httpapi
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"edge.local/platform/apps/api/internal/commerce"
+	"edge.local/platform/apps/api/internal/identity"
+)
+
+func TestStrictRequestJSON(t *testing.T) {
+	for _, tc := range []struct {
+		body   string
+		status int
+	}{
+		{`{"items":[{"quantity":1}]}`, 200},
+		{`{"items":[{"quantity":1,"quantity":2}]}`, 400},
+		{`{"items":[],"\u0069tems":[]}`, 400},
+		{`{"Items":[]}`, 400},
+		{`{"items":[{"amount":10}]}`, 400},
+		{`{"items":null}`, 400},
+		{`{} {}`, 400},
+		{`{"items": [`, 400},
+		{`{"items":` + strings.Repeat("[", 17) + strings.Repeat("]", 17) + "}", 400},
+		{`{"items":[{"price_id":"` + "\xff" + `"}]}`, 400},
+		{strings.Repeat(" ", 64<<10) + "{}", 413},
+	} {
+		req := &request{Request: httptest.NewRequest("POST", "/", strings.NewReader(tc.body)), w: httptest.NewRecorder()}
+		var data struct {
+			Items []commerce.QuoteItem `json:"items"`
+		}
+		status := 200
+		if err := decode(req, &data); err != nil {
+			status = classify(err).status
+		}
+		if status != tc.status {
+			t.Errorf("body %.64q: status %d, want %d", tc.body, status, tc.status)
+		}
+	}
+}
+
+func TestListenerIsolation(t *testing.T) {
+	const portal = "https://customer.example.test"
+	const console = "https://staff.example.test"
+	cfg := Config{Key: make([]byte, 32), Identity: &identity.Service{}, Commerce: &commerce.Service{}}
+	for _, tc := range []struct {
+		audience, method, target, origin, kind string
+		status                                 int
+	}{
+		{Customer, "GET", portal + "/api/v1/me", "", "", 401},
+		{Staff, "GET", console + "/api/v1/admin/me", "", "", 401},
+		{Staff, "GET", console + "/api/v1/me", "", "", 404},
+		{Customer, "GET", portal + "/api/v1/admin/me", "", "", 404},
+		{Customer, "GET", console + "/api/v1/me", "", "", 421},
+		{Customer, "GET", "http://customer.example.test/api/v1/me", "", "", 421},
+		{Customer, "POST", portal + "/api/v1/auth/sessions", console, "application/json", 403},
+		{Customer, "POST", portal + "/api/v1/auth/sessions", "", "application/json", 403},
+		{Staff, "POST", console + "/api/v1/admin/auth/sessions", console, "text/plain", 415},
+		{Customer, "POST", portal + "/api/v1/auth/sessions", portal, "application/json", 400},
+	} {
+		cfg.Audience, cfg.Origin = tc.audience, portal
+		if tc.audience == Staff {
+			cfg.Origin = console
+		}
+		h, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(tc.method, tc.target, strings.NewReader("{"))
+		r.Header.Set("Origin", tc.origin)
+		r.Header.Set("Content-Type", tc.kind)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Errorf("%+v: got %d", tc, w.Code)
+		}
+		if w.Header().Get("Cache-Control") != "private, no-store" {
+			t.Error("cacheable response")
+		}
+	}
+}
+
+func TestSignedCursor(t *testing.T) {
+	s := &server{Config: Config{Audience: Customer, Key: make([]byte, 32)}}
+	req := func(path, actor string) *request {
+		return &request{Request: httptest.NewRequest(http.MethodGet, path, nil), principal: identity.Principal{ID: actor}}
+	}
+	data := []int{1, 2, 3}
+	first, err := page(s, req("/org/a?limit=2", "reader"), data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := first.(map[string]any)["next_cursor"].(string)
+	path := "/org/a?cursor=" + c
+	second, err := page(s, req(path, "reader"), data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := second.(map[string]any)
+	if last["next_cursor"] != nil || len(last["items"].([]int)) != 1 || last["items"].([]int)[0] != 3 {
+		t.Fatal("wrong final page")
+	}
+	for _, r := range []*request{req(path, "other"), req("/org/b?cursor="+c, "reader"), req(path+"x", "reader"), req(path+"&cursor="+c, "reader"), req("/?limit=101", "reader"), req("/?limit=0", "reader")} {
+		if _, err := page(s, r, data); err != invalid {
+			t.Error("unexpectedly accepted invalid cursor or limit")
+		}
+	}
+	s.Audience = Staff
+	if _, err := page(s, req(path, "reader"), data); err != invalid {
+		t.Fatal("cross-audience cursor")
+	}
+}
+
+func TestListenerRateLimit(t *testing.T) {
+	var l limiter
+	now := time.Unix(120, 0)
+	for range 24 {
+		if !l.allow("127.0.0.1", now) {
+			t.Fatal("early limit")
+		}
+	}
+	if l.allow("127.0.0.1", now) || !l.allow("127.0.0.2", now) || !l.allow("127.0.0.1", now.Add(time.Minute)) {
+		t.Fatal("incorrect peer or window isolation")
+	}
+}
