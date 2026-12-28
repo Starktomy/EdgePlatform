@@ -27,7 +27,7 @@ var (
 	ErrNotFound = errors.New("machine or probe not found")
 )
 
-// A separate, fixed operator scope for the local stack. Never accept a
+// A separate, fixed operator scope for platform machines. Never accept a
 // customer organization or an arbitrary pool as the machine owner.
 const (
 	scope = "00000000000000000000000000000001"
@@ -37,6 +37,18 @@ const (
 type Service struct{ db *sql.DB }
 
 func New(db *sql.DB) *Service { return &Service{db: db} }
+
+// EnsureDefaultPool provisions the operator pool referenced by machine
+// creation. Repeated migrations leave existing names and policies intact.
+func (s *Service) EnsureDefaultPool(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO machine_pools(id,name,region,allowed_modules,constraints_json)
+ VALUES(UNHEX(?),'default','unassigned','[]','{}') ON DUPLICATE KEY UPDATE id=id`, pool)
+	if err != nil {
+		return err
+	}
+	var exists int
+	return s.db.QueryRowContext(ctx, "SELECT 1 FROM machine_pools WHERE id=UNHEX(?)", pool).Scan(&exists)
+}
 
 func (s *Service) SeedDevelopmentPool(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO machine_pools(id,name,region,allowed_modules,constraints_json)

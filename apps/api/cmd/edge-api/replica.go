@@ -187,7 +187,10 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 		}
 	}
 	// No listener or scheduler starts before the full process is configured.
-	if err := r.check(ctx); err != nil {
+	startup, stopCheck := context.WithTimeout(ctx, 5*time.Second)
+	err = r.check(startup)
+	stopCheck()
+	if err != nil {
 		return err
 	}
 	failures := make(chan error, 3)

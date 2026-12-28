@@ -199,7 +199,7 @@ func newControlServer(db *sql.DB, authority, serving tls.Certificate, owner []by
 	roots.AddCert(ca)
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{serving},
 		ClientCAs: roots, ClientAuth: tls.VerifyClientCertIfGiven}
-	rpc := grpc.NewServer(grpc.Creds(credentials.NewTLS(cfg)), grpc.MaxRecvMsgSize(256<<10), grpc.MaxSendMsgSize(256<<10),
+	rpc := grpc.NewServer(grpc.Creds(credentials.NewTLS(cfg)), grpc.WaitForHandlers(true), grpc.MaxRecvMsgSize(256<<10), grpc.MaxSendMsgSize(256<<10),
 		grpc.MaxConcurrentStreams(64), grpc.ConnectionTimeout(5*time.Second))
 	api := &controlAPI{
 		auth:     machineauth.New(db, ca, signer, endpoints),

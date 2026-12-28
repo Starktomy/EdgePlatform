@@ -53,9 +53,16 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if len(os.Args) < 2 {
-		return errors.New("usage: edge-api dev | dev-ha (see tools/dev.sh)")
+		return errors.New("usage: edge-api serve | migrate | create-staff --config FILE (local development via tools/dev.sh)")
 	}
-	return runDevelopment(ctx, os.Args[1:])
+	switch os.Args[1] {
+	case "dev", "dev-ha", "replica-dev", "cdn-status-dev", "cdn-publish-dev":
+		return runDevelopment(ctx, os.Args[1:])
+	case "serve", "migrate", "create-staff":
+		return runServiceCommand(ctx, os.Args[1], os.Args[2:])
+	default:
+		return errors.New("unknown command (expected serve, migrate or create-staff)")
+	}
 }
 
 // Process committed payments independently of browser sessions. An empty queue

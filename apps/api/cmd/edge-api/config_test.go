@@ -1,0 +1,121 @@
+package main
+
+import (
+	"bytes"
+	"crypto/tls"
+	"encoding/base64"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestServiceConfig(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "api.json")
+	for _, body := range []string{
+		`{"database":{"name":"alpha","name":"beta"}}`,
+		`{"control":{"endpoints":[],"Endpoints":[]}}`,
+		`{"database":null}`,
+		`{"sandbox":true}`,
+		`{"control":{"bad":true}}`,
+		`{"control":{}}{}`,
+		`{"database":{"password":"secret"}}`,
+		strings.Repeat(" ", 65536) + "{}",
+	} {
+		if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readConfig(file); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("bad config handling: %v", err)
+		}
+	}
+	if err := os.WriteFile(file, []byte(`{"control":{"listen":"[::1]:443","endpoints":["one.example:443","two.example:443"]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := readConfig(file)
+	if err != nil || c.Control.Listen != "[::1]:443" || len(c.Control.Endpoints) != 2 {
+		t.Fatal("valid control configuration rejected", err)
+	}
+}
+
+func TestAdvertisedAddresses(t *testing.T) {
+	for _, origin := range []string{"http://example.org", "https://example.org/", "https://portal.example:443", "https://portal.example:0", "https://example.org?", "https://portal.example:", "https://foo@portal.example", "https://[example.org]", "https://portal.example#fragment", "https://0.0.0.0", "https://[::]", "https://UPPER.example", "https://host..invalid"} {
+		if _, err := originHost(origin); err == nil {
+			t.Errorf("accepted %s", origin)
+		}
+	}
+	for _, origin := range []string{"https://[::1]", "https://localhost:12345", "https://console.example.net"} {
+		if _, err := originHost(origin); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, bad := range []string{":443", "[::]:443", "host:0", "127.0.0.1:65536", "https://example:443", "example:0443", "[ff02::1]:443", "host.name.:443"} {
+		if _, err := endpointHost(bad); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
+func TestDatabaseOptions(t *testing.T) {
+	secret := filepath.Join(t.TempDir(), "password")
+	if err := os.WriteFile(secret, []byte(" testing \r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := databaseConfig{User: "edge", Name: "edge_test", Socket: "/run/test.sock"}
+	if cfg, err := c.options(); err != nil || cfg.Net != "unix" || !cfg.RejectReadOnly {
+		t.Fatal("socket", err)
+	}
+	c.Address = "writer.example:3306"
+	if _, err := c.options(); err == nil {
+		t.Fatal("accepted both transports")
+	}
+	c.Socket = ""
+	if _, err := c.options(); err == nil {
+		t.Fatal("missing TCP credentials")
+	}
+	c.PasswordFile = secret
+	cfg, err := c.options()
+	if err != nil || cfg.Net != "tcp" || cfg.Passwd != " testing " || cfg.TLS == nil || cfg.TLS.ServerName != "writer.example" || cfg.TLS.InsecureSkipVerify ||
+		cfg.TLS.MinVersion < tls.VersionTLS12 {
+		t.Fatal("TCP TLS configuration", err)
+	}
+	c.CAFile = secret
+	if _, err := c.options(); err == nil {
+		t.Fatal("invalid CA file")
+	}
+}
+
+func TestPersistentReplicaKeys(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "key")
+	for _, data := range []string{"bad", strings.Repeat("a", 42), base64.URLEncoding.EncodeToString(randomKey())} {
+		if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := keyFile(file); err == nil {
+			t.Error("accepted invalid key")
+		}
+	}
+	key := randomKey()
+	if err := os.WriteFile(file, []byte(base64.RawURLEncoding.EncodeToString(key)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if actual, err := keyFile(file); err != nil || !bytes.Equal(actual, key) {
+		t.Fatal("failed to read key")
+	}
+	config := serviceConfig{ControlSecretFile: file, WebSecretFile: file}
+	if _, err := config.prepare(); err == nil || !strings.Contains(err.Error(), "independent") {
+		t.Fatal("identical service keys accepted")
+	}
+	r := replica{ca: tls.Certificate{Certificate: [][]byte{randomKey()}}, webKey: key, controlKey: randomKey()}
+	a := r.clusterDigest()
+	r.endpoints = []string{"a.example:443"}
+	r.server.Certificate = [][]byte{randomKey()}
+	if !bytes.Equal(a, r.clusterDigest()) {
+		t.Error("changing leaf or listener broke compatibility")
+	}
+	r.webKey = randomKey()
+	if bytes.Equal(a, r.clusterDigest()) {
+		t.Error("new web key accepted")
+	}
+}
