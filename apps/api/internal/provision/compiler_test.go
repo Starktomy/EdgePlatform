@@ -25,7 +25,7 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 	}
 	profiles := []profile{
 		{"vless", "tcp", "reality", "", `{"server_name":"reality.example.test"}`},
-		{"vmess", "ws", "tls", "", `{"server_name":"vmess.example.test","ws_path":"/vmess","security":"auto","alter_id":1}`},
+		{"vmess", "ws", "tls", "", `{"server_name":"vmess.example.test","ws_path":"/vmess","security":"auto","alter_id":0}`},
 		{"trojan", "grpc", "tls", "", `{"server_name":"trojan.example.test","grpc_service":"grpc-service"}`},
 		{"shadowsocks", "tcp", "native", "", `{"method":"2022-blake3-aes-256-gcm"}`},
 		{"hysteria", "quic", "tls", "", `{"server_name":"hysteria.example.test","up_mbps":20,"down_mbps":50,"obfs":"salamander"}`},
@@ -133,7 +133,7 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 				t.Fatalf("vless reality options = %+v", options)
 			}
 		case "vmess":
-			if options.AlterId != 1 || options.WsPath != "/vmess" || len(inbound.SealedCertificateRef) != 32 {
+			if options.AlterId != 0 || options.WsPath != "/vmess" || len(inbound.SealedCertificateRef) != 32 {
 				t.Fatalf("vmess options = %+v", options)
 			}
 		case "trojan":
