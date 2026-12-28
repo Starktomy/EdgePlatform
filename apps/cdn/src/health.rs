@@ -3,6 +3,7 @@ use async_trait::async_trait;
 use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
 use pingora::{server::ShutdownWatch, services::background::BackgroundService};
 use std::{
+    collections::BTreeMap,
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
     sync::Arc,
@@ -17,10 +18,22 @@ pub struct OriginProbes {
     pub state: Arc<Runtime>,
 }
 
+fn probe_indices(cursor: &mut usize, total: usize) -> impl Iterator<Item = usize> {
+    let start = *cursor;
+    let count = total.min(PROBE_BATCH_LIMIT);
+    *cursor = if total == 0 {
+        0
+    } else {
+        (start + count) % total
+    };
+    (0..count).map(move |i| (start + i) % total)
+}
+
 #[async_trait]
 impl BackgroundService for OriginProbes {
     async fn start(&self, mut stop: ShutdownWatch) {
         let mut ticker = tokio::time::interval(PROBE_INTERVAL);
+        let mut cursor = 0;
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
@@ -30,16 +43,38 @@ impl BackgroundService for OriginProbes {
             let Some(snapshot) = self.state.current.load_full() else {
                 continue;
             };
+            if !snapshot.live()
+                || self
+                    .state
+                    .draining
+                    .load(std::sync::atomic::Ordering::Acquire)
+            {
+                continue;
+            }
+            // Several hostnames can point at one route. Stable site order
+            // prevents larger pools from starving behind the first batch.
+            let now = now_ms();
+            let sites: BTreeMap<_, _> = snapshot
+                .routes
+                .values()
+                .filter(|route| route.expires > now)
+                .map(|route| (route.binding.site, route))
+                .collect();
             let mut targets = Vec::new();
-            for route in snapshot.routes.values().take(PROBE_BATCH_LIMIT) {
+            for route in sites.into_values() {
                 for index in 0..route.origins.len() {
-                    targets.push((route.clone(), index));
+                    targets.push((route, index));
                 }
             }
-            let mut jobs = Vec::with_capacity(targets.len());
-            for (route, index) in targets.into_iter().take(PROBE_BATCH_LIMIT) {
+            let mut jobs = Vec::with_capacity(targets.len().min(PROBE_BATCH_LIMIT));
+            for i in probe_indices(&mut cursor, targets.len()) {
+                let (route, index) = targets[i];
+                let route = Arc::clone(route);
+                let active = Arc::clone(&snapshot);
                 jobs.push(tokio::task::spawn_blocking(move || {
-                    probe(route.as_ref(), index);
+                    if active.live() && route.expires > now_ms() {
+                        probe(route.as_ref(), index);
+                    }
                 }));
             }
             for job in jobs {
@@ -97,28 +132,64 @@ fn exchange<S: Read + Write>(mut stream: S, request: &[u8]) -> bool {
     if stream.write_all(request).is_err() {
         return false;
     }
-    let mut response = [0_u8; 256];
-    let Ok(read) = stream.read(&mut response) else {
-        return false;
-    };
-    if read < 12 || !response[..read].starts_with(b"HTTP/1.") {
-        return false;
-    }
-    let Some(status) = response[..read]
-        .split(|byte| *byte == b' ')
-        .nth(1)
-        .and_then(|value| std::str::from_utf8(value).ok())
-        .and_then(|value| value.parse::<u16>().ok())
-    else {
-        return false;
-    };
-    (100..=599).contains(&status)
+    // A status line can arrive in multiple TCP segments. Read only its
+    // fixed prefix. A 4xx at / can be normal for an authenticated origin.
+    let mut prefix = [0_u8; 13];
+    stream.read_exact(&mut prefix).is_ok()
+        && matches!(&prefix[..9], b"HTTP/1.0 " | b"HTTP/1.1 ")
+        && matches!(prefix[9], b'2'..=b'4')
+        && prefix[10..12].iter().all(u8::is_ascii_digit)
+        && matches!(prefix[12], b' ' | b'\r')
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{io::Read, net::TcpListener, thread};
+
+    #[test]
+    fn probe_batches_visit_every_target_and_handle_pool_changes() {
+        let mut cursor = 0;
+        let size = 2 * PROBE_BATCH_LIMIT + 5;
+        let mut indices = Vec::new();
+        for _ in 0..3 {
+            indices.extend(probe_indices(&mut cursor, size));
+        }
+        assert!(indices.iter().take(size).copied().eq(0..size));
+        assert_eq!(probe_indices(&mut cursor, 1).collect::<Vec<_>>(), [0]);
+        assert_eq!(probe_indices(&mut cursor, 0).count(), 0);
+    }
+
+    #[test]
+    fn probe_reads_fragmented_status_without_accepting_gateway_errors() {
+        struct Fragments(&'static [u8]);
+        impl Read for Fragments {
+            fn read(&mut self, dst: &mut [u8]) -> std::io::Result<usize> {
+                self.0.read(&mut dst[..1])
+            }
+        }
+        impl Write for Fragments {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        assert!(exchange(&mut Fragments(b"HTTP/1.1 204 OK\r\n"), b"x"));
+        assert!(exchange(
+            &mut Fragments(b"HTTP/1.0 403 Forbidden\r\n"),
+            b"x"
+        ));
+        assert!(!exchange(
+            &mut Fragments(b"HTTP/1.1 503 Unavailable\r\n"),
+            b"x"
+        ));
+        assert!(!exchange(
+            &mut Fragments(b"HTTP/1.1 2000 invalid\r\n"),
+            b"x"
+        ));
+    }
 
     #[test]
     fn probe_accepts_bounded_http_response() {
