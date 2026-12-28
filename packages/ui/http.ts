@@ -11,23 +11,25 @@ export function message(error: unknown): string {
 }
 
 type Options = {
-  method?: 'GET' | 'POST' | 'DELETE'
+  method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
   csrf?: string
   key?: string
+  ifMatch?: string
   signal?: AbortSignal
   body?: unknown
 }
 
 // Transport only. Each app supplies its own endpoint and session context.
 export async function request<T>(path: string, options: Options = {}): Promise<T> {
-  const { method = 'GET', body, csrf, signal, key } = options
+  const { method = 'GET', body, csrf, signal, key, ifMatch } = options
   const headers = new Headers({ Accept: 'application/json' })
   if (body !== undefined) headers.set('Content-Type', 'application/json')
   if (csrf) {
     headers.set('X-CSRF-Token', csrf)
     headers.set('Idempotency-Key', key ?? crypto.randomUUID())
   }
-  if (method === 'DELETE') headers.set('If-Match', '*')
+  if (ifMatch) headers.set('If-Match', ifMatch)
+  else if (method === 'DELETE') headers.set('If-Match', '*')
   const response = await fetch(path, {
     method, headers, mode: 'same-origin', credentials: 'same-origin', cache: 'no-store',
     body: body === undefined ? undefined : JSON.stringify(body), signal

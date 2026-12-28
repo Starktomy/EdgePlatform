@@ -14,6 +14,28 @@ type Machine = {
   forward_proxy: boolean
   owner_api?: string
   lease_until?: string
+  capabilities?: string[]
+  inventory?: Inventory
+  capacity?: Capacity
+}
+type Inventory = {
+  hostname: string
+  os: string
+  arch: string
+  agent_version: string
+  logical_cpus: number
+  cpu_model: string
+  memory_total_bytes: number
+  disk_total_bytes: number
+  sampled_at: string
+  received_at: string
+}
+type Capacity = {
+  sampled_at: string
+  cpu_millis: number
+  memory_used_bytes: number
+  disk_used_bytes: number
+  open_fds: number
 }
 type Token = { id: string; value: string; expires_at: string; endpoints: string[] }
 type Receipt = { resource_id: string }
@@ -22,6 +44,30 @@ const states: Record<string, string> = {
   created: '待注册', enrolled: '已注册', online: '在线', unknown: '离线', revoked: '已撤销',
   queued: '等待连接', running: '等待回执', completed: '探测成功', failed: '探测失败', cancelled: '已取消'
 }
+const capabilityLabels: Record<string, string> = {
+  cdn_https_v1: 'CDN', proxy_forward_v1: '代理', telemetry_v1: '遥测', link_probe: '探测'
+}
+function capabilityLabel(value: string) { return capabilityLabels[value] ?? value.slice(0, 16) }
+function bytes(value?: number) {
+  if (value === undefined) return '—'
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
+  let amount = value
+  let index = 0
+  while (amount >= 1024 && index < units.length - 1) {
+    amount /= 1024
+    index++
+  }
+  return (amount >= 10 || index === 0 ? amount.toFixed(0) : amount.toFixed(1)) + ' ' + units[index]
+}
+function percent(used?: number, total?: number) {
+  if (used === undefined || total === undefined || total <= 0) return 0
+  return Math.max(0, Math.min(100, Math.round(used * 100 / total)))
+}
+function cpuPercent(m: Machine) {
+  if (!m.inventory || !m.capacity || m.inventory.logical_cpus <= 0) return 0
+  return Math.min(100, Math.round(m.capacity.cpu_millis * 100 / (m.inventory.logical_cpus * 1000)))
+}
+function visibleCapabilities(m: Machine) { return m.capabilities ?? [] }
 const props = defineProps<{ csrf: string }>()
 const emit = defineEmits<{ expired: [] }>()
 const base = '/api/v1/admin/machines'
@@ -155,18 +201,52 @@ function confirmRevoke() {
   <p v-if="notice" role="status" class="notice">{{ notice }}</p>
   <p v-if="error" role="alert" class="error">{{ error }}</p>
   <RecordsPanel :list title="节点列表" name="节点">
-    <table>
-      <thead><tr><th>名称与节点编号</th><th>故障域</th><th>状态</th><th>控制实例与会话代次</th><th>操作</th></tr></thead>
+    <table class="machines-table">
+      <thead><tr><th>名称与节点编号</th><th>故障域</th><th>状态</th><th>控制实例与会话代次</th><th>系统与资源</th><th>操作</th></tr></thead>
       <tbody>
         <tr v-for="m in list.items" :key="m.id">
           <td data-label="节点"><div><b>{{ m.name }}</b>
-            <span v-if="m.forward_proxy" class="tag proxy-role">正向代理</span><br/><code>{{ m.id }}</code></div></td>
+            <span v-if="m.forward_proxy" class="tag proxy-role">正向代理</span><br/><code>{{ m.id }}</code>
+            <div v-if="visibleCapabilities(m).length" class="capability-list">
+              <span v-for="capability in visibleCapabilities(m)" :key="capability" class="tag capability" :title="capability">
+                {{ capabilityLabel(capability) }}
+              </span>
+            </div>
+          </div></td>
           <td data-label="故障域">{{ m.fault_domain }}</td>
           <td data-label="状态"><span class="tag" :class="m.lifecycle">{{ states[m.lifecycle] ?? m.lifecycle }}</span></td>
           <td data-label="会话">
             <div v-if="m.owner_api"><code :title="m.owner_api">{{ m.owner_api.slice(0, 10) }}</code> · 第 {{ m.session_epoch }} 代
               <br/><small class="muted">租约至 {{ localTime(m.lease_until ?? null) }}</small></div>
             <span v-else>—</span>
+          </td>
+          <td data-label="系统与资源">
+            <div v-if="m.inventory" class="telemetry">
+              <div class="resource-head"><b>{{ m.inventory.hostname }}</b>
+                <span>{{ m.inventory.os }}/{{ m.inventory.arch }} · {{ m.inventory.agent_version }}</span></div>
+              <div class="resource-line"><span>CPU</span><b>{{ m.inventory.logical_cpus }} 核</b></div>
+              <div class="cpu-model muted" :title="m.inventory.cpu_model">{{ m.inventory.cpu_model }}</div>
+              <template v-if="m.capacity">
+                <div class="resource-line"><span>CPU 使用率</span><b>{{ cpuPercent(m) }}%</b></div>
+                <div class="meter" role="progressbar" aria-label="CPU 使用率" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="cpuPercent(m)">
+                  <i :style="{ width: cpuPercent(m) + '%' }"></i>
+                </div>
+                <div class="resource-line"><span>内存</span><b>{{ bytes(m.capacity.memory_used_bytes) }} / {{ bytes(m.inventory.memory_total_bytes) }}</b></div>
+                <div class="meter" role="progressbar" aria-label="内存使用率" aria-valuemin="0" aria-valuemax="100"
+                  :aria-valuenow="percent(m.capacity.memory_used_bytes, m.inventory.memory_total_bytes)">
+                  <i :style="{ width: percent(m.capacity.memory_used_bytes, m.inventory.memory_total_bytes) + '%' }"></i>
+                </div>
+                <div class="resource-line"><span>磁盘</span><b>{{ bytes(m.capacity.disk_used_bytes) }} / {{ bytes(m.inventory.disk_total_bytes) }}</b></div>
+                <div class="meter" role="progressbar" aria-label="磁盘使用率" aria-valuemin="0" aria-valuemax="100"
+                  :aria-valuenow="percent(m.capacity.disk_used_bytes, m.inventory.disk_total_bytes)">
+                  <i :style="{ width: percent(m.capacity.disk_used_bytes, m.inventory.disk_total_bytes) + '%' }"></i>
+                </div>
+                <div class="resource-foot">开放文件 {{ m.capacity.open_fds }} · 更新 {{ localTime(m.capacity.sampled_at) }}</div>
+              </template>
+              <p v-else class="muted">等待资源采样</p>
+              <div v-if="!m.capacity" class="resource-foot">上报于 {{ localTime(m.inventory.sampled_at) }}</div>
+            </div>
+            <span v-else class="muted">等待节点上报</span>
           </td>
           <td data-label="操作">
             <div v-if="m.lifecycle !== 'revoked'" class="row actions">
@@ -224,6 +304,20 @@ function confirmRevoke() {
 .remove { background: #ad2738; }
 td, td div, p, h2 { overflow-wrap: anywhere; min-width: 0; }
 td { white-space: normal; }
+.machines-table td:first-child { min-width: 170px; }
+.capability-list { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.capability { padding: 2px 7px; font-size: 12px; }
+.telemetry { display: grid; gap: 5px; min-width: 210px; }
+.resource-head { display: grid; gap: 2px; }
+.resource-head b { overflow-wrap: anywhere; }
+.resource-head span, .cpu-model, .resource-foot { color: var(--muted); font-size: 12px; }
+.cpu-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.resource-line { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.resource-line span { color: var(--muted); }
+.resource-line b { font-weight: 600; text-align: right; }
+.meter { height: 5px; overflow: hidden; background: #e0eaf0; border-radius: 999px; }
+.meter i { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+.telemetry p { margin: 3px 0 0; font-size: 13px; }
 .online { background: #e5f7f1; color: #016152; }
 .unknown, .revoked { background: #eef1f4; color: var(--muted); }
 dialog { border: none; padding: 24px; border-radius: 14px; max-width: min(440px, 90%); color: var(--ink); }
@@ -232,5 +326,7 @@ dialog label { margin: 20px 0; }
 @media (max-width: 780px) {
   .create button { width: 100%; }
   .actions { justify-content: flex-end; }
+  .telemetry { min-width: 0; }
+  .resource-head span, .cpu-model, .resource-foot { font-size: 13px; }
 }
 </style>

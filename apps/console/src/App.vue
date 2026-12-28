@@ -4,14 +4,25 @@ import AuthPanel from '../../../packages/ui/AuthPanel.vue'
 import Brand from '../../../packages/ui/Brand.vue'
 import OrderTable from '../../../packages/ui/OrderTable.vue'
 import Machines from './Machines.vue'
+import CDNAdmin from './CDNAdmin.vue'
 import SettlementTable, { type Settlement } from '../../../packages/ui/SettlementTable.vue'
 import { request, message, RequestError } from '../../../packages/ui/http'
 import { type Order } from '../../../packages/ui/format'
 import { collection } from '../../../packages/ui/pager'
 
 type Profile = { email: string; csrf_token: string; session_id: string; roles: string[] }
+type RoleView = 'machine' | 'cdn' | 'finance'
 const profile = ref<Profile>()
+const view = ref<RoleView>()
 const canReadOrders = computed(() => profile.value?.roles.includes('finance'))
+const views = computed<{ key: RoleView; label: string }[]>(() => {
+  const roles = profile.value?.roles ?? []
+  const available: { key: RoleView; label: string }[] = []
+  if (roles.includes('machine')) available.push({ key: 'machine', label: '边缘节点' })
+  if (roles.includes('cdn')) available.push({ key: 'cdn', label: 'CDN 管理' })
+  if (roles.includes('finance')) available.push({ key: 'finance', label: '财务订单' })
+  return available
+})
 const booting = ref(true)
 const email = ref('')
 const password = ref('')
@@ -25,11 +36,13 @@ const payments = collection<Settlement>(() => canReadOrders.value ? base + '/pay
 
 function expired() {
   profile.value = undefined
+  view.value = undefined
   error.value = '登录已失效，请重新登录。'
 }
 
 async function restore() {
   profile.value = await request<Profile>(base + '/me')
+  if (!views.value.some(item => item.key === view.value)) view.value = views.value[0]?.key
 }
 
 onMounted(async () => {
@@ -78,6 +91,7 @@ async function logout() {
       method: 'DELETE', csrf: profile.value.csrf_token
     })
     profile.value = undefined
+    view.value = undefined
     email.value = ''
   } catch (err) {
     if (err instanceof RequestError && err.status === 401) expired()
@@ -119,21 +133,34 @@ async function logout() {
       </div>
     </div></header>
     <main class="wrap dashboard">
-      <Machines v-if="profile.roles.includes('machine')" :csrf="profile.csrf_token" @expired="expired"/>
-      <template v-else-if="canReadOrders">
+      <nav v-if="views.length > 1" class="role-nav" aria-label="运营功能">
+        <button v-for="item in views" :key="item.key" type="button" class="quiet"
+          :class="{ active: view === item.key }" :aria-current="view === item.key ? 'page' : undefined"
+          @click="view = item.key">{{ item.label }}</button>
+      </nav>
+      <Machines v-if="view === 'machine'" :csrf="profile.csrf_token" @expired="expired"/>
+      <CDNAdmin v-else-if="view === 'cdn'" :csrf="profile.csrf_token" @expired="expired"/>
+      <template v-else-if="view === 'finance'">
         <div class="eyebrow">财务管理</div>
         <h1>平台订单</h1>
         <p class="muted">核对各项目订单、收款金额与入账状态。</p>
+        <p v-if="error" class="error" role="alert">{{ error }}</p>
+        <template v-if="canReadOrders">
+          <OrderTable :list="orders"/>
+          <SettlementTable :list="payments" staff/>
+        </template>
       </template>
       <template v-else>
         <h1>运营控制台</h1>
-        <p class="muted">当前账户没有平台订单查看权限。</p>
+        <p class="muted">当前账户没有可用的运营功能。</p>
       </template>
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <template v-if="canReadOrders">
-        <OrderTable :list="orders"/>
-        <SettlementTable :list="payments" staff/>
-      </template>
+      <p v-if="error && view !== 'finance'" class="error" role="alert">{{ error }}</p>
     </main>
   </template>
 </template>
+
+<style scoped>
+.role-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 22px; padding-bottom: 14px; border-bottom: 1px solid var(--rule); }
+.role-nav button { min-height: 38px; padding-inline: 15px; }
+.role-nav .active { color: var(--accent); background: var(--wash); border-color: var(--accent); }
+</style>
