@@ -56,6 +56,7 @@ type Release = {
   verified: boolean
   pending: boolean
   expired: boolean
+  auto_renew: boolean
   expires_at: string
   received_at?: string
   error_code?: string
@@ -92,6 +93,7 @@ const certificateNotAfter = ref(localInput(new Date(Date.now() + 365 * 24 * 60 *
 const releaseMachineID = ref('')
 const listen = ref('127.0.0.1:18443')
 const expiresInSeconds = ref(86400)
+const autoRenew = ref(false)
 
 const placementForSite = computed(() => placement.value?.site_id === props.siteId ? placement.value : undefined)
 const selectedMachine = computed(() => machines.value.find(m => m.id === machineID.value))
@@ -178,9 +180,9 @@ async function loadLatestRelease(id: string, silentNotFound = true) {
   if (!id) return
   try {
     const latest = await request<Release>(base + '/machines/' + id + '/releases', { signal })
-    if (!signal.aborted) release.value = latest
+    if (!signal.aborted && releaseMachineID.value === id) release.value = latest
   } catch (err) {
-    if (signal.aborted) return
+    if (signal.aborted || releaseMachineID.value !== id) return
     if (err instanceof RequestError && err.status === 404 && silentNotFound) {
       release.value = undefined
       return
@@ -314,8 +316,9 @@ async function publish() {
   if (releaseBusy.value || !releaseMachineID.value) return
   clearMessages()
   const seconds = Number(expiresInSeconds.value)
-  if (!listen.value.trim() || !Number.isInteger(seconds) || seconds < 15 || seconds > 86400) {
-    error.value = '请填写固定 IP:端口，并把有效期设置为 15 至 86400 秒。'
+  const minimum = autoRenew.value ? 60 : 15
+  if (!listen.value.trim() || !Number.isInteger(seconds) || seconds < minimum || seconds > 86400) {
+    error.value = `请填写固定 IP 和端口，并把有效期设置为 ${minimum} 至 86400 秒。`
     return
   }
   stopPolling()
@@ -323,7 +326,7 @@ async function publish() {
   try {
     const created = await request<Release>(base + '/machines/' + releaseMachineID.value + '/releases', {
       method: 'POST', csrf: props.csrf, signal, key: crypto.randomUUID(),
-      body: { listen: listen.value.trim(), expires_in_seconds: seconds }
+      body: { listen: listen.value.trim(), expires_in_seconds: seconds, auto_renew: autoRenew.value }
     })
     if (signal.aborted) return
     release.value = created
@@ -341,6 +344,8 @@ async function publish() {
 
 watch(releaseMachineID, id => {
   stopPolling()
+  release.value = undefined
+  autoRenew.value = false
   if (id) void loadLatestRelease(id)
 })
 onMounted(() => void loadCatalog())
@@ -420,7 +425,7 @@ onScopeDispose(() => {
           <h3>发布完整快照</h3>
           <button class="quiet" type="button" :disabled="!releaseMachineID || releasePolling" @click="loadLatestRelease(releaseMachineID)">查询最新回执</button>
         </div>
-        <p class="muted">每次发布都会把该节点的全部站点配置合成一个完整快照；空快照可以下线该节点的所有站点。</p>
+        <p class="muted">每次发布包含该节点的全部站点。发布空快照会下线该节点的所有站点。</p>
         <form class="form-grid" @submit.prevent="publish">
           <label>发布节点
             <select v-model="releaseMachineID" name="cdn_release_machine" required :disabled="releaseBusy || !machines.length">
@@ -429,17 +434,24 @@ onScopeDispose(() => {
             </select>
           </label>
           <label>监听地址<input v-model.trim="listen" name="cdn_release_listen" required maxlength="64" placeholder="127.0.0.1:18443" :disabled="releaseBusy"/></label>
-          <label>有效期（秒）<input v-model.number="expiresInSeconds" name="cdn_release_expires" type="number" min="15" max="86400" step="1" required :disabled="releaseBusy"/></label>
+          <label>有效期（秒）<input v-model.number="expiresInSeconds" name="cdn_release_expires" type="number" :min="autoRenew ? 60 : 15" max="86400" step="1" required :disabled="releaseBusy"/></label>
+          <label>到期策略
+            <select v-model="autoRenew" name="cdn_release_renew" :disabled="releaseBusy">
+              <option :value="false">到期停止服务</option>
+              <option :value="true">自动续期（至少 60 秒）</option>
+            </select>
+          </label>
           <button type="submit" :disabled="releaseBusy || releasePolling || !releaseMachineID">{{ releaseBusy ? '提交中…' : '发布完整快照' }}</button>
         </form>
+        <p v-if="autoRenew" class="muted small">仅续期在线节点已验证的非空快照。任何站点有待发布的改动时，需重新发布整机快照。有效期受合同和证书限制。</p>
         <p v-if="releaseMachine" class="muted small">发布目标 {{ releaseMachine.name }} · {{ releaseMachine.id }}</p>
         <div v-if="release" class="release-result" role="status">
           <div class="row between">
             <b>最近回执 v{{ release.revision }}</b>
             <span class="tag" :class="release.state">{{ releaseStates[release.state] ?? release.state }}</span>
           </div>
-          <p class="small">分配 <code>{{ release.assignment_id }}</code> · 到期 {{ localTime(release.expires_at) }}<template v-if="release.received_at"> · 接收 {{ localTime(release.received_at) }}</template></p>
-          <p v-if="release.verified" class="muted small">节点已加载并验证本机 HTTPS 探测，未改变公网 DNS 或业务配置。</p>
+          <p class="small">分配 <code>{{ release.assignment_id }}</code> · {{ release.auto_renew ? "已设置自动续期" : "固定有效期" }} · 到期 {{ localTime(release.expires_at) }}<template v-if="release.received_at"> · 接收 {{ localTime(release.received_at) }}</template></p>
+          <p v-if="release.verified && !release.expired" class="muted small">节点已加载并验证本机 HTTPS 探测，未改变公网 DNS 或业务配置。</p>
           <p v-if="release.error_code" class="error small">失败原因 <code>{{ release.error_code }}</code></p>
           <p v-if="releasePolling" class="muted small">等待节点回执…</p>
         </div>
