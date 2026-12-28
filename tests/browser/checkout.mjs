@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
 import { buyForward } from './forward.mjs'
+import { exerciseSubscriptions } from './subscription.mjs'
 import { exerciseMachines } from './machines.mjs'
 
 const read = name => readFileSync(join(process.argv[2], name), 'utf8').trim()
@@ -111,6 +112,7 @@ try {
   await click(employee, '退出登录')
   await employee.getByText('员工登录', { exact: true }).waitFor()
   await buyForward(customer, click)
+  await exerciseSubscriptions(customer, click, capture)
   await exerciseMachines({ open, consoleURL, credentials, click, read, capture, code, customer })
   await click(customer, '退出登录')
   await customer.getByText('登录工作台', { exact: true }).waitFor()

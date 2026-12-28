@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref } from 'vue'
 import ProxyLogins from './ProxyLogins.vue'
+import Subscriptions from './Subscriptions.vue'
 import CDNSites from './CDNSites.vue'
 import OrderTable from '../../../packages/ui/OrderTable.vue'
 import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
@@ -42,6 +43,7 @@ const rights = collection<Entitlement>(() =>
   props.project ? '/api/v1/projects/' + encodeURIComponent(props.project) + '/entitlements' : '', expired
 )
 const proxy = ref<InstanceType<typeof ProxyLogins>>()
+const subscriptions = ref<InstanceType<typeof Subscriptions>>()
 const cdn = ref<InstanceType<typeof CDNSites>>()
 const sandbox = computed(() => methods.items.find(v => v.id && v.name === '本地模拟支付'))
 // A dropped response can be retried with the original key. Rotate it only
@@ -143,6 +145,7 @@ async function checkout() {
       if (props.project) {
         void rights.refresh()
         void proxy.value?.refresh()
+        void subscriptions.value?.refresh()
         void cdn.value?.refresh()
       }
     }
@@ -182,7 +185,7 @@ async function checkout() {
 
   <RecordsPanel v-if="project" :list="rights" title="项目权益" name="权益">
     <template #notice>
-      <p class="muted">{{ projectNames[project] }} · 正向代理可在下方创建账号，CDN 可配置站点域名与源站；具体节点发布状态以管理员配置为准。</p>
+      <p class="muted">{{ projectNames[project] }} · 正向代理和 sing-box 订阅可在下方管理账号或下载链接，CDN 可配置站点域名与源站；具体节点发布状态以管理员配置为准。</p>
     </template>
     <table>
       <thead>
@@ -199,6 +202,8 @@ async function checkout() {
     </table>
   </RecordsPanel>
   <ProxyLogins v-if="project" :key="project" ref="proxy" :project :csrf @expired="expired"/>
+  <Subscriptions v-if="project" :key="'subscriptions-' + project" ref="subscriptions" :project :csrf
+    @expired="expired"/>
   <CDNSites v-if="project" :key="'cdn-' + project" ref="cdn" :project :csrf
     :entitlements="rights.items" @expired="expired"/>
   <RecordsPanel :list="contracts" title="组织合同" name="合同">
