@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	control "edge.local/platform/contracts/gen/control/v1"
@@ -28,6 +29,7 @@ type Worker struct {
 	speaker   BIRDSpeaker
 	kernel    Kernel
 	active    []*WireGuardLink
+	manifest  []byte
 	result    *control.Result
 	draining  bool
 	accepting bool
@@ -46,7 +48,68 @@ func Open(dir string, speaker BIRDSpeaker, kernel Kernel) (*Worker, error) {
 			return nil, errors.New("router worker directory must be private")
 		}
 	}
-	return &Worker{dir: dir, speaker: speaker, kernel: kernel, accepting: true}, nil
+	worker := &Worker{dir: dir, speaker: speaker, kernel: kernel, accepting: true}
+	if err := worker.restore(); err != nil {
+		return nil, err
+	}
+	return worker, nil
+}
+
+// restore commits the last fully verified local state without applying it
+// again. BIRD and kernel WireGuard own the running configuration, while
+// active.bin is the authority that this worker actually completed the switch.
+func (w *Worker) restore() error {
+	path := filepath.Join(w.dir, "active.bin")
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || len(raw) == 0 || len(raw) > 4<<20 {
+		return errors.New("invalid router active state")
+	}
+	manifest := new(artifact.Manifest)
+	if proto.Unmarshal(raw, manifest) != nil || manifest.SchemaVersion != 1 || manifest.Desired == nil ||
+		manifest.Desired.Target == nil || manifest.Desired.Target.Module != control.Module_ROUTING ||
+		manifest.GetRouting() == nil || len(manifest.Desired.ContentSha256) != sha256.Size {
+		return errors.New("invalid router active state")
+	}
+	encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(manifest.GetRouting())
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(encoded)
+	if !bytes.Equal(digest[:], manifest.Desired.ContentSha256) {
+		return errors.New("invalid router active state")
+	}
+	_, links, err := Compile(manifest.GetRouting())
+	if err != nil {
+		return err
+	}
+	transition, err := os.ReadFile(filepath.Join(w.dir, "result.bin"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	var saved control.Result
+	if len(transition) > 0 && proto.Unmarshal(transition, &saved) == nil && saved.State == control.ResultState_VERIFIED &&
+		proto.Equal(saved.Active, manifest.Desired) && proto.Equal(saved.Requested, manifest.Desired) {
+		w.result = &saved
+	} else {
+		// active.bin is the commit point. A crash or replacement after that
+		// rename may leave an absent or stale observation; reconstruct it
+		// without inventing a receipt that could be sent to the stream.
+		w.result = &control.Result{Requested: manifest.Desired, Active: manifest.Desired,
+			State: control.ResultState_VERIFIED, EvidenceSha256: manifest.Desired.ContentSha256}
+	}
+	w.manifest = bytes.Clone(raw)
+	w.active = make([]*WireGuardLink, len(links))
+	for i := range links {
+		w.active[i] = &links[i]
+	}
+	return nil
 }
 
 func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*control.Result, error) {
@@ -61,8 +124,10 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 		result.ErrorCode = "router_unavailable"
 		return result, nil
 	}
+	now := time.Now()
 	if i.GetDesired().GetTarget().GetModule() != control.Module_ROUTING || !i.FullSnapshot ||
-		!bytes.Equal(i.Desired.Target.ResourceId, i.Desired.Target.AssignmentId) || i.Routing == nil {
+		!bytes.Equal(i.Desired.Target.ResourceId, i.Desired.Target.AssignmentId) || i.Routing == nil ||
+		i.ExecuteBeforeUnix <= now.Unix() || len(i.ArtifactSha256) != sha256.Size {
 		result.ErrorCode = "invalid_instruction"
 		return result, nil
 	}
@@ -77,13 +142,23 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 		return result, nil
 	}
 	manifest := new(artifact.Manifest)
-	if proto.Unmarshal(raw, manifest) != nil || manifest.SchemaVersion != 1 ||
+	if proto.Unmarshal(raw, manifest) != nil || manifest.SchemaVersion != 1 || manifest.ExpiresAtMs <= now.UnixMilli() ||
 		!bytes.Equal(manifest.MachineId, i.Desired.Target.ResourceId) || !proto.Equal(manifest.Desired, i.Desired) ||
 		manifest.GetRouting() == nil || !proto.Equal(manifest.GetRouting().Intent, i.Routing) {
 		result.ErrorCode = "invalid_artifact"
 		return result, nil
 	}
 	plan := manifest.GetRouting()
+	content, err := proto.MarshalOptions{Deterministic: true}.Marshal(plan)
+	if err != nil {
+		result.ErrorCode = "invalid_artifact"
+		return result, nil
+	}
+	contentDigest := sha256.Sum256(content)
+	if !bytes.Equal(contentDigest[:], i.Desired.ContentSha256) {
+		result.ErrorCode = "invalid_artifact"
+		return result, nil
+	}
 	cfg, links, err := Compile(plan)
 	if err != nil {
 		result.ErrorCode = "invalid_plan"
@@ -112,22 +187,72 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 		result.ErrorCode = "bird_reload_failed"
 		return result, nil
 	}
-	w.active = applied
-	w.result = proto.Clone(result).(*control.Result)
-	w.result.State = control.ResultState_VERIFIED
-	w.result.Active = i.Desired
-	w.result.EvidenceSha256 = i.Desired.ContentSha256
-	if err = os.WriteFile(filepath.Join(w.dir, "active.bin"), raw, 0600); err != nil {
+	committed := proto.Clone(result).(*control.Result)
+	committed.State = control.ResultState_VERIFIED
+	committed.Active = i.Desired
+	committed.EvidenceSha256 = i.Desired.ContentSha256
+	if err := writePrivate(filepath.Join(w.dir, "active.bin"), raw); err != nil {
+		// Keep the process state aligned with the system if the durable commit
+		// point did not advance after BIRD accepted the candidate.
+		_ = w.restoreApplied(ctx)
 		result.ErrorCode = "persist_failed"
 		return result, nil
 	}
+	encodedResult, err := proto.MarshalOptions{Deterministic: true}.Marshal(committed)
+	if err == nil {
+		// The active plan is already durable. Failure to record an observation
+		// cannot invalidate it; restore will reconstruct an equivalent state.
+		_ = writePrivate(filepath.Join(w.dir, "result.bin"), encodedResult)
+	}
+	w.active = applied
+	w.manifest = bytes.Clone(raw)
+	w.result = committed
 	return w.result, nil
 }
 
-func (w *Worker) Status(context.Context) *control.Health {
+// restoreApplied attempts to put the prior committed plan back after a local
+// durability failure. The caller has not published the new result, so a
+// successful restore keeps its prior receipt intact.
+func (w *Worker) restoreApplied(ctx context.Context) error {
+	if len(w.manifest) == 0 {
+		return nil
+	}
+	manifest := new(artifact.Manifest)
+	if proto.Unmarshal(w.manifest, manifest) != nil || manifest.GetRouting() == nil {
+		return errors.New("invalid previous router state")
+	}
+	cfg, links, err := Compile(manifest.GetRouting())
+	if err != nil {
+		return err
+	}
+	render, err := w.speaker.Prepare(ctx, cfg)
+	if err != nil || w.speaker.Activate(ctx, render) != nil {
+		return errors.New("router rollback failed")
+	}
+	for _, old := range w.active {
+		_ = w.kernel.Remove(old.Name)
+	}
+	for i := range links {
+		if w.kernel.Apply(links[i]) != nil {
+			return errors.New("router rollback failed")
+		}
+	}
+	restored := make([]*WireGuardLink, len(links))
+	for i := range links {
+		restored[i] = &links[i]
+	}
+	w.active = restored
+	return nil
+}
+
+func (w *Worker) Status(ctx context.Context) *control.Health {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return &control.Health{Active: w.result.GetActive(), Ready: w.result != nil && w.result.State == control.ResultState_VERIFIED && !w.draining}
+	ready := w.result != nil && w.result.State == control.ResultState_VERIFIED && !w.draining
+	if ready && w.speaker.Status(ctx) != nil {
+		ready = false
+	}
+	return &control.Health{Active: w.result.GetActive(), Ready: ready}
 }
 
 func (w *Worker) Drain() {
