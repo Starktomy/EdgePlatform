@@ -1,0 +1,156 @@
+package cdnlogs
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"os"
+	"testing"
+	"time"
+
+	"edge.local/platform/apps/api/internal/migrations"
+	control "edge.local/platform/contracts/gen/control/v1"
+	"github.com/go-sql-driver/mysql"
+	"google.golang.org/protobuf/proto"
+)
+
+type fixture struct {
+	t                         *testing.T
+	ctx                       context.Context
+	db                        *sql.DB
+	machine, assignment, site []byte
+}
+
+func random(size int) []byte {
+	value := make([]byte, size)
+	_, _ = rand.Read(value)
+	return value
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	socket := os.Getenv("EDGE_FLEET_TEST_SOCKET")
+	if socket == "" {
+		t.Skip("set EDGE_FLEET_TEST_SOCKET to an isolated MariaDB socket")
+	}
+	cfg := mysql.NewConfig()
+	cfg.User, cfg.Net, cfg.Addr = "root", "unix", socket
+	cfg.Timeout = 3 * time.Second
+	cfg.ParseTime = true
+	admin, err := sql.Open("mysql", cfg.FormatDSN())
+	must(t, err)
+	t.Cleanup(func() { _ = admin.Close() })
+	name := "edge_access_" + hex.EncodeToString(random(8))
+	_, err = admin.Exec("CREATE DATABASE " + name)
+	must(t, err)
+	t.Cleanup(func() { _, _ = admin.Exec("DROP DATABASE " + name) })
+	cfg.DBName, cfg.MultiStatements = name, true
+	db, err := sql.Open("mysql", cfg.FormatDSN())
+	must(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	t.Cleanup(cancel)
+	must(t, migrations.Apply(ctx, db, "../../../../db/schema.sql"))
+	f := &fixture{t: t, ctx: ctx, db: db, machine: random(16), assignment: random(16), site: random(16)}
+	org, project := random(16), random(16)
+	machine, assignment, site := f.machine, f.assignment, f.site
+	product, version, order, item, contract, entitlement, operation := random(16), random(16), random(16), random(16), random(16), random(16), random(16)
+	run := func(query string, args ...any) {
+		t.Helper()
+		_, err := db.ExecContext(ctx, query, args...)
+		must(t, err)
+	}
+	run("INSERT INTO organizations(id,name) VALUES (?,'access')", org)
+	run("INSERT INTO projects(id,org_id,name) VALUES (?,?,'default')", project, org)
+	run("INSERT INTO machines(id,org_id,name,fault_domain,lifecycle,auth_epoch,capabilities) VALUES(?,?,'access','local','enrolled',1,'[]')", machine, org)
+	run("INSERT INTO products(id,name,state,sort_order,created_at) VALUES (?,'cdn','published',0,UTC_TIMESTAMP(6))", product)
+	run("INSERT INTO plan_versions(id,product_id,revision,terms) VALUES(?,?,1,'{}')", version, product)
+	run("INSERT INTO plan_items(plan_version,line_no,kind,policy) VALUES(?,1,'cdn','{}')", version)
+	run("INSERT INTO orders(id,org_id,project_id,request_key,request_digest,state,amount_minor,currency,quote) VALUES (?,?,?,?,?,'paid',100,'CNY','{}')", order, org, project, random(16), random(32))
+	run("INSERT INTO order_items(id,order_id,project_id,plan_version,amount_minor,action_key) VALUES(?,?,?,?,100,'new')", item, order, project, version)
+	run("INSERT INTO contracts(id,project_id,original_item,plan_version,valid_until,state) VALUES(?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 MONTH,'active')", contract, project, item, version)
+	run("INSERT INTO entitlements(id,project_id,contract_id,plan_version,line_no,kind,revision,state) VALUES(?,?,?,?,1,'cdn',1,'active')", entitlement, project, contract, version)
+	run("INSERT INTO cdn_sites(id,project_id,entitlement_id,revision,config_ref) VALUES(?,?,?,1,X'7b7d')", site, project, entitlement)
+	run("INSERT INTO assignments(id,org_id,machine_id,module,resource_id,desired_rev,active_rev,state) VALUES(?,?,?,3,?,1,1,'active')", assignment, org, machine, assignment)
+	run("INSERT INTO cdn_releases(operation_id,machine_id,assignment_id,revision,artifact_id,instruction,expires_at) VALUES(?,?,?,1,?,X'00',UTC_TIMESTAMP(6)+INTERVAL 1 HOUR)", operation, machine, assignment, random(16))
+	run("INSERT INTO cdn_release_sites(operation_id,site_id,project_id,entitlement_id,serve_until) VALUES(?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR)", operation, site, project, entitlement)
+	return f
+}
+
+func (f *fixture) makeBatch(sequence uint64) *control.CDNAccessBatch {
+	f.t.Helper()
+	now := time.Now().UTC()
+	lines := make([]*control.CDNAccessLine, 2)
+	for index := range lines {
+		lines[index] = &control.CDNAccessLine{RequestId: random(16), SampledAtUnixMs: now.UnixMilli(),
+			Status: 200, Method: "GET", Path: "/asset", DeliveredBytes: uint64(100 + index),
+			Cache: control.CDNAccessLine_CACHE_STATUS_MISS, DurationMs: 12}
+	}
+	payload, err := proto.Marshal(&control.CDNAccessLines{Lines: lines})
+	must(f.t, err)
+	digest := sha256.Sum256(payload)
+	return &control.CDNAccessBatch{BatchId: random(16), AssignmentId: f.assignment, SiteId: f.site,
+		Sequence: sequence, FromUnixMs: now.Add(-time.Second).UnixMilli(), ToUnixMs: now.UnixMilli(),
+		Payload: payload, PayloadSha256: digest[:], PolicyRevision: 1}
+}
+
+func TestIngestStoresDeduplicatesAndRejectsConflicts(t *testing.T) {
+	f := newFixture(t)
+	service := New(f.db)
+	batch := f.makeBatch(1)
+	stored, err := service.Ingest(f.ctx, f.machine, batch)
+	must(t, err)
+	if stored.Disposition != control.Disposition_STORED {
+		t.Fatalf("stored disposition = %v", stored.Disposition)
+	}
+	duplicate, err := service.Ingest(f.ctx, f.machine, batch)
+	must(t, err)
+	if duplicate.Disposition != control.Disposition_DUPLICATE {
+		t.Fatalf("duplicate disposition = %v", duplicate.Disposition)
+	}
+	conflict := proto.Clone(batch).(*control.CDNAccessBatch)
+	conflict.BatchId = random(16)
+	quarantined, err := service.Ingest(f.ctx, f.machine, conflict)
+	must(t, err)
+	if quarantined.Disposition != control.Disposition_QUARANTINE {
+		t.Fatalf("sequence conflict disposition = %v", quarantined.Disposition)
+	}
+	var count int
+	must(t, f.db.QueryRowContext(f.ctx, "SELECT COUNT(*) FROM cdn_access_logs").Scan(&count))
+	if count != 2 {
+		t.Fatalf("stored access lines = %d", count)
+	}
+}
+
+func TestIngestRejectsInvalidPayloadAndWrongRelease(t *testing.T) {
+	f := newFixture(t)
+	service := New(f.db)
+	batch := f.makeBatch(1)
+	batch.PayloadSha256[0] ^= 1
+	ack, err := service.Ingest(f.ctx, f.machine, batch)
+	must(t, err)
+	if ack.Disposition != control.Disposition_QUARANTINE || len(ack.BatchId) != 16 {
+		t.Fatalf("invalid ack = %v", ack)
+	}
+	batch = f.makeBatch(1)
+	ack, err = service.Ingest(f.ctx, random(16), batch)
+	must(t, err)
+	if ack.Disposition != control.Disposition_QUARANTINE {
+		t.Fatalf("wrong machine disposition = %v", ack.Disposition)
+	}
+	var count int
+	must(t, f.db.QueryRowContext(f.ctx, "SELECT COUNT(*) FROM cdn_access_batches").Scan(&count))
+	if count != 0 || !bytes.Equal(ack.BatchId, batch.BatchId) {
+		t.Fatal("rejected batch was stored")
+	}
+}

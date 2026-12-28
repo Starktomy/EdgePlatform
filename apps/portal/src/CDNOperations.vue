@@ -26,7 +26,10 @@ type Certificate = {
 type DNSConnection = { id: string; zone: string; provider: string; state: string }
 type Region = { fault_domain: string; state: string; revision: string; verified: boolean; auto_renew: boolean; expires_at?: string }
 type Usage = { metric: string; unit: string; raw: string; billed: string; sampled_at: string }
-type AccessLog = { request_id: string; status: number; path: string; sampled_at: string }
+type AccessLog = {
+  request_id: string; status: number; method: string; path: string; delivered_bytes: string
+  cache: string; duration_ms: number; sampled_at: string
+}
 type Job = { id: string; state: string; error_code?: string }
 type ACMEOrder = { id: string; claim_id: string; connection_id: string; state: string; retry_at?: string; certificate_id?: string }
 
@@ -410,13 +413,15 @@ onMounted(() => { void refresh() })
         <p v-else-if="accessLogs.loading" class="muted">正在读取访问记录…</p>
         <p v-else-if="!accessLogs.items.length" class="muted">暂无访问记录。</p>
         <table v-else>
-          <thead><tr><th>时间</th><th>请求 ID</th><th>结果</th><th>事件</th></tr></thead>
+          <thead><tr><th>时间</th><th>请求</th><th>结果</th><th>缓存</th><th>交付</th><th>耗时</th></tr></thead>
           <tbody>
             <tr v-for="item in accessLogs.items" :key="item.request_id + item.sampled_at">
               <td data-label="时间">{{ localTime(item.sampled_at) }}</td>
-              <td data-label="请求 ID"><code :title="item.request_id">{{ short(item.request_id, 14) }}</code></td>
+              <td data-label="请求"><code>{{ item.method }} {{ item.path }}</code><small class="muted" :title="item.request_id">{{ short(item.request_id, 14) }}</small></td>
               <td data-label="结果"><span class="tag">{{ item.status }}</span></td>
-              <td data-label="事件"><code>{{ item.path }}</code></td>
+              <td data-label="缓存">{{ item.cache }}</td>
+              <td data-label="交付">{{ quantity(item.delivered_bytes, 'bytes') }}</td>
+              <td data-label="耗时">{{ item.duration_ms }} ms</td>
             </tr>
           </tbody>
         </table>

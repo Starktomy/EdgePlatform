@@ -339,9 +339,21 @@ func TestSiteAnalyticsAndAccessRecordsUseProjectScope(t *testing.T) {
 	if _, err = f.svc.AdminSiteAnalytics(f.ctx, finance, site.Site.ID, 0, 10); !errors.Is(err, ErrDenied) {
 		t.Fatalf("finance analytics = %v", err)
 	}
+	accessBatch := mustID(t)
+	accessNow := time.Now().UTC()
+	f.exec(`INSERT INTO cdn_access_batches
+ (batch_id,machine_id,assignment_id,site_id,sequence,range_from,range_to,payload_sha256,policy_revision,received_at)
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),UNHEX(?),1,?,?,?,1,UTC_TIMESTAMP(6))`, accessBatch, machine,
+		assignment, site.Site.ID, accessNow.Add(-time.Second), accessNow, mustDigest())
+	for index, path := range []string{"/asset-a", "/asset-b"} {
+		f.exec(`INSERT INTO cdn_access_logs
+ (batch_id,ordinal,request_id,sampled_at,status,method,path,delivered_bytes,cache_state,duration_ms)
+ VALUES(UNHEX(?),?,UNHEX(?),?,200,'GET',?,123,'HIT',9)`, accessBatch, index, mustID(t), accessNow, []byte(path))
+	}
 
 	records, err := f.svc.SiteAccessLogs(f.ctx, f.actor, f.project, site.Site.ID, 0, 10)
-	if err != nil || len(records) < 2 || records[0].Status != 200 || records[0].RequestID == "" || !strings.HasPrefix(records[0].Path, "cdn.") {
+	if err != nil || len(records) != 2 || records[0].Status != 200 || records[0].RequestID == "" ||
+		!strings.HasPrefix(records[0].Path, "/asset") || records[0].Cache != "HIT" {
 		t.Fatalf("site access records = %+v %v", records, err)
 	}
 	if _, err = f.svc.SiteAccessLogs(f.ctx, f.otherActor, f.project, site.Site.ID, 0, 10); !errors.Is(err, ErrNotFound) {

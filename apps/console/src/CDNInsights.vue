@@ -13,7 +13,10 @@ type WAFPolicy = {
 }
 type WAFBinding = { policy_id: string; mode: string; revision: string }
 type Usage = { metric: string; unit: string; raw: string; billed: string; sampled_at: string }
-type AccessLog = { request_id: string; status: number; path: string; sampled_at: string }
+type AccessLog = {
+  request_id: string; status: number; method: string; path: string; delivered_bytes: string
+  cache: string; duration_ms: number; sampled_at: string
+}
 
 const props = defineProps<{ siteId: string; siteLabel: string }>()
 const emit = defineEmits<{ expired: [] }>()
@@ -149,20 +152,22 @@ onMounted(() => { void refresh() })
 
     <section class="insight-section">
       <div class="row between">
-        <h4>访问与操作记录</h4>
+        <h4>访问记录</h4>
         <button class="quiet" type="button" :disabled="logs.loading" @click="logs.refresh">刷新记录</button>
       </div>
       <p v-if="logs.error" class="error" role="alert">{{ logs.error }}</p>
       <p v-else-if="logs.loading" class="muted" role="status">正在读取记录…</p>
       <p v-else-if="!logs.items.length" class="muted">暂无记录。</p>
       <table v-else>
-        <thead><tr><th>时间</th><th>请求 ID</th><th>结果</th><th>事件</th></tr></thead>
+        <thead><tr><th>时间</th><th>请求</th><th>结果</th><th>缓存</th><th>交付</th><th>耗时</th></tr></thead>
         <tbody>
           <tr v-for="item in logs.items" :key="item.request_id + item.sampled_at">
             <td data-label="时间">{{ localTime(item.sampled_at) }}</td>
-            <td data-label="请求 ID"><code :title="item.request_id">{{ short(item.request_id, 16) }}</code></td>
+            <td data-label="请求"><code>{{ item.method }} {{ item.path }}</code><small class="muted" :title="item.request_id">{{ short(item.request_id, 16) }}</small></td>
             <td data-label="结果"><span class="tag">{{ item.status }}</span></td>
-            <td data-label="事件"><code>{{ item.path }}</code></td>
+            <td data-label="缓存">{{ item.cache }}</td>
+            <td data-label="交付">{{ quantity(item.delivered_bytes, 'bytes') }}</td>
+            <td data-label="耗时">{{ item.duration_ms }} ms</td>
           </tr>
         </tbody>
       </table>

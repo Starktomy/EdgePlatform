@@ -315,6 +315,58 @@ func (RoutingIntent_Engine) EnumDescriptor() ([]byte, []int) {
 	return file_control_proto_rawDescGZIP(), []int{15, 0}
 }
 
+type CDNAccessLine_CacheStatus int32
+
+const (
+	CDNAccessLine_CACHE_STATUS_UNSPECIFIED CDNAccessLine_CacheStatus = 0
+	CDNAccessLine_CACHE_STATUS_HIT         CDNAccessLine_CacheStatus = 1
+	CDNAccessLine_CACHE_STATUS_MISS        CDNAccessLine_CacheStatus = 2
+	CDNAccessLine_CACHE_STATUS_BYPASS      CDNAccessLine_CacheStatus = 3
+)
+
+// Enum value maps for CDNAccessLine_CacheStatus.
+var (
+	CDNAccessLine_CacheStatus_name = map[int32]string{
+		0: "CACHE_STATUS_UNSPECIFIED",
+		1: "CACHE_STATUS_HIT",
+		2: "CACHE_STATUS_MISS",
+		3: "CACHE_STATUS_BYPASS",
+	}
+	CDNAccessLine_CacheStatus_value = map[string]int32{
+		"CACHE_STATUS_UNSPECIFIED": 0,
+		"CACHE_STATUS_HIT":         1,
+		"CACHE_STATUS_MISS":        2,
+		"CACHE_STATUS_BYPASS":      3,
+	}
+)
+
+func (x CDNAccessLine_CacheStatus) Enum() *CDNAccessLine_CacheStatus {
+	p := new(CDNAccessLine_CacheStatus)
+	*p = x
+	return p
+}
+
+func (x CDNAccessLine_CacheStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CDNAccessLine_CacheStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_control_proto_enumTypes[5].Descriptor()
+}
+
+func (CDNAccessLine_CacheStatus) Type() protoreflect.EnumType {
+	return &file_control_proto_enumTypes[5]
+}
+
+func (x CDNAccessLine_CacheStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CDNAccessLine_CacheStatus.Descriptor instead.
+func (CDNAccessLine_CacheStatus) EnumDescriptor() ([]byte, []int) {
+	return file_control_proto_rawDescGZIP(), []int{30, 0}
+}
+
 type Enrollment struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Token         []byte                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
@@ -2403,6 +2455,312 @@ func (x *UsageAck) GetDisposition() Disposition {
 	return Disposition_DISPOSITION_UNSPECIFIED
 }
 
+// Durable, authenticated edge access records. Payload contains serialized
+// CDNAccessLines and stays byte-identical across retries.
+type CDNAccessBatch struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	BatchId        []byte                 `protobuf:"bytes,1,opt,name=batch_id,json=batchId,proto3" json:"batch_id,omitempty"`
+	AssignmentId   []byte                 `protobuf:"bytes,2,opt,name=assignment_id,json=assignmentId,proto3" json:"assignment_id,omitempty"`
+	SiteId         []byte                 `protobuf:"bytes,3,opt,name=site_id,json=siteId,proto3" json:"site_id,omitempty"`
+	Sequence       uint64                 `protobuf:"varint,4,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	FromUnixMs     int64                  `protobuf:"varint,5,opt,name=from_unix_ms,json=fromUnixMs,proto3" json:"from_unix_ms,omitempty"`
+	ToUnixMs       int64                  `protobuf:"varint,6,opt,name=to_unix_ms,json=toUnixMs,proto3" json:"to_unix_ms,omitempty"`
+	Payload        []byte                 `protobuf:"bytes,7,opt,name=payload,proto3" json:"payload,omitempty"`
+	PayloadSha256  []byte                 `protobuf:"bytes,8,opt,name=payload_sha256,json=payloadSha256,proto3" json:"payload_sha256,omitempty"`
+	PolicyRevision uint64                 `protobuf:"varint,9,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *CDNAccessBatch) Reset() {
+	*x = CDNAccessBatch{}
+	mi := &file_control_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CDNAccessBatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CDNAccessBatch) ProtoMessage() {}
+
+func (x *CDNAccessBatch) ProtoReflect() protoreflect.Message {
+	mi := &file_control_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CDNAccessBatch.ProtoReflect.Descriptor instead.
+func (*CDNAccessBatch) Descriptor() ([]byte, []int) {
+	return file_control_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *CDNAccessBatch) GetBatchId() []byte {
+	if x != nil {
+		return x.BatchId
+	}
+	return nil
+}
+
+func (x *CDNAccessBatch) GetAssignmentId() []byte {
+	if x != nil {
+		return x.AssignmentId
+	}
+	return nil
+}
+
+func (x *CDNAccessBatch) GetSiteId() []byte {
+	if x != nil {
+		return x.SiteId
+	}
+	return nil
+}
+
+func (x *CDNAccessBatch) GetSequence() uint64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+func (x *CDNAccessBatch) GetFromUnixMs() int64 {
+	if x != nil {
+		return x.FromUnixMs
+	}
+	return 0
+}
+
+func (x *CDNAccessBatch) GetToUnixMs() int64 {
+	if x != nil {
+		return x.ToUnixMs
+	}
+	return 0
+}
+
+func (x *CDNAccessBatch) GetPayload() []byte {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *CDNAccessBatch) GetPayloadSha256() []byte {
+	if x != nil {
+		return x.PayloadSha256
+	}
+	return nil
+}
+
+func (x *CDNAccessBatch) GetPolicyRevision() uint64 {
+	if x != nil {
+		return x.PolicyRevision
+	}
+	return 0
+}
+
+type CDNAccessLines struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Lines         []*CDNAccessLine       `protobuf:"bytes,1,rep,name=lines,proto3" json:"lines,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CDNAccessLines) Reset() {
+	*x = CDNAccessLines{}
+	mi := &file_control_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CDNAccessLines) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CDNAccessLines) ProtoMessage() {}
+
+func (x *CDNAccessLines) ProtoReflect() protoreflect.Message {
+	mi := &file_control_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CDNAccessLines.ProtoReflect.Descriptor instead.
+func (*CDNAccessLines) Descriptor() ([]byte, []int) {
+	return file_control_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *CDNAccessLines) GetLines() []*CDNAccessLine {
+	if x != nil {
+		return x.Lines
+	}
+	return nil
+}
+
+type CDNAccessLine struct {
+	state           protoimpl.MessageState    `protogen:"open.v1"`
+	RequestId       []byte                    `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	SampledAtUnixMs int64                     `protobuf:"varint,2,opt,name=sampled_at_unix_ms,json=sampledAtUnixMs,proto3" json:"sampled_at_unix_ms,omitempty"`
+	Status          uint32                    `protobuf:"varint,3,opt,name=status,proto3" json:"status,omitempty"`
+	Method          string                    `protobuf:"bytes,4,opt,name=method,proto3" json:"method,omitempty"`
+	Path            string                    `protobuf:"bytes,5,opt,name=path,proto3" json:"path,omitempty"`
+	DeliveredBytes  uint64                    `protobuf:"varint,6,opt,name=delivered_bytes,json=deliveredBytes,proto3" json:"delivered_bytes,omitempty"`
+	Cache           CDNAccessLine_CacheStatus `protobuf:"varint,7,opt,name=cache,proto3,enum=edge.control.v1.CDNAccessLine_CacheStatus" json:"cache,omitempty"`
+	DurationMs      uint32                    `protobuf:"varint,8,opt,name=duration_ms,json=durationMs,proto3" json:"duration_ms,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *CDNAccessLine) Reset() {
+	*x = CDNAccessLine{}
+	mi := &file_control_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CDNAccessLine) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CDNAccessLine) ProtoMessage() {}
+
+func (x *CDNAccessLine) ProtoReflect() protoreflect.Message {
+	mi := &file_control_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CDNAccessLine.ProtoReflect.Descriptor instead.
+func (*CDNAccessLine) Descriptor() ([]byte, []int) {
+	return file_control_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *CDNAccessLine) GetRequestId() []byte {
+	if x != nil {
+		return x.RequestId
+	}
+	return nil
+}
+
+func (x *CDNAccessLine) GetSampledAtUnixMs() int64 {
+	if x != nil {
+		return x.SampledAtUnixMs
+	}
+	return 0
+}
+
+func (x *CDNAccessLine) GetStatus() uint32 {
+	if x != nil {
+		return x.Status
+	}
+	return 0
+}
+
+func (x *CDNAccessLine) GetMethod() string {
+	if x != nil {
+		return x.Method
+	}
+	return ""
+}
+
+func (x *CDNAccessLine) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *CDNAccessLine) GetDeliveredBytes() uint64 {
+	if x != nil {
+		return x.DeliveredBytes
+	}
+	return 0
+}
+
+func (x *CDNAccessLine) GetCache() CDNAccessLine_CacheStatus {
+	if x != nil {
+		return x.Cache
+	}
+	return CDNAccessLine_CACHE_STATUS_UNSPECIFIED
+}
+
+func (x *CDNAccessLine) GetDurationMs() uint32 {
+	if x != nil {
+		return x.DurationMs
+	}
+	return 0
+}
+
+type CDNAccessAck struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	BatchId       []byte                 `protobuf:"bytes,1,opt,name=batch_id,json=batchId,proto3" json:"batch_id,omitempty"`
+	Disposition   Disposition            `protobuf:"varint,2,opt,name=disposition,proto3,enum=edge.control.v1.Disposition" json:"disposition,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CDNAccessAck) Reset() {
+	*x = CDNAccessAck{}
+	mi := &file_control_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CDNAccessAck) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CDNAccessAck) ProtoMessage() {}
+
+func (x *CDNAccessAck) ProtoReflect() protoreflect.Message {
+	mi := &file_control_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CDNAccessAck.ProtoReflect.Descriptor instead.
+func (*CDNAccessAck) Descriptor() ([]byte, []int) {
+	return file_control_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *CDNAccessAck) GetBatchId() []byte {
+	if x != nil {
+		return x.BatchId
+	}
+	return nil
+}
+
+func (x *CDNAccessAck) GetDisposition() Disposition {
+	if x != nil {
+		return x.Disposition
+	}
+	return Disposition_DISPOSITION_UNSPECIFIED
+}
+
 type Telemetry struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	BootId          []byte                 `protobuf:"bytes,1,opt,name=boot_id,json=bootId,proto3" json:"boot_id,omitempty"`
@@ -2418,7 +2776,7 @@ type Telemetry struct {
 
 func (x *Telemetry) Reset() {
 	*x = Telemetry{}
-	mi := &file_control_proto_msgTypes[28]
+	mi := &file_control_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2430,7 +2788,7 @@ func (x *Telemetry) String() string {
 func (*Telemetry) ProtoMessage() {}
 
 func (x *Telemetry) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[28]
+	mi := &file_control_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2443,7 +2801,7 @@ func (x *Telemetry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Telemetry.ProtoReflect.Descriptor instead.
 func (*Telemetry) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{28}
+	return file_control_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *Telemetry) GetBootId() []byte {
@@ -2511,7 +2869,7 @@ type Inventory struct {
 
 func (x *Inventory) Reset() {
 	*x = Inventory{}
-	mi := &file_control_proto_msgTypes[29]
+	mi := &file_control_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2523,7 +2881,7 @@ func (x *Inventory) String() string {
 func (*Inventory) ProtoMessage() {}
 
 func (x *Inventory) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[29]
+	mi := &file_control_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2536,7 +2894,7 @@ func (x *Inventory) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Inventory.ProtoReflect.Descriptor instead.
 func (*Inventory) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{29}
+	return file_control_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *Inventory) GetHostname() string {
@@ -2612,7 +2970,7 @@ type ResourceUsage struct {
 
 func (x *ResourceUsage) Reset() {
 	*x = ResourceUsage{}
-	mi := &file_control_proto_msgTypes[30]
+	mi := &file_control_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2624,7 +2982,7 @@ func (x *ResourceUsage) String() string {
 func (*ResourceUsage) ProtoMessage() {}
 
 func (x *ResourceUsage) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[30]
+	mi := &file_control_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2637,7 +2995,7 @@ func (x *ResourceUsage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResourceUsage.ProtoReflect.Descriptor instead.
 func (*ResourceUsage) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{30}
+	return file_control_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *ResourceUsage) GetCpuMillis() uint64 {
@@ -2723,7 +3081,7 @@ type Health struct {
 
 func (x *Health) Reset() {
 	*x = Health{}
-	mi := &file_control_proto_msgTypes[31]
+	mi := &file_control_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2735,7 +3093,7 @@ func (x *Health) String() string {
 func (*Health) ProtoMessage() {}
 
 func (x *Health) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[31]
+	mi := &file_control_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2748,7 +3106,7 @@ func (x *Health) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Health.ProtoReflect.Descriptor instead.
 func (*Health) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{31}
+	return file_control_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *Health) GetActive() *Version {
@@ -2848,7 +3206,7 @@ type RoutingPeerSample struct {
 
 func (x *RoutingPeerSample) Reset() {
 	*x = RoutingPeerSample{}
-	mi := &file_control_proto_msgTypes[32]
+	mi := &file_control_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2860,7 +3218,7 @@ func (x *RoutingPeerSample) String() string {
 func (*RoutingPeerSample) ProtoMessage() {}
 
 func (x *RoutingPeerSample) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[32]
+	mi := &file_control_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2873,7 +3231,7 @@ func (x *RoutingPeerSample) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RoutingPeerSample.ProtoReflect.Descriptor instead.
 func (*RoutingPeerSample) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{32}
+	return file_control_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *RoutingPeerSample) GetPeerId() []byte {
@@ -2920,7 +3278,7 @@ type TelemetryAck struct {
 
 func (x *TelemetryAck) Reset() {
 	*x = TelemetryAck{}
-	mi := &file_control_proto_msgTypes[33]
+	mi := &file_control_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2932,7 +3290,7 @@ func (x *TelemetryAck) String() string {
 func (*TelemetryAck) ProtoMessage() {}
 
 func (x *TelemetryAck) ProtoReflect() protoreflect.Message {
-	mi := &file_control_proto_msgTypes[33]
+	mi := &file_control_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2945,7 +3303,7 @@ func (x *TelemetryAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TelemetryAck.ProtoReflect.Descriptor instead.
 func (*TelemetryAck) Descriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{33}
+	return file_control_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *TelemetryAck) GetLastSeenSequence() uint64 {
@@ -3143,6 +3501,39 @@ const file_control_proto_rawDesc = "" +
 	"endpointId\"e\n" +
 	"\bUsageAck\x12\x19\n" +
 	"\bbatch_id\x18\x01 \x01(\fR\abatchId\x12>\n" +
+	"\vdisposition\x18\x02 \x01(\x0e2\x1c.edge.control.v1.DispositionR\vdisposition\"\xaf\x02\n" +
+	"\x0eCDNAccessBatch\x12\x19\n" +
+	"\bbatch_id\x18\x01 \x01(\fR\abatchId\x12#\n" +
+	"\rassignment_id\x18\x02 \x01(\fR\fassignmentId\x12\x17\n" +
+	"\asite_id\x18\x03 \x01(\fR\x06siteId\x12\x1a\n" +
+	"\bsequence\x18\x04 \x01(\x04R\bsequence\x12 \n" +
+	"\ffrom_unix_ms\x18\x05 \x01(\x03R\n" +
+	"fromUnixMs\x12\x1c\n" +
+	"\n" +
+	"to_unix_ms\x18\x06 \x01(\x03R\btoUnixMs\x12\x18\n" +
+	"\apayload\x18\a \x01(\fR\apayload\x12%\n" +
+	"\x0epayload_sha256\x18\b \x01(\fR\rpayloadSha256\x12'\n" +
+	"\x0fpolicy_revision\x18\t \x01(\x04R\x0epolicyRevision\"F\n" +
+	"\x0eCDNAccessLines\x124\n" +
+	"\x05lines\x18\x01 \x03(\v2\x1e.edge.control.v1.CDNAccessLineR\x05lines\"\x9e\x03\n" +
+	"\rCDNAccessLine\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\fR\trequestId\x12+\n" +
+	"\x12sampled_at_unix_ms\x18\x02 \x01(\x03R\x0fsampledAtUnixMs\x12\x16\n" +
+	"\x06status\x18\x03 \x01(\rR\x06status\x12\x16\n" +
+	"\x06method\x18\x04 \x01(\tR\x06method\x12\x12\n" +
+	"\x04path\x18\x05 \x01(\tR\x04path\x12'\n" +
+	"\x0fdelivered_bytes\x18\x06 \x01(\x04R\x0edeliveredBytes\x12@\n" +
+	"\x05cache\x18\a \x01(\x0e2*.edge.control.v1.CDNAccessLine.CacheStatusR\x05cache\x12\x1f\n" +
+	"\vduration_ms\x18\b \x01(\rR\n" +
+	"durationMs\"q\n" +
+	"\vCacheStatus\x12\x1c\n" +
+	"\x18CACHE_STATUS_UNSPECIFIED\x10\x00\x12\x14\n" +
+	"\x10CACHE_STATUS_HIT\x10\x01\x12\x15\n" +
+	"\x11CACHE_STATUS_MISS\x10\x02\x12\x17\n" +
+	"\x13CACHE_STATUS_BYPASS\x10\x03\"i\n" +
+	"\fCDNAccessAck\x12\x19\n" +
+	"\bbatch_id\x18\x01 \x01(\fR\abatchId\x12>\n" +
 	"\vdisposition\x18\x02 \x01(\x0e2\x1c.edge.control.v1.DispositionR\vdisposition\"\xca\x02\n" +
 	"\tTelemetry\x12\x17\n" +
 	"\aboot_id\x18\x01 \x01(\fR\x06bootId\x12\x1a\n" +
@@ -3236,14 +3627,15 @@ const file_control_proto_rawDesc = "" +
 	"SUPERSEDED\x10\x03\x12\x0e\n" +
 	"\n" +
 	"QUARANTINE\x10\x04\x12\t\n" +
-	"\x05RETRY\x10\x052\xc0\x03\n" +
+	"\x05RETRY\x10\x052\x97\x04\n" +
 	"\x0eMachineControl\x12C\n" +
 	"\x06Enroll\x12\x1b.edge.control.v1.Enrollment\x1a\x1c.edge.control.v1.Certificate\x12?\n" +
 	"\x05Renew\x12\x18.edge.control.v1.Renewal\x1a\x1c.edge.control.v1.Certificate\x12H\n" +
 	"\aConnect\x12\x1a.edge.control.v1.NodeFrame\x1a\x1d.edge.control.v1.ControlFrame(\x010\x01\x12C\n" +
 	"\x05Fetch\x12 .edge.control.v1.ArtifactRequest\x1a\x16.edge.control.v1.Chunk0\x01\x12I\n" +
 	"\vReportUsage\x12\x1b.edge.control.v1.UsageBatch\x1a\x19.edge.control.v1.UsageAck(\x010\x01\x12N\n" +
-	"\x0fReportTelemetry\x12\x1a.edge.control.v1.Telemetry\x1a\x1d.edge.control.v1.TelemetryAck(\x01B8Z6edge.local/platform/contracts/gen/control/v1;controlv1b\x06proto3"
+	"\x0fReportTelemetry\x12\x1a.edge.control.v1.Telemetry\x1a\x1d.edge.control.v1.TelemetryAck(\x01\x12U\n" +
+	"\x0fReportCDNAccess\x12\x1f.edge.control.v1.CDNAccessBatch\x1a\x1d.edge.control.v1.CDNAccessAck(\x010\x01B8Z6edge.local/platform/contracts/gen/control/v1;controlv1b\x06proto3"
 
 var (
 	file_control_proto_rawDescOnce sync.Once
@@ -3257,110 +3649,120 @@ func file_control_proto_rawDescGZIP() []byte {
 	return file_control_proto_rawDescData
 }
 
-var file_control_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_control_proto_msgTypes = make([]protoimpl.MessageInfo, 34)
+var file_control_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
+var file_control_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
 var file_control_proto_goTypes = []any{
-	(Module)(0),               // 0: edge.control.v1.Module
-	(Phase)(0),                // 1: edge.control.v1.Phase
-	(ResultState)(0),          // 2: edge.control.v1.ResultState
-	(Disposition)(0),          // 3: edge.control.v1.Disposition
-	(RoutingIntent_Engine)(0), // 4: edge.control.v1.RoutingIntent.Engine
-	(*Enrollment)(nil),        // 5: edge.control.v1.Enrollment
-	(*Renewal)(nil),           // 6: edge.control.v1.Renewal
-	(*Certificate)(nil),       // 7: edge.control.v1.Certificate
-	(*Target)(nil),            // 8: edge.control.v1.Target
-	(*Version)(nil),           // 9: edge.control.v1.Version
-	(*Session)(nil),           // 10: edge.control.v1.Session
-	(*Hello)(nil),             // 11: edge.control.v1.Hello
-	(*Welcome)(nil),           // 12: edge.control.v1.Welcome
-	(*NodeFrame)(nil),         // 13: edge.control.v1.NodeFrame
-	(*ControlFrame)(nil),      // 14: edge.control.v1.ControlFrame
-	(*LinkProbe)(nil),         // 15: edge.control.v1.LinkProbe
-	(*LinkReport)(nil),        // 16: edge.control.v1.LinkReport
-	(*Heartbeat)(nil),         // 17: edge.control.v1.Heartbeat
-	(*Reconcile)(nil),         // 18: edge.control.v1.Reconcile
-	(*Drain)(nil),             // 19: edge.control.v1.Drain
-	(*RoutingIntent)(nil),     // 20: edge.control.v1.RoutingIntent
-	(*BackboneLink)(nil),      // 21: edge.control.v1.BackboneLink
-	(*BackboneKey)(nil),       // 22: edge.control.v1.BackboneKey
-	(*Instruction)(nil),       // 23: edge.control.v1.Instruction
-	(*Result)(nil),            // 24: edge.control.v1.Result
-	(*PrefetchResult)(nil),    // 25: edge.control.v1.PrefetchResult
-	(*ReceiptAck)(nil),        // 26: edge.control.v1.ReceiptAck
-	(*ArtifactRequest)(nil),   // 27: edge.control.v1.ArtifactRequest
-	(*Chunk)(nil),             // 28: edge.control.v1.Chunk
-	(*UsageBatch)(nil),        // 29: edge.control.v1.UsageBatch
-	(*UsageLines)(nil),        // 30: edge.control.v1.UsageLines
-	(*UsageLine)(nil),         // 31: edge.control.v1.UsageLine
-	(*UsageAck)(nil),          // 32: edge.control.v1.UsageAck
-	(*Telemetry)(nil),         // 33: edge.control.v1.Telemetry
-	(*Inventory)(nil),         // 34: edge.control.v1.Inventory
-	(*ResourceUsage)(nil),     // 35: edge.control.v1.ResourceUsage
-	(*Health)(nil),            // 36: edge.control.v1.Health
-	(*RoutingPeerSample)(nil), // 37: edge.control.v1.RoutingPeerSample
-	(*TelemetryAck)(nil),      // 38: edge.control.v1.TelemetryAck
-	(*v1.AccessEvidence)(nil), // 39: edge.access.v1.AccessEvidence
+	(Module)(0),                    // 0: edge.control.v1.Module
+	(Phase)(0),                     // 1: edge.control.v1.Phase
+	(ResultState)(0),               // 2: edge.control.v1.ResultState
+	(Disposition)(0),               // 3: edge.control.v1.Disposition
+	(RoutingIntent_Engine)(0),      // 4: edge.control.v1.RoutingIntent.Engine
+	(CDNAccessLine_CacheStatus)(0), // 5: edge.control.v1.CDNAccessLine.CacheStatus
+	(*Enrollment)(nil),             // 6: edge.control.v1.Enrollment
+	(*Renewal)(nil),                // 7: edge.control.v1.Renewal
+	(*Certificate)(nil),            // 8: edge.control.v1.Certificate
+	(*Target)(nil),                 // 9: edge.control.v1.Target
+	(*Version)(nil),                // 10: edge.control.v1.Version
+	(*Session)(nil),                // 11: edge.control.v1.Session
+	(*Hello)(nil),                  // 12: edge.control.v1.Hello
+	(*Welcome)(nil),                // 13: edge.control.v1.Welcome
+	(*NodeFrame)(nil),              // 14: edge.control.v1.NodeFrame
+	(*ControlFrame)(nil),           // 15: edge.control.v1.ControlFrame
+	(*LinkProbe)(nil),              // 16: edge.control.v1.LinkProbe
+	(*LinkReport)(nil),             // 17: edge.control.v1.LinkReport
+	(*Heartbeat)(nil),              // 18: edge.control.v1.Heartbeat
+	(*Reconcile)(nil),              // 19: edge.control.v1.Reconcile
+	(*Drain)(nil),                  // 20: edge.control.v1.Drain
+	(*RoutingIntent)(nil),          // 21: edge.control.v1.RoutingIntent
+	(*BackboneLink)(nil),           // 22: edge.control.v1.BackboneLink
+	(*BackboneKey)(nil),            // 23: edge.control.v1.BackboneKey
+	(*Instruction)(nil),            // 24: edge.control.v1.Instruction
+	(*Result)(nil),                 // 25: edge.control.v1.Result
+	(*PrefetchResult)(nil),         // 26: edge.control.v1.PrefetchResult
+	(*ReceiptAck)(nil),             // 27: edge.control.v1.ReceiptAck
+	(*ArtifactRequest)(nil),        // 28: edge.control.v1.ArtifactRequest
+	(*Chunk)(nil),                  // 29: edge.control.v1.Chunk
+	(*UsageBatch)(nil),             // 30: edge.control.v1.UsageBatch
+	(*UsageLines)(nil),             // 31: edge.control.v1.UsageLines
+	(*UsageLine)(nil),              // 32: edge.control.v1.UsageLine
+	(*UsageAck)(nil),               // 33: edge.control.v1.UsageAck
+	(*CDNAccessBatch)(nil),         // 34: edge.control.v1.CDNAccessBatch
+	(*CDNAccessLines)(nil),         // 35: edge.control.v1.CDNAccessLines
+	(*CDNAccessLine)(nil),          // 36: edge.control.v1.CDNAccessLine
+	(*CDNAccessAck)(nil),           // 37: edge.control.v1.CDNAccessAck
+	(*Telemetry)(nil),              // 38: edge.control.v1.Telemetry
+	(*Inventory)(nil),              // 39: edge.control.v1.Inventory
+	(*ResourceUsage)(nil),          // 40: edge.control.v1.ResourceUsage
+	(*Health)(nil),                 // 41: edge.control.v1.Health
+	(*RoutingPeerSample)(nil),      // 42: edge.control.v1.RoutingPeerSample
+	(*TelemetryAck)(nil),           // 43: edge.control.v1.TelemetryAck
+	(*v1.AccessEvidence)(nil),      // 44: edge.access.v1.AccessEvidence
 }
 var file_control_proto_depIdxs = []int32{
 	0,  // 0: edge.control.v1.Target.module:type_name -> edge.control.v1.Module
-	8,  // 1: edge.control.v1.Version.target:type_name -> edge.control.v1.Target
-	9,  // 2: edge.control.v1.Hello.applied:type_name -> edge.control.v1.Version
-	10, // 3: edge.control.v1.Welcome.session:type_name -> edge.control.v1.Session
-	10, // 4: edge.control.v1.NodeFrame.session:type_name -> edge.control.v1.Session
-	11, // 5: edge.control.v1.NodeFrame.hello:type_name -> edge.control.v1.Hello
-	17, // 6: edge.control.v1.NodeFrame.heartbeat:type_name -> edge.control.v1.Heartbeat
-	24, // 7: edge.control.v1.NodeFrame.result:type_name -> edge.control.v1.Result
-	18, // 8: edge.control.v1.NodeFrame.reconcile:type_name -> edge.control.v1.Reconcile
-	16, // 9: edge.control.v1.NodeFrame.link_report:type_name -> edge.control.v1.LinkReport
-	10, // 10: edge.control.v1.ControlFrame.session:type_name -> edge.control.v1.Session
-	12, // 11: edge.control.v1.ControlFrame.welcome:type_name -> edge.control.v1.Welcome
-	17, // 12: edge.control.v1.ControlFrame.lease_renewed:type_name -> edge.control.v1.Heartbeat
-	23, // 13: edge.control.v1.ControlFrame.instruction:type_name -> edge.control.v1.Instruction
-	26, // 14: edge.control.v1.ControlFrame.receipt_ack:type_name -> edge.control.v1.ReceiptAck
-	19, // 15: edge.control.v1.ControlFrame.drain:type_name -> edge.control.v1.Drain
-	15, // 16: edge.control.v1.ControlFrame.link_probe:type_name -> edge.control.v1.LinkProbe
-	9,  // 17: edge.control.v1.Reconcile.applied:type_name -> edge.control.v1.Version
-	8,  // 18: edge.control.v1.Reconcile.need_snapshot:type_name -> edge.control.v1.Target
+	9,  // 1: edge.control.v1.Version.target:type_name -> edge.control.v1.Target
+	10, // 2: edge.control.v1.Hello.applied:type_name -> edge.control.v1.Version
+	11, // 3: edge.control.v1.Welcome.session:type_name -> edge.control.v1.Session
+	11, // 4: edge.control.v1.NodeFrame.session:type_name -> edge.control.v1.Session
+	12, // 5: edge.control.v1.NodeFrame.hello:type_name -> edge.control.v1.Hello
+	18, // 6: edge.control.v1.NodeFrame.heartbeat:type_name -> edge.control.v1.Heartbeat
+	25, // 7: edge.control.v1.NodeFrame.result:type_name -> edge.control.v1.Result
+	19, // 8: edge.control.v1.NodeFrame.reconcile:type_name -> edge.control.v1.Reconcile
+	17, // 9: edge.control.v1.NodeFrame.link_report:type_name -> edge.control.v1.LinkReport
+	11, // 10: edge.control.v1.ControlFrame.session:type_name -> edge.control.v1.Session
+	13, // 11: edge.control.v1.ControlFrame.welcome:type_name -> edge.control.v1.Welcome
+	18, // 12: edge.control.v1.ControlFrame.lease_renewed:type_name -> edge.control.v1.Heartbeat
+	24, // 13: edge.control.v1.ControlFrame.instruction:type_name -> edge.control.v1.Instruction
+	27, // 14: edge.control.v1.ControlFrame.receipt_ack:type_name -> edge.control.v1.ReceiptAck
+	20, // 15: edge.control.v1.ControlFrame.drain:type_name -> edge.control.v1.Drain
+	16, // 16: edge.control.v1.ControlFrame.link_probe:type_name -> edge.control.v1.LinkProbe
+	10, // 17: edge.control.v1.Reconcile.applied:type_name -> edge.control.v1.Version
+	9,  // 18: edge.control.v1.Reconcile.need_snapshot:type_name -> edge.control.v1.Target
 	4,  // 19: edge.control.v1.RoutingIntent.engine:type_name -> edge.control.v1.RoutingIntent.Engine
-	21, // 20: edge.control.v1.RoutingIntent.enabled_wireguard_links:type_name -> edge.control.v1.BackboneLink
+	22, // 20: edge.control.v1.RoutingIntent.enabled_wireguard_links:type_name -> edge.control.v1.BackboneLink
 	1,  // 21: edge.control.v1.Instruction.phase:type_name -> edge.control.v1.Phase
-	9,  // 22: edge.control.v1.Instruction.desired:type_name -> edge.control.v1.Version
-	20, // 23: edge.control.v1.Instruction.routing:type_name -> edge.control.v1.RoutingIntent
-	9,  // 24: edge.control.v1.Result.requested:type_name -> edge.control.v1.Version
-	9,  // 25: edge.control.v1.Result.active:type_name -> edge.control.v1.Version
+	10, // 22: edge.control.v1.Instruction.desired:type_name -> edge.control.v1.Version
+	21, // 23: edge.control.v1.Instruction.routing:type_name -> edge.control.v1.RoutingIntent
+	10, // 24: edge.control.v1.Result.requested:type_name -> edge.control.v1.Version
+	10, // 25: edge.control.v1.Result.active:type_name -> edge.control.v1.Version
 	2,  // 26: edge.control.v1.Result.state:type_name -> edge.control.v1.ResultState
-	22, // 27: edge.control.v1.Result.backbone_keys:type_name -> edge.control.v1.BackboneKey
-	39, // 28: edge.control.v1.Result.access:type_name -> edge.access.v1.AccessEvidence
-	25, // 29: edge.control.v1.Result.prefetches:type_name -> edge.control.v1.PrefetchResult
+	23, // 27: edge.control.v1.Result.backbone_keys:type_name -> edge.control.v1.BackboneKey
+	44, // 28: edge.control.v1.Result.access:type_name -> edge.access.v1.AccessEvidence
+	26, // 29: edge.control.v1.Result.prefetches:type_name -> edge.control.v1.PrefetchResult
 	3,  // 30: edge.control.v1.ReceiptAck.disposition:type_name -> edge.control.v1.Disposition
-	8,  // 31: edge.control.v1.ArtifactRequest.target:type_name -> edge.control.v1.Target
-	10, // 32: edge.control.v1.ArtifactRequest.session:type_name -> edge.control.v1.Session
-	31, // 33: edge.control.v1.UsageLines.lines:type_name -> edge.control.v1.UsageLine
+	9,  // 31: edge.control.v1.ArtifactRequest.target:type_name -> edge.control.v1.Target
+	11, // 32: edge.control.v1.ArtifactRequest.session:type_name -> edge.control.v1.Session
+	32, // 33: edge.control.v1.UsageLines.lines:type_name -> edge.control.v1.UsageLine
 	3,  // 34: edge.control.v1.UsageAck.disposition:type_name -> edge.control.v1.Disposition
-	36, // 35: edge.control.v1.Telemetry.health:type_name -> edge.control.v1.Health
-	34, // 36: edge.control.v1.Telemetry.inventory:type_name -> edge.control.v1.Inventory
-	35, // 37: edge.control.v1.Telemetry.resources:type_name -> edge.control.v1.ResourceUsage
-	10, // 38: edge.control.v1.Telemetry.session:type_name -> edge.control.v1.Session
-	9,  // 39: edge.control.v1.Health.active:type_name -> edge.control.v1.Version
-	0,  // 40: edge.control.v1.Health.module:type_name -> edge.control.v1.Module
-	37, // 41: edge.control.v1.Health.routing_peers:type_name -> edge.control.v1.RoutingPeerSample
-	5,  // 42: edge.control.v1.MachineControl.Enroll:input_type -> edge.control.v1.Enrollment
-	6,  // 43: edge.control.v1.MachineControl.Renew:input_type -> edge.control.v1.Renewal
-	13, // 44: edge.control.v1.MachineControl.Connect:input_type -> edge.control.v1.NodeFrame
-	27, // 45: edge.control.v1.MachineControl.Fetch:input_type -> edge.control.v1.ArtifactRequest
-	29, // 46: edge.control.v1.MachineControl.ReportUsage:input_type -> edge.control.v1.UsageBatch
-	33, // 47: edge.control.v1.MachineControl.ReportTelemetry:input_type -> edge.control.v1.Telemetry
-	7,  // 48: edge.control.v1.MachineControl.Enroll:output_type -> edge.control.v1.Certificate
-	7,  // 49: edge.control.v1.MachineControl.Renew:output_type -> edge.control.v1.Certificate
-	14, // 50: edge.control.v1.MachineControl.Connect:output_type -> edge.control.v1.ControlFrame
-	28, // 51: edge.control.v1.MachineControl.Fetch:output_type -> edge.control.v1.Chunk
-	32, // 52: edge.control.v1.MachineControl.ReportUsage:output_type -> edge.control.v1.UsageAck
-	38, // 53: edge.control.v1.MachineControl.ReportTelemetry:output_type -> edge.control.v1.TelemetryAck
-	48, // [48:54] is the sub-list for method output_type
-	42, // [42:48] is the sub-list for method input_type
-	42, // [42:42] is the sub-list for extension type_name
-	42, // [42:42] is the sub-list for extension extendee
-	0,  // [0:42] is the sub-list for field type_name
+	36, // 35: edge.control.v1.CDNAccessLines.lines:type_name -> edge.control.v1.CDNAccessLine
+	5,  // 36: edge.control.v1.CDNAccessLine.cache:type_name -> edge.control.v1.CDNAccessLine.CacheStatus
+	3,  // 37: edge.control.v1.CDNAccessAck.disposition:type_name -> edge.control.v1.Disposition
+	41, // 38: edge.control.v1.Telemetry.health:type_name -> edge.control.v1.Health
+	39, // 39: edge.control.v1.Telemetry.inventory:type_name -> edge.control.v1.Inventory
+	40, // 40: edge.control.v1.Telemetry.resources:type_name -> edge.control.v1.ResourceUsage
+	11, // 41: edge.control.v1.Telemetry.session:type_name -> edge.control.v1.Session
+	10, // 42: edge.control.v1.Health.active:type_name -> edge.control.v1.Version
+	0,  // 43: edge.control.v1.Health.module:type_name -> edge.control.v1.Module
+	42, // 44: edge.control.v1.Health.routing_peers:type_name -> edge.control.v1.RoutingPeerSample
+	6,  // 45: edge.control.v1.MachineControl.Enroll:input_type -> edge.control.v1.Enrollment
+	7,  // 46: edge.control.v1.MachineControl.Renew:input_type -> edge.control.v1.Renewal
+	14, // 47: edge.control.v1.MachineControl.Connect:input_type -> edge.control.v1.NodeFrame
+	28, // 48: edge.control.v1.MachineControl.Fetch:input_type -> edge.control.v1.ArtifactRequest
+	30, // 49: edge.control.v1.MachineControl.ReportUsage:input_type -> edge.control.v1.UsageBatch
+	38, // 50: edge.control.v1.MachineControl.ReportTelemetry:input_type -> edge.control.v1.Telemetry
+	34, // 51: edge.control.v1.MachineControl.ReportCDNAccess:input_type -> edge.control.v1.CDNAccessBatch
+	8,  // 52: edge.control.v1.MachineControl.Enroll:output_type -> edge.control.v1.Certificate
+	8,  // 53: edge.control.v1.MachineControl.Renew:output_type -> edge.control.v1.Certificate
+	15, // 54: edge.control.v1.MachineControl.Connect:output_type -> edge.control.v1.ControlFrame
+	29, // 55: edge.control.v1.MachineControl.Fetch:output_type -> edge.control.v1.Chunk
+	33, // 56: edge.control.v1.MachineControl.ReportUsage:output_type -> edge.control.v1.UsageAck
+	43, // 57: edge.control.v1.MachineControl.ReportTelemetry:output_type -> edge.control.v1.TelemetryAck
+	37, // 58: edge.control.v1.MachineControl.ReportCDNAccess:output_type -> edge.control.v1.CDNAccessAck
+	52, // [52:59] is the sub-list for method output_type
+	45, // [45:52] is the sub-list for method input_type
+	45, // [45:45] is the sub-list for extension type_name
+	45, // [45:45] is the sub-list for extension extendee
+	0,  // [0:45] is the sub-list for field type_name
 }
 
 func init() { file_control_proto_init() }
@@ -3388,8 +3790,8 @@ func file_control_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_control_proto_rawDesc), len(file_control_proto_rawDesc)),
-			NumEnums:      5,
-			NumMessages:   34,
+			NumEnums:      6,
+			NumMessages:   38,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

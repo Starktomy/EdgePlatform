@@ -282,8 +282,9 @@ var Workload_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	AgentIngest_SubmitUsage_FullMethodName  = "/edge.local.v1.AgentIngest/SubmitUsage"
-	AgentIngest_ReportHealth_FullMethodName = "/edge.local.v1.AgentIngest/ReportHealth"
+	AgentIngest_SubmitUsage_FullMethodName     = "/edge.local.v1.AgentIngest/SubmitUsage"
+	AgentIngest_SubmitCDNAccess_FullMethodName = "/edge.local.v1.AgentIngest/SubmitCDNAccess"
+	AgentIngest_ReportHealth_FullMethodName    = "/edge.local.v1.AgentIngest/ReportHealth"
 )
 
 // AgentIngestClient is the client API for AgentIngest service.
@@ -293,6 +294,7 @@ const (
 // The worker calls EdgeNode on a separate socket. Confirm only after durable handoff.
 type AgentIngestClient interface {
 	SubmitUsage(ctx context.Context, in *v1.UsageBatch, opts ...grpc.CallOption) (*v1.UsageAck, error)
+	SubmitCDNAccess(ctx context.Context, in *v1.CDNAccessBatch, opts ...grpc.CallOption) (*v1.CDNAccessAck, error)
 	ReportHealth(ctx context.Context, in *v1.Health, opts ...grpc.CallOption) (*HealthAck, error)
 }
 
@@ -308,6 +310,16 @@ func (c *agentIngestClient) SubmitUsage(ctx context.Context, in *v1.UsageBatch, 
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(v1.UsageAck)
 	err := c.cc.Invoke(ctx, AgentIngest_SubmitUsage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentIngestClient) SubmitCDNAccess(ctx context.Context, in *v1.CDNAccessBatch, opts ...grpc.CallOption) (*v1.CDNAccessAck, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(v1.CDNAccessAck)
+	err := c.cc.Invoke(ctx, AgentIngest_SubmitCDNAccess_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -331,6 +343,7 @@ func (c *agentIngestClient) ReportHealth(ctx context.Context, in *v1.Health, opt
 // The worker calls EdgeNode on a separate socket. Confirm only after durable handoff.
 type AgentIngestServer interface {
 	SubmitUsage(context.Context, *v1.UsageBatch) (*v1.UsageAck, error)
+	SubmitCDNAccess(context.Context, *v1.CDNAccessBatch) (*v1.CDNAccessAck, error)
 	ReportHealth(context.Context, *v1.Health) (*HealthAck, error)
 	mustEmbedUnimplementedAgentIngestServer()
 }
@@ -344,6 +357,9 @@ type UnimplementedAgentIngestServer struct{}
 
 func (UnimplementedAgentIngestServer) SubmitUsage(context.Context, *v1.UsageBatch) (*v1.UsageAck, error) {
 	return nil, status.Error(codes.Unimplemented, "method SubmitUsage not implemented")
+}
+func (UnimplementedAgentIngestServer) SubmitCDNAccess(context.Context, *v1.CDNAccessBatch) (*v1.CDNAccessAck, error) {
+	return nil, status.Error(codes.Unimplemented, "method SubmitCDNAccess not implemented")
 }
 func (UnimplementedAgentIngestServer) ReportHealth(context.Context, *v1.Health) (*HealthAck, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReportHealth not implemented")
@@ -387,6 +403,24 @@ func _AgentIngest_SubmitUsage_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AgentIngest_SubmitCDNAccess_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(v1.CDNAccessBatch)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentIngestServer).SubmitCDNAccess(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentIngest_SubmitCDNAccess_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentIngestServer).SubmitCDNAccess(ctx, req.(*v1.CDNAccessBatch))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AgentIngest_ReportHealth_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(v1.Health)
 	if err := dec(in); err != nil {
@@ -415,6 +449,10 @@ var AgentIngest_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SubmitUsage",
 			Handler:    _AgentIngest_SubmitUsage_Handler,
+		},
+		{
+			MethodName: "SubmitCDNAccess",
+			Handler:    _AgentIngest_SubmitCDNAccess_Handler,
 		},
 		{
 			MethodName: "ReportHealth",

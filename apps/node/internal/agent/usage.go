@@ -166,7 +166,8 @@ func validUsageBatch(batch *control.UsageBatch) bool {
 
 type usageIngestServer struct {
 	local.UnimplementedAgentIngestServer
-	queue *usageQueue
+	queue  *usageQueue
+	access *accessQueue
 }
 
 func (s *usageIngestServer) SubmitUsage(ctx context.Context, batch *control.UsageBatch) (*control.UsageAck, error) {
@@ -202,7 +203,7 @@ func (l privateIngestListener) Accept() (net.Conn, error) {
 	}
 }
 
-func serveUsageIngest(ctx context.Context, workerDir string, queue *usageQueue) error {
+func serveUsageIngest(ctx context.Context, workerDir string, queue *usageQueue, access *accessQueue) error {
 	socket := filepath.Join(workerDir, "ingest.sock")
 	if info, err := os.Lstat(socket); err == nil {
 		if info.Mode()&os.ModeSocket == 0 || !privateSocket(info) {
@@ -227,7 +228,7 @@ func serveUsageIngest(ctx context.Context, workerDir string, queue *usageQueue) 
 		grpc.MaxSendMsgSize(1<<20),
 		grpc.MaxConcurrentStreams(16),
 	)
-	local.RegisterAgentIngestServer(server, &usageIngestServer{queue: queue})
+	local.RegisterAgentIngestServer(server, &usageIngestServer{queue: queue, access: access})
 	stop := context.AfterFunc(ctx, server.Stop)
 	defer stop()
 	err = server.Serve(privateIngestListener{listener})

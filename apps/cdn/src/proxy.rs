@@ -1,4 +1,5 @@
 use crate::{
+    access::{AccessContext, AccessLogger, AccessRecord, CacheStatus},
     cache::{self, Cache, Fill, Key},
     snapshot::{Binding, Route, Runtime, dns_name},
 };
@@ -19,7 +20,7 @@ use pingora::{
 use std::{
     any::Any,
     sync::{Arc, atomic::Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone)]
@@ -80,17 +81,20 @@ pub struct Cdn {
     state: Arc<Runtime>,
     cache: Cache,
     metering: Arc<crate::metering::Metering>,
+    access: Arc<AccessLogger>,
 }
 impl Cdn {
     pub fn new(
         state: Arc<Runtime>,
         cache: Cache,
         metering: Arc<crate::metering::Metering>,
+        access: Arc<AccessLogger>,
     ) -> Self {
         Self {
             state,
             cache,
             metering,
+            access,
         }
     }
 }
@@ -108,6 +112,9 @@ pub struct Request {
     hit: bool,
     counted: Option<Arc<Runtime>>,
     internal_prefetch: bool,
+    access: Option<AccessContext>,
+    started: Option<Instant>,
+    cache_status: CacheStatus,
 }
 impl Drop for Request {
     fn drop(&mut self) {
@@ -172,6 +179,7 @@ impl ProxyHttp for Cdn {
         Request::default()
     }
     async fn request_filter(&self, s: &mut Session, c: &mut Request) -> Result<bool> {
+        c.started = Some(Instant::now());
         if self.state.draining.load(Ordering::Acquire) {
             return reject(s, 503).await;
         }
@@ -186,6 +194,13 @@ impl ProxyHttp for Cdn {
         let Some(route) = snap.route(&name) else {
             return reject(s, 421).await;
         };
+        if let Some(context) = snap.meter_context() {
+            c.access = Some(AccessContext {
+                assignment: context.assignment,
+                site: route.binding.site,
+                policy_revision: context.policy_revision,
+            });
+        }
         let identity = s
             .digest()
             .and_then(|d| d.ssl_digest.as_ref())
@@ -249,6 +264,7 @@ impl ProxyHttp for Cdn {
         {
             let cache_namespace = route.namespace_for_path(path);
             c.key = cache::key(s.req_header(), cache_namespace, &name);
+            c.cache_status = CacheStatus::Miss;
         }
         s.set_read_timeout(Some(Duration::from_secs(30)));
         s.set_write_timeout(Some(Duration::from_secs(30)));
@@ -260,6 +276,7 @@ impl ProxyHttp for Cdn {
         };
         if let Some(mut hit) = hit {
             c.hit = true;
+            c.cache_status = CacheStatus::Hit;
             let age = hit.age().to_string();
             hit.header.insert_header("Age", age)?;
             hit.header.insert_header("X-Edge-Cache", "HIT")?;
@@ -373,6 +390,13 @@ impl ProxyHttp for Cdn {
         h.remove_header("alt-svc");
         if let (Some(key), Some(route)) = (c.key, c.route.as_ref()) {
             c.fill = self.cache.begin(key, h, route.ttl);
+            if !c.hit {
+                c.cache_status = if c.fill.is_some() {
+                    CacheStatus::Miss
+                } else {
+                    CacheStatus::Bypass
+                };
+            }
         }
         if let (Some(route), Some(index)) = (c.route.as_ref(), c.origin_index) {
             let now = crate::snapshot::now_ms().max(0) as u64;
@@ -428,6 +452,26 @@ impl ProxyHttp for Cdn {
                 s.response_written().map_or(0, |h| h.status.as_u16()),
                 s.body_bytes_sent(),
                 c.hit
+            );
+        }
+        let response_status = s.response_written().map(|header| header.status.as_u16());
+        if !c.internal_prefetch
+            && let (Some(context), Some(status)) = (c.access, response_status)
+        {
+            let request = s.req_header();
+            self.access.record(
+                context,
+                AccessRecord {
+                    sampled_at_ms: crate::snapshot::now_ms().max(1),
+                    status,
+                    method: request.method.as_str().to_owned(),
+                    path: request.uri.path().to_owned(),
+                    delivered_bytes: s.body_bytes_sent() as u64,
+                    cache: c.cache_status,
+                    duration_ms: c.started.map_or(0, |started| {
+                        started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32
+                    }),
+                },
             );
         }
     }

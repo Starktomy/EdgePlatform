@@ -25,6 +25,7 @@ const (
 	MachineControl_Fetch_FullMethodName           = "/edge.control.v1.MachineControl/Fetch"
 	MachineControl_ReportUsage_FullMethodName     = "/edge.control.v1.MachineControl/ReportUsage"
 	MachineControl_ReportTelemetry_FullMethodName = "/edge.control.v1.MachineControl/ReportTelemetry"
+	MachineControl_ReportCDNAccess_FullMethodName = "/edge.control.v1.MachineControl/ReportCDNAccess"
 )
 
 // MachineControlClient is the client API for MachineControl service.
@@ -40,6 +41,7 @@ type MachineControlClient interface {
 	Fetch(ctx context.Context, in *ArtifactRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Chunk], error)
 	ReportUsage(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[UsageBatch, UsageAck], error)
 	ReportTelemetry(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[Telemetry, TelemetryAck], error)
+	ReportCDNAccess(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[CDNAccessBatch, CDNAccessAck], error)
 }
 
 type machineControlClient struct {
@@ -128,6 +130,19 @@ func (c *machineControlClient) ReportTelemetry(ctx context.Context, opts ...grpc
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type MachineControl_ReportTelemetryClient = grpc.ClientStreamingClient[Telemetry, TelemetryAck]
 
+func (c *machineControlClient) ReportCDNAccess(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[CDNAccessBatch, CDNAccessAck], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &MachineControl_ServiceDesc.Streams[4], MachineControl_ReportCDNAccess_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[CDNAccessBatch, CDNAccessAck]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type MachineControl_ReportCDNAccessClient = grpc.BidiStreamingClient[CDNAccessBatch, CDNAccessAck]
+
 // MachineControlServer is the server API for MachineControl service.
 // All implementations must embed UnimplementedMachineControlServer
 // for forward compatibility.
@@ -141,6 +156,7 @@ type MachineControlServer interface {
 	Fetch(*ArtifactRequest, grpc.ServerStreamingServer[Chunk]) error
 	ReportUsage(grpc.BidiStreamingServer[UsageBatch, UsageAck]) error
 	ReportTelemetry(grpc.ClientStreamingServer[Telemetry, TelemetryAck]) error
+	ReportCDNAccess(grpc.BidiStreamingServer[CDNAccessBatch, CDNAccessAck]) error
 	mustEmbedUnimplementedMachineControlServer()
 }
 
@@ -168,6 +184,9 @@ func (UnimplementedMachineControlServer) ReportUsage(grpc.BidiStreamingServer[Us
 }
 func (UnimplementedMachineControlServer) ReportTelemetry(grpc.ClientStreamingServer[Telemetry, TelemetryAck]) error {
 	return status.Error(codes.Unimplemented, "method ReportTelemetry not implemented")
+}
+func (UnimplementedMachineControlServer) ReportCDNAccess(grpc.BidiStreamingServer[CDNAccessBatch, CDNAccessAck]) error {
+	return status.Error(codes.Unimplemented, "method ReportCDNAccess not implemented")
 }
 func (UnimplementedMachineControlServer) mustEmbedUnimplementedMachineControlServer() {}
 func (UnimplementedMachineControlServer) testEmbeddedByValue()                        {}
@@ -258,6 +277,13 @@ func _MachineControl_ReportTelemetry_Handler(srv interface{}, stream grpc.Server
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type MachineControl_ReportTelemetryServer = grpc.ClientStreamingServer[Telemetry, TelemetryAck]
 
+func _MachineControl_ReportCDNAccess_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(MachineControlServer).ReportCDNAccess(&grpc.GenericServerStream[CDNAccessBatch, CDNAccessAck]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type MachineControl_ReportCDNAccessServer = grpc.BidiStreamingServer[CDNAccessBatch, CDNAccessAck]
+
 // MachineControl_ServiceDesc is the grpc.ServiceDesc for MachineControl service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -295,6 +321,12 @@ var MachineControl_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "ReportTelemetry",
 			Handler:       _MachineControl_ReportTelemetry_Handler,
+			ClientStreams: true,
+		},
+		{
+			StreamName:    "ReportCDNAccess",
+			Handler:       _MachineControl_ReportCDNAccess_Handler,
+			ServerStreams: true,
 			ClientStreams: true,
 		},
 	},

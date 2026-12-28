@@ -12,6 +12,7 @@ service MachineControl {
   rpc Fetch(ArtifactRequest) returns (stream Chunk);
   rpc ReportUsage(stream UsageBatch) returns (stream UsageAck);
   rpc ReportTelemetry(stream Telemetry) returns (TelemetryAck);
+  rpc ReportCDNAccess(stream CDNAccessBatch) returns (stream CDNAccessAck);
 }
 
 message Enrollment {
@@ -220,6 +221,37 @@ message UsageLine {
   bytes endpoint_id = 12;
 }
 message UsageAck { bytes batch_id = 1; Disposition disposition = 2; }
+// Durable, authenticated edge access records. Payload contains serialized
+// CDNAccessLines and stays byte-identical across retries.
+message CDNAccessBatch {
+  bytes batch_id = 1;
+  bytes assignment_id = 2;
+  bytes site_id = 3;
+  uint64 sequence = 4;
+  int64 from_unix_ms = 5;
+  int64 to_unix_ms = 6;
+  bytes payload = 7;
+  bytes payload_sha256 = 8;
+  uint64 policy_revision = 9;
+}
+message CDNAccessLines { repeated CDNAccessLine lines = 1; }
+message CDNAccessLine {
+  bytes request_id = 1;
+  int64 sampled_at_unix_ms = 2;
+  uint32 status = 3;
+  string method = 4;
+  string path = 5;
+  uint64 delivered_bytes = 6;
+  enum CacheStatus {
+    CACHE_STATUS_UNSPECIFIED = 0;
+    CACHE_STATUS_HIT = 1;
+    CACHE_STATUS_MISS = 2;
+    CACHE_STATUS_BYPASS = 3;
+  }
+  CacheStatus cache = 7;
+  uint32 duration_ms = 8;
+}
+message CDNAccessAck { bytes batch_id = 1; Disposition disposition = 2; }
 message Telemetry {
   bytes boot_id = 1;
   uint64 sequence = 2;

@@ -17,6 +17,7 @@ service Workload {
 // The worker calls EdgeNode on a separate socket. Confirm only after durable handoff.
 service AgentIngest {
   rpc SubmitUsage(edge.control.v1.UsageBatch) returns (edge.control.v1.UsageAck);
+  rpc SubmitCDNAccess(edge.control.v1.CDNAccessBatch) returns (edge.control.v1.CDNAccessAck);
   rpc ReportHealth(edge.control.v1.Health) returns (HealthAck);
 }
 message DescribeRequest {}

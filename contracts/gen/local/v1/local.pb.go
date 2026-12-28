@@ -640,9 +640,10 @@ const file_local_proto_rawDesc = "" +
 	"\aExecute\x12\x1d.edge.local.v1.ExecuteRequest\x1a\x17.edge.control.v1.Result\x12@\n" +
 	"\x05Probe\x12\x1b.edge.local.v1.ProbeRequest\x1a\x1a.edge.local.v1.ProbeResult\x12E\n" +
 	"\x06Status\x12\x1c.edge.local.v1.StatusRequest\x1a\x1d.edge.local.v1.StatusResponse\x12?\n" +
-	"\x05Drain\x12\x1b.edge.local.v1.DrainRequest\x1a\x19.edge.local.v1.DrainState2\x97\x01\n" +
+	"\x05Drain\x12\x1b.edge.local.v1.DrainRequest\x1a\x19.edge.local.v1.DrainState2\xea\x01\n" +
 	"\vAgentIngest\x12E\n" +
-	"\vSubmitUsage\x12\x1b.edge.control.v1.UsageBatch\x1a\x19.edge.control.v1.UsageAck\x12A\n" +
+	"\vSubmitUsage\x12\x1b.edge.control.v1.UsageBatch\x1a\x19.edge.control.v1.UsageAck\x12Q\n" +
+	"\x0fSubmitCDNAccess\x12\x1f.edge.control.v1.CDNAccessBatch\x1a\x1d.edge.control.v1.CDNAccessAck\x12A\n" +
 	"\fReportHealth\x12\x17.edge.control.v1.Health\x1a\x18.edge.local.v1.HealthAckB4Z2edge.local/platform/contracts/gen/local/v1;localv1b\x06proto3"
 
 var (
@@ -659,24 +660,26 @@ func file_local_proto_rawDescGZIP() []byte {
 
 var file_local_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_local_proto_goTypes = []any{
-	(*DescribeRequest)(nil), // 0: edge.local.v1.DescribeRequest
-	(*Capabilities)(nil),    // 1: edge.local.v1.Capabilities
-	(*ExecuteRequest)(nil),  // 2: edge.local.v1.ExecuteRequest
-	(*ProbeRequest)(nil),    // 3: edge.local.v1.ProbeRequest
-	(*ProbeResult)(nil),     // 4: edge.local.v1.ProbeResult
-	(*StatusRequest)(nil),   // 5: edge.local.v1.StatusRequest
-	(*StatusResponse)(nil),  // 6: edge.local.v1.StatusResponse
-	(*DrainRequest)(nil),    // 7: edge.local.v1.DrainRequest
-	(*DrainState)(nil),      // 8: edge.local.v1.DrainState
-	(*HealthAck)(nil),       // 9: edge.local.v1.HealthAck
-	(v1.Module)(0),          // 10: edge.control.v1.Module
-	(*v1.Instruction)(nil),  // 11: edge.control.v1.Instruction
-	(*v1.Version)(nil),      // 12: edge.control.v1.Version
-	(*v1.Health)(nil),       // 13: edge.control.v1.Health
-	(*v1.Target)(nil),       // 14: edge.control.v1.Target
-	(*v1.Result)(nil),       // 15: edge.control.v1.Result
-	(*v1.UsageBatch)(nil),   // 16: edge.control.v1.UsageBatch
-	(*v1.UsageAck)(nil),     // 17: edge.control.v1.UsageAck
+	(*DescribeRequest)(nil),   // 0: edge.local.v1.DescribeRequest
+	(*Capabilities)(nil),      // 1: edge.local.v1.Capabilities
+	(*ExecuteRequest)(nil),    // 2: edge.local.v1.ExecuteRequest
+	(*ProbeRequest)(nil),      // 3: edge.local.v1.ProbeRequest
+	(*ProbeResult)(nil),       // 4: edge.local.v1.ProbeResult
+	(*StatusRequest)(nil),     // 5: edge.local.v1.StatusRequest
+	(*StatusResponse)(nil),    // 6: edge.local.v1.StatusResponse
+	(*DrainRequest)(nil),      // 7: edge.local.v1.DrainRequest
+	(*DrainState)(nil),        // 8: edge.local.v1.DrainState
+	(*HealthAck)(nil),         // 9: edge.local.v1.HealthAck
+	(v1.Module)(0),            // 10: edge.control.v1.Module
+	(*v1.Instruction)(nil),    // 11: edge.control.v1.Instruction
+	(*v1.Version)(nil),        // 12: edge.control.v1.Version
+	(*v1.Health)(nil),         // 13: edge.control.v1.Health
+	(*v1.Target)(nil),         // 14: edge.control.v1.Target
+	(*v1.Result)(nil),         // 15: edge.control.v1.Result
+	(*v1.UsageBatch)(nil),     // 16: edge.control.v1.UsageBatch
+	(*v1.CDNAccessBatch)(nil), // 17: edge.control.v1.CDNAccessBatch
+	(*v1.UsageAck)(nil),       // 18: edge.control.v1.UsageAck
+	(*v1.CDNAccessAck)(nil),   // 19: edge.control.v1.CDNAccessAck
 }
 var file_local_proto_depIdxs = []int32{
 	10, // 0: edge.local.v1.Capabilities.module:type_name -> edge.control.v1.Module
@@ -693,16 +696,18 @@ var file_local_proto_depIdxs = []int32{
 	5,  // 11: edge.local.v1.Workload.Status:input_type -> edge.local.v1.StatusRequest
 	7,  // 12: edge.local.v1.Workload.Drain:input_type -> edge.local.v1.DrainRequest
 	16, // 13: edge.local.v1.AgentIngest.SubmitUsage:input_type -> edge.control.v1.UsageBatch
-	13, // 14: edge.local.v1.AgentIngest.ReportHealth:input_type -> edge.control.v1.Health
-	1,  // 15: edge.local.v1.Workload.Describe:output_type -> edge.local.v1.Capabilities
-	15, // 16: edge.local.v1.Workload.Execute:output_type -> edge.control.v1.Result
-	4,  // 17: edge.local.v1.Workload.Probe:output_type -> edge.local.v1.ProbeResult
-	6,  // 18: edge.local.v1.Workload.Status:output_type -> edge.local.v1.StatusResponse
-	8,  // 19: edge.local.v1.Workload.Drain:output_type -> edge.local.v1.DrainState
-	17, // 20: edge.local.v1.AgentIngest.SubmitUsage:output_type -> edge.control.v1.UsageAck
-	9,  // 21: edge.local.v1.AgentIngest.ReportHealth:output_type -> edge.local.v1.HealthAck
-	15, // [15:22] is the sub-list for method output_type
-	8,  // [8:15] is the sub-list for method input_type
+	17, // 14: edge.local.v1.AgentIngest.SubmitCDNAccess:input_type -> edge.control.v1.CDNAccessBatch
+	13, // 15: edge.local.v1.AgentIngest.ReportHealth:input_type -> edge.control.v1.Health
+	1,  // 16: edge.local.v1.Workload.Describe:output_type -> edge.local.v1.Capabilities
+	15, // 17: edge.local.v1.Workload.Execute:output_type -> edge.control.v1.Result
+	4,  // 18: edge.local.v1.Workload.Probe:output_type -> edge.local.v1.ProbeResult
+	6,  // 19: edge.local.v1.Workload.Status:output_type -> edge.local.v1.StatusResponse
+	8,  // 20: edge.local.v1.Workload.Drain:output_type -> edge.local.v1.DrainState
+	18, // 21: edge.local.v1.AgentIngest.SubmitUsage:output_type -> edge.control.v1.UsageAck
+	19, // 22: edge.local.v1.AgentIngest.SubmitCDNAccess:output_type -> edge.control.v1.CDNAccessAck
+	9,  // 23: edge.local.v1.AgentIngest.ReportHealth:output_type -> edge.local.v1.HealthAck
+	16, // [16:24] is the sub-list for method output_type
+	8,  // [8:16] is the sub-list for method input_type
 	8,  // [8:8] is the sub-list for extension type_name
 	8,  // [8:8] is the sub-list for extension extendee
 	0,  // [0:8] is the sub-list for field type_name

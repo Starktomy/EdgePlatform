@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod access;
 mod cache;
 mod control;
 mod disk;
@@ -156,6 +157,7 @@ fn main() -> Result<()> {
     };
     let meter = metering::Metering::open(&cfg.dir)?;
     let state = Arc::new(snapshot::Runtime::open(cfg)?);
+    let access = access::AccessLogger::open(&state.cfg.dir)?;
     let mut srv = Server::new_with_opt_and_conf(
         None,
         ServerConf {
@@ -175,7 +177,7 @@ fn main() -> Result<()> {
     tls.enable_h2();
     let mut http = pingora::proxy::http_proxy_service(
         &srv.configuration,
-        proxy::Cdn::new(state.clone(), cache, meter.clone()),
+        proxy::Cdn::new(state.clone(), cache, meter.clone(), access.clone()),
     );
     http.add_tls_with_settings(&listen, None, tls);
     srv.add_service(http);
@@ -195,6 +197,10 @@ fn main() -> Result<()> {
     srv.add_service(background_service(
         "edge-cdn-metering",
         metering::MeteringService { meter },
+    ));
+    srv.add_service(background_service(
+        "edge-cdn-access-log",
+        access::AccessLoggerService { logger: access },
     ));
     srv.run_forever()
 }

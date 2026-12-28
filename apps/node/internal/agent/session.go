@@ -94,6 +94,11 @@ func RunWithModules(ctx context.Context, dir, proxyDir, cdnDir, routingDir strin
 		return err
 	}
 	s.usage = usage
+	access, err := newAccessQueue(s.dir.Name())
+	if err != nil {
+		return err
+	}
+	s.access = access
 	ingestCtx, stopIngest := context.WithCancel(ctx)
 	var ingest sync.WaitGroup
 	for _, workerDir := range []string{proxyDir, cdnDir} {
@@ -103,7 +108,7 @@ func RunWithModules(ctx context.Context, dir, proxyDir, cdnDir, routingDir strin
 		ingest.Add(1)
 		go func(dir string) {
 			defer ingest.Done()
-			logUsageIngest(serveUsageIngest(ingestCtx, dir, usage))
+			logUsageIngest(serveUsageIngest(ingestCtx, dir, usage, access))
 		}(workerDir)
 	}
 	defer func() {
@@ -246,14 +251,19 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 	defer stopTelemetry()
 	go s.reportTelemetry(telemetryCtx, client, boot, w.Session)
 	uploadCtx, stopUpload := context.WithCancel(ctx)
-	uploadDone := make(chan struct{})
+	var uploadDone sync.WaitGroup
+	uploadDone.Add(2)
 	go func() {
-		defer close(uploadDone)
+		defer uploadDone.Done()
 		uploadUsage(uploadCtx, client, s.usage)
+	}()
+	go func() {
+		defer uploadDone.Done()
+		uploadAccess(uploadCtx, client, s.access)
 	}()
 	defer func() {
 		stopUpload()
-		<-uploadDone
+		uploadDone.Wait()
 	}()
 	// Exactly one reader; this goroutine remains the only sender and writer
 	// of persistent state. Bound the receive queue to a single control frame.

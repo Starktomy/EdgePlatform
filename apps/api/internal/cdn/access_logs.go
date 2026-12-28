@@ -7,10 +7,14 @@ import (
 )
 
 type AccessLog struct {
-	RequestID string `json:"request_id"`
-	Status    uint32 `json:"status"`
-	Path      string `json:"path"`
-	SampledAt string `json:"sampled_at"`
+	RequestID      string `json:"request_id"`
+	Status         uint32 `json:"status"`
+	Method         string `json:"method"`
+	Path           string `json:"path"`
+	DeliveredBytes uint64 `json:"delivered_bytes,string"`
+	Cache          string `json:"cache"`
+	DurationMillis uint32 `json:"duration_ms"`
+	SampledAt      string `json:"sampled_at"`
 }
 
 func validateAccessLogWindow(offset, limit int) error {
@@ -20,16 +24,17 @@ func validateAccessLogWindow(offset, limit int) error {
 	return nil
 }
 
-// accessLogsTx projects the control plane's immutable per-site audit records.
-// Raw edge traffic logs are not retained in the v1 database schema, so this
-// query intentionally exposes only request ID, outcome, action and timestamp.
+// accessLogsTx reads immutable access records that crossed the authenticated
+// worker-to-node and node-to-control paths. Control-plane audits never enter
+// this table and cannot be mistaken for user traffic.
 func accessLogsTx(ctx context.Context, tx *sql.Tx, orgID, siteID string, offset, limit int) ([]AccessLog, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(request_id)),action,
- DATE_FORMAT(recorded_at,'%Y-%m-%dT%H:%i:%s.%fZ')
- FROM platform_audit
- WHERE org_id=UNHEX(?) AND resource_id=UNHEX(?) AND action LIKE 'cdn.%'
- ORDER BY recorded_at DESC,id DESC
- LIMIT ? OFFSET ?`, orgID, siteID, limit, offset)
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(l.request_id)),l.status,l.method,CAST(l.path AS CHAR),
+ l.delivered_bytes,l.cache_state,l.duration_ms,DATE_FORMAT(l.sampled_at,'%Y-%m-%dT%H:%i:%s.%fZ')
+ FROM cdn_access_logs l JOIN cdn_access_batches b ON b.batch_id=l.batch_id
+ JOIN cdn_sites s ON s.id=b.site_id JOIN projects p ON p.id=s.project_id
+ WHERE b.site_id=UNHEX(?) AND p.org_id=UNHEX(?)
+ ORDER BY l.sampled_at DESC,b.batch_id DESC,l.ordinal DESC
+ LIMIT ? OFFSET ?`, siteID, orgID, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -37,10 +42,10 @@ func accessLogsTx(ctx context.Context, tx *sql.Tx, orgID, siteID string, offset,
 	out := make([]AccessLog, 0, limit)
 	for rows.Next() {
 		var item AccessLog
-		if err := rows.Scan(&item.RequestID, &item.Path, &item.SampledAt); err != nil {
+		if err := rows.Scan(&item.RequestID, &item.Status, &item.Method, &item.Path, &item.DeliveredBytes,
+			&item.Cache, &item.DurationMillis, &item.SampledAt); err != nil {
 			return nil, err
 		}
-		item.Status = 200
 		out = append(out, item)
 	}
 	return out, rows.Err()

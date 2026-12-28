@@ -151,7 +151,7 @@ func (s *state) connect(target string, enrolling bool) (*grpc.ClientConn, error)
 	return grpc.NewClient("passthrough:///"+target,
 		grpc.WithNoProxy(), grpc.WithTransportCredentials(credentials.NewTLS(config)),
 		grpc.WithDisableRetry(), grpc.WithDisableServiceConfig(),
-		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(256<<10), grpc.MaxCallSendMsgSize(256<<10)))
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(256<<10), grpc.MaxCallSendMsgSize(5<<20)))
 }
 
 func (s *store) exchange(ctx context.Context, token []byte) error {

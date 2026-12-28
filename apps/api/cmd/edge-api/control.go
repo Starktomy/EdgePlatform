@@ -11,6 +11,7 @@ import (
 	"io"
 	"time"
 
+	"edge.local/platform/apps/api/internal/cdnlogs"
 	"edge.local/platform/apps/api/internal/machineauth"
 	"edge.local/platform/apps/api/internal/machinestream"
 	"edge.local/platform/apps/api/internal/metering"
@@ -27,6 +28,7 @@ type controlAPI struct {
 	auth     *machineauth.Service
 	streams  *machinestream.Service
 	metering *metering.Service
+	cdnlogs  *cdnlogs.Service
 }
 
 // Only Enroll accepts server-authenticated TLS without a client certificate.
@@ -108,6 +110,45 @@ func (s *controlAPI) ReportUsage(stream pb.MachineControl_ReportUsageServer) err
 		cancel()
 		if err != nil {
 			return status.Error(codes.Unavailable, "usage storage unavailable")
+		}
+		if err = stream.Send(ack); err != nil {
+			return err
+		}
+	}
+}
+
+func (s *controlAPI) ReportCDNAccess(stream pb.MachineControl_ReportCDNAccessServer) error {
+	if s.cdnlogs == nil {
+		return status.Error(codes.FailedPrecondition, "CDN access storage unavailable")
+	}
+	cert, err := verifiedPeer(stream.Context())
+	if err != nil {
+		return err
+	}
+	var messages int
+	for {
+		batch, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		messages++
+		if messages > 256 {
+			return status.Error(codes.InvalidArgument, "too many CDN access batches")
+		}
+		ctx, cancel := context.WithTimeout(stream.Context(), 8*time.Second)
+		id, authErr := s.auth.Authenticate(ctx, cert)
+		var ack *pb.CDNAccessAck
+		if authErr == nil {
+			ack, err = s.cdnlogs.Ingest(ctx, id, batch)
+		} else {
+			err = authErr
+		}
+		cancel()
+		if err != nil {
+			return status.Error(codes.Unavailable, "CDN access storage unavailable")
 		}
 		if err = stream.Send(ack); err != nil {
 			return err
@@ -201,12 +242,13 @@ func newControlServer(db *sql.DB, authority tls.Certificate, roots *x509.CertPoo
 	roots.AddCert(ca)
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{serving},
 		ClientCAs: roots, ClientAuth: tls.VerifyClientCertIfGiven}
-	rpc := grpc.NewServer(grpc.Creds(credentials.NewTLS(cfg)), grpc.WaitForHandlers(true), grpc.MaxRecvMsgSize(256<<10), grpc.MaxSendMsgSize(256<<10),
+	rpc := grpc.NewServer(grpc.Creds(credentials.NewTLS(cfg)), grpc.WaitForHandlers(true), grpc.MaxRecvMsgSize(5<<20), grpc.MaxSendMsgSize(256<<10),
 		grpc.MaxConcurrentStreams(64), grpc.ConnectionTimeout(5*time.Second))
 	api := &controlAPI{
 		auth:     machineauth.NewWithRoots(db, ca, roots, signer, endpoints),
 		streams:  machinestream.NewWithSecret(db, owner, endpoints, 2*time.Second, 8*time.Second, secret),
 		metering: metering.New(db),
+		cdnlogs:  cdnlogs.New(db),
 	}
 	pb.RegisterMachineControlServer(rpc, api)
 
