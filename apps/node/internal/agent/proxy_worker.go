@@ -91,6 +91,9 @@ func installCDNCertificates(job workerJob, plain []byte) error {
 			len(material.Fingerprint) != sha256.Size*2 || material.Fingerprint != hex.EncodeToString(site.CertificateSha256) {
 			return errArtifact
 		}
+		if _, err = device.CheckServerCertificate(material.ChainPEM, material.PrivatePEM, site.CertificateSha256, site.VerifiedHosts, time.Now()); err != nil {
+			return errArtifact
+		}
 		if err = prepareWorker(job.dir); err != nil {
 			return err
 		}
@@ -263,7 +266,7 @@ func applyWorker(ctx context.Context, client pb.MachineControlClient, job worker
 	if err != nil {
 		return nil, err
 	}
-	// CDN v1 transfers only public routing metadata and certificate fingerprints over mTLS.
+	// Managed CDN key material is sealed to the machine inside the mTLS manifest.
 	plain := data
 	if i.Desired.Target.Module == pb.Module_PROXY || i.Desired.Target.Module == pb.Module_ROUTING {
 		plain, err = device.OpenProxy(data, ed25519.NewKeyFromSeed(job.seed), job.machine)
