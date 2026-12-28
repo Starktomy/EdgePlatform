@@ -166,6 +166,18 @@ func validateManifest(data, machine []byte, i *pb.Instruction, now time.Time) (t
 		}
 		return time.UnixMilli(m.ExpiresAtMs), nil
 	}
+	if i.Desired.Target.Module == pb.Module_ROUTING {
+		plan := m.GetRouting()
+		if plan == nil || m.ExpiresAtMs <= now.UnixMilli() || i.ExecuteBeforeUnix <= now.Unix() || !proto.Equal(plan.Intent, i.Routing) {
+			return time.Time{}, errArtifact
+		}
+		raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(plan)
+		content := sha256.Sum256(raw)
+		if err != nil || !bytes.Equal(content[:], i.Desired.ContentSha256) {
+			return time.Time{}, errArtifact
+		}
+		return time.UnixMilli(m.ExpiresAtMs), nil
+	}
 	if i.Desired.Target.Module != pb.Module_PROXY || m.GetProxy() == nil {
 		return time.Time{}, errArtifact
 	}
@@ -202,7 +214,7 @@ func applyWorker(ctx context.Context, client pb.MachineControlClient, job worker
 	}
 	// CDN v1 transfers only public routing metadata and certificate fingerprints over mTLS.
 	plain := data
-	if i.Desired.Target.Module == pb.Module_PROXY {
+	if i.Desired.Target.Module == pb.Module_PROXY || i.Desired.Target.Module == pb.Module_ROUTING {
 		plain, err = device.OpenProxy(data, ed25519.NewKeyFromSeed(job.seed), job.machine)
 		if err != nil {
 			return nil, errArtifact

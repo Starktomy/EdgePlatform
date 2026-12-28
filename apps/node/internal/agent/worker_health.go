@@ -33,6 +33,9 @@ var workerFeatureAllowlist = map[pb.Module]map[string]bool{
 		"cdn_https_v1": true, "http2": true, "tls": true,
 		"cache_memory": true, "cache_disk": true, "websocket": true,
 	},
+	pb.Module_ROUTING: {
+		"bird": true, "wireguard_kernel": true, "routing_v1": true,
+	},
 }
 
 func cloneTarget(target *pb.Target) *pb.Target {
@@ -50,7 +53,7 @@ func (s *store) rememberLoadedTargets() {
 	s.healthMu.Lock()
 	defer s.healthMu.Unlock()
 	s.workerTargets = make(map[pb.Module]*pb.Target)
-	for _, worker := range []*workerState{s.Proxy, s.CDN} {
+	for _, worker := range []*workerState{s.Proxy, s.CDN, s.Routing} {
 		if worker == nil || worker.Latest == nil || worker.Latest.Desired == nil || worker.Latest.Desired.Target == nil {
 			continue
 		}
@@ -207,6 +210,9 @@ func (s *store) workerHealth(ctx context.Context) []*pb.Health {
 	}
 	if s.cdnDir != "" {
 		requests = append(requests, request{pb.Module_CDN, s.cdnDir})
+	}
+	if s.routingDir != "" {
+		requests = append(requests, request{pb.Module_ROUTING, s.routingDir})
 	}
 	if len(requests) == 0 {
 		return nil

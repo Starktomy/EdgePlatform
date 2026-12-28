@@ -43,12 +43,14 @@ type state struct {
 	Pending    *application `json:",omitempty"`
 	CDN        *workerState `json:",omitempty"`
 	Proxy      *workerState `json:",omitempty"`
+	Routing    *workerState `json:",omitempty"`
 }
 
 type store struct {
 	dir               *os.File
 	proxyDir          string
 	cdnDir            string
+	routingDir        string
 	telemetrySequence atomic.Uint64
 	healthMu          sync.RWMutex
 	workerTargets     map[pb.Module]*pb.Target
@@ -118,7 +120,8 @@ func (s *store) load(create bool) error {
 	if s.Pending != nil && !s.Pending.valid() {
 		return errState
 	}
-	if s.Proxy != nil && !s.Proxy.valid(s.MachineID, s.Epoch, pb.Module_PROXY) || s.CDN != nil && !s.CDN.valid(s.MachineID, s.Epoch, pb.Module_CDN) {
+	if s.Proxy != nil && !s.Proxy.valid(s.MachineID, s.Epoch, pb.Module_PROXY) || s.CDN != nil && !s.CDN.valid(s.MachineID, s.Epoch, pb.Module_CDN) ||
+		s.Routing != nil && !s.Routing.valid(s.MachineID, s.Epoch, pb.Module_ROUTING) {
 		return errState
 	}
 	if len(s.MachineID) == 0 {

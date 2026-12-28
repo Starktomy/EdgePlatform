@@ -49,6 +49,7 @@ type session struct {
 	proxyRevision      uint64
 	proxyPending       *pb.Instruction
 	cdn                bool
+	routing            bool
 	cdnPending         *pb.Instruction
 	cdnRevision        uint64
 }

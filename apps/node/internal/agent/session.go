@@ -37,6 +37,10 @@ func RunWithProxy(ctx context.Context, dir, proxyDir string) error {
 
 // RunWithWorkers enables only the local modules explicitly selected at startup.
 func RunWithWorkers(ctx context.Context, dir, proxyDir, cdnDir string) error {
+	return RunWithModules(ctx, dir, proxyDir, cdnDir, "")
+}
+
+func RunWithModules(ctx context.Context, dir, proxyDir, cdnDir, routingDir string) error {
 	s, err := openStore(dir, false)
 	if err != nil {
 		return err
@@ -75,6 +79,15 @@ func RunWithWorkers(ctx context.Context, dir, proxyDir, cdnDir string) error {
 			}
 		}
 		s.cdnDir = cdnDir
+	}
+	if routingDir == "" && s.Routing != nil {
+		return errors.New("routing state requires --routing-state")
+	}
+	if routingDir != "" {
+		if err := prepareWorker(routingDir); err != nil {
+			return err
+		}
+		s.routingDir = routingDir
 	}
 	usage, err := newUsageQueue(s.dir.Name())
 	if err != nil {
@@ -194,7 +207,10 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 	if s.cdnDir != "" {
 		hello.Capabilities = append(hello.Capabilities, policy.CDNCapability)
 	}
-	for _, worker := range []*workerState{s.Proxy, s.CDN} {
+	if s.routingDir != "" {
+		hello.Capabilities = append(hello.Capabilities, "routing_bird_v1")
+	}
+	for _, worker := range []*workerState{s.Proxy, s.CDN, s.Routing} {
 		if worker == nil {
 			continue
 		}
@@ -290,7 +306,7 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 	// One background Fetch / Execute per module. The control loop owns
 	// all writes to state.json and the authenticated stream.
 	current := make(map[pb.Module]*pb.Instruction)
-	completed := make(chan workerOutcome, 2)
+	completed := make(chan workerOutcome, 3)
 	defer func() {
 		cancel()
 		for len(current) > 0 {
@@ -420,7 +436,7 @@ func (s *store) ack(a *pb.ReceiptAck) error {
 	default:
 		return errFrame
 	}
-	for _, w := range []*workerState{s.Proxy, s.CDN} {
+	for _, w := range []*workerState{s.Proxy, s.CDN, s.Routing} {
 		if ok, err := s.workerAck(w, a.ReceiptId); ok || err != nil {
 			return err
 		}

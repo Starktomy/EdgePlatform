@@ -15,17 +15,18 @@ import (
 )
 
 func command(ctx context.Context, args []string) error {
-	const usage = "usage: edge-node enroll --endpoints host:port[,host:port] --ca FILE --token-file FILE --state DIR | edge-node run --state DIR [--proxy-state PROXY_DIR] [--cdn-state CDN_DIR] | edge-node renew --state DIR"
+	const usage = "usage: edge-node enroll --endpoints host:port[,host:port] --ca FILE --token-file FILE --state DIR | edge-node run --state DIR [--proxy-state PROXY_DIR] [--cdn-state CDN_DIR] [--routing-state ROUTING_DIR] | edge-node renew --state DIR"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
 	flags := flag.NewFlagSet("edge-node", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	dir := flags.String("state", "", "private state directory")
-	var targets, ca, token, proxy, cdn string
+	var targets, ca, token, proxy, cdn, routing string
 	if args[0] == "run" {
 		flags.StringVar(&cdn, "cdn-state", "", "private edge-cdn worker directory")
 		flags.StringVar(&proxy, "proxy-state", "", "private edge-proxy worker directory")
+		flags.StringVar(&routing, "routing-state", "", "private edge-router worker directory")
 	}
 	if args[0] == "enroll" {
 		flags.StringVar(&targets, "endpoints", "", "control endpoints")
@@ -46,7 +47,7 @@ func command(ctx context.Context, args []string) error {
 	case "renew":
 		id, err = agent.Renew(ctx, *dir)
 	case "run":
-		return agent.RunWithWorkers(ctx, *dir, proxy, cdn)
+		return agent.RunWithModules(ctx, *dir, proxy, cdn, routing)
 	default:
 		return errors.New(usage)
 	}

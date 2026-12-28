@@ -44,8 +44,9 @@ func validCommand(i *pb.Instruction, machine []byte) bool {
 	v := i.GetDesired()
 	t := v.GetTarget()
 	proxy := t.GetModule() == pb.Module_PROXY && bytes.Equal(t.ResourceId, machine) && bytes.Equal(t.AssignmentId, machine)
-	return len(machine) == 16 && (proxy || policy.CDNTarget(t)) &&
-		i.Phase == pb.Phase_APPLY && i.Routing == nil && i.FullSnapshot && i.BaseRevision == 0 &&
+	routing := t.GetModule() == pb.Module_ROUTING && bytes.Equal(t.ResourceId, machine) && bytes.Equal(t.AssignmentId, machine) && i.Routing != nil
+	return len(machine) == 16 && (proxy || routing || policy.CDNTarget(t)) &&
+		i.Phase == pb.Phase_APPLY && (routing || i.Routing == nil) && i.FullSnapshot && i.BaseRevision == 0 &&
 		i.CoordinatorEpoch != 0 && v.Revision != 0 && len(v.ContentSha256) == sha256.Size &&
 		len(i.ArtifactSha256) == sha256.Size && len(i.ArtifactId) == 16 &&
 		len(i.JobId) == 16 && len(i.OperationId) == 16 && i.ExecuteBeforeUnix > 0 &&
@@ -60,6 +61,9 @@ func validWorkerResult(r *pb.Result, i *pb.Instruction, epoch uint64) bool {
 	}
 	if policy.CDNTarget(i.GetDesired().GetTarget()) {
 		return policy.ValidCDNReceipt(r, i)
+	}
+	if i.GetDesired().GetTarget().GetModule() == pb.Module_ROUTING && len(r.BackboneKeys) > 0 {
+		return false
 	}
 	switch r.State {
 	case pb.ResultState_VERIFIED:
@@ -123,8 +127,11 @@ func (s *store) workerAck(p *workerState, id []byte) (bool, error) {
 
 func (s *store) queueWorkerResult(r *pb.Result) error {
 	p := s.Proxy
-	if r.GetRequested().GetTarget().GetModule() == pb.Module_CDN {
+	switch r.GetRequested().GetTarget().GetModule() {
+	case pb.Module_CDN:
 		p = s.CDN
+	case pb.Module_ROUTING:
+		p = s.Routing
 	}
 	if p == nil {
 		return errFrame
@@ -137,7 +144,7 @@ func (s *store) queueWorkerResult(r *pb.Result) error {
 			return errFrame
 		}
 	}
-	for _, worker := range []*workerState{s.Proxy, s.CDN} {
+	for _, worker := range []*workerState{s.Proxy, s.CDN, s.Routing} {
 		if worker == nil {
 			continue
 		}
@@ -161,9 +168,11 @@ func (s *store) queueWorkerResult(r *pb.Result) error {
 
 func (s *store) startWorker(ctx context.Context, client pb.MachineControlClient, session *pb.Session, i *pb.Instruction, done chan<- workerOutcome) (bool, error) {
 	slot, dir := &s.Proxy, s.proxyDir
-	cdn := i.GetDesired().GetTarget().GetModule() == pb.Module_CDN
-	if cdn {
+	module := i.GetDesired().GetTarget().GetModule()
+	if module == pb.Module_CDN {
 		slot, dir = &s.CDN, s.cdnDir
+	} else if module == pb.Module_ROUTING {
+		slot, dir = &s.Routing, s.routingDir
 	}
 	if dir == "" || !validCommand(i, s.MachineID) || i.ExecuteBeforeUnix <= time.Now().Unix() {
 		return false, errRejected
@@ -207,8 +216,10 @@ func (s *store) startWorker(ctx context.Context, client pb.MachineControlClient,
 		result, err := applyWorker(ctx, client, job)
 		if errors.Is(err, errArtifact) {
 			code := "invalid_proxy_artifact"
-			if cdn {
+			if module == pb.Module_CDN {
 				code = "invalid_cdn_artifact"
+			} else if module == pb.Module_ROUTING {
+				code = "invalid_routing_artifact"
 			}
 			result = &pb.Result{ReceiptId: random(16), OperationId: i.OperationId, Requested: i.Desired,
 				State: pb.ResultState_FAILED, ErrorCode: code,
