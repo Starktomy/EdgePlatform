@@ -64,7 +64,7 @@ def database(stack, directory):
     return admin, app, query
 
 
-def certificates(path):
+def certificates(path, dns_names=()):
     path.mkdir(mode=0o700)
 
     def openssl(*args):
@@ -77,7 +77,8 @@ def certificates(path):
             '-addext', 'keyUsage=critical,keyCertSign,cRLSign')
     openssl('req', '-new', '-newkey', 'ed25519', '-nodes', '-subj', '/CN=localhost',
             '-keyout', 'server.key', '-out', 'server.csr')
-    write(path / 'ext', 'subjectAltName=DNS:localhost,IP:127.0.0.1\n'
+    sans = ['DNS:localhost', 'IP:127.0.0.1', *('DNS:' + name for name in dns_names)]
+    write(path / 'ext', 'subjectAltName=' + ','.join(sans) + '\n'
           'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n'
           'extendedKeyUsage=serverAuth\n')
     openssl('x509', '-req', '-in', 'server.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key',

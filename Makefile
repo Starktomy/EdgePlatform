@@ -33,8 +33,8 @@ integration: schema smoke
 	EDGE_COMMERCE_TEST_SOCKET="$${TEST_DB_SOCKET}" EDGE_CDN_TEST_SOCKET="$${TEST_DB_SOCKET}" \
 	go test -count=1 -race ./apps/api/...
 
-.PHONY: replica-smoke restore-smoke
-replica-smoke restore-smoke: web
+.PHONY: replica-smoke restore-smoke ingress-smoke
+replica-smoke restore-smoke ingress-smoke: web
 	@set -eu; dir="$$(mktemp -d)"; \
 	trap 'rm -f "$$dir/edge-api" "$$dir/edge-node"; rmdir "$$dir"' EXIT; \
 	go build -o "$$dir/edge-api" ./apps/api/cmd/edge-api; \
