@@ -270,7 +270,7 @@ func runControl(ctx context.Context, db *sql.DB, dir, index string) error {
 		return err
 	}
 	owner := randomKey()[:16]
-	secret, err := subscriptionSecret()
+	secret, err := controlSecret()
 	if err != nil {
 		return err
 	}
