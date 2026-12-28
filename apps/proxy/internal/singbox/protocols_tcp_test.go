@@ -21,11 +21,8 @@ import (
 	"time"
 
 	box "github.com/sagernet/sing-box"
-	"github.com/sagernet/sing-box/adapter/endpoint"
 	"github.com/sagernet/sing-box/adapter/inbound"
 	"github.com/sagernet/sing-box/adapter/outbound"
-	boxservice "github.com/sagernet/sing-box/adapter/service"
-	"github.com/sagernet/sing-box/dns"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/protocol/anytls"
 	"github.com/sagernet/sing-box/protocol/direct"
@@ -59,7 +56,7 @@ func startProtocolClient(t *testing.T, socksPort uint16, outboundConfig map[stri
 	out := outbound.NewRegistry()
 	direct.RegisterOutbound(out)
 	register(out)
-	ctx = box.Context(ctx, in, out, endpoint.NewRegistry(), dns.NewTransportRegistry(), boxservice.NewRegistry())
+	ctx = testBoxContext(ctx, in, out)
 	options, err := singjson.UnmarshalExtendedContext[option.Options](ctx, encoded)
 	if err != nil {
 		cancel()

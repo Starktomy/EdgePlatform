@@ -1,12 +1,13 @@
 # Third-party notices
 
 The optional subscription data plane in `internal/singbox` links
-`github.com/cedar2025/sing-box` at commit
-`2e665cb7e295` (`v1.14.0-alpha.2.0.20260316103356-2e665cb7e295`), a
-derivative of `github.com/sagernet/sing-box`. That upstream project is
-distributed under GPL-3.0-or-later and has additional name/association
-terms. The fork is pinned by `go.mod` and is not maintained in this
-repository.
+`github.com/Starktomy/sing-box` at commit
+`81c8d3aecb25` (`v1.14.12-0.20261228112128-81c8d3aecb25`), a
+derivative of `github.com/sagernet/sing-box` based on the official
+`stable` branch after v1.14.11. It retains the Cedar2025 Mieru protocol
+addition and multi-user update hooks. The upstream project is distributed
+under GPL-3.0-or-later and has additional name/association terms. The fork
+is pinned by `go.mod` and maintained in `Starktomy/sing-box`.
 
 Building and distributing the `edge-proxy` binary with this module creates
 GPL obligations for the resulting binary. Before a public release, the

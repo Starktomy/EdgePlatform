@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/buf"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
@@ -99,6 +100,11 @@ func (t *Tracker) RoutedPacketConnection(_ context.Context, conn N.PacketConn, m
 	t.udp[c] = struct{}{}
 	t.mu.Unlock()
 	return c
+}
+
+// RoutedFlow is unused because this worker exposes stream and packet listeners only.
+func (t *Tracker) RoutedFlow(_ context.Context, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) tun.FlowTracker {
+	return nil
 }
 
 func (c *trackedTCP) Read(p []byte) (int, error) {

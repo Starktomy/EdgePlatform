@@ -1,9 +1,25 @@
 package singbox
 
 import (
+	"context"
 	"reflect"
 	"testing"
+
+	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter/certificate"
+	"github.com/sagernet/sing-box/adapter/endpoint"
+	"github.com/sagernet/sing-box/adapter/inbound"
+	"github.com/sagernet/sing-box/adapter/outbound"
+	boxservice "github.com/sagernet/sing-box/adapter/service"
+	"github.com/sagernet/sing-box/dns"
+	dnslocal "github.com/sagernet/sing-box/dns/transport/local"
 )
+
+func testBoxContext(ctx context.Context, in *inbound.Registry, out *outbound.Registry) context.Context {
+	dnsRegistry := dns.NewTransportRegistry()
+	dnslocal.RegisterTransport(dnsRegistry)
+	return box.Context(ctx, in, out, endpoint.NewRegistry(), dnsRegistry, boxservice.NewRegistry(), certificate.NewRegistry())
+}
 
 func TestProtocolCapabilitiesAreExplicit(t *testing.T) {
 	if got := SupportedProtocols(); !reflect.DeepEqual(got, []string{"anytls", "hysteria", "hysteria2", "mieru", "naive", "shadowsocks", "trojan", "tuic", "vless", "vmess"}) {

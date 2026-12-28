@@ -26,11 +26,8 @@ import (
 	access "edge.local/platform/contracts/gen/access/v1"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	box "github.com/sagernet/sing-box"
-	"github.com/sagernet/sing-box/adapter/endpoint"
 	"github.com/sagernet/sing-box/adapter/inbound"
 	"github.com/sagernet/sing-box/adapter/outbound"
-	boxservice "github.com/sagernet/sing-box/adapter/service"
-	"github.com/sagernet/sing-box/dns"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/protocol/direct"
 	"github.com/sagernet/sing-box/protocol/hysteria"
@@ -246,7 +243,7 @@ func quicStartClient(t *testing.T, protocol string, socksPort, serverPort uint16
 	hysteria.RegisterOutbound(out)
 	hysteria2.RegisterOutbound(out)
 	tuic.RegisterOutbound(out)
-	ctx = box.Context(ctx, in, out, endpoint.NewRegistry(), dns.NewTransportRegistry(), boxservice.NewRegistry())
+	ctx = testBoxContext(ctx, in, out)
 	parsed, err := singjson.UnmarshalExtendedContext[option.Options](ctx, raw)
 	if err != nil {
 		cancel()

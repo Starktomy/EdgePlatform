@@ -12,11 +12,13 @@ import (
 
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/adapter/certificate"
 	"github.com/sagernet/sing-box/adapter/endpoint"
 	"github.com/sagernet/sing-box/adapter/inbound"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	boxservice "github.com/sagernet/sing-box/adapter/service"
 	"github.com/sagernet/sing-box/dns"
+	dnslocal "github.com/sagernet/sing-box/dns/transport/local"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/protocol/block"
 	"github.com/sagernet/sing-box/protocol/direct"
@@ -65,7 +67,9 @@ func newContext() (context.Context, context.CancelFunc) {
 	out := outbound.NewRegistry()
 	direct.RegisterOutbound(out)
 	block.RegisterOutbound(out)
-	ctx = box.Context(ctx, in, out, endpoint.NewRegistry(), dns.NewTransportRegistry(), boxservice.NewRegistry())
+	dnsRegistry := dns.NewTransportRegistry()
+	dnslocal.RegisterTransport(dnsRegistry)
+	ctx = box.Context(ctx, in, out, endpoint.NewRegistry(), dnsRegistry, boxservice.NewRegistry(), certificate.NewRegistry())
 	return ctx, cancel
 }
 

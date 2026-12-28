@@ -2,6 +2,8 @@
 
 > 评审日期为 2026-12-28。评审范围是 Xboard 体系中保留的十个非仅 Xray 协议，即 `vless`、`vmess`、`trojan`、`shadowsocks`、`hysteria` v1、`hysteria2`、`tuic`、`naive`、`anytls`、`mieru`。`xhttp` 等仅 Xray 支持的传输不在本文范围。本文依据公开规范、维护仓库、安全公告、学术测量和 EdgePlatform 当前工作树编写，不替代针对真实线路的持续对抗测试。
 
+> 依赖状态更新：评审时指出的 Cedar2025 旧 pin 已迁移到 `Starktomy/sing-box`，基线为官方 `stable` v1.14.11 之后的稳定提交，并保留 Mieru 与多用户更新补丁。下文涉及“当前”依赖的段落记录的是迁移前的评审状态。
+
 ## 结论摘要
 
 十种协议中，没有一种可以被称为“绝对安全”或“绝对不可检测”。需要优先处理的风险已经比较清楚。
@@ -9,11 +11,11 @@
 - **明确已经淘汰的是 Hysteria v1。** 官方仓库把它标为 `legacy`，并且与 Hysteria2 不兼容。新套餐不应再启用。来源见 [Hysteria README](https://github.com/apernet/hysteria#readme)、[Hysteria 2 vs 1](https://v2.hysteria.network/docs/misc/2-vs-1/)。
 - **已经公开确认存在协议设计问题的是旧版 Shadowsocks AEAD。** 官方问题单记录了跨连接重放、拼接与响应交换等可靠性缺陷，Xray 文档和 Shadowsocks 2022 规范也明确把它视为需要替代的旧设计。流密码则被实现方直接标为 `UNSAFE`。新用户应只允许 Shadowsocks 2022 AES-128/256。来源见 [Shadowsocks issue #183](https://github.com/shadowsocks/shadowsocks-org/issues/183)、[Xray Shadowsocks 文档](https://github.com/XTLS/Xray-docs-next/blob/main/docs/config/inbounds/shadowsocks.md)、[SIP022](https://shadowsocks.org/doc/sip022.html)、[shadowsocks-rust README](https://github.com/shadowsocks/shadowsocks-rust/blob/master/README.md)。
 - **明显老旧、只适合兼容而不是作为新用户默认的是 VMess。** Xray v1.5.1 发布说明已经明确提醒去掉 `alterID`，而当前 EdgePlatform 仍允许最大 65535。裸 VMess 也落在全加密流量被动识别的研究范围内。来源见 [Xray v1.5.1 发布说明](https://github.com/XTLS/Xray-docs-next/blob/main/docs/about/news.md)、[USENIX Security 2023](https://www.usenix.org/conference/usenixsecurity23/presentation/wu-mingshi)。
-- **维护或成熟度风险较高的是 Trojan、AnyTLS、Mieru 和 TUIC。** Trojan 官方实现自 2024-08 后没有新推送，AnyTLS 较年轻且维护者明确列出多项指纹弱点，Mieru 缺少独立公开审计且当前依赖的是明确声明“不保证全部 sing-box 功能”的 fork，TUIC 规范仓库自 2025-05 后没有新推送。这些不等于已经发现可利用漏洞，但不适合在缺少灰度与回退时作为唯一公共入口。来源见 [Trojan commits](https://github.com/trojan-gfw/trojan/commits/master/)、[AnyTLS FAQ](https://github.com/anytls/anytls-go/blob/main/docs/faq.md)、[cedar2025/sing-box README](https://github.com/cedar2025/sing-box/blob/testing/README.md)、[TUIC commits](https://github.com/tuic-protocol/tuic/commits/master/)。
+- **维护或成熟度风险较高的是 Trojan、AnyTLS、Mieru 和 TUIC。** Trojan 官方实现自 2024-08 后没有新推送，AnyTLS 较年轻且维护者明确列出多项指纹弱点，Mieru 缺少独立公开审计，评审时还依赖明确声明“不保证全部 sing-box 功能”的 fork，TUIC 规范仓库自 2025-05 后没有新推送。这些不等于已经发现可利用漏洞，但不适合在缺少灰度与回退时作为唯一公共入口。来源见 [Trojan commits](https://github.com/trojan-gfw/trojan/commits/master/)、[AnyTLS FAQ](https://github.com/anytls/anytls-go/blob/main/docs/faq.md)、[cedar2025/sing-box README](https://github.com/cedar2025/sing-box/blob/testing/README.md)、[TUIC commits](https://github.com/tuic-protocol/tuic/commits/master/)。
 - **最容易因部署配置而直接失效的是 VLESS 的 `security=none` 和 VMess 的明文传输模式。** VLESS 官方要求公网必须使用 TLS、Reality 或 VLESS Encryption。当前 EdgePlatform 的 VLESS 与 VMess handler 仍接受传输层 `none`，必须由生产策略层硬拒绝。来源见 [Xray VLESS 文档](https://github.com/XTLS/Xray-docs-next/blob/main/docs/config/inbounds/vless.md)、[VLESS handler](../../apps/proxy/internal/singbox/protocols.go)、[VMess handler](../../apps/proxy/internal/singbox/protocol_vmess.go)。
 - **UDP/QUIC 协议必须作为独立产品档位，而不是唯一出口。** Hysteria2 与 TUIC 都面临 UDP/QUIC 被限速、丢弃或阻断的风险。Hysteria 官方文档也说明部分网络会阻断 HTTP/3，并提供 Salamander 混淆作为应对。来源见 [Hysteria About HTTP/3](https://v2.hysteria.network/docs/misc/About-HTTP3/)、[Hysteria full server config](https://v2.hysteria.network/docs/advanced/Full-Server-Config/)、[USENIX Security 2025](https://www.usenix.org/conference/usenixsecurity25/presentation/zohaib)。
 - **TLS 套 TLS 能提高伪装质量，但不能消除被动指纹。** VLESS、Trojan、AnyTLS、Naive 都存在包装真实 TLS 的场景。USENIX Security 2024 论文表明，封装在另一层 TLS 中的握手仍能被统计分类器识别。来源见 [USENIX Security 2024](https://www.usenix.org/conference/usenixsecurity24/presentation/xue-fingerprinting)。
-- **当前最大的系统性风险在依赖基线，而不是单个协议代码。** EdgePlatform 固定了 2026-03 的 `cedar2025/sing-box`，而上游在 2026-12-23 已经发布 v1.14.11。当前 pin 没有包含之后针对 AnyTLS、Naive、VMess/VLESS、Shadowsocks、TLS 热重载、协议填充和输入校验的修复。来源见 [EdgePlatform go.mod](../../apps/proxy/go.mod)、[上游最新版本](https://github.com/SagerNet/sing-box/releases/tag/v1.14.11)、[上游提交历史](https://github.com/SagerNet/sing-box/commits/dev/)。
+- **评审时最大的系统性风险在依赖基线，而不是单个协议代码。** EdgePlatform 当时固定了 2026-03 的 `cedar2025/sing-box`，而上游在 2026-12-23 已经发布 v1.14.11。当前 pin 没有包含之后针对 AnyTLS、Naive、VMess/VLESS、Shadowsocks、TLS 热重载、协议填充和输入校验的修复。来源见 [EdgePlatform go.mod](../../apps/proxy/go.mod)、[上游最新版本](https://github.com/SagerNet/sing-box/releases/tag/v1.14.11)、[上游提交历史](https://github.com/SagerNet/sing-box/commits/dev/)。
 
 ## 协议结论表
 
@@ -51,13 +53,14 @@
 3. **主动探测防御不是协议名的同义词。** Frolov 等人早在 NDSS 2020 就证明，被标为 probe-resistant 的代理仍可因少量探测连接产生的 TCP 行为差异被识别。服务端必须让未认证连接与真实回落站点保持可观察的一致性。来源见 [NDSS 2020](https://www.ndss-symposium.org/ndss-paper/detecting-probe-resistant-proxies/)。
 4. **QUIC 与 SNI 组合有独立封锁面。** Zohaib 等人在 USENIX Security 2025 研究了 GFW 基于 SNI 的 QUIC 封锁，并分析了 QUIC Initial 过滤。该结论不能自动套用到所有国家的运营商，但足以支持“UDP/QUIC 必须有 TCP 回退”的产品要求。来源见 [USENIX Security 2025](https://www.usenix.org/conference/usenixsecurity25/presentation/zohaib)。
 
-## 当前实现与依赖基线
+## 实现与依赖基线
 
 EdgePlatform 当前已经注册并测试十个协议。协议 handler 位于 [protocols.go](../../apps/proxy/internal/singbox/protocols.go)、[protocol_vmess.go](../../apps/proxy/internal/singbox/protocol_vmess.go)、[protocol_trojan.go](../../apps/proxy/internal/singbox/protocol_trojan.go)、[protocol_shadowsocks.go](../../apps/proxy/internal/singbox/protocol_shadowsocks.go)、[protocols_quic.go](../../apps/proxy/internal/singbox/protocols_quic.go)、[protocol_naive.go](../../apps/proxy/internal/singbox/protocol_naive.go)、[protocol_anytls.go](../../apps/proxy/internal/singbox/protocol_anytls.go) 和 [protocol_mieru.go](../../apps/proxy/internal/singbox/protocol_mieru.go)。
 
-当前关键依赖如下，均以 [apps/proxy/go.mod](../../apps/proxy/go.mod) 为准。
+评审时的关键依赖如下，均以当时的 `apps/proxy/go.mod` 为准；现已完成下述迁移。
 
-- `github.com/sagernet/sing-box` 被替换为 `github.com/cedar2025/sing-box v1.14.0-alpha.2.0.20260316103356-2e665cb7e295`。
+- 评审时 `github.com/sagernet/sing-box` 被替换为 `github.com/cedar2025/sing-box v1.14.0-alpha.2.0.20260316103356-2e665cb7e295`。
+- 现已替换为 `github.com/Starktomy/sing-box v1.14.12-0.20261228112128-81c8d3aecb25`，基于官方 `stable` 的 v1.14.11 后续稳定提交。
 - `github.com/sagernet/sing` 为 `v0.8.2`，`sing-quic` 为 `v0.6.0`。
 - `github.com/anytls/sing-anytls` 为 `v0.0.11`。
 - `github.com/enfein/mieru/v3` 为 `v3.29.0`，而上游最新 release 为 v3.41.0，发布于 2026-12-14。
@@ -249,7 +252,7 @@ EdgePlatform 当前已经注册并测试十个协议。协议 handler 位于 [pr
 
 ### 依赖治理
 
-1. **停止把所有协议绑死在 2026-03 的 fork。** 至少为九个上游已支持协议建立升级路径，目标是把 `sing-box` 恢复到上游稳定版。若 Mieru 仍需保留，则给 Mieru 单独 worker 或单独维护分支，避免一个实验协议阻塞 TLS、QUIC、VMess、Shadowsocks 和 AnyTLS 的安全修复。来源见 [EdgePlatform go.mod](../../apps/proxy/go.mod)、[v1.14.11](https://github.com/SagerNet/sing-box/releases/tag/v1.14.11)、[cedar2025/sing-box README](https://github.com/cedar2025/sing-box/blob/testing/README.md)。
+1. **停止把所有协议绑死在 2026-03 的 fork（已完成）。** 至少为九个上游已支持协议建立升级路径，目标是把 `sing-box` 恢复到上游稳定版。若 Mieru 仍需保留，则给 Mieru 单独 worker 或单独维护分支，避免一个实验协议阻塞 TLS、QUIC、VMess、Shadowsocks 和 AnyTLS 的安全修复。来源见 [EdgePlatform go.mod](../../apps/proxy/go.mod)、[v1.14.11](https://github.com/SagerNet/sing-box/releases/tag/v1.14.11)、[cedar2025/sing-box README](https://github.com/cedar2025/sing-box/blob/testing/README.md)。
 2. **引入依赖准入检查。** 发布前执行 OSV、`govulncheck` 和 GitHub Advisory 检查，记录 SBOM，归档每个发布对应的协议库版本。对候选版本的差异做协议层回归，至少覆盖 AnyTLS、Naive、VMess/VLESS、Shadowsocks 和 TLS 热重载。
 3. **为高风险解析面做 fuzz。** QUIC datagram 大小、UDP 分片、HTTP header、padding 长度、认证前命令和 session 关闭竞态是最值得优先覆盖的输入。来源见 [GHSA-qh5x-rfwf-rvfv](https://github.com/apernet/hysteria/security/advisories/GHSA-qh5x-rfwf-rvfv)、[GHSA-jqc5-2p7q-fqfc](https://github.com/apernet/hysteria/security/advisories/GHSA-jqc5-2p7q-fqfc)、[GHSA-9fw6-xgg2-mq9q](https://github.com/apernet/hysteria/security/advisories/GHSA-9fw6-xgg2-mq9q)。
 4. **维护策略与真实测试线。** 任何协议都不能仅凭论文或仓库自述获得“不可检测”标签。应在不同运营商、不同时间段验证 TLS 握手、连接建立、首包长度、UDP 可达性、SNI 与持续传输表现，并把测试结果与协议版本、客户端指纹绑定。

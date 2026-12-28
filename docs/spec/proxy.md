@@ -49,7 +49,7 @@ EdgeAPI → MachineControl.Connect / Fetch → edge-node
 
 ### 测试条件和复现
 
-AMD EPYC 7643、Linux amd64、Go 1.27.4、默认构建标签。固定 Xboard-Node `0a29338e1f102a462363ce3527417029f89bab28`、cedar2025/sing-box `2e665cb7e295` 和 cedar2025/Xray-core `f47935539965`。服务端各固定在相同的 2 个 CPU 上，客户端和本地数据源使用另一组 3 个 CPU。系统其他任务仍可能调度。每次独立启动，用户列表生成完毕后测 Start，不含进程加载。空载与保持连接测量前强制 GC 和释放空闲页。预热 0.5 秒，采样 2.5 秒，读取 /proc 进程 RSS、用户态与内核态 CPU 时间。回环网络无默认出口的日志来自测试命名空间。
+基准测试使用 AMD EPYC 7643、Linux amd64、Go 1.27.4、默认构建标签。固定 Xboard-Node `0a29338e1f102a462363ce3527417029f89bab28`、cedar2025/sing-box `2e665cb7e295` 和 cedar2025/Xray-core `f47935539965`。服务端各固定在相同的 2 个 CPU 上，客户端和本地数据源使用另一组 3 个 CPU。系统其他任务仍可能调度。每次独立启动，用户列表生成完毕后测 Start，不含进程加载。空载与保持连接测量前强制 GC 和释放空闲页。预热 0.5 秒，采样 2.5 秒，读取 /proc 进程 RSS、用户态与内核态 CPU 时间。回环网络无默认出口的日志来自测试命名空间。
 
 [原始 20 行数据](../reference/proxybench/results.csv) 与 [复现脚本](../reference/proxybench/run.sh) 一起保存。在上述固定提交的干净上游检出目录中执行脚本绝对路径。需 Linux、Go、Python、至少五个可用逻辑 CPU、taskset、iproute2 和可创建隔离网络命名空间的权限。脚本用 Go overlay 注入合成用户与本机负载，不修改上游源码。禁止去掉命名空间保护。此测试不属于默认 CI。
 
@@ -57,7 +57,7 @@ AMD EPYC 7643、Linux amd64、Go 1.27.4、默认构建标签。固定 Xboard-Nod
 
 ### 当前开发实现
 
-`apps/proxy/internal/singbox` 使用 cedar2025 fork 的最小协议注册表。当前注册并覆盖 Xboard 可用的十个订阅协议：VLESS、VMess、Trojan、Shadowsocks、Hysteria、Hysteria2、TUIC、Naive、AnyTLS、Mieru。VLESS/VMess/Trojan 支持 TCP、WebSocket、gRPC、HTTP 与 HTTPUpgrade 传输组合；Shadowsocks、Mieru 支持 TCP/UDP 入口；Hysteria、Hysteria2、TUIC 使用 QUIC/UDP 入口和 TLS；Naive、AnyTLS 使用 TCP/TLS。仅另一核心支持的传输继续由共享准入策略排除，不进入配置、订阅输出或 worker 能力。
+`apps/proxy/internal/singbox` 使用 `Starktomy/sing-box` 的最小协议注册表；该 fork 基于官方稳定版并保留 Cedar2025 的 Mieru 与多用户更新扩展。当前注册并覆盖 Xboard 可用的十个订阅协议：VLESS、VMess、Trojan、Shadowsocks、Hysteria、Hysteria2、TUIC、Naive、AnyTLS、Mieru。VLESS/VMess/Trojan 支持 TCP、WebSocket、gRPC、HTTP 与 HTTPUpgrade 传输组合；Shadowsocks、Mieru 支持 TCP/UDP 入口；Hysteria、Hysteria2、TUIC 使用 QUIC/UDP 入口和 TLS；Naive、AnyTLS 使用 TCP/TLS。仅另一核心支持的传输继续由共享准入策略排除，不进入配置、订阅输出或 worker 能力。
 
 协议材料由 `contracts/proxyidentity` 生成，worker 只接受契约允许的 UUID、密码、Shadowsocks key 和用户名/密码编码。每个入站使用本机私有证书目录或由设备加密制品携带的服务端参数；用户流量由自定义连接跟踪器统计，用户键包含主体与凭据代次。当前只有 VLESS 开启无中断用户热更新；其余协议因上游更新接口存在会话/并发边界，采用完整实例重建以关闭旧连接并阻止撤权用户继续使用。上游 AnyTLS 客户端存在已知的会话关闭竞态，因此真实 AnyTLS 客户端连通性用例不在 `-race` 模式执行，服务端与全部协议的非竞态真实连接用例必须通过。Reality 的参数构建和拒绝校验已实现，但尚未完成真实 Reality 客户端握手验收，暂不宣称生产就绪。
 

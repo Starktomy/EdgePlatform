@@ -13,11 +13,13 @@ import (
 	control "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
 	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter/certificate"
 	"github.com/sagernet/sing-box/adapter/endpoint"
 	"github.com/sagernet/sing-box/adapter/inbound"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	boxservice "github.com/sagernet/sing-box/adapter/service"
 	"github.com/sagernet/sing-box/dns"
+	dnslocal "github.com/sagernet/sing-box/dns/transport/local"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/protocol/direct"
 	"github.com/sagernet/sing-box/protocol/socks"
@@ -77,6 +79,12 @@ func sbPlan(f *fixture, revision, generation uint64, port uint16, uuid string) *
 	}
 }
 
+func testBoxContext(ctx context.Context, in *inbound.Registry, out *outbound.Registry) context.Context {
+	dnsRegistry := dns.NewTransportRegistry()
+	dnslocal.RegisterTransport(dnsRegistry)
+	return box.Context(ctx, in, out, endpoint.NewRegistry(), dnsRegistry, boxservice.NewRegistry(), certificate.NewRegistry())
+}
+
 func sbClient(t *testing.T, socksPort, serverPort uint16, uuid string) (*box.Box, func()) {
 	t.Helper()
 	raw := fmt.Sprintf(`{"log":{"disabled":true},"inbounds":[{"type":"socks","tag":"socks-in","listen":"127.0.0.1","listen_port":%d}],"outbounds":[{"type":"vless","tag":"vless-out","server":"127.0.0.1","server_port":%d,"uuid":%q}],"route":{"final":"vless-out"}}`, socksPort, serverPort, uuid)
@@ -86,7 +94,7 @@ func sbClient(t *testing.T, socksPort, serverPort uint16, uuid string) (*box.Box
 	out := outbound.NewRegistry()
 	vless.RegisterOutbound(out)
 	direct.RegisterOutbound(out)
-	ctx = box.Context(ctx, in, out, endpoint.NewRegistry(), dns.NewTransportRegistry(), boxservice.NewRegistry())
+	ctx = testBoxContext(ctx, in, out)
 	options, err := singjson.UnmarshalExtendedContext[option.Options](ctx, []byte(raw))
 	if err != nil {
 		cancel()

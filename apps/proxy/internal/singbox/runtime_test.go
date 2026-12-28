@@ -23,11 +23,8 @@ import (
 	access "edge.local/platform/contracts/gen/access/v1"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	box "github.com/sagernet/sing-box"
-	"github.com/sagernet/sing-box/adapter/endpoint"
 	"github.com/sagernet/sing-box/adapter/inbound"
 	"github.com/sagernet/sing-box/adapter/outbound"
-	boxservice "github.com/sagernet/sing-box/adapter/service"
-	"github.com/sagernet/sing-box/dns"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/protocol/direct"
 	"github.com/sagernet/sing-box/protocol/socks"
@@ -127,7 +124,7 @@ func startClient(t *testing.T, socksPort, serverPort uint16, user, certPath stri
 	out := outbound.NewRegistry()
 	vless.RegisterOutbound(out)
 	direct.RegisterOutbound(out)
-	ctx = box.Context(ctx, in, out, endpoint.NewRegistry(), dns.NewTransportRegistry(), boxservice.NewRegistry())
+	ctx = testBoxContext(ctx, in, out)
 	options, err := singjson.UnmarshalExtendedContext[option.Options](ctx, []byte(raw))
 	if err != nil {
 		cancel()
