@@ -284,6 +284,7 @@ type RouterPlan struct {
 	RpkiPolicyRef      []byte                 `protobuf:"bytes,9,opt,name=rpki_policy_ref,json=rpkiPolicyRef,proto3" json:"rpki_policy_ref,omitempty"`
 	OriginPolicyRef    []byte                 `protobuf:"bytes,10,opt,name=origin_policy_ref,json=originPolicyRef,proto3" json:"origin_policy_ref,omitempty"`
 	FibMode            string                 `protobuf:"bytes,11,opt,name=fib_mode,json=fibMode,proto3" json:"fib_mode,omitempty"`
+	OriginPrefixes     []string               `protobuf:"bytes,12,rep,name=origin_prefixes,json=originPrefixes,proto3" json:"origin_prefixes,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -388,6 +389,13 @@ func (x *RouterPlan) GetFibMode() string {
 	return ""
 }
 
+func (x *RouterPlan) GetOriginPrefixes() []string {
+	if x != nil {
+		return x.OriginPrefixes
+	}
+	return nil
+}
+
 type Peer struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Id              []byte                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -399,6 +407,10 @@ type Peer struct {
 	ImportPolicyRef []byte                 `protobuf:"bytes,7,opt,name=import_policy_ref,json=importPolicyRef,proto3" json:"import_policy_ref,omitempty"`
 	ExportPolicyRef []byte                 `protobuf:"bytes,8,opt,name=export_policy_ref,json=exportPolicyRef,proto3" json:"export_policy_ref,omitempty"`
 	SealedAuth      []byte                 `protobuf:"bytes,9,opt,name=sealed_auth,json=sealedAuth,proto3" json:"sealed_auth,omitempty"`
+	Password        string                 `protobuf:"bytes,10,opt,name=password,proto3" json:"password,omitempty"`
+	ImportPrefixes  []string               `protobuf:"bytes,11,rep,name=import_prefixes,json=importPrefixes,proto3" json:"import_prefixes,omitempty"`
+	ExportPrefixes  []string               `protobuf:"bytes,12,rep,name=export_prefixes,json=exportPrefixes,proto3" json:"export_prefixes,omitempty"`
+	Bfd             bool                   `protobuf:"varint,13,opt,name=bfd,proto3" json:"bfd,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -496,6 +508,34 @@ func (x *Peer) GetSealedAuth() []byte {
 	return nil
 }
 
+func (x *Peer) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+func (x *Peer) GetImportPrefixes() []string {
+	if x != nil {
+		return x.ImportPrefixes
+	}
+	return nil
+}
+
+func (x *Peer) GetExportPrefixes() []string {
+	if x != nil {
+		return x.ExportPrefixes
+	}
+	return nil
+}
+
+func (x *Peer) GetBfd() bool {
+	if x != nil {
+		return x.Bfd
+	}
+	return false
+}
+
 type Link struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Intent          *v1.BackboneLink       `protobuf:"bytes,1,opt,name=intent,proto3" json:"intent,omitempty"`
@@ -505,6 +545,7 @@ type Link struct {
 	Mtu             uint32                 `protobuf:"varint,5,opt,name=mtu,proto3" json:"mtu,omitempty"`
 	AllowedPrefixes []string               `protobuf:"bytes,6,rep,name=allowed_prefixes,json=allowedPrefixes,proto3" json:"allowed_prefixes,omitempty"`
 	LocalAddress    string                 `protobuf:"bytes,7,opt,name=local_address,json=localAddress,proto3" json:"local_address,omitempty"`
+	PrivateKey      []byte                 `protobuf:"bytes,8,opt,name=private_key,json=privateKey,proto3" json:"private_key,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -586,6 +627,13 @@ func (x *Link) GetLocalAddress() string {
 		return x.LocalAddress
 	}
 	return ""
+}
+
+func (x *Link) GetPrivateKey() []byte {
+	if x != nil {
+		return x.PrivateKey
+	}
+	return nil
 }
 
 type CDNPlan struct {
@@ -1321,7 +1369,7 @@ const file_artifact_proto_rawDesc = "" +
 	"\tTransport\x12\v\n" +
 	"\aUNKNOWN\x10\x00\x12\a\n" +
 	"\x03TCP\x10\x01\x12\a\n" +
-	"\x03UDP\x10\x02\"\xae\x03\n" +
+	"\x03UDP\x10\x02\"\xd7\x03\n" +
 	"\n" +
 	"RouterPlan\x126\n" +
 	"\x06intent\x18\x01 \x01(\v2\x1e.edge.control.v1.RoutingIntentR\x06intent\x120\n" +
@@ -1335,7 +1383,8 @@ const file_artifact_proto_rawDesc = "" +
 	"\x0frpki_policy_ref\x18\t \x01(\fR\rrpkiPolicyRef\x12*\n" +
 	"\x11origin_policy_ref\x18\n" +
 	" \x01(\fR\x0foriginPolicyRef\x12\x19\n" +
-	"\bfib_mode\x18\v \x01(\tR\afibMode\"\xa1\x02\n" +
+	"\bfib_mode\x18\v \x01(\tR\afibMode\x12'\n" +
+	"\x0forigin_prefixes\x18\f \x03(\tR\x0eoriginPrefixes\"\xa1\x03\n" +
 	"\x04Peer\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\fR\x02id\x12\x19\n" +
 	"\blocal_ip\x18\x02 \x01(\fR\alocalIp\x12\x1b\n" +
@@ -1346,7 +1395,12 @@ const file_artifact_proto_rawDesc = "" +
 	"\x11import_policy_ref\x18\a \x01(\fR\x0fimportPolicyRef\x12*\n" +
 	"\x11export_policy_ref\x18\b \x01(\fR\x0fexportPolicyRef\x12\x1f\n" +
 	"\vsealed_auth\x18\t \x01(\fR\n" +
-	"sealedAuth\"\x8d\x02\n" +
+	"sealedAuth\x12\x1a\n" +
+	"\bpassword\x18\n" +
+	" \x01(\tR\bpassword\x12'\n" +
+	"\x0fimport_prefixes\x18\v \x03(\tR\x0eimportPrefixes\x12'\n" +
+	"\x0fexport_prefixes\x18\f \x03(\tR\x0eexportPrefixes\x12\x10\n" +
+	"\x03bfd\x18\r \x01(\bR\x03bfd\"\xae\x02\n" +
 	"\x04Link\x125\n" +
 	"\x06intent\x18\x01 \x01(\v2\x1d.edge.control.v1.BackboneLinkR\x06intent\x12&\n" +
 	"\x0fpeer_public_key\x18\x02 \x01(\fR\rpeerPublicKey\x12\x1f\n" +
@@ -1355,7 +1409,9 @@ const file_artifact_proto_rawDesc = "" +
 	"\rendpoint_port\x18\x04 \x01(\rR\fendpointPort\x12\x10\n" +
 	"\x03mtu\x18\x05 \x01(\rR\x03mtu\x12)\n" +
 	"\x10allowed_prefixes\x18\x06 \x03(\tR\x0fallowedPrefixes\x12#\n" +
-	"\rlocal_address\x18\a \x01(\tR\flocalAddress\"\xcf\x01\n" +
+	"\rlocal_address\x18\a \x01(\tR\flocalAddress\x12\x1f\n" +
+	"\vprivate_key\x18\b \x01(\fR\n" +
+	"privateKey\"\xcf\x01\n" +
 	"\aCDNPlan\x128\n" +
 	"\tlisteners\x18\x01 \x03(\v2\x1a.edge.artifact.v1.ListenerR\tlisteners\x12,\n" +
 	"\x05sites\x18\x02 \x03(\v2\x16.edge.artifact.v1.SiteR\x05sites\x12(\n" +

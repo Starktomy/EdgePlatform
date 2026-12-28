@@ -1,0 +1,119 @@
+package routing
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"net/netip"
+
+	artifact "edge.local/platform/contracts/gen/artifact/v1"
+)
+
+type WireGuardLink struct {
+	Name            string
+	PrivateKey      string
+	PeerPublicKey   string
+	LocalAddress    netip.Prefix
+	Endpoint        netip.AddrPort
+	MTU             int
+	AllowedPrefixes []netip.Prefix
+}
+
+func Compile(plan *artifact.RouterPlan) (Config, []WireGuardLink, error) {
+	if plan == nil || plan.Intent == nil || !plan.Intent.Enabled || plan.LocalAsn == 0 ||
+		len(plan.RouterIdV4) != 4 || (plan.FibMode != "full" && plan.FibMode != "filtered" && plan.FibMode != "default" && plan.FibMode != "none") {
+		return Config{}, nil, fmt.Errorf("invalid routing plan envelope")
+	}
+	routerID, ok := netip.AddrFromSlice(plan.RouterIdV4)
+	if !ok || !routerID.Is4() || routerID.IsUnspecified() {
+		return Config{}, nil, fmt.Errorf("invalid router identifier")
+	}
+	cfg := Config{RouterID: routerID, LocalASN: plan.LocalAsn, FibMode: plan.FibMode}
+	for _, raw := range plan.OriginPrefixes {
+		prefix, err := netip.ParsePrefix(raw)
+		if err != nil || prefix.Bits() == 0 {
+			return Config{}, nil, fmt.Errorf("invalid origin prefix")
+		}
+		cfg.Origin = append(cfg.Origin, prefix)
+	}
+	for _, peer := range plan.Peers {
+		if peer == nil || peer.PeerAsn == 0 || peer.MaxPrefixes == 0 || peer.Multihop == 0 ||
+			len(peer.LocalIp) == 0 || len(peer.RemoteIp) == 0 {
+			return Config{}, nil, fmt.Errorf("invalid BGP peer")
+		}
+		local, okLocal := netip.AddrFromSlice(peer.LocalIp)
+		remote, okRemote := netip.AddrFromSlice(peer.RemoteIp)
+		if !okLocal || !okRemote {
+			return Config{}, nil, fmt.Errorf("invalid BGP peer address")
+		}
+		item := Peer{
+			Name: fmt.Sprintf("peer-%x", peer.Id), LocalIP: local, RemoteIP: remote,
+			RemoteASN: peer.PeerAsn, MaxPrefixes: uint64(peer.MaxPrefixes), Multihop: uint32(peer.Multihop),
+			MD5: peer.Password, BFD: peer.Bfd,
+		}
+		for _, raw := range peer.ImportPrefixes {
+			prefix, err := netip.ParsePrefix(raw)
+			if err != nil {
+				return Config{}, nil, fmt.Errorf("invalid import prefix")
+			}
+			item.Import = append(item.Import, prefix)
+		}
+		for _, raw := range peer.ExportPrefixes {
+			prefix, err := netip.ParsePrefix(raw)
+			if err != nil {
+				return Config{}, nil, fmt.Errorf("invalid export prefix")
+			}
+			item.Export = append(item.Export, prefix)
+		}
+		cfg.Peers = append(cfg.Peers, item)
+	}
+	links, err := CompileWireGuard(plan)
+	if err != nil {
+		return Config{}, nil, err
+	}
+	return cfg, links, nil
+}
+
+func CompileWireGuard(plan *artifact.RouterPlan) ([]WireGuardLink, error) {
+	if plan == nil || plan.Intent == nil || !plan.Intent.Enabled || !plan.Intent.BgpEnabled {
+		return nil, nil
+	}
+	links := make([]WireGuardLink, 0, len(plan.Links))
+	names := make(map[string]bool)
+	for _, link := range plan.Links {
+		if link == nil || link.Intent == nil || len(link.PrivateKey) != 32 || len(link.PeerPublicKey) != 32 ||
+			len(link.EndpointIp) == 0 || link.EndpointPort == 0 || link.Mtu < 1280 ||
+			len(link.AllowedPrefixes) == 0 || link.LocalAddress == "" {
+			return nil, fmt.Errorf("invalid WireGuard link")
+		}
+		digest := sha256.Sum256(link.Intent.LinkId)
+		name := "edgewg" + fmt.Sprintf("%x", digest[:4])
+		if names[name] {
+			return nil, fmt.Errorf("duplicate WireGuard interface")
+		}
+		names[name] = true
+		local, err := netip.ParsePrefix(link.LocalAddress)
+		if err != nil {
+			return nil, fmt.Errorf("invalid WireGuard local address")
+		}
+		endpointIP, ok := netip.AddrFromSlice(link.EndpointIp)
+		if !ok || link.EndpointPort > 65535 {
+			return nil, fmt.Errorf("invalid WireGuard endpoint")
+		}
+		allowed := make([]netip.Prefix, 0, len(link.AllowedPrefixes))
+		for _, raw := range link.AllowedPrefixes {
+			prefix, err := netip.ParsePrefix(raw)
+			if err != nil {
+				return nil, fmt.Errorf("invalid WireGuard allowed prefix")
+			}
+			allowed = append(allowed, prefix)
+		}
+		links = append(links, WireGuardLink{
+			Name: name, PrivateKey: base64.StdEncoding.EncodeToString(link.PrivateKey),
+			PeerPublicKey: base64.StdEncoding.EncodeToString(link.PeerPublicKey),
+			LocalAddress:  local, Endpoint: netip.AddrPortFrom(endpointIP, uint16(link.EndpointPort)),
+			MTU: int(link.Mtu), AllowedPrefixes: allowed,
+		})
+	}
+	return links, nil
+}

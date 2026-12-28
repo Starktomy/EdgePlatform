@@ -35,6 +35,7 @@ message RouterPlan {
   bytes rpki_policy_ref = 9;
   bytes origin_policy_ref = 10;
   string fib_mode = 11;
+  repeated string origin_prefixes = 12;
 }
 message Peer {
   bytes id = 1;
@@ -46,6 +47,10 @@ message Peer {
   bytes import_policy_ref = 7;
   bytes export_policy_ref = 8;
   bytes sealed_auth = 9;
+  string password = 10;
+  repeated string import_prefixes = 11;
+  repeated string export_prefixes = 12;
+  bool bfd = 13;
 }
 message Link {
   edge.control.v1.BackboneLink intent = 1;
@@ -55,6 +60,7 @@ message Link {
   uint32 mtu = 5;
   repeated string allowed_prefixes = 6;
   string local_address = 7;
+  bytes private_key = 8;
 }
 message CDNPlan {
   repeated Listener listeners = 1;
