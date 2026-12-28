@@ -120,12 +120,12 @@ func TestConcurrentInitializationAndDrift(t *testing.T) {
 
 	exec("INSERT INTO organizations(id,name) VALUES('test','preserved')")
 	ready()
-	exec("UPDATE edge_schema_migrations SET version=7 WHERE version=6")
+	exec("UPDATE edge_schema_migrations SET version=8 WHERE version=7")
 	reject()
-	exec("UPDATE edge_schema_migrations SET version=6 WHERE version=7")
-	exec("UPDATE edge_schema_migrations SET source_sha256=REPEAT('0',64) WHERE version=6")
+	exec("UPDATE edge_schema_migrations SET version=7 WHERE version=8")
+	exec("UPDATE edge_schema_migrations SET source_sha256=REPEAT('0',64) WHERE version=7")
 	reject()
-	exec("UPDATE edge_schema_migrations SET source_sha256='" + migration6SHA256 + "' WHERE version=6")
+	exec("UPDATE edge_schema_migrations SET source_sha256='" + migration7SHA256 + "' WHERE version=7")
 	ready()
 	exec("ALTER TABLE organizations MODIFY name VARCHAR(127) NOT NULL")
 	reject()
@@ -137,7 +137,7 @@ func TestConcurrentInitializationAndDrift(t *testing.T) {
 	reject()
 	exec("ALTER TABLE organizations DROP CONSTRAINT changed")
 	ready()
-	exec("UPDATE edge_schema_migrations SET applied_at=NULL,structure_sha256=NULL WHERE version=6")
+	exec("UPDATE edge_schema_migrations SET applied_at=NULL,structure_sha256=NULL WHERE version=7")
 	reject()
 	var stored string
 	if err := db.QueryRowContext(ctx, "SELECT name FROM organizations").Scan(&stored); err != nil || stored != "preserved" {

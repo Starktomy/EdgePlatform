@@ -1,0 +1,311 @@
+package cdn
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+)
+
+type steeringProvider struct {
+	mu           sync.Mutex
+	records      map[string][]string
+	replaceCalls int
+	fail         bool
+	delay        time.Duration
+}
+
+func (p *steeringProvider) Lookup(context.Context, string) ([]storedDNSRecord, error) {
+	return nil, nil
+}
+
+func (p *steeringProvider) Replace(_ context.Context, _ string, kind string, values []string, _ uint32) error {
+	if p.delay > 0 {
+		time.Sleep(p.delay)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.replaceCalls++
+	if p.fail {
+		return errors.New("provider unavailable")
+	}
+	if p.records == nil {
+		p.records = make(map[string][]string)
+	}
+	p.records[kind] = append([]string(nil), values...)
+	return nil
+}
+
+func (p *steeringProvider) ChallengeTXT(context.Context, string, string, uint32, bool) error {
+	return nil
+}
+
+func (p *steeringProvider) snapshot() (map[string][]string, int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	result := make(map[string][]string, len(p.records))
+	for kind, values := range p.records {
+		result[kind] = append([]string(nil), values...)
+	}
+	return result, p.replaceCalls
+}
+
+func steeringConnection(t *testing.T, f *fixture, zone string) DNSConnection {
+	t.Helper()
+	if f.svc.secret == nil {
+		f.svc.secret = []byte("01234567890123456789012345678901")
+	}
+	connection, err := f.svc.CreateDNSConnection(f.ctx, f.actor, f.project, "steering-dns-"+zone, DNSConnectionInput{
+		Zone: zone, Provider: "rfc2136",
+		Credentials: json.RawMessage(`{"server":"192.0.2.1:53","key_name":"edge","key_secret":"dGVzdC1zZWNyZXQ=","algorithm":"hmac-sha256"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return connection
+}
+
+func liveSteeringMachine(t *testing.T, f *fixture, site, name, listen string, certificate Certificate) string {
+	t.Helper()
+	machine := f.machine(name, "online", `["cdn_https_v1"]`)
+	var placements int
+	if err := f.db.QueryRowContext(f.ctx, `SELECT COUNT(*) FROM cdn_placements WHERE site_id=UNHEX(?)`, site).Scan(&placements); err != nil {
+		t.Fatal(err)
+	}
+	if placements == 0 {
+		f.place(name+"-place", site, machine, certificate.SHA256, "0")
+		if _, err := f.svc.PublishRelease(WithRequestID(f.ctx, mustID(t)), f.staff, machine, name+"-release", ReleaseInput{
+			Listen: listen, ExpiresInSeconds: 600,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if _, err := f.svc.Replicate(WithRequestID(f.ctx, mustID(t)), f.staff, site, name+"-replica", ReplicaInput{
+			MachineID: machine, CertificateSHA256: certificate.SHA256, Listen: listen,
+			PublicCacheTTLSeconds: 120, DeniedPaths: []string{"/private"}, ExpiresInSeconds: 600,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.verifyLatestRelease(machine)
+	revision := f.latestReleaseRevision(machine)
+	f.exec(`UPDATE assignments SET active_rev=?,desired_rev=?,state='active' WHERE machine_id=UNHEX(?) AND module=3`, revision, revision, machine)
+	f.exec(`UPDATE machines SET session_epoch=1 WHERE id=UNHEX(?)`, machine)
+	certDigest := sha256.Sum256([]byte("steering-cert-" + machine))
+	keyDigest := sha256.Sum256([]byte("steering-key-" + machine))
+	requestID := make([]byte, 16)
+	copy(requestID, certDigest[:16])
+	requestDigest := sha256.Sum256([]byte("steering-request-" + machine))
+	f.exec(`INSERT INTO machine_credentials
+ (cert_digest,machine_id,public_key_digest,leaf_der,request_id,request_digest,parent_digest,auth_epoch,expires_at)
+ VALUES(?,UNHEX(?),?,X'01',?,?,NULL,1,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR)`,
+		certDigest[:], machine, keyDigest[:], requestID, requestDigest[:])
+	sessionID := make([]byte, 16)
+	copy(sessionID, keyDigest[:16])
+	owner := make([]byte, 16)
+	copy(owner, requestDigest[:16])
+	f.exec(`INSERT INTO machine_sessions(machine_id,session_id,epoch,owner_api,cert_digest,lease_until)
+ VALUES(UNHEX(?),?,1,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE)`, machine, sessionID, owner, certDigest[:])
+	var assignment, resource string
+	if err := f.db.QueryRowContext(f.ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(resource_id)) FROM assignments
+ WHERE machine_id=UNHEX(?) AND module=3 AND retired_at IS NULL`, machine).Scan(&assignment, &resource); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte("steering-digest-" + machine))
+	f.exec(`INSERT INTO machine_worker_health
+ (machine_id,module,reachable,ready,build_id,features,active_resource_id,active_assignment_id,active_revision,active_digest,reason_code,last_probe_unix_ms,updated_at)
+ VALUES(UNHEX(?),3,1,1,'steering-test','[]',UNHEX(?),UNHEX(?),?,?, '', ?,UTC_TIMESTAMP(6))
+ ON DUPLICATE KEY UPDATE reachable=1,ready=1,active_resource_id=VALUES(active_resource_id),
+ active_assignment_id=VALUES(active_assignment_id),active_revision=VALUES(active_revision),active_digest=VALUES(active_digest),
+ reason_code='',last_probe_unix_ms=VALUES(last_probe_unix_ms),updated_at=UTC_TIMESTAMP(6)`,
+		machine, resource, assignment, revision, digest[:],
+		time.Now().UnixMilli())
+	return machine
+}
+
+func steeringFixture(t *testing.T) (*fixture, *steeringProvider, SiteCreated, DNSConnection) {
+	t.Helper()
+	f := newFixture(t)
+	provider := &steeringProvider{}
+	f.svc.providers = func(string, string, dnsCredentials) (dnsProvider, error) { return provider, nil }
+	site := f.verifiedSite("steering-site", "steer.example", origin(18092))
+	connection := steeringConnection(t, f, "steer.example")
+	return f, provider, site, connection
+}
+
+func TestSteeringUsesOnlyVerifiedLiveDualStackReplicas(t *testing.T) {
+	f, provider, site, connection := steeringFixture(t)
+	certificate := f.certificate("steering-cert")
+	primary := liveSteeringMachine(t, f, site.Site.ID, "steering-v4", "192.0.2.10:443", certificate)
+	secondary := liveSteeringMachine(t, f, site.Site.ID, "steering-v6", "[2001:db8::10]:443", certificate)
+
+	if _, err := f.svc.ConfigureSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID,
+		"steering-config", SteeringConfig{ConnectionID: connection.ID, TTLSeconds: 60}); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := f.svc.ReconcileSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID)
+	if err != nil || claim.State != "active" || len(claim.Desired) != 2 {
+		t.Fatalf("reconciled steering = %+v, %v", claim, err)
+	}
+	records, calls := provider.snapshot()
+	if !slicesEqual(records["A"], []string{"192.0.2.10"}) || !slicesEqual(records["AAAA"], []string{"2001:db8::10"}) || calls != 2 {
+		t.Fatalf("DNS records=%v calls=%d", records, calls)
+	}
+	f.count(1, "SELECT COUNT(*) FROM platform_audit WHERE action='cdn.steering.apply'")
+	if _, err = f.svc.ReconcileSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID); err != nil {
+		t.Fatal(err)
+	}
+	if _, calls = provider.snapshot(); calls != 2 {
+		t.Fatalf("unchanged steering wrote DNS again: %d", calls)
+	}
+	f.count(1, "SELECT COUNT(*) FROM platform_audit WHERE action='cdn.steering.apply'")
+	f.exec(`UPDATE machine_sessions SET lease_until=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE machine_id=UNHEX(?)`, primary)
+	claim, err = f.svc.ReconcileSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID)
+	if err != nil || claim.State != "active" {
+		t.Fatalf("IPv4 failover reconciliation = %+v, %v", claim, err)
+	}
+	records, calls = provider.snapshot()
+	if len(records["A"]) != 0 || !slicesEqual(records["AAAA"], []string{"2001:db8::10"}) || calls != 4 {
+		t.Fatalf("IPv4 was not withdrawn: %v calls=%d", records, calls)
+	}
+	f.exec(`UPDATE machine_sessions SET lease_until=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE machine_id=UNHEX(?)`, secondary)
+	claim, err = f.svc.ReconcileSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID)
+	if err != nil || claim.State != "degraded" || len(claim.Desired) != 0 {
+		t.Fatalf("empty steering = %+v, %v", claim, err)
+	}
+	records, _ = provider.snapshot()
+	if len(records["A"]) != 0 || len(records["AAAA"]) != 0 {
+		t.Fatalf("stale DNS endpoints remain: %v", records)
+	}
+}
+
+func TestSteeringRetainsFailureAndRetriesProvider(t *testing.T) {
+	f, provider, site, connection := steeringFixture(t)
+	certificate := f.certificate("steering-failure-cert")
+	liveSteeringMachine(t, f, site.Site.ID, "steering-failure", "192.0.2.20:443", certificate)
+	if _, err := f.svc.ConfigureSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID,
+		"steering-failure-config", SteeringConfig{ConnectionID: connection.ID, TTLSeconds: 60}); err != nil {
+		t.Fatal(err)
+	}
+	provider.fail = true
+	if _, err := f.svc.ReconcileSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("provider failure = %v", err)
+	}
+	view, err := f.svc.Steering(f.ctx, f.actor, f.project, site.Site.ID)
+	if err != nil || len(view.Claims) != 1 || view.Claims[0].State != "failed" || view.Claims[0].ErrorCode != "dns_update_failed" {
+		t.Fatalf("failed steering view = %+v, %v", view, err)
+	}
+	provider.fail = false
+	claim, err := f.svc.ReconcileSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID)
+	if err != nil || claim.State != "active" {
+		t.Fatalf("retry steering = %+v, %v", claim, err)
+	}
+}
+
+func TestSteeringRejectsCrossTenantAndOutOfZoneConfiguration(t *testing.T) {
+	f, _, site, connection := steeringFixture(t)
+	badSite := f.verifiedSite("steering-other-zone", "outside.example", origin(18093))
+	if _, err := f.svc.ConfigureSteering(f.ctx, f.actor, f.project, badSite.Site.ID, badSite.Challenge.ClaimID,
+		"steering-outside", SteeringConfig{ConnectionID: connection.ID, TTLSeconds: 60}); err == nil {
+		t.Fatal("out-of-zone steering connection accepted")
+	}
+	if _, err := f.svc.ConfigureSteering(f.ctx, f.otherActor, f.project, site.Site.ID, site.Challenge.ClaimID,
+		"steering-other-tenant", SteeringConfig{ConnectionID: connection.ID, TTLSeconds: 60}); !errors.Is(err, ErrDenied) && !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-tenant configure = %v", err)
+	}
+	if _, err := f.svc.Steering(f.ctx, f.otherActor, f.project, site.Site.ID); !errors.Is(err, ErrDenied) && !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-tenant view = %v", err)
+	}
+}
+
+func TestSteeringWorkersSerializeAndSkipDuplicateUpdates(t *testing.T) {
+	f, provider, site, connection := steeringFixture(t)
+	provider.delay = 100 * time.Millisecond
+	certificate := f.certificate("steering-worker-cert")
+	liveSteeringMachine(t, f, site.Site.ID, "steering-worker", "192.0.2.30:443", certificate)
+	if _, err := f.svc.ConfigureSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID,
+		"steering-workers", SteeringConfig{ConnectionID: connection.ID, TTLSeconds: 60}); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errorsOut := make(chan error, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errorsOut <- f.svc.reconcileSteeringDue(f.ctx, 10)
+		}()
+	}
+	wg.Wait()
+	close(errorsOut)
+	for err := range errorsOut {
+		if err != nil && !errors.Is(err, ErrConflict) {
+			t.Fatalf("worker error = %v", err)
+		}
+	}
+	_, calls := provider.snapshot()
+	if calls != 2 {
+		t.Fatalf("concurrent workers applied %d record writes, want A and AAAA once", calls)
+	}
+}
+
+func slicesEqual(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestDisablingSteeringClearsDriftAndRetainsReplay(t *testing.T) {
+	f, provider, site, connection := steeringFixture(t)
+	certificate := f.certificate("steering-disable-cert")
+	liveSteeringMachine(t, f, site.Site.ID, "steering-disable", "192.0.2.40:443", certificate)
+	if _, err := f.svc.ConfigureSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID,
+		"steering-disable-config", SteeringConfig{ConnectionID: connection.ID, TTLSeconds: 60}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.ReconcileSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.DisableSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID, "steering-disable"); err != nil {
+		t.Fatal(err)
+	}
+	records, _ := provider.snapshot()
+	if len(records["A"]) != 0 || len(records["AAAA"]) != 0 {
+		t.Fatalf("disabled steering left DNS records: %v", records)
+	}
+	f.count(0, "SELECT COUNT(*) FROM cdn_steering_policies")
+	if _, err := f.svc.DisableSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID, "steering-disable"); err != nil {
+		t.Fatalf("disable replay: %v", err)
+	}
+}
+
+func TestSteeringWithdrawsWhenCDNWorkerStopsReportingReady(t *testing.T) {
+	f, provider, site, connection := steeringFixture(t)
+	certificate := f.certificate("steering-health-cert")
+	machine := liveSteeringMachine(t, f, site.Site.ID, "steering-health", "192.0.2.50:443", certificate)
+	if _, err := f.svc.ConfigureSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID,
+		"steering-health-config", SteeringConfig{ConnectionID: connection.ID, TTLSeconds: 60}); err != nil {
+		t.Fatal(err)
+	}
+	if claim, err := f.svc.ReconcileSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID); err != nil || claim.State != "active" {
+		t.Fatalf("healthy steering = %+v, %v", claim, err)
+	}
+	f.exec("UPDATE machine_worker_health SET ready=0 WHERE machine_id=UNHEX(?) AND module=3", machine)
+	claim, err := f.svc.ReconcileSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID)
+	if err != nil || claim.State != "degraded" || len(claim.Desired) != 0 {
+		t.Fatalf("unready worker steering = %+v, %v", claim, err)
+	}
+	records, _ := provider.snapshot()
+	if len(records["A"]) != 0 || len(records["AAAA"]) != 0 {
+		t.Fatalf("unready worker remained in DNS: %v", records)
+	}
+}

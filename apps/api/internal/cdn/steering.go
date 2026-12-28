@@ -1,0 +1,665 @@
+package cdn
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/netip"
+	"sort"
+	"strings"
+	"time"
+
+	artifact "edge.local/platform/contracts/gen/artifact/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+const maxSteeringBatch = 64
+
+type SteeringConfig struct {
+	ConnectionID string `json:"connection_id"`
+	TTLSeconds   uint32 `json:"ttl_seconds"`
+}
+
+type SteeringRecord struct {
+	Type   string   `json:"type"`
+	Values []string `json:"values"`
+}
+
+type SteeringClaim struct {
+	ClaimID    string           `json:"claim_id"`
+	Domain     string           `json:"domain"`
+	Connection string           `json:"connection_id,omitempty"`
+	TTLSeconds uint32           `json:"ttl_seconds,omitempty"`
+	State      string           `json:"state"`
+	ErrorCode  string           `json:"error_code,omitempty"`
+	CheckedAt  string           `json:"checked_at,omitempty"`
+	AppliedAt  string           `json:"applied_at,omitempty"`
+	Desired    []SteeringRecord `json:"desired"`
+}
+
+type SteeringView struct {
+	SiteID       string          `json:"site_id"`
+	ReadyRegions []string        `json:"ready_regions"`
+	GeneratedAt  string          `json:"generated_at"`
+	Claims       []SteeringClaim `json:"claims"`
+}
+
+type steeringEndpoints struct {
+	addresses []string
+	regions   []string
+}
+
+type steeringPolicy struct {
+	claim, domain, site, project, org, connection string
+	zone, provider                                string
+	ttl                                           uint32
+	sealed                                        []byte
+	digest                                        []byte
+	deleting                                      bool
+	state, errorCode, checkedAt, appliedAt        string
+}
+
+type steeringQueryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (s *Service) Steering(ctx context.Context, actor, project, site string) (SteeringView, error) {
+	if !validID(actor) || !validID(project) || !validID(site) {
+		return SteeringView{}, ErrInvalid
+	}
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return SteeringView{}, err
+	}
+	defer tx.Rollback()
+	if _, err = authorizeProject(ctx, tx, actor, project, false); err != nil {
+		return SteeringView{}, err
+	}
+	if err = requireSiteProjectTx(ctx, tx, project, site); err != nil {
+		return SteeringView{}, err
+	}
+	return steeringView(ctx, tx, site)
+}
+
+func (s *Service) ConfigureSteering(ctx context.Context, actor, project, site, claim, key string, input SteeringConfig) (string, error) {
+	if !validID(actor) || !validID(project) || !validID(site) || !validID(claim) || !validKey(key) ||
+		!validID(input.ConnectionID) || input.TTLSeconds < 30 || input.TTLSeconds > 86400 {
+		return "", ErrInvalid
+	}
+	ctx = WithRequestID(ctx, auditRequestID(ctx))
+	digestInput, _ := json.Marshal(struct {
+		Site       string `json:"site"`
+		Claim      string `json:"claim"`
+		Connection string `json:"connection"`
+		TTL        uint32 `json:"ttl"`
+	}{site, claim, input.ConnectionID, input.TTLSeconds})
+	digest := sha256.Sum256(append([]byte("cdn.steering.configure|"), digestInput...))
+	tx, err := s.begin(ctx, true)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	projectAccess, err := authorizeProject(ctx, tx, actor, project, true)
+	if err != nil {
+		return "", err
+	}
+	if err = lockActor(ctx, tx, actor); err != nil {
+		return "", err
+	}
+	if err = requireSiteProjectTx(ctx, tx, project, site); err != nil {
+		return "", err
+	}
+	replayed, result, err := idempotency(ctx, tx, actor, project, "cdn.steering.configure", key, digest, true)
+	if err != nil {
+		return "", err
+	}
+	if replayed {
+		if len(result) != 16 {
+			return "", ErrConflict
+		}
+		if err = tx.Commit(); err != nil {
+			return "", err
+		}
+		return hex.EncodeToString(result), nil
+	}
+	var domain string
+	err = tx.QueryRowContext(ctx, `SELECT CAST(canonical_name AS CHAR) FROM domain_claims
+ WHERE id=UNHEX(?) AND site_id=UNHEX(?) AND verified_at IS NOT NULL AND released_at IS NULL FOR UPDATE`, claim, site).Scan(&domain)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	var zone, state string
+	err = tx.QueryRowContext(ctx, `SELECT zone,state FROM dns_connections
+ WHERE id=UNHEX(?) AND project_id=UNHEX(?) FOR UPDATE`, input.ConnectionID, project).Scan(&zone, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if state != "valid" || !withinDNSZone(domain, zone) {
+		return "", ruleError("dns_connection_ineligible", "DNS 区域不包含该域名或连接不可用", ErrConflict)
+	}
+	var existingConnection string
+	var deleting bool
+	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(connection_id)),deleting FROM cdn_steering_policies
+ WHERE claim_id=UNHEX(?) FOR UPDATE`, claim).Scan(&existingConnection, &deleting)
+	switch {
+	case err == nil && existingConnection != input.ConnectionID:
+		return "", ruleError("steering_connection_immutable", "请先停用当前调度并清理记录，再更换 DNS 连接", ErrConflict)
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return "", err
+	}
+	if err == nil && deleting {
+		return "", ruleError("steering_disabling", "请先完成当前 DNS 清理，再重新启用自动调度", ErrConflict)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO cdn_steering_policies
+ (claim_id,connection_id,ttl_seconds,state,created_at,updated_at)
+ VALUES(UNHEX(?),UNHEX(?),?,'pending',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))
+ ON DUPLICATE KEY UPDATE connection_id=VALUES(connection_id),ttl_seconds=VALUES(ttl_seconds),
+ state='pending',error_code=NULL,
+ updated_at=UTC_TIMESTAMP(6)`, claim, input.ConnectionID, input.TTLSeconds)
+	if err != nil {
+		return "", err
+	}
+	if err = recordAudit(ctx, tx, projectAccess.orgID, actor, "cdn.steering.configure", claim, digest[:]); err != nil {
+		return "", err
+	}
+	if err = saveIdempotency(ctx, tx, actor, project, "cdn.steering.configure", key, digest, mustBytes16(claim)); err != nil {
+		return "", err
+	}
+	if err = tx.Commit(); err != nil {
+		return "", err
+	}
+	return claim, nil
+}
+
+func (s *Service) DisableSteering(ctx context.Context, actor, project, site, claim, key string) (string, error) {
+	if !validID(actor) || !validID(project) || !validID(site) || !validID(claim) || !validKey(key) {
+		return "", ErrInvalid
+	}
+	ctx = WithRequestID(ctx, auditRequestID(ctx))
+	digest := sha256.Sum256([]byte("cdn.steering.disable|" + project + "|" + site + "|" + claim))
+	err := s.withSteeringLock(ctx, 5, func(conn *sql.Conn) error {
+		// Recheck after acquiring the reconciler lock so a simultaneous retry
+		// observes the first request's committed deletion.
+		check, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if err != nil {
+			return err
+		}
+		if _, err = authorizeProject(ctx, check, actor, project, true); err == nil {
+			var replayed bool
+			replayed, _, err = idempotency(ctx, check, actor, project, "cdn.steering.disable", key, digest, false)
+			if replayed && err == nil {
+				_ = check.Rollback()
+				return nil
+			}
+		}
+		_ = check.Rollback()
+		if err != nil {
+			return err
+		}
+		policy, loadErr := loadSteeringPolicy(ctx, conn, claim)
+		if errors.Is(loadErr, sql.ErrNoRows) || loadErr == nil && (policy.project != project || policy.site != site) {
+			return ErrNotFound
+		}
+		if loadErr != nil {
+			return loadErr
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE cdn_steering_policies SET deleting=TRUE,
+ state='pending',error_code=NULL,updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?)`, claim); err != nil {
+			return err
+		}
+		if err := s.replaceSteeringRecords(ctx, conn, policy, steeringEndpoints{}); err != nil {
+			return err
+		}
+		tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		access, err := authorizeProject(ctx, tx, actor, project, true)
+		if err != nil {
+			return err
+		}
+		replayed, _, err := idempotency(ctx, tx, actor, project, "cdn.steering.disable", key, digest, true)
+		if err != nil {
+			return err
+		}
+		if replayed {
+			return tx.Commit()
+		}
+		deleted, err := tx.ExecContext(ctx, `DELETE FROM cdn_steering_policies WHERE claim_id=UNHEX(?) AND connection_id=UNHEX(?)`,
+			claim, policy.connection)
+		if err != nil {
+			return err
+		}
+		if affected, err := deleted.RowsAffected(); err != nil || affected != 1 {
+			return ErrConflict
+		}
+		if err = recordAudit(ctx, tx, access.orgID, actor, "cdn.steering.disable", claim, digest[:]); err != nil {
+			return err
+		}
+		if err = saveIdempotency(ctx, tx, actor, project, "cdn.steering.disable", key, digest, mustBytes16(claim)); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
+	if err != nil {
+		return "", err
+	}
+	return claim, nil
+}
+
+func (s *Service) ReconcileSteering(ctx context.Context, actor, project, site, claim string) (SteeringClaim, error) {
+	if !validID(actor) || !validID(project) || !validID(site) || !validID(claim) {
+		return SteeringClaim{}, ErrInvalid
+	}
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return SteeringClaim{}, err
+	}
+	if _, err = authorizeProject(ctx, tx, actor, project, true); err != nil {
+		tx.Rollback()
+		return SteeringClaim{}, err
+	}
+	if err = requireSiteProjectTx(ctx, tx, project, site); err != nil {
+		tx.Rollback()
+		return SteeringClaim{}, err
+	}
+	policy, err := loadSteeringPolicy(ctx, tx, claim)
+	tx.Rollback()
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (policy.project != project || policy.site != site) {
+		return SteeringClaim{}, ErrNotFound
+	}
+	if err != nil {
+		return SteeringClaim{}, err
+	}
+	if policy.deleting {
+		return SteeringClaim{}, ErrConflict
+	}
+	err = s.withSteeringLock(ctx, 5, func(conn *sql.Conn) error {
+		_, err := s.reconcileSteeringConn(ctx, conn, claim)
+		return err
+	})
+	if err != nil {
+		return SteeringClaim{}, err
+	}
+	return s.steeringClaim(ctx, s.db, claim)
+}
+
+func (s *Service) RunSteering(ctx context.Context, interval time.Duration) {
+	if interval < time.Second {
+		interval = time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		if err := s.reconcileSteeringDue(ctx, maxSteeringBatch); err != nil && ctx.Err() == nil {
+			log.Print("CDN DNS steering deferred by provider or database availability")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Service) reconcileSteeringDue(ctx context.Context, limit int) error {
+	if limit < 1 || limit > maxSteeringBatch {
+		return ErrInvalid
+	}
+	return s.withSteeringLock(ctx, 1, func(conn *sql.Conn) error {
+		rows, err := conn.QueryContext(ctx, `SELECT LOWER(HEX(claim_id)) FROM cdn_steering_policies
+ WHERE deleting=FALSE AND (checked_at IS NULL OR state IN ('pending','failed','degraded') OR checked_at<=UTC_TIMESTAMP(6)-INTERVAL 15 SECOND)
+ ORDER BY COALESCE(checked_at,'1000-01-01 00:00:00'),claim_id LIMIT ?`, limit)
+		if err != nil {
+			return err
+		}
+		var claims []string
+		for rows.Next() {
+			var claim string
+			if err = rows.Scan(&claim); err != nil {
+				rows.Close()
+				return err
+			}
+			claims = append(claims, claim)
+		}
+		if err = rows.Close(); err != nil {
+			return err
+		}
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		var failures error
+		for _, claim := range claims {
+			if _, err = s.reconcileSteeringConn(ctx, conn, claim); err != nil {
+				failures = errors.Join(failures, err)
+			}
+		}
+		return failures
+	})
+}
+
+func (s *Service) withSteeringLock(ctx context.Context, wait int, fn func(*sql.Conn) error) error {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	var acquired sql.NullInt64
+	if err = conn.QueryRowContext(ctx, `SELECT GET_LOCK(CONCAT('edge:cdn:steering:',LEFT(SHA2(DATABASE(),256),48)),?)`, wait).Scan(&acquired); err != nil {
+		return err
+	}
+	if !acquired.Valid || acquired.Int64 != 1 {
+		return ErrConflict
+	}
+	defer func() {
+		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_, _ = conn.ExecContext(release, `SELECT RELEASE_LOCK(CONCAT('edge:cdn:steering:',LEFT(SHA2(DATABASE(),256),48)))`)
+	}()
+	return fn(conn)
+}
+
+func (s *Service) reconcileSteeringConn(ctx context.Context, conn *sql.Conn, claim string) (string, error) {
+	policy, err := loadSteeringPolicy(ctx, conn, claim)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if policy.deleting {
+		return "", ErrConflict
+	}
+	endpoints, err := readySteeringEndpoints(ctx, conn, policy.site)
+	if err != nil {
+		return "", s.failSteering(ctx, conn, claim, "health_unavailable")
+	}
+	digest, err := steeringDigest(policy, endpoints)
+	if err != nil {
+		return "", s.failSteering(ctx, conn, claim, "invalid_plan")
+	}
+	state := "active"
+	if len(endpoints.addresses) == 0 {
+		state = "degraded"
+	}
+	if bytes.Equal(policy.digest, digest[:]) {
+		_, err = conn.ExecContext(ctx, `UPDATE cdn_steering_policies SET state=?,error_code=NULL,
+ checked_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?)`, state, claim)
+		return state, err
+	}
+	provider, err := s.steeringProvider(policy)
+	if err != nil {
+		return "", s.failSteering(ctx, conn, claim, "provider_unavailable")
+	}
+	records := steeringRecords(endpoints.addresses)
+	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for _, record := range records {
+		if err = provider.Replace(callCtx, policy.domain, record.Type, record.Values, policy.ttl); err != nil {
+			return "", s.failSteering(ctx, conn, claim, "dns_update_failed")
+		}
+	}
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `UPDATE cdn_steering_policies SET desired_digest=?,state=?,error_code=NULL,
+ checked_at=UTC_TIMESTAMP(6),applied_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?)`,
+		digest[:], state, claim); err != nil {
+		return "", err
+	}
+	if err = recordSystemAudit(ctx, tx, policy.org, "cdn.steering.apply", claim, digest[:]); err != nil {
+		return "", err
+	}
+	return state, tx.Commit()
+}
+
+func (s *Service) steeringProvider(policy steeringPolicy) (dnsProvider, error) {
+	credentials, err := s.openDNS(mustBytes16(policy.connection), policy.sealed)
+	if err != nil {
+		return nil, err
+	}
+	return s.providers(policy.provider, policy.zone, credentials)
+}
+
+func (s *Service) failSteering(ctx context.Context, conn *sql.Conn, claim, code string) error {
+	_, updateErr := conn.ExecContext(ctx, `UPDATE cdn_steering_policies SET desired_digest=NULL,state='failed',error_code=?,
+ checked_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?)`, code, claim)
+	return errors.Join(ruleError(code, "CDN DNS 调度更新失败，将自动重试", ErrConflict), updateErr)
+}
+
+func recordSystemAudit(ctx context.Context, tx *sql.Tx, org, action, resource string, digest []byte) error {
+	id, err := newID()
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO platform_audit
+ (id,org_id,principal,action,resource_id,request_id,after_digest,recorded_at)
+ VALUES(UNHEX(?),UNHEX(?),'system:cdn-steering',?,UNHEX(?),UNHEX(?),?,UTC_TIMESTAMP(6))`,
+		id, org, action, resource, auditRequestID(ctx), digest)
+	return err
+}
+
+func (s *Service) replaceSteeringRecords(ctx context.Context, conn *sql.Conn, policy steeringPolicy, endpoints steeringEndpoints) error {
+	provider, err := s.steeringProvider(policy)
+	if err != nil {
+		_ = s.failSteering(ctx, conn, policy.claim, "provider_unavailable")
+		return ErrConflict
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for _, record := range steeringRecords(endpoints.addresses) {
+		if err = provider.Replace(callCtx, policy.domain, record.Type, record.Values, policy.ttl); err != nil {
+			_ = s.failSteering(ctx, conn, policy.claim, "dns_update_failed")
+			return ruleError("dns_update_failed", "停止自动调度前需要清理 DNS 记录，请稍后重试", ErrConflict)
+		}
+	}
+	return nil
+}
+
+func loadSteeringPolicy(ctx context.Context, db steeringQueryer, claim string) (steeringPolicy, error) {
+	var policy steeringPolicy
+	var sealed, digest []byte
+	err := db.QueryRowContext(ctx, `SELECT LOWER(HEX(p.claim_id)),CAST(d.canonical_name AS CHAR),LOWER(HEX(d.site_id)),
+ LOWER(HEX(s.project_id)),LOWER(HEX(pr.org_id)),LOWER(HEX(p.connection_id)),c.zone,c.provider,p.ttl_seconds,c.credential_ref,
+	p.desired_digest,p.deleting,p.state,COALESCE(p.error_code,''),
+ COALESCE(DATE_FORMAT(p.checked_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
+ COALESCE(DATE_FORMAT(p.applied_at,'%Y-%m-%dT%H:%i:%s.%fZ'),'')
+ FROM cdn_steering_policies p JOIN domain_claims d ON d.id=p.claim_id JOIN cdn_sites s ON s.id=d.site_id
+ JOIN projects pr ON pr.id=s.project_id JOIN dns_connections c ON c.id=p.connection_id AND c.project_id=s.project_id
+ WHERE p.claim_id=UNHEX(?) AND d.verified_at IS NOT NULL AND d.released_at IS NULL`, claim).
+		Scan(&policy.claim, &policy.domain, &policy.site, &policy.project, &policy.org, &policy.connection,
+			&policy.zone, &policy.provider, &policy.ttl, &sealed, &digest, &policy.deleting, &policy.state,
+			&policy.errorCode, &policy.checkedAt, &policy.appliedAt)
+	if err == nil {
+		policy.sealed, policy.digest = sealed, digest
+	}
+	return policy, err
+}
+
+func readySteeringEndpoints(ctx context.Context, db steeringQueryer, site string) (steeringEndpoints, error) {
+	rows, err := db.QueryContext(ctx, `SELECT m.fault_domain,r.cdn_manifest
+ FROM cdn_placements p JOIN machines m ON m.id=p.machine_id
+ JOIN assignments a ON a.machine_id=p.machine_id AND a.module=3 AND a.retired_at IS NULL AND a.active_rev>0
+ JOIN cdn_releases r ON r.assignment_id=a.id AND r.revision=a.active_rev AND r.verified=1 AND r.expires_at>UTC_TIMESTAMP(6)
+ JOIN cdn_release_sites rs ON rs.operation_id=r.operation_id AND rs.site_id=p.site_id
+ JOIN machine_worker_health w ON w.machine_id=m.id AND w.module=3
+ JOIN machine_sessions ms ON ms.machine_id=m.id AND ms.epoch=m.session_epoch AND ms.lease_until>UTC_TIMESTAMP(6)
+ JOIN machine_credentials mc ON mc.machine_id=m.id AND mc.cert_digest=ms.cert_digest AND mc.auth_epoch=m.auth_epoch
+ WHERE p.site_id=UNHEX(?) AND m.lifecycle='online' AND mc.revoked_at IS NULL AND mc.expires_at>UTC_TIMESTAMP(6)
+ AND w.reachable=1 AND w.ready=1 AND w.active_assignment_id=a.id AND w.active_resource_id=a.resource_id
+ AND w.active_revision=r.revision AND w.updated_at>UTC_TIMESTAMP(6)-INTERVAL 2 MINUTE
+ AND w.last_probe_unix_ms>UNIX_TIMESTAMP(NOW(3)-INTERVAL 2 MINUTE)*1000
+ AND w.last_probe_unix_ms<=UNIX_TIMESTAMP(NOW(3)+INTERVAL 2 MINUTE)*1000
+ AND (rs.serve_until IS NULL OR rs.serve_until>UTC_TIMESTAMP(6))
+ AND JSON_CONTAINS(m.capabilities,'"cdn_https_v1"') AND r.cdn_manifest IS NOT NULL ORDER BY m.fault_domain,p.machine_id`, site)
+	if err != nil {
+		return steeringEndpoints{}, err
+	}
+	defer rows.Close()
+	var all []string
+	regions := make(map[string]bool)
+	for rows.Next() {
+		var region string
+		var raw []byte
+		if err = rows.Scan(&region, &raw); err != nil {
+			return steeringEndpoints{}, err
+		}
+		var manifest artifact.Manifest
+		if proto.Unmarshal(raw, &manifest) != nil || manifest.GetCdn() == nil {
+			continue
+		}
+		for _, configured := range manifest.GetCdn().Sites {
+			if !bytes.Equal(configured.Id, mustBytes16(site)) {
+				continue
+			}
+			for _, listener := range manifest.GetCdn().Listeners {
+				if len(listener.Address) != 4 && len(listener.Address) != 16 {
+					continue
+				}
+				address, ok := addressFromBytes(listener.Address)
+				if ok && publicDNSAddress(address) {
+					all = append(all, address.String())
+					if strings.TrimSpace(region) != "" {
+						regions[strings.TrimSpace(region)] = true
+					}
+				}
+			}
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return steeringEndpoints{}, err
+	}
+	sort.Strings(all)
+	uniqueAddresses := uniqueSorted(all)
+	ready := make([]string, 0, len(regions))
+	for region := range regions {
+		ready = append(ready, region)
+	}
+	sort.Strings(ready)
+	return steeringEndpoints{addresses: uniqueAddresses, regions: ready}, nil
+}
+
+func addressFromBytes(raw []byte) (netip.Addr, bool) {
+	address, ok := netip.AddrFromSlice(raw)
+	return address.Unmap(), ok
+}
+
+func uniqueSorted(values []string) []string {
+	out := values[:0]
+	for _, value := range values {
+		if len(out) == 0 || out[len(out)-1] != value {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
+func steeringRecords(addresses []string) []SteeringRecord {
+	var v4, v6 []string
+	for _, value := range addresses {
+		address, err := netip.ParseAddr(value)
+		if err != nil || !publicDNSAddress(address) {
+			continue
+		}
+		if address.Is4() {
+			v4 = append(v4, address.String())
+		} else {
+			v6 = append(v6, address.String())
+		}
+	}
+	if len(v4) > maxDNSValues {
+		v4 = v4[:maxDNSValues]
+	}
+	if len(v6) > maxDNSValues {
+		v6 = v6[:maxDNSValues]
+	}
+	out := []SteeringRecord{{Type: "A", Values: append([]string{}, v4...)}, {Type: "AAAA", Values: append([]string{}, v6...)}}
+	return out
+}
+
+func steeringDigest(policy steeringPolicy, endpoints steeringEndpoints) ([32]byte, error) {
+	payload, err := json.Marshal(struct {
+		Domain     string           `json:"domain"`
+		TTL        uint32           `json:"ttl"`
+		Connection string           `json:"connection"`
+		Records    []SteeringRecord `json:"records"`
+	}{policy.domain, policy.ttl, policy.connection, steeringRecords(endpoints.addresses)})
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return sha256.Sum256(append([]byte("cdn-dns-steering-v1|"), payload...)), nil
+}
+
+func steeringView(ctx context.Context, db steeringQueryer, site string) (SteeringView, error) {
+	endpoints, err := readySteeringEndpoints(ctx, db, site)
+	if err != nil {
+		return SteeringView{}, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT LOWER(HEX(d.id)),CAST(d.canonical_name AS CHAR),
+ COALESCE(LOWER(HEX(c.claim_id)),''),COALESCE(c.ttl_seconds,0),
+ CASE WHEN COALESCE(c.deleting,FALSE) THEN 'disabling' ELSE COALESCE(c.state,'unconfigured') END,
+ COALESCE(c.error_code,''),COALESCE(DATE_FORMAT(c.checked_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
+ COALESCE(DATE_FORMAT(c.applied_at,'%Y-%m-%dT%H:%i:%s.%fZ'),'')
+ FROM domain_claims d LEFT JOIN cdn_steering_policies c ON c.claim_id=d.id
+ WHERE d.site_id=UNHEX(?) AND d.verified_at IS NOT NULL AND d.released_at IS NULL ORDER BY d.canonical_name`, site)
+	if err != nil {
+		return SteeringView{}, err
+	}
+	defer rows.Close()
+	view := SteeringView{SiteID: site, ReadyRegions: endpoints.regions, GeneratedAt: time.Now().UTC().Format(time.RFC3339), Claims: []SteeringClaim{}}
+	desired := steeringRecords(endpoints.addresses)
+	for rows.Next() {
+		var claim SteeringClaim
+		if err = rows.Scan(&claim.ClaimID, &claim.Domain, &claim.Connection, &claim.TTLSeconds, &claim.State,
+			&claim.ErrorCode, &claim.CheckedAt, &claim.AppliedAt); err != nil {
+			return SteeringView{}, err
+		}
+		claim.Desired = make([]SteeringRecord, 0, len(desired))
+		for _, record := range desired {
+			if len(record.Values) > 0 {
+				claim.Desired = append(claim.Desired, SteeringRecord{Type: record.Type, Values: append([]string{}, record.Values...)})
+			}
+		}
+		view.Claims = append(view.Claims, claim)
+	}
+	return view, rows.Err()
+}
+
+func (s *Service) steeringClaim(ctx context.Context, db steeringQueryer, claimID string) (SteeringClaim, error) {
+	loaded, err := loadSteeringPolicy(ctx, db, claimID)
+	if err != nil {
+		return SteeringClaim{}, err
+	}
+	endpoints, err := readySteeringEndpoints(ctx, db, loaded.site)
+	if err != nil {
+		return SteeringClaim{}, err
+	}
+	state := loaded.state
+	if loaded.deleting {
+		state = "disabling"
+	}
+	claim := SteeringClaim{ClaimID: loaded.claim, Domain: loaded.domain, Connection: loaded.connection,
+		TTLSeconds: loaded.ttl, State: state, ErrorCode: loaded.errorCode,
+		CheckedAt: loaded.checkedAt, AppliedAt: loaded.appliedAt, Desired: []SteeringRecord{}}
+	for _, record := range steeringRecords(endpoints.addresses) {
+		if len(record.Values) > 0 {
+			claim.Desired = append(claim.Desired, record)
+		}
+	}
+	return claim, nil
+}

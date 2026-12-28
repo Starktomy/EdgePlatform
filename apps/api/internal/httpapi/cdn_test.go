@@ -46,6 +46,10 @@ func TestCDNRouteRegistration(t *testing.T) {
 			{"POST", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/releases"},
 			{"POST", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/rollbacks"},
 			{"POST", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/prefetches"},
+			{"GET", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/steering"},
+			{"PUT", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/steering/" + id},
+			{"DELETE", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/steering/" + id},
+			{"POST", "/api/v1/projects/" + id + "/cdn/sites/" + id + "/steering/" + id + "/reconcile"},
 			{"GET", "/api/v1/projects/" + id + "/cdn/waf-policies"},
 		}},
 		{Staff, "https://staff.example.test", [][2]string{

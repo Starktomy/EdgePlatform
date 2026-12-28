@@ -345,6 +345,7 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 	workers.Go(func() { runRenewals(ctx, services.shop) })
 	workers.Go(func() { services.cdn.RunACME(ctx, 15*time.Second) })
 	workers.Go(func() { services.cdn.RunLeaseRenewals(ctx) })
+	workers.Go(func() { services.cdn.RunSteering(ctx, 15*time.Second) })
 	for i, s := range servers {
 		go func() { failures <- s.ServeTLS(r.sites[i].listener, "", "") }()
 	}

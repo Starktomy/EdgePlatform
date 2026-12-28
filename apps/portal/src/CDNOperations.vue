@@ -25,6 +25,12 @@ type Certificate = {
 }
 type DNSConnection = { id: string; zone: string; provider: string; state: string }
 type Region = { fault_domain: string; state: string; revision: string; verified: boolean; auto_renew: boolean; expires_at?: string }
+type SteeringRecord = { type: 'A' | 'AAAA'; values: string[] }
+type SteeringClaim = {
+  claim_id: string; domain: string; connection_id?: string; ttl_seconds?: number; state: string
+  error_code?: string; checked_at?: string; applied_at?: string; desired: SteeringRecord[]
+}
+type SteeringView = { site_id: string; ready_regions: string[]; generated_at: string; claims: SteeringClaim[] }
 type Usage = { metric: string; unit: string; raw: string; billed: string; sampled_at: string }
 type AccessLog = {
   request_id: string; status: number; method: string; path: string; delivered_bytes: string
@@ -59,6 +65,10 @@ const selectedClaim = ref('')
 const selectedConnection = ref('')
 const certificateOrder = ref<ACMEOrder>()
 const regions = ref<Region[]>([])
+const steering = ref<SteeringView>()
+const steeringClaim = ref('')
+const steeringConnection = ref('')
+const steeringTTL = ref(300)
 const prefetchPaths = ref('')
 const prefetchJob = ref<Job>()
 const loading = ref(true)
@@ -69,6 +79,7 @@ const notice = ref('')
 const verifiedDomains = computed(() => props.domains.filter(domain => domain.verified))
 const canIssueACME = computed(() => verifiedDomains.value.length === 1 && !!selectedClaim.value)
 const selectedPolicyView = computed(() => policies.value.find(policy => policy.id === selectedPolicy.value))
+const steeringCurrent = computed(() => steering.value?.claims.find(claim => claim.claim_id === steeringClaim.value))
 const metricNames: Record<string, string> = {
   cdn_delivery: '交付流量',
   cdn_request: '请求数',
@@ -76,6 +87,9 @@ const metricNames: Record<string, string> = {
 }
 const regionStates: Record<string, string> = {
   healthy: '已生效', pending: '等待回执', failed: '失败', expired: '已过期', not_released: '尚未发布'
+}
+const steeringStates: Record<string, string> = {
+  unconfigured: '未启用', pending: '等待同步', active: '自动调度中', degraded: '无健康节点', failed: '同步失败', disabling: '正在停用'
 }
 const jobStates: Record<string, string> = { running: '进行中', completed: '已完成', failed: '失败' }
 
@@ -151,6 +165,7 @@ async function loadCertificates() {
   if (!dnsConnections.some(connection => connection.id === selectedConnection.value)) {
     selectedConnection.value = dnsConnections[0]?.id ?? ''
   }
+  if (!steeringConnection.value) steeringConnection.value = dnsConnections[0]?.id ?? ''
 }
 
 async function loadRegions() {
@@ -158,9 +173,19 @@ async function loadRegions() {
   if (!signal.aborted) regions.value = items
 }
 
+async function loadSteering() {
+  const view = await request<SteeringView>(siteBase + '/steering', { signal })
+  if (signal.aborted) return
+  steering.value = view
+  const current = view.claims.find(claim => claim.claim_id === steeringClaim.value) ?? view.claims[0]
+  steeringClaim.value = current?.claim_id ?? ''
+  steeringConnection.value = current?.connection_id ?? connections.value[0]?.id ?? ''
+  steeringTTL.value = current?.ttl_seconds || 300
+}
+
 async function refresh() {
   if (loading.value === false) clearMessages()
-  const results = await Promise.allSettled([loadWAF(), loadCertificates(), loadRegions()])
+  const results = await Promise.allSettled([loadWAF(), loadCertificates(), loadRegions(), loadSteering()])
   if (signal.aborted || disposed) return
   const failed = results.find(result => result.status === 'rejected')
   if (failed?.status === 'rejected') error.value = handle(failed.reason)
@@ -248,6 +273,59 @@ async function submitPrefetch() {
   } finally {
     if (!signal.aborted) busy.value = ''
   }
+}
+
+function selectSteeringClaim() {
+  const current = steering.value?.claims.find(claim => claim.claim_id === steeringClaim.value)
+  steeringConnection.value = current?.connection_id ?? connections.value[0]?.id ?? ''
+  steeringTTL.value = current?.ttl_seconds || 300
+}
+
+async function configureSteering() {
+  const claim = steeringClaim.value
+  if (busy.value || !claim || !steeringConnection.value) return
+  busy.value = 'steering'
+  clearErrors()
+  try {
+    await request(siteBase + '/steering/' + claim, {
+      method: 'PUT', csrf: props.csrf, ifMatch: '*', signal,
+      body: { connection_id: steeringConnection.value, ttl_seconds: Number(steeringTTL.value) }
+    })
+    if (signal.aborted) return
+    notice.value = '自动调度已保存，后台会按健康节点更新 A 与 AAAA 记录。'
+    await loadSteering()
+  } catch (err) { if (!signal.aborted) error.value = handle(err) }
+  finally { if (!signal.aborted) busy.value = '' }
+}
+
+async function reconcileSteering() {
+  const claim = steeringClaim.value
+  if (busy.value || !claim) return
+  busy.value = 'steering'
+  clearErrors()
+  try {
+    await request(siteBase + '/steering/' + claim + '/reconcile', {
+      method: 'POST', csrf: props.csrf, signal, body: {}
+    })
+    if (signal.aborted) return
+    notice.value = 'DNS 调度已按当前健康节点核对。'
+    await loadSteering()
+  } catch (err) { if (!signal.aborted) error.value = handle(err) }
+  finally { if (!signal.aborted) busy.value = '' }
+}
+
+async function disableSteering() {
+  const claim = steeringClaim.value
+  if (busy.value || !claim || !confirm('停用后会删除此域名由 Edge 管理的 A 与 AAAA 记录。')) return
+  busy.value = 'steering'
+  clearErrors()
+  try {
+    await request(siteBase + '/steering/' + claim, { method: 'DELETE', csrf: props.csrf, signal })
+    if (signal.aborted) return
+    notice.value = '自动调度已停用，托管地址记录已清理。'
+    await loadSteering()
+  } catch (err) { if (!signal.aborted) error.value = handle(err) }
+  finally { if (!signal.aborted) busy.value = '' }
 }
 
 async function refreshAll() {
@@ -380,6 +458,44 @@ onMounted(() => { void refresh() })
 
       <section class="operation-section">
         <div class="row between">
+          <h4>多区域 DNS 调度</h4>
+          <span class="muted">{{ steering?.ready_regions.length ?? 0 }} 个健康区域</span>
+        </div>
+        <p class="muted small">自动维护域名 A 与 AAAA 记录；只有当前发布已确认、租约有效且控制会话存活的节点地址会进入 DNS。</p>
+        <p v-if="!steering?.claims.length" class="muted">请先验证至少一个域名。</p>
+        <template v-else>
+          <form class="form-grid" @submit.prevent="configureSteering">
+            <label>域名
+              <select v-model="steeringClaim" :disabled="!!busy" @change="selectSteeringClaim">
+                <option v-for="claim in steering.claims" :key="claim.claim_id" :value="claim.claim_id">{{ claim.domain }}</option>
+              </select>
+            </label>
+            <label>DNS 连接
+              <select v-model="steeringConnection" :disabled="!!busy || !connections.length">
+                <option value="" disabled>选择 DNS 连接</option>
+                <option v-for="connection in connections" :key="connection.id" :value="connection.id">{{ connection.zone }} · {{ connection.provider }}</option>
+              </select>
+            </label>
+            <label>记录 TTL（秒）
+              <input v-model.number="steeringTTL" type="number" min="30" max="86400" required :disabled="!!busy"/>
+            </label>
+            <button type="submit" :disabled="!!busy || !steeringConnection">{{ steeringCurrent?.connection_id ? '更新调度' : '启用调度' }}</button>
+          </form>
+          <div v-if="steeringCurrent" class="steering-state">
+            <span>状态：<b>{{ steeringStates[steeringCurrent.state] ?? steeringCurrent.state }}</b></span>
+            <span v-if="steeringCurrent.error_code">错误：<code>{{ steeringCurrent.error_code }}</code></span>
+            <span v-for="record in steeringCurrent.desired" :key="record.type"><code>{{ record.type }}</code> {{ record.values.join(', ') }}</span>
+          </div>
+          <div v-if="steeringCurrent?.connection_id" class="row">
+            <button class="quiet" type="button" :disabled="!!busy" @click="reconcileSteering">立即核对健康节点</button>
+            <button class="quiet danger" type="button" :disabled="!!busy" @click="disableSteering">停用并清理记录</button>
+          </div>
+          <p class="muted small">健康区域：{{ steering.ready_regions.length ? steering.ready_regions.join('、') : '当前没有满足发布和在线会话条件的节点' }}</p>
+        </template>
+      </section>
+
+      <section class="operation-section">
+        <div class="row between">
           <h4>用量统计</h4>
           <button class="quiet" type="button" :disabled="usage.loading" @click="usage.refresh">刷新统计</button>
         </div>
@@ -449,6 +565,8 @@ onMounted(() => { void refresh() })
 .small { font-size: 13px; }
 textarea { min-height: 78px; resize: vertical; }
 .pager { justify-content: center; margin-top: 12px; }
+.steering-state { display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 12px 0; padding: 10px 12px; background: var(--wash); }
+.danger { color: #a52938; }
 .tag.healthy { color: #016152; background: #e5f7f1; }
 .tag.pending, .tag.not_released { color: #874808; background: #fff2d7; }
 .tag.failed, .tag.expired { color: #a52938; background: #fff0f1; }
