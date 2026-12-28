@@ -452,3 +452,6 @@ build_id	工作进程构建标识
 features	工作进程能力列表
 last_probe_unix_ms	最近探测时间毫秒
 reachable	工作进程是否可达
+record_name	规范化 DNS 记录名称
+record_type	DNS 记录类型
+ttl	记录缓存有效秒数

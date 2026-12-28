@@ -74,6 +74,12 @@ FOREIGN KEY(project_id) REFERENCES projects(id)
 | `connection_id` | DNS授权 | `BINARY(16) NOT NULL` | `[]byte` |
 | `claim_id` | 域名认领 | `BINARY(16) NOT NULL` | `[]byte` |
 | `request_key` | 请求幂等键 | `VARBINARY(128) NOT NULL` | `[]byte` |
+| `request_digest` | 请求摘要 | `BINARY(32) NOT NULL` | `[]byte` |
+| `record_name` | 规范化 DNS 记录名称 | `VARCHAR(255) NOT NULL` | `string` |
+| `record_type` | DNS 记录类型 | `VARCHAR(8) NOT NULL` | `string` |
+| `ttl` | 记录缓存有效秒数 | `INT UNSIGNED NOT NULL` | `uint32` |
+| `lease_until` | 租约截止 | `DATETIME(6)` | `*time.Time` |
+| `attempt` | 尝试序号 | `BIGINT UNSIGNED NOT NULL DEFAULT 1` | `uint64` |
 | `before_value` | 变更前记录 | `JSON NOT NULL` | `json.RawMessage` |
 | `after_value` | 变更后记录 | `JSON NOT NULL` | `json.RawMessage` |
 | `state` | 业务状态 | `VARCHAR(96) NOT NULL` | `string` |

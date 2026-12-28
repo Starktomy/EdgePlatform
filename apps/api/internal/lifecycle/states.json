@@ -19,7 +19,7 @@
   "commissions":{"":["pending"],"pending":["available","reversed"],"available":["held","reversed"],"held":["paid","available","reversed"],"paid":["clawback"]},
   "payout_requests":{"":["held"],"held":["approved","rejected"],"approved":["sending"],"sending":["paid","review"],"review":["paid","failed"]},
   "dns_connections":{"":["pending"],"pending":["valid","revoked"],"valid":["invalid","revoked"],"invalid":["valid","revoked"]},
-  "dns_changes":{"":["planned"],"planned":["applying","cancelled"],"applying":["verified","failed"],"failed":["applying","reverted"],"verified":["reverted"]},
+  "dns_changes":{"":["pending"],"pending":["applied","failed"],"applied":["reverted"],"failed":["reverted"]},
   "site_versions":{"":["draft"],"draft":["validated","rejected"],"validated":["activating","discarded"],"activating":["active","failed"],"active":["superseded"]},
   "acme_orders":{"":["pending"],"pending":["validating","expired"],"validating":["issued","retry","failed"],"retry":["validating","expired"]},
   "egress_addresses":{"":["available"],"available":["reserved","draining"],"reserved":["available","draining"],"draining":["retired","available"]},

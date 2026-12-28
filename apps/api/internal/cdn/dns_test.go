@@ -8,10 +8,12 @@ import (
 
 type fakeDNSProvider struct {
 	records  []storedDNSRecord
+	lookups  int
 	replaces int
 }
 
 func (f *fakeDNSProvider) Lookup(context.Context, string) ([]storedDNSRecord, error) {
+	f.lookups++
 	return append([]storedDNSRecord(nil), f.records...), nil
 }
 
@@ -59,7 +61,7 @@ func TestManagedDNSChangeIsAppliedAndReplayed(t *testing.T) {
 	site := f.verifiedSite("dns-site", "dns.example", origin(18092))
 	connection, err := f.svc.CreateDNSConnection(f.ctx, f.actor, f.project, "dns-connect", DNSConnectionInput{
 		Zone: "dns.example", Provider: "rfc2136",
-		Credentials: json.RawMessage(`{"server":"192.0.2.1:53","key_name":"edge","key_secret":"test-secret","algorithm":"hmac-sha256"}`),
+		Credentials: json.RawMessage(`{"server":"192.0.2.1:53","key_name":"edge","key_secret":"dGVzdC1zZWNyZXQ=","algorithm":"hmac-sha256"}`),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -75,5 +77,44 @@ func TestManagedDNSChangeIsAppliedAndReplayed(t *testing.T) {
 	})
 	if err != nil || replay.ID != change.ID || provider.replaces != 1 {
 		t.Fatalf("DNS replay = %+v, replaces=%d, err=%v", replay, provider.replaces, err)
+	}
+
+	input := DNSRecordInput{ClaimID: site.Challenge.ClaimID, Name: "_acme-challenge.dns.example.", Type: "txt", Values: []string{"verification-value"}, TTL: 120}
+	if _, err := f.svc.ApplyDNSRecord(f.ctx, f.actor, f.project, connection.ID, "dns-change", input); err != ErrConflict {
+		t.Fatalf("conflicting TTL returned %v", err)
+	}
+	for i, value := range []string{"second", "verification-value"} {
+		input.Values = []string{value}
+		if _, err := f.svc.ApplyDNSRecord(f.ctx, f.actor, f.project, connection.ID, []string{"dns-change-2", "dns-change-3"}[i], input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if provider.replaces != 3 || provider.records[0].TTL != 120 {
+		t.Fatalf("A to B to A not applied %#v", provider)
+	}
+	total := provider.lookups
+	credentials := DNSConnectionInput{Zone: "dns.example", Provider: "rfc2136", Credentials: json.RawMessage(`{"server":"192.0.2.1:53","key_name":"edge","key_secret":"dGVzdC1zZWNyZXQ=","algorithm":"hmac-sha256"}`)}
+	if _, err := f.svc.CreateDNSConnection(f.ctx, f.actor, f.project, "dns-connect", credentials); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.CreateDNSConnection(f.ctx, "00112233445566778899aabbccddeeff", f.project, "dns-other", credentials); err == nil {
+		t.Fatal("unauthorized connection")
+	}
+	if total != provider.lookups {
+		t.Fatal("replay or unauthorized call probed DNS")
+	}
+}
+
+func TestDNSRejectsUnmanagedNameAndNonPublicUpdateServer(t *testing.T) {
+	for _, server := range []string{"127.0.0.1:53", "localhost:53", "[::ffff:10.0.0.1]:53", "[::1]:53", "169.254.169.254", "100.100.100.200", "192.0.2.1:443", "[fe80::1%eth0]:53"} {
+		raw, _ := json.Marshal(dnsCredentials{Server: server, KeyName: "edge", KeySecret: "dGVzdA=="})
+		if _, err := validateDNSCredentials("rfc2136", raw); err == nil {
+			t.Errorf("accepted %s", server)
+		}
+	}
+	for _, name := range []string{"x.example", "x.example.other.example", "_acme-challenge.x.example"} {
+		if _, err := normalizeManagedRecordName(name, "x.example", "TXT", "other.example"); err == nil {
+			t.Errorf("accepted out of zone name %s", name)
+		}
 	}
 }

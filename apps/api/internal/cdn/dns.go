@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -153,17 +154,24 @@ func validateDNSCredentials(provider string, input json.RawMessage) (dnsCredenti
 		if credentials.Server == "" || credentials.KeyName == "" || credentials.KeySecret == "" || len(credentials.KeySecret) > 512 {
 			return dnsCredentials{}, ErrInvalid
 		}
-		if host, port, err := net.SplitHostPort(credentials.Server); err == nil {
-			if host == "" || strings.ContainsAny(host, " /") {
+		address, err := netip.ParseAddr(credentials.Server)
+		if err != nil {
+			endpoint, err := netip.ParseAddrPort(credentials.Server)
+			if err != nil || endpoint.Port() != 53 {
 				return dnsCredentials{}, ErrInvalid
 			}
-			number, parseErr := strconv.Atoi(port)
-			if parseErr != nil || number < 1 || number > 65535 {
-				return dnsCredentials{}, ErrInvalid
-			}
-		} else if net.ParseIP(credentials.Server) == nil || strings.ContainsAny(credentials.Server, " /") {
+			address = endpoint.Addr()
+		}
+		if !publicDNSAddress(address) {
 			return dnsCredentials{}, ErrInvalid
 		}
+		if _, ok := dns.IsDomainName(credentials.KeyName); !ok || credentials.KeyName == "." {
+			return dnsCredentials{}, ErrInvalid
+		}
+		if key, err := base64.StdEncoding.Strict().DecodeString(credentials.KeySecret); err != nil || len(key) == 0 {
+			return dnsCredentials{}, ErrInvalid
+		}
+		credentials.Server = netip.AddrPortFrom(address, 53).String()
 		if credentials.Algorithm == "" {
 			credentials.Algorithm = "hmac-sha256"
 		}
@@ -178,7 +186,30 @@ func validateDNSCredentials(provider string, input json.RawMessage) (dnsCredenti
 	return credentials, nil
 }
 
+// Accept only literal DNS endpoints. A hostname could resolve differently
+// when a deferred update is sent.
+func publicDNSAddress(ip netip.Addr) bool {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Is4In6() || ip.Zone() != "" {
+		return false
+	}
+	for _, block := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4", "168.63.129.16/32", "::/96", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16"} {
+		if netip.MustParsePrefix(block).Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
 func makeDNSProvider(provider, zone string, credentials dnsCredentials) (dnsProvider, error) {
+	// Recheck credentials saved by older versions before dialing an endpoint.
+	raw, err := json.Marshal(credentials)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	credentials, err = validateDNSCredentials(provider, raw)
+	if err != nil {
+		return nil, err
+	}
 	switch provider {
 	case "cloudflare":
 		return &cloudflareZoneDNS{client: &cloudflareDNS{token: credentials.Token}, zone: zone}, nil
@@ -200,16 +231,6 @@ func (s *Service) CreateDNSConnection(ctx context.Context, actor, project, key s
 	credentials, err := validateDNSCredentials(input.Provider, input.Credentials)
 	if err != nil {
 		return DNSConnection{}, err
-	}
-	provider, err := s.providers(input.Provider, zone, credentials)
-	if err != nil {
-		return DNSConnection{}, err
-	}
-	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
-	_, err = provider.Lookup(probe, zone)
-	cancel()
-	if err != nil {
-		return DNSConnection{}, ruleError("dns_probe_failed", "DNS 授权或服务商连接验证失败", ErrConflict)
 	}
 	tx, err := s.begin(ctx, true)
 	if err != nil {
@@ -236,6 +257,16 @@ func (s *Service) CreateDNSConnection(ctx context.Context, actor, project, key s
 			_ = tx.Commit()
 		}
 		return connection, loadErr
+	}
+	provider, err := s.providers(input.Provider, zone, credentials)
+	if err != nil {
+		return DNSConnection{}, err
+	}
+	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+	_, err = provider.Lookup(probe, zone)
+	cancel()
+	if err != nil {
+		return DNSConnection{}, ruleError("dns_probe_failed", "DNS 授权或服务商连接验证失败", ErrConflict)
 	}
 	id, err := newID()
 	if err != nil {
@@ -311,7 +342,7 @@ func (s *Service) loadDNSCredentialTx(ctx context.Context, tx *sql.Tx, project, 
 	var connection DNSConnection
 	var sealed []byte
 	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(project_id)),zone,provider,state,credential_ref
- FROM dns_connections WHERE id=UNHEX(?) AND project_id=UNHEX(?)`, id, project).
+ FROM dns_connections WHERE id=UNHEX(?) AND project_id=UNHEX(?) FOR UPDATE`, id, project).
 		Scan(&connection.ID, &connection.ProjectID, &connection.Zone, &connection.Provider, &connection.State, &sealed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DNSConnection{}, dnsCredentials{}, ErrNotFound
@@ -332,9 +363,7 @@ func (s *Service) ApplyDNSRecord(ctx context.Context, actor, project, connection
 		len(input.Values) == 0 || len(input.Values) > maxDNSValues || input.TTL < 30 || input.TTL > 86400 {
 		return DNSChange{}, ErrInvalid
 	}
-	requestDigest := sha256.Sum256([]byte("cdn.dns.record|" + project + "|" + connectionID + "|" +
-		input.ClaimID + "|" + input.Name + "|" + recordType + "|" + strings.Join(input.Values, "\n")))
-	tx, err := s.begin(ctx, false)
+	tx, err := s.begin(ctx, true)
 	if err != nil {
 		return DNSChange{}, err
 	}
@@ -356,22 +385,8 @@ func (s *Service) ApplyDNSRecord(ctx context.Context, actor, project, connection
 	if err != nil {
 		return DNSChange{}, err
 	}
-	var priorBefore, priorAfter []byte
-	var priorID, priorState string
-	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),state,CAST(before_value AS CHAR),CAST(after_value AS CHAR)
- FROM dns_changes WHERE connection_id=UNHEX(?) AND request_key=?`, connectionID, []byte(hex.EncodeToString(requestDigest[:]))).
-		Scan(&priorID, &priorState, &priorBefore, &priorAfter)
-	if err == nil {
-		var oldValues, newValues []string
-		if json.Unmarshal(priorAfter, &newValues) != nil || strings.Join(newValues, "\n") != strings.Join(input.Values, "\n") {
-			return DNSChange{}, ErrConflict
-		}
-		_ = json.Unmarshal(priorBefore, &oldValues)
-		return DNSChange{ID: priorID, ConnectionID: connectionID, ClaimID: input.ClaimID, Name: input.Name, Type: recordType,
-			Before: oldValues, After: newValues, State: priorState}, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return DNSChange{}, err
+	if connection.State != "valid" {
+		return DNSChange{}, ErrConflict
 	}
 	name, err := normalizeManagedRecordName(input.Name, domain, recordType, connection.Zone)
 	if err != nil {
@@ -381,51 +396,112 @@ func (s *Service) ApplyDNSRecord(ctx context.Context, actor, project, connection
 	if err != nil {
 		return DNSChange{}, err
 	}
+	input.Name, input.Type, input.Values = name, recordType, values
+	payload, err := json.Marshal(input)
+	if err != nil {
+		return DNSChange{}, err
+	}
+	digest := sha256.Sum256(payload)
+	requestKey := sha256.Sum256([]byte("cdn.dns.record\x00" + actor + "\x00" + key))
+	change := DNSChange{ConnectionID: connectionID, ClaimID: input.ClaimID, Name: name, Type: recordType, After: values}
+	var priorDigest, beforeRaw []byte
+	var leased bool
+	var attempt uint64
+	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),state,request_digest,before_value,COALESCE(lease_until>UTC_TIMESTAMP(6),FALSE),attempt
+ FROM dns_changes WHERE connection_id=UNHEX(?) AND request_key=? FOR UPDATE`, connectionID, requestKey[:]).
+		Scan(&change.ID, &change.State, &priorDigest, &beforeRaw, &leased, &attempt)
+	switch {
+	case err == nil:
+		if !bytes.Equal(priorDigest, digest[:]) || json.Unmarshal(beforeRaw, &change.Before) != nil {
+			return DNSChange{}, ErrConflict
+		}
+		if change.State != "pending" || leased {
+			return change, nil
+		}
+	case !errors.Is(err, sql.ErrNoRows):
+		return DNSChange{}, err
+	}
 	provider, err := s.providers(connection.Provider, connection.Zone, credentials)
 	if err != nil {
 		return DNSChange{}, err
 	}
-	lookupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	records, err := provider.Lookup(lookupCtx, name)
-	cancel()
-	if err != nil {
-		return DNSChange{}, ruleError("dns_lookup_failed", "读取现有 DNS 记录失败", ErrConflict)
-	}
-	var before []string
-	for _, record := range records {
-		if strings.EqualFold(record.Type, recordType) && strings.EqualFold(record.Name, name) {
-			before = append(before, record.Data...)
+	if change.ID != "" {
+		// Reclaim an interrupted write only while no newer write has superseded it.
+		attempt++
+		_, err = tx.ExecContext(ctx, `UPDATE dns_changes SET attempt=?,lease_until=UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE WHERE id=UNHEX(?)`, attempt, change.ID)
+		if err != nil {
+			return DNSChange{}, err
 		}
-	}
-	sort.Strings(before)
-	beforeRaw, _ := json.Marshal(before)
-	afterRaw, _ := json.Marshal(values)
-	changeID, err := newID()
-	if err != nil {
-		return DNSChange{}, err
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO dns_changes
- (id,connection_id,claim_id,request_key,before_value,after_value,state)
- VALUES(UNHEX(?),UNHEX(?),UNHEX(?),?,?,?,'pending')`, changeID, connectionID, input.ClaimID, []byte(hex.EncodeToString(requestDigest[:])), beforeRaw, afterRaw)
-	if err != nil {
-		return DNSChange{}, err
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE dns_changes SET state='failed',lease_until=NULL WHERE connection_id=UNHEX(?)
+ AND record_name=? AND record_type=? AND state='pending' AND lease_until<=UTC_TIMESTAMP(6)`, connectionID, name, recordType)
+		if err != nil {
+			return DNSChange{}, err
+		}
+		var busy bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM dns_changes WHERE connection_id=UNHEX(?) AND record_name=?
+ AND record_type=? AND state='pending')`, connectionID, name, recordType).Scan(&busy); err != nil {
+			return DNSChange{}, err
+		}
+		if busy {
+			return DNSChange{}, ErrConflict
+		}
+		lookupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		records, err := provider.Lookup(lookupCtx, name)
+		cancel()
+		if err != nil {
+			return DNSChange{}, ruleError("dns_lookup_failed", "读取现有 DNS 记录失败", ErrConflict)
+		}
+		change.Before = []string{}
+		for _, record := range records {
+			if strings.EqualFold(record.Type, recordType) && strings.EqualFold(record.Name, name) {
+				change.Before = append(change.Before, record.Data...)
+			}
+		}
+		sort.Strings(change.Before)
+		beforeRaw, _ = json.Marshal(change.Before)
+		afterRaw, _ := json.Marshal(values)
+		change.ID, err = newID()
+		if err != nil {
+			return DNSChange{}, err
+		}
+		attempt = 1
+		_, err = tx.ExecContext(ctx, `INSERT INTO dns_changes
+ (id,connection_id,claim_id,request_key,request_digest,record_name,record_type,ttl,before_value,after_value,state,lease_until)
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),?,?,?,?,?,?,?,'pending',UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE)`,
+			change.ID, connectionID, input.ClaimID, requestKey[:], digest[:], name, recordType, input.TTL, beforeRaw, afterRaw)
+		if err != nil {
+			return DNSChange{}, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return DNSChange{}, err
 	}
 	replaceCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	err = provider.Replace(replaceCtx, name, recordType, values, input.TTL)
+	applyErr := provider.Replace(replaceCtx, name, recordType, values, input.TTL)
 	cancel()
-	state := "applied"
-	if err != nil {
-		state = "failed"
+	change.State = "applied"
+	if applyErr != nil {
+		change.State = "failed"
 	}
-	_, _ = s.db.ExecContext(context.Background(), "UPDATE dns_changes SET state=? WHERE id=UNHEX(?)", state, changeID)
+	settle, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stop()
+	result, err := s.db.ExecContext(settle, `UPDATE dns_changes SET state=?,lease_until=NULL
+ WHERE id=UNHEX(?) AND state='pending' AND attempt=?`, change.State, change.ID, attempt)
 	if err != nil {
-		return DNSChange{}, ruleError("dns_apply_failed", "更新 DNS 记录失败；已保留原值用于回滚", ErrConflict)
+		return DNSChange{}, err
 	}
-	return DNSChange{ID: changeID, ConnectionID: connectionID, ClaimID: input.ClaimID, Name: name,
-		Type: recordType, Before: before, After: values, State: state}, nil
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return DNSChange{}, ErrConflict
+	}
+	if applyErr != nil {
+		return DNSChange{}, ruleError("dns_apply_failed", "更新 DNS 记录失败，已保留原值", ErrConflict)
+	}
+	return change, nil
+}
+
+func withinDNSZone(domain, zone string) bool {
+	return zone != "" && (domain == zone || strings.HasSuffix(domain, "."+zone))
 }
 
 func normalizeManagedRecordName(input, domain, recordType, zone string) (string, error) {
@@ -433,7 +509,10 @@ func normalizeManagedRecordName(input, domain, recordType, zone string) (string,
 	if input == "" || input == "@" {
 		input = domain
 	}
-	if input == domain || input == domain+"."+zone {
+	if !withinDNSZone(domain, zone) {
+		return "", ErrConflict
+	}
+	if input == domain {
 		return input, nil
 	}
 	if recordType == "TXT" && input == "_acme-challenge."+domain {
@@ -453,7 +532,7 @@ func normalizeDNSValues(recordType string, values []string, zone string) ([]stri
 		switch recordType {
 		case "A", "AAAA":
 			address, err := netip.ParseAddr(value)
-			if err != nil || address.IsUnspecified() || address.IsMulticast() || address.IsPrivate() || address.IsLoopback() || address.Zone() != "" ||
+			if err != nil || !publicDNSAddress(address) ||
 				(recordType == "A" && !address.Is4()) || (recordType == "AAAA" && !address.Is6()) {
 				return nil, ErrInvalid
 			}
@@ -474,6 +553,9 @@ func normalizeDNSValues(recordType string, values []string, zone string) ([]stri
 			out = append(out, normalized)
 		}
 	}
+	if recordType == "CNAME" && len(out) != 1 {
+		return nil, ErrInvalid
+	}
 	sort.Strings(out)
 	return out, nil
 }
@@ -488,7 +570,7 @@ type cloudflareEnvelope struct {
 }
 
 func (c *cloudflareDNS) client() *http.Client {
-	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}}
+	return &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}}
 }
 
 func (c *cloudflareDNS) api(ctx context.Context, method, path string, body, out any) error {
@@ -568,6 +650,14 @@ func (c *cloudflareZoneDNS) Lookup(ctx context.Context, name string) ([]storedDN
 	}
 	out := make([]storedDNSRecord, 0, len(rows))
 	for _, row := range rows {
+		if !strings.EqualFold(name, row.Name) {
+			continue
+		}
+		if row.Type == "TXT" {
+			if unquoted, err := strconv.Unquote(row.Content); err == nil {
+				row.Content = unquoted
+			}
+		}
 		out = append(out, storedDNSRecord{Name: row.Name, Type: row.Type, TTL: row.TTL, Data: []string{row.Content}})
 	}
 	return out, nil
@@ -587,8 +677,16 @@ func (c *cloudflareZoneDNS) Replace(ctx context.Context, name, kind string, valu
 	if err := c.client.api(ctx, http.MethodGet, "/zones/"+zoneID+"/dns_records?type="+kind+"&name="+name, nil, &records); err != nil {
 		return err
 	}
+	for _, record := range records {
+		if !strings.EqualFold(record.Name, name) || !strings.EqualFold(record.Type, kind) {
+			return ErrConflict
+		}
+	}
 	used := 0
 	for _, value := range values {
+		if kind == "TXT" {
+			value = strconv.Quote(value)
+		}
 		payload := map[string]any{"type": kind, "name": name, "content": value, "ttl": ttl}
 		if used < len(records) {
 			err = c.client.api(ctx, http.MethodPatch, "/zones/"+zoneID+"/dns_records/"+records[used].ID, payload, nil)
@@ -636,34 +734,53 @@ func (r *rfc2136DNS) exchange(ctx context.Context, message *dns.Msg) (*dns.Msg, 
 		client.Net = "tcp"
 		answer, _, err = client.ExchangeContext(ctx, message, server)
 	}
-	return answer, err
-}
-
-func (r *rfc2136DNS) Lookup(ctx context.Context, name string) ([]storedDNSRecord, error) {
-	query := new(dns.Msg)
-	query.SetQuestion(dns.Fqdn(name), dns.TypeANY)
-	answer, err := r.exchange(ctx, query)
 	if err != nil {
 		return nil, err
 	}
+	if answer == nil || answer.Truncated || answer.IsTsig() == nil || !strings.EqualFold(answer.IsTsig().Hdr.Name, key) ||
+		answer.IsTsig().Error != 0 || answer.Opcode != message.Opcode {
+		return nil, errors.New("invalid DNS response")
+	}
+	return answer, nil
+}
+
+func (r *rfc2136DNS) Lookup(ctx context.Context, name string) ([]storedDNSRecord, error) {
 	group := make(map[string]*storedDNSRecord)
-	for _, rr := range answer.Answer {
-		header := rr.Header()
-		key := header.Name + "|" + dns.TypeToString[header.Rrtype]
-		item := group[key]
-		if item == nil {
-			item = &storedDNSRecord{Name: strings.TrimSuffix(strings.ToLower(header.Name), "."), Type: dns.TypeToString[header.Rrtype], TTL: header.Ttl}
-			group[key] = item
+	for _, kind := range []uint16{dns.TypeA, dns.TypeAAAA, dns.TypeCNAME, dns.TypeTXT} {
+		query := new(dns.Msg)
+		query.SetQuestion(dns.Fqdn(name), kind)
+		query.RecursionDesired = false
+		answer, err := r.exchange(ctx, query)
+		if err != nil {
+			return nil, err
 		}
-		switch value := rr.(type) {
-		case *dns.A:
-			item.Data = append(item.Data, value.A.String())
-		case *dns.AAAA:
-			item.Data = append(item.Data, value.AAAA.String())
-		case *dns.CNAME:
-			item.Data = append(item.Data, value.Target)
-		case *dns.TXT:
-			item.Data = append(item.Data, strings.Join(value.Txt, ""))
+		if answer.Rcode == dns.RcodeNameError {
+			continue
+		}
+		if answer.Rcode != dns.RcodeSuccess {
+			return nil, fmt.Errorf("DNS lookup rejected: %s", dns.RcodeToString[answer.Rcode])
+		}
+		for _, rr := range answer.Answer {
+			header := rr.Header()
+			if header.Rrtype != kind || !strings.EqualFold(header.Name, dns.Fqdn(name)) {
+				continue
+			}
+			key := header.Name + "|" + dns.TypeToString[header.Rrtype]
+			item := group[key]
+			if item == nil {
+				item = &storedDNSRecord{Name: strings.TrimSuffix(strings.ToLower(header.Name), "."), Type: dns.TypeToString[header.Rrtype], TTL: header.Ttl}
+				group[key] = item
+			}
+			switch value := rr.(type) {
+			case *dns.A:
+				item.Data = append(item.Data, value.A.String())
+			case *dns.AAAA:
+				item.Data = append(item.Data, value.AAAA.String())
+			case *dns.CNAME:
+				item.Data = append(item.Data, value.Target)
+			case *dns.TXT:
+				item.Data = append(item.Data, strings.Join(value.Txt, ""))
+			}
 		}
 	}
 	out := make([]storedDNSRecord, 0, len(group))
@@ -681,7 +798,7 @@ func (r *rfc2136DNS) Replace(ctx context.Context, name, kind string, values []st
 	update := new(dns.Msg)
 	update.SetUpdate(dns.Fqdn(r.zone))
 	for _, record := range existing {
-		if record.Type != kind {
+		if record.Type != kind || !strings.EqualFold(record.Name, name) {
 			continue
 		}
 		for _, value := range record.Data {

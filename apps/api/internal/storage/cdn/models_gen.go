@@ -49,13 +49,19 @@ func (DNSConnection) TableName() string { return "dns_connections" }
 
 // DNSChange stores dns_changes. 可逆的记录变更及原值
 type DNSChange struct {
-	ID           []byte          `db:"id" json:"-"`            // 主键
-	ConnectionID []byte          `db:"connection_id" json:"-"` // DNS授权
-	ClaimID      []byte          `db:"claim_id" json:"-"`      // 域名认领
-	RequestKey   []byte          `db:"request_key" json:"-"`   // 请求幂等键
-	BeforeValue  json.RawMessage `db:"before_value" json:"-"`  // 变更前记录
-	AfterValue   json.RawMessage `db:"after_value" json:"-"`   // 变更后记录
-	State        string          `db:"state" json:"-"`         // 业务状态
+	ID            []byte          `db:"id" json:"-"`             // 主键
+	ConnectionID  []byte          `db:"connection_id" json:"-"`  // DNS授权
+	ClaimID       []byte          `db:"claim_id" json:"-"`       // 域名认领
+	RequestKey    []byte          `db:"request_key" json:"-"`    // 请求幂等键
+	RequestDigest []byte          `db:"request_digest" json:"-"` // 请求摘要
+	RecordName    string          `db:"record_name" json:"-"`    // 规范化 DNS 记录名称
+	RecordType    string          `db:"record_type" json:"-"`    // DNS 记录类型
+	Ttl           uint32          `db:"ttl" json:"-"`            // 记录缓存有效秒数
+	LeaseUntil    *time.Time      `db:"lease_until" json:"-"`    // 租约截止
+	Attempt       uint64          `db:"attempt" json:"-"`        // 尝试序号
+	BeforeValue   json.RawMessage `db:"before_value" json:"-"`   // 变更前记录
+	AfterValue    json.RawMessage `db:"after_value" json:"-"`    // 变更后记录
+	State         string          `db:"state" json:"-"`          // 业务状态
 }
 
 func (DNSChange) TableName() string { return "dns_changes" }
