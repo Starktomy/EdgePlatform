@@ -1,0 +1,58 @@
+"""Assemble a native Linux EdgeAPI artifact from an explicit file list."""
+from hashlib import sha256
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def install_mode(info):
+    # A restrictive build umask must not break read access for the service UID.
+    info.uid = info.gid = 0
+    info.uname = info.gname = 'root'
+    info.mode = 0o755 if info.isdir() or Path(info.name).name in {'edge-api', 'keys.sh'} else 0o644
+    return info
+
+
+def build():
+    env = dict(os.environ, CGO_ENABLED='0', GOOS='linux')
+    arch = subprocess.check_output(['go', 'env', 'GOARCH'], text=True, env=env).strip()
+    name = f'edge-api-linux-{arch}'
+    dist = ROOT / 'dist'
+    dist.mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=dist, prefix='.api-') as stage:
+        output = Path(stage) / name
+        output.mkdir()
+        subprocess.run(['go', 'build', '-trimpath', '-o', output / 'edge-api',
+                        './apps/api/cmd/edge-api'], cwd=ROOT, env=env, check=True)
+        for site in ('portal', 'console'):
+            static = ROOT / 'apps' / site / 'dist'
+            if static.is_symlink() or not (static / 'index.html').is_file() or any(p.is_symlink() for p in static.rglob('*')):
+                raise ValueError('expected a built frontend with no symlinks')
+            for asset in static.rglob('*'):
+                if asset.is_dir() or asset == static / 'index.html':
+                    continue
+                if asset.parent != static / 'assets' or asset.suffix not in {'.js', '.css', '.svg', '.woff2'}:
+                    raise ValueError(f'unexpected frontend artifact {asset.name}')
+            shutil.copytree(static, output / site)
+        shutil.copyfile(ROOT / 'db/schema.sql', output / 'schema.sql')
+        for filename in ('README.md', 'edge-api.example.json', 'migrate.example.json',
+                         'edge-api.service', 'keys.sh', 'haproxy.cfg'):
+            shutil.copy(ROOT / 'deploy' / filename, output / filename)
+        files = sorted(f for f in output.rglob('*') if f.is_file())
+        with (output / 'SHA256SUMS').open('w') as sums:
+            for f in files:
+                sums.write(f'{sha256(f.read_bytes()).hexdigest()}  {f.relative_to(output)}\n')
+        archive = Path(stage) / (name + '.tar.gz')
+        with tarfile.open(archive, 'w:gz') as tar:
+            tar.add(output, arcname=name, filter=install_mode)
+        os.replace(archive, dist / archive.name)
+        print(dist / archive.name)
+
+
+if __name__ == '__main__':
+    build()

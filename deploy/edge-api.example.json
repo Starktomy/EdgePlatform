@@ -1,0 +1,50 @@
+{
+  "database": {
+    "name": "edge_platform",
+    "user": "edge_service",
+    "address": "writer.db.example.net:3306",
+    "ca_file": "/etc/edge-api/db-ca.pem",
+    "password_file": "/etc/edge-api/db-password"
+  },
+  "portal": {
+    "origin": "https://portal.example.net",
+    "listen": "192.0.2.11:8443",
+    "cert_file": "/etc/edge-api/portal.pem",
+    "key_file": "/etc/edge-api/portal.key",
+    "static_dir": "/opt/edge-api/current/portal",
+    "trusted_proxy_ips": [
+      "192.0.2.21",
+      "192.0.2.22"
+    ]
+  },
+  "console": {
+    "origin": "https://console.example.net",
+    "listen": "192.0.2.11:9443",
+    "cert_file": "/etc/edge-api/console.pem",
+    "key_file": "/etc/edge-api/console.key",
+    "static_dir": "/opt/edge-api/current/console",
+    "trusted_proxy_ips": [
+      "192.0.2.21",
+      "192.0.2.22"
+    ]
+  },
+  "control": {
+    "listen": "0.0.0.0:7443",
+    "endpoints": [
+      "control-a.example.net:7443",
+      "control-b.example.net:7443"
+    ],
+    "cert_file": "/etc/edge-api/control/server.pem",
+    "key_file": "/etc/edge-api/control/server.key",
+    "ca_file": "/etc/edge-api/cluster/machine-ca.pem",
+    "ca_key_file": "/etc/edge-api/cluster/machine-ca.key"
+  },
+  "web_secret_file": "/etc/edge-api/cluster/web.key",
+  "control_secret_file": "/etc/edge-api/cluster/control.key",
+  "smtp": {
+    "address": "mail.example.net:465",
+    "from": "accounts@example.net",
+    "username": "accounts@example.net",
+    "password_file": "/etc/edge-api/smtp-password"
+  }
+}

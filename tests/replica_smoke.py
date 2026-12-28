@@ -216,7 +216,7 @@ def start(stack, args, env):
     return proc
 
 
-def serve(stack, api, env, path, cfg, sites):
+def serve(stack, api, env, path, cfg, sites, *, control_host=LOOPBACK):
     proc = start(stack, [api, 'serve', '--config', path], env)
     deadline = monotonic() + 15
     while monotonic() < deadline:
@@ -237,7 +237,7 @@ def serve(stack, api, env, path, cfg, sites):
     rpc.set_alpn_protocols(['h2'])
     port = int(cfg['control']['listen'].split(':')[1])
     with socket.create_connection((LOOPBACK, port), timeout=4) as conn:
-        with rpc.wrap_socket(conn, server_hostname=LOOPBACK) as stream:
+        with rpc.wrap_socket(conn, server_hostname=control_host) as stream:
             assert stream.selected_alpn_protocol() == 'h2' and stream.version() == 'TLSv1.3'
     return proc
 

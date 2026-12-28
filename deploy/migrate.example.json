@@ -1,0 +1,9 @@
+{
+  "database": {
+    "name": "edge_platform",
+    "user": "edge_migrator",
+    "address": "writer.db.example.net:3306",
+    "ca_file": "/etc/edge-api/db-ca.pem",
+    "password_file": "/etc/edge-migrations/db-password"
+  }
+}
