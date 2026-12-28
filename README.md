@@ -112,7 +112,7 @@ flowchart TB
 
 网络管理员授权前缀、预览计划，经两名独立审核人批准后发布。`edge-router` 检查配置并协调 BIRD 重载。只有显式列入 `export_prefixes` 的前缀才可向邻居宣告。内核路由安装策略支持 `full`、`filtered`、`default` 和 `none`。WireGuard 只随获批的 BGP 骨干链路启用，无需单独的管理隧道。
 
-审批与回滚流程在 API 测试中使用模拟回执。双栈 eBGP、BFD 撤路和 WireGuard 握手使用隔离网络中的真实进程及内核验证。真实上游全表和双机协同回滚仍待验收。
+隔离双节点测试已从员工双人审批走到加密制品下发、两台 EdgeNode 交回真实执行结果、内核 WireGuard 上的 IPv4 iBGP、跨前缀 TCP、API 故障切换和 BFD 撤路。双栈 eBGP 在独立的协议测试中验证。普通 `make smoke` 的回滚用例仍使用模拟回执。真实上游全表和双机协同回滚仍待验收。
 
 ## 自动化验收
 
@@ -143,6 +143,7 @@ make check
 | `make browser` | 客户下单、员工二次验证、节点接入等浏览器操作 | 先执行 `npm --prefix tests/browser ci`，用 `CHROME_PATH` 指定 Chromium |
 | `make cdn-check` | Rust 格式、Clippy 和单元测试 | Rust / Cargo 1.93+ 及 [CDN 构建依赖](apps/cdn/README.md) |
 | `make cdn-smoke` | 真实 Rust 进程、HTTPS 回源、缓存、WAF、清理和用量回传 | `smoke` 环境、CDN 构建依赖、支持 HTTP/2 的 curl |
+| `make routing-delivery-smoke` | 真实双端路由审批、发布、回执、WireGuard 上的 iBGP、转发、API 接管与 BFD 撤路 | `replica-smoke` 环境和下方隔离网络条件 |
 | `make routing-integration` | BIRD 配置、双栈 eBGP、BFD 撤路和内核 WireGuard | 仅限隔离实验环境，需要网络命名空间权限、BIRD 2、birdc、iproute2 和 util-linux |
 
 ## 代码与文档

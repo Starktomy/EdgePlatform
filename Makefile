@@ -37,14 +37,18 @@ integration: schema smoke
 	EDGE_COMMERCE_TEST_SOCKET="$${TEST_DB_SOCKET}" EDGE_CDN_TEST_SOCKET="$${TEST_DB_SOCKET}" \
 	go test -count=1 -race ./apps/api/...
 
-SERVICE_TESTS = replica-smoke restore-smoke ingress-smoke database-restart-smoke database-failover-smoke node-restart-smoke
+SERVICE_TESTS = replica-smoke restore-smoke ingress-smoke database-restart-smoke database-failover-smoke node-restart-smoke routing-delivery-smoke
 
 .PHONY: $(SERVICE_TESTS)
 $(SERVICE_TESTS): web
 	@set -eu; dir="$$(mktemp -d)"; \
-	trap 'rm -f "$$dir/edge-api" "$$dir/edge-node"; rmdir "$$dir"' EXIT; \
+	trap 'rm -f "$$dir/edge-api" "$$dir/edge-node" "$$dir/edge-router"; rmdir "$$dir"' EXIT; \
 	go build -o "$$dir/edge-api" ./apps/api/cmd/edge-api; \
 	go build -o "$$dir/edge-node" ./apps/node/cmd/edge-node; \
+	if [ "$@" = routing-delivery-smoke ]; then \
+		go build -o "$$dir/edge-router" ./apps/node/cmd/edge-router; \
+		export EDGE_ROUTER_BIN="$$dir/edge-router"; \
+	fi; \
 	EDGE_API_BIN="$$dir/edge-api" EDGE_NODE_BIN="$$dir/edge-node" python3 -u tests/$(subst -,_,$@).py
 
 routing-integration:
