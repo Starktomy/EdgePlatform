@@ -35,6 +35,7 @@ import (
 	"edge.local/platform/apps/api/internal/routing"
 	"edge.local/platform/apps/api/internal/strictjson"
 	"edge.local/platform/apps/api/internal/subscription"
+	"edge.local/platform/apps/api/internal/support"
 )
 
 const (
@@ -55,6 +56,7 @@ type Config struct {
 	Provision        *provision.Service
 	Routing          *routing.Service
 	Metering         *metering.Service
+	Support          *support.Service
 	Key              []byte
 	SandboxCheckout  bool
 }
@@ -150,6 +152,12 @@ func New(cfg Config) (http.Handler, error) {
 		if s.Metering != nil {
 			s.route(routes, "GET /api/v1/admin/proxy/usage", true, proxyStaff(s.adminProxyUsage))
 		}
+		if s.Support != nil {
+			s.route(routes, "GET /api/v1/admin/tickets", true, supportStaff(s.adminTickets))
+			s.route(routes, "GET /api/v1/admin/tickets/{id}", true, supportStaff(s.adminTicket))
+			s.route(routes, "POST /api/v1/admin/tickets/{id}/messages", true, supportStaff(s.adminTicketMessage))
+			s.route(routes, "POST /api/v1/admin/tickets/{id}/closures", true, supportStaff(s.adminCloseTicket))
+		}
 		if s.Routing != nil {
 			s.route(routes, "GET /api/v1/admin/bgp/machines", true, networkStaff(s.bgpMachines))
 			s.route(routes, "GET /api/v1/admin/bgp/peers", true, networkStaff(s.bgpPeers))
@@ -213,6 +221,13 @@ func New(cfg Config) (http.Handler, error) {
 		if s.Metering != nil {
 			s.route(routes, "GET /api/v1/projects/{project}/usage", true, s.projectUsage)
 			s.route(routes, "GET /api/v1/projects/{project}/proxy/usage", true, s.projectProxyUsage)
+		}
+		if s.Support != nil {
+			s.route(routes, "GET /api/v1/projects/{project}/tickets", true, s.tickets)
+			s.route(routes, "POST /api/v1/projects/{project}/tickets", true, s.createTicket)
+			s.route(routes, "GET /api/v1/projects/{project}/tickets/{id}", true, s.ticket)
+			s.route(routes, "POST /api/v1/projects/{project}/tickets/{id}/messages", true, s.ticketMessage)
+			s.route(routes, "POST /api/v1/projects/{project}/tickets/{id}/closures", true, s.closeTicket)
 		}
 		s.route(routes, "GET /api/v1/projects/{project}/proxy/logins", true, s.forwardLogins)
 		s.route(routes, "POST /api/v1/projects/{project}/proxy/logins", true, s.createForwardLogin)

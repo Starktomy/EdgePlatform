@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import OrganizationLedger from './OrganizationLedger.vue'
+import SupportTickets from './SupportTickets.vue'
 import { request, pages, message, RequestError } from '../../../packages/ui/http'
 import { money } from '../../../packages/ui/format'
 
@@ -169,6 +170,7 @@ async function submit() {
       <p class="error" v-if="error" role="alert">{{ error }}</p>
       <OrganizationLedger ref="ledger" :key="org" :prefix :project :projectNames :planNames :csrf
         @expired="emit('expired')"/>
+      <SupportTickets v-if="project" :key="project" :project :csrf @expired="emit('expired')"/>
     </template>
   </main>
 </template>

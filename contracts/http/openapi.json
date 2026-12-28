@@ -3161,6 +3161,89 @@
         ]
       }
     },
+    "/api/v1/organizations/{org}/contracts/{id}/renewal-mandates": {
+      "post": {
+        "operationId": "post_api_v1_organizations_org_contracts_id_renewal_mandates",
+        "tags": [
+          "组织结算"
+        ],
+        "security": [
+          {
+            "customer": []
+          }
+        ],
+        "x-audience": "客户",
+        "x-permission": "finance.manage",
+        "x-reserved": false,
+        "x-implementation": "local",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostApiV1OrganizationsOrgContractsIdRenewalMandatesBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenewalMandate"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/v1/organizations/{org}/contracts/{id}": {
       "patch": {
         "operationId": "patch_api_v1_organizations_org_contracts_id",
@@ -3175,6 +3258,7 @@
         "x-audience": "客户",
         "x-permission": "finance.manage",
         "x-reserved": false,
+        "x-implementation": "local",
         "requestBody": {
           "required": true,
           "content": {
@@ -3191,7 +3275,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Receipt"
+                  "$ref": "#/components/schemas/AutoRenewState"
                 }
               }
             }
@@ -4007,7 +4091,8 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       },
       "post": {
         "operationId": "post_api_v1_projects_project_tickets",
@@ -4082,7 +4167,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/projects/{project}/tickets/{id}": {
@@ -4108,7 +4194,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Ticket"
+                  "$ref": "#/components/schemas/TicketDetail"
                 }
               }
             }
@@ -4141,7 +4227,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/projects/{project}/tickets/{id}/messages": {
@@ -4177,7 +4264,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Receipt"
+                  "$ref": "#/components/schemas/TicketDetail"
                 }
               }
             }
@@ -4226,7 +4313,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/projects/{project}/tickets/{id}/closures": {
@@ -4262,7 +4350,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Receipt"
+                  "$ref": "#/components/schemas/TicketDetail"
                 }
               }
             }
@@ -4311,7 +4399,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/projects/{project}/service-accounts": {
@@ -10330,7 +10419,8 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/admin/tickets/{id}/messages": {
@@ -10363,7 +10453,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Receipt"
+                  "$ref": "#/components/schemas/TicketDetail"
                 }
               }
             }
@@ -10404,7 +10494,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/admin/tickets/{id}/closures": {
@@ -10437,7 +10528,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Receipt"
+                  "$ref": "#/components/schemas/TicketDetail"
                 }
               }
             }
@@ -10478,7 +10569,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/admin/notices": {
@@ -16228,6 +16320,55 @@
         ],
         "x-implementation": "local"
       }
+    },
+    "/api/v1/admin/tickets/{id}": {
+      "get": {
+        "operationId": "get_api_v1_admin_tickets_id",
+        "tags": [
+          "运营"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.support",
+        "x-reserved": false,
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-implementation": "local"
+      }
     }
   },
   "components": {
@@ -17156,29 +17297,41 @@
             "type": "string",
             "pattern": "^[a-f0-9]{32}$"
           },
+          "project_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
           "subject": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 200
+          },
+          "priority": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4
           },
           "state": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 96
           },
-          "messages": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 512,
-            "items": {
-              "$ref": "#/components/schemas/Message"
-            }
+          "assigned_to": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
           }
         },
         "required": [
           "id",
+          "project_id",
           "subject",
-          "state"
+          "priority",
+          "state",
+          "created_at"
         ]
       },
       "Message": {
@@ -17189,10 +17342,25 @@
             "type": "string",
             "pattern": "^[a-f0-9]{32}$"
           },
-          "text": {
+          "ticket_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "sender_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "audience": {
+            "type": "string",
+            "enum": [
+              "customer",
+              "staff"
+            ]
+          },
+          "content": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 8192
+            "maxLength": 400
           },
           "sent_at": {
             "type": "string",
@@ -17201,7 +17369,10 @@
         },
         "required": [
           "id",
-          "text",
+          "ticket_id",
+          "sender_id",
+          "audience",
+          "content",
           "sent_at"
         ]
       },
@@ -19224,6 +19395,93 @@
           "reason"
         ]
       },
+      "RenewalMandate": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "contract_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "next_due_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "max_minor": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "auto_renew": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "contract_id",
+          "next_due_at",
+          "max_minor",
+          "currency",
+          "auto_renew"
+        ]
+      },
+      "AutoRenewState": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "contract_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "auto_renew": {
+            "type": "boolean"
+          },
+          "mandate_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "contract_id",
+          "auto_renew"
+        ]
+      },
+      "PostApiV1OrganizationsOrgContractsIdRenewalMandatesBody": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "payment_method_ref": {
+            "type": "string",
+            "format": "password",
+            "writeOnly": true,
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "price_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "max_minor": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          }
+        },
+        "required": [
+          "channel_id",
+          "payment_method_ref",
+          "price_id",
+          "max_minor"
+        ]
+      },
       "PostApiV1OrganizationsOrgContractsIdRenewalsBody": {
         "type": "object",
         "additionalProperties": false,
@@ -19462,17 +19720,17 @@
           "subject": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 200
           },
           "message": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 8192
+            "maxLength": 400
           },
           "priority": {
             "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
+            "minimum": 1,
+            "maximum": 4
           }
         },
         "required": [
@@ -19488,7 +19746,7 @@
           "message": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 8192
+            "maxLength": 400
           }
         },
         "required": [
@@ -19497,14 +19755,7 @@
       },
       "PostApiV1ProjectsProjectTicketsIdClosuresBody": {
         "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          }
-        }
+        "additionalProperties": false
       },
       "PostApiV1ProjectsProjectServiceAccountsBody": {
         "type": "object",
@@ -20833,30 +21084,16 @@
           "message": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 8192
-          },
-          "internal": {
-            "type": "boolean"
+            "maxLength": 400
           }
         },
         "required": [
-          "message",
-          "internal"
+          "message"
         ]
       },
       "PostApiV1AdminTicketsIdClosuresBody": {
         "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          }
-        },
-        "required": [
-          "reason"
-        ]
+        "additionalProperties": false
       },
       "PostApiV1AdminNoticesBody": {
         "type": "object",
@@ -24089,6 +24326,60 @@
         },
         "required": [
           "items"
+        ]
+      },
+      "TicketDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "project_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "subject": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "priority": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96
+          },
+          "assigned_to": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "messages": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 512,
+            "items": {
+              "$ref": "#/components/schemas/Message"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "subject",
+          "priority",
+          "state",
+          "created_at",
+          "messages"
         ]
       }
     },

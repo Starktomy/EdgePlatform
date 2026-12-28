@@ -1,0 +1,110 @@
+package support
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+)
+
+func testID() string {
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	return hex.EncodeToString(id[:])
+}
+
+func testDB(t *testing.T) *sql.DB {
+	t.Helper()
+	socket := os.Getenv("EDGE_FLEET_TEST_SOCKET")
+	if socket == "" {
+		t.Skip("set EDGE_FLEET_TEST_SOCKET to a disposable MariaDB socket")
+	}
+	cfg := mysql.NewConfig()
+	cfg.Net, cfg.Addr, cfg.User = "unix", socket, "root"
+	admin, err := sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+	name := "edge_support_" + testID()[:16]
+	if _, err = admin.Exec("CREATE DATABASE " + name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = admin.Exec("DROP DATABASE " + name) })
+	cfg.DBName, cfg.MultiStatements = name, true
+	db, err := sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	raw, err := os.ReadFile("../../../../db/schema.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func TestTicketLifecycleAndAuthorization(t *testing.T) {
+	db := testDB(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	org, project, customer, outsider, staff := testID(), testID(), testID(), testID(), testID()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO organizations(id,name) VALUES(UNHEX(?),'support')", org)
+	exec("INSERT INTO projects(id,org_id,name) VALUES(UNHEX(?),UNHEX(?),'default')", project, org)
+	for _, id := range []string{customer, outsider} {
+		exec("INSERT INTO identities(id,audience,email_key,auth_epoch) VALUES(UNHEX(?),'customer',?,1)", id, id+"@example.test")
+	}
+	exec("INSERT INTO memberships(org_id,user_id,role_key) VALUES(UNHEX(?),UNHEX(?),'owner')", org, customer)
+
+	exec("INSERT INTO identities(id,audience,email_key,auth_epoch) VALUES(UNHEX(?),'staff',?,1)", staff, staff+"@example.test")
+	exec(`INSERT INTO staff_roles(id,identity_id,audience,role_key,scope_id)
+ VALUES(UNHEX(?),UNHEX(?),'staff','support',UNHEX(REPEAT('00',16)))`, testID(), staff)
+	service := New(db)
+	if _, err := service.Create(ctx, outsider, project, "denied", "subject", 2, "message"); !errors.Is(err, ErrDenied) {
+		t.Fatalf("outsider ticket = %v", err)
+	}
+	created, err := service.Create(ctx, customer, project, "open-ticket", "Need help", 2, "First message")
+	if err != nil || created.State != "open" || len(created.Messages) != 1 {
+		t.Fatalf("created = %+v, %v", created, err)
+	}
+	replayed, err := service.Create(ctx, customer, project, "open-ticket", "Need help", 2, "First message")
+	if err != nil || replayed.ID != created.ID {
+		t.Fatalf("replay = %+v, %v", replayed, err)
+	}
+	updated, err := service.AddCustomerMessage(ctx, customer, project, created.ID, "More detail")
+	if err != nil || updated.State != "waiting_staff" || len(updated.Messages) != 2 {
+		t.Fatalf("customer message = %+v, %v", updated, err)
+	}
+	if _, err = service.AddCustomerMessage(ctx, outsider, project, created.ID, "not mine"); !errors.Is(err, ErrDenied) {
+		t.Fatalf("outsider message = %v", err)
+	}
+	replied, err := service.AddStaffMessage(ctx, staff, created.ID, "We are checking")
+	if err != nil || replied.State != "waiting_customer" || replied.AssignedTo != staff || len(replied.Messages) != 3 {
+		t.Fatalf("staff reply = %+v, %v", replied, err)
+	}
+	if _, err = service.AdminDetail(ctx, outsider, created.ID); !errors.Is(err, ErrDenied) {
+		t.Fatalf("non-support admin detail = %v", err)
+	}
+	closed, err := service.AdminClose(ctx, staff, created.ID)
+	if err != nil || closed.State != "closed" {
+		t.Fatalf("close = %+v, %v", closed, err)
+	}
+	if _, err = service.AddStaffMessage(ctx, staff, created.ID, "late"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("message after close = %v", err)
+	}
+}

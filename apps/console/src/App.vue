@@ -7,13 +7,14 @@ import Machines from './Machines.vue'
 import CDNAdmin from './CDNAdmin.vue'
 import RoutingAdmin from './RoutingAdmin.vue'
 import FinanceAdmin from './FinanceAdmin.vue'
+import SupportTickets from './SupportTickets.vue'
 import SettlementTable, { type Settlement } from '../../../packages/ui/SettlementTable.vue'
 import { request, message, RequestError } from '../../../packages/ui/http'
 import { type Order } from '../../../packages/ui/format'
 import { collection } from '../../../packages/ui/pager'
 
 type Profile = { email: string; csrf_token: string; session_id: string; roles: string[] }
-type RoleView = 'machine' | 'cdn' | 'network' | 'finance'
+type RoleView = 'machine' | 'cdn' | 'network' | 'finance' | 'support'
 const profile = ref<Profile>()
 const view = ref<RoleView>()
 const canReadOrders = computed(() => profile.value?.roles.includes('finance'))
@@ -24,6 +25,7 @@ const views = computed<{ key: RoleView; label: string }[]>(() => {
   if (roles.includes('cdn')) available.push({ key: 'cdn', label: 'CDN 管理' })
   if (roles.includes('network')) available.push({ key: 'network', label: 'BGP 与 WireGuard' })
   if (roles.includes('finance')) available.push({ key: 'finance', label: '财务订单' })
+  if (roles.includes('support') || roles.includes('ops')) available.push({ key: 'support', label: '客户工单' })
   return available
 })
 const booting = ref(true)
@@ -155,6 +157,7 @@ async function logout() {
           <FinanceAdmin :csrf="profile.csrf_token" @expired="expired"/>
         </template>
       </template>
+      <SupportTickets v-else-if="view === 'support'" :csrf="profile.csrf_token" @expired="expired"/>
       <template v-else>
         <h1>运营控制台</h1>
         <p class="muted">当前账户没有可用的运营功能。</p>
