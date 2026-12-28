@@ -631,4 +631,24 @@ func TestReplicateSitePublishesAllRegions(t *testing.T) {
 	}
 	f.count(2, "SELECT COUNT(*) FROM cdn_releases WHERE machine_id=UNHEX(?)", firstMachine)
 	f.count(2, "SELECT COUNT(*) FROM cdn_releases WHERE machine_id=UNHEX(?)", secondMachine)
+	f.exec("UPDATE cdn_releases SET verified=1 WHERE machine_id=UNHEX(?) AND revision=2", firstMachine)
+	status, err := f.svc.SiteDeploymentStatus(f.ctx, f.actor, f.project, site.Site.ID)
+	if err != nil || status.State != "pending" {
+		t.Fatalf("unverified replica hidden: %+v %v", status, err)
+	}
+	f.exec("UPDATE cdn_releases SET verified=0,error_code='unavailable' WHERE machine_id=UNHEX(?) AND revision=2", secondMachine)
+	status, err = f.svc.SiteDeploymentStatus(f.ctx, f.actor, f.project, site.Site.ID)
+	if err != nil || status.State != "failed" {
+		t.Fatalf("failed replica hidden: %+v %v", status, err)
+	}
+	f.exec("UPDATE cdn_releases SET verified=1,error_code=NULL WHERE machine_id=UNHEX(?) AND revision=2", secondMachine)
+	status, err = f.svc.SiteDeploymentStatus(f.ctx, f.actor, f.project, site.Site.ID)
+	if err != nil || status.State != "verified" {
+		t.Fatalf("ready replicas: %+v %v", status, err)
+	}
+	f.exec("UPDATE cdn_placements SET public_cache_ttl_seconds=25 WHERE machine_id=UNHEX(?)", secondMachine)
+	status, err = f.svc.SiteDeploymentStatus(f.ctx, f.actor, f.project, site.Site.ID)
+	if err != nil || status.State != "pending" {
+		t.Fatalf("stale placement verified: %+v %v", status, err)
+	}
 }

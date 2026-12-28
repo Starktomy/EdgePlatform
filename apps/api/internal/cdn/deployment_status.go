@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/hex"
-	"errors"
+	"encoding/json"
+	"slices"
 	"strconv"
 
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
@@ -24,25 +24,22 @@ type SiteDeploymentStatus struct {
 	ExpiresAt         string `json:"expires_at,omitempty"`
 }
 
-func containsSite(raw []byte, siteID string, revision uint64) (contains, current bool, err error) {
+func containsSite(raw, siteID []byte, revision uint64, namespace, certificate []byte, ttl uint32, paths []string) (contains, current bool, err error) {
 	if len(raw) == 0 {
 		return false, false, nil
 	}
-	want, err := hex.DecodeString(siteID)
-	if err != nil || len(want) != 16 {
-		return false, false, ErrInvalid
-	}
 	var manifest artifact.Manifest
-	if err := proto.Unmarshal(raw, &manifest); err != nil {
+	if err = proto.Unmarshal(raw, &manifest); err != nil {
 		return false, false, err
 	}
-	plan := manifest.GetCdn()
-	if plan == nil {
-		return false, false, nil
+	if manifest.GetCdn() == nil {
+		return false, false, ErrInvalid
 	}
-	for _, site := range plan.Sites {
-		if bytes.Equal(site.Id, want) {
-			return true, site.Revision == revision, nil
+	for _, site := range manifest.GetCdn().Sites {
+		if bytes.Equal(site.Id, siteID) {
+			return true, site.Revision == revision && bytes.Equal(site.CacheNamespace, namespace) &&
+				bytes.Equal(site.CertificateSha256, certificate) && site.PublicCacheTtlSeconds == ttl &&
+				slices.Equal(site.DeniedPaths, paths), nil
 		}
 	}
 	return false, false, nil
@@ -75,62 +72,52 @@ func (s *Service) SiteDeploymentStatus(ctx context.Context, actor, project, site
 		return SiteDeploymentStatus{}, ErrInvalid
 	}
 	status := SiteDeploymentStatus{SiteRevision: site.Revision, State: "not_placed"}
-	placement, err := loadPlacementTx(ctx, tx, siteID)
-	if errors.Is(err, ErrNotFound) {
-		return status, nil
-	}
+	// Keep the first placement stable and surface the most urgent replica
+	// state. A receipt on a different machine cannot confirm this placement.
+	rows, err := tx.QueryContext(ctx, `SELECT p.revision,p.cache_namespace,p.certificate_sha256,p.public_cache_ttl_seconds,p.denied_paths,
+ COALESCE(CAST(r.revision AS CHAR),''),r.verified,COALESCE(r.error_code,''),COALESCE(r.expires_at<=UTC_TIMESTAMP(6),FALSE),
+ COALESCE(DATE_FORMAT(r.expires_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),r.cdn_manifest
+ FROM cdn_placements p LEFT JOIN assignments a ON a.machine_id=p.machine_id AND a.module=3 AND a.retired_at IS NULL
+ LEFT JOIN cdn_releases r ON r.assignment_id=a.id AND r.revision=a.desired_rev
+ WHERE p.site_id=UNHEX(?) ORDER BY p.created_at,p.id`, siteID)
 	if err != nil {
 		return SiteDeploymentStatus{}, err
 	}
-	status.PlacementRevision, status.State = placement.Revision, "pending"
-
-	machine, err := hex.DecodeString(placement.MachineID)
-	if err != nil || len(machine) != 16 {
-		return SiteDeploymentStatus{}, ErrInvalid
+	defer rows.Close()
+	priority := map[string]int{"not_placed": 0, "disabled": 1, "verified": 1, "pending": 2, "expired": 3, "failed": 4}
+	for rows.Next() {
+		item := SiteDeploymentStatus{SiteRevision: site.Revision, State: "pending"}
+		var namespace, certificate, pathsRaw, raw []byte
+		var ttl uint32
+		var verified sql.NullBool
+		var expired bool
+		var code string
+		if err = rows.Scan(&item.PlacementRevision, &namespace, &certificate, &ttl, &pathsRaw, &item.ReleaseRevision, &verified, &code, &expired, &item.ExpiresAt, &raw); err != nil {
+			return SiteDeploymentStatus{}, err
+		}
+		var paths []string
+		if json.Unmarshal(pathsRaw, &paths) != nil {
+			return SiteDeploymentStatus{}, ErrInvalid
+		}
+		contains, current, err := containsSite(raw, mustBytes16(siteID), siteRevision, namespace, certificate, ttl, paths)
+		if err != nil {
+			return SiteDeploymentStatus{}, err
+		}
+		switch {
+		case verified.Valid && !verified.Bool:
+			item.State = "failed"
+			item.ErrorCode = code
+		case expired:
+			item.State = "expired"
+		case !contains && !site.Enabled && verified.Bool && len(raw) > 0:
+			item.State = "disabled"
+		case current && site.Enabled && verified.Bool:
+			item.State = "verified"
+		}
+		if priority[item.State] > priority[status.State] ||
+			(priority[item.State] == priority[status.State] && item.ExpiresAt < status.ExpiresAt) {
+			status = item
+		}
 	}
-	var revision uint64
-	err = tx.QueryRowContext(ctx, `SELECT revision FROM cdn_releases
- WHERE machine_id=? ORDER BY revision DESC LIMIT 1`, machine).Scan(&revision)
-	if errors.Is(err, sql.ErrNoRows) {
-		return status, nil
-	}
-	if err != nil {
-		return SiteDeploymentStatus{}, err
-	}
-	release, err := loadReleaseStatusTx(ctx, tx, machine, revision)
-	if err != nil {
-		return SiteDeploymentStatus{}, err
-	}
-	status.ReleaseRevision = release.Revision
-	status.ExpiresAt = release.ExpiresAt
-
-	var raw []byte
-	err = tx.QueryRowContext(ctx, `SELECT cdn_manifest FROM cdn_releases
- WHERE machine_id=? AND revision=?`, machine, revision).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return status, nil
-	}
-	if err != nil {
-		return SiteDeploymentStatus{}, err
-	}
-	contains, current, err := containsSite(raw, siteID, siteRevision)
-	if err != nil {
-		return SiteDeploymentStatus{}, err
-	}
-	switch {
-	case !contains && !site.Enabled && release.State == "verified":
-		status.State = "disabled"
-	case !contains:
-		status.State = "pending"
-	case release.State == "failed":
-		status.State = "failed"
-		status.ErrorCode = release.ErrorCode
-	case release.State == "expired":
-		status.State = "expired"
-	case release.State == "verified" && current && site.Enabled:
-		status.State = "verified"
-	default:
-		status.State = "pending"
-	}
-	return status, nil
+	return status, rows.Err()
 }

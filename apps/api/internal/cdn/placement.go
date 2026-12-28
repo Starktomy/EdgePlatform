@@ -93,7 +93,7 @@ func loadPlacementTx(ctx context.Context, tx *sql.Tx, siteID string) (Placement,
 	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(machine_id)),LOWER(HEX(certificate_sha256)),
  LOWER(HEX(cache_namespace)),revision,public_cache_ttl_seconds,CAST(denied_paths AS CHAR),
  DATE_FORMAT(updated_at,'%Y-%m-%dT%H:%i:%s.%fZ')
- FROM cdn_placements WHERE site_id=UNHEX(?) ORDER BY machine_id LIMIT 1`, siteID).
+ FROM cdn_placements WHERE site_id=UNHEX(?) ORDER BY created_at,id LIMIT 1`, siteID).
 		Scan(&placement.ID, &machine, &fingerprint, &namespace, &revision, &placement.PublicCacheTTLSeconds, &paths, &placement.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Placement{}, ErrNotFound
@@ -208,7 +208,7 @@ func (s *Service) PutPlacement(ctx context.Context, actor, siteID, key, ifMatch 
 	}
 
 	var oldMachine string
-	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(machine_id)) FROM cdn_placements WHERE site_id=UNHEX(?) ORDER BY machine_id LIMIT 1`, siteID).Scan(&oldMachine)
+	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(machine_id)) FROM cdn_placements WHERE site_id=UNHEX(?) ORDER BY created_at,id LIMIT 1`, siteID).Scan(&oldMachine)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return Placement{}, err
 	}
@@ -328,6 +328,9 @@ func (s *Service) PutPlacement(ctx context.Context, actor, siteID, key, ifMatch 
 			if updateErr == nil && affected != 1 {
 				return Placement{}, ErrConflict
 			}
+		}
+		if isDuplicate(updateErr) {
+			return Placement{}, ErrConflict
 		}
 		err = updateErr
 		if err != nil {
