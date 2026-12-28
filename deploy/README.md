@@ -98,7 +98,7 @@ done
 
 ## 初始化 MariaDB
 
-先创建独立的空数据库。实测版本为 MariaDB 11.8.6。各副本连接同一个写入口。每个进程最多使用 24 个数据库连接，另为迁移、备份、维护及切换留出余量。
+先创建独立的空数据库。实测版本为 MariaDB 11.8.6。各副本连接同一个写入口。每个服务进程的运行连接池最多使用 24 个数据库连接，另为迁移、备份、维护及切换留出余量。
 
 - 运行账号 `edge_service` 只需该库的 `SELECT, INSERT, UPDATE, DELETE`。不要授予绕过只读的权限。远程连接须使用 TLS。
 - 迁移账号 `edge_migrator` 在目标库另需 `CREATE, REFERENCES`。使用单独凭据，平时不给 API 进程。迁移环境需能读取目标库元数据。
@@ -147,6 +147,8 @@ systemctl status edge-api.service
 在两台入口主机上核对 `haproxy.cfg` 的地址、域名、证书和后端列表。`/etc/haproxy/edge-web.pem` 包含覆盖两站的前端证书链与私钥，`edge-web-ca.pem` 包含后端证书的受信 CA。仅允许服务账号读取私钥。模板采用 HTTPS 回源并校验主机名，对未知 Host 返回 403。禁用包含完整订阅路径、令牌、Cookie、密码和验证码的日志。用 `haproxy -c -f /etc/haproxy/haproxy.cfg` 校验配置后按所在系统方式启用。
 
 两个入口池分别检查 `GET /readyz`，连续两次失败摘除，连续两次成功重新接入。`GET /livez` 只检查进程能否响应。探测必须使用正确的 TLS 和 Host，两个路径也接受 HEAD。`/readyz` 检查集群绑定、数据库可访问性、全局只读标志和证书期限。停机排空期间或依赖检查失败时返回 503。它不验证 SMTP 交付或数据库所有写权限。
+
+运行池每次建立物理连接都核对集群身份和可写状态。切换写库时必须终止通往旧库的池连接并隔离旧主。避免在同一条后端连接上透明切换不同数据库。只读或集群标记不匹配的目标会被拒绝。连接不可用时业务 API 返回可重试的 503，客户端须保留原幂等键。
 
 从允许回源的主机逐一核对。`--connect-to` 保留对外 Host 和 TLS 主机名，同时连接真实后端端口。
 
@@ -219,6 +221,6 @@ mariadb --defaults-file=/secure/restore.cnf --binary-mode --database=edge_restor
 | `make replica-smoke` | 迁移、MFA、分页、幂等、强停副本、整套重启、设备重连和跨副本注销 |
 | `make ingress-smoke` | 使用真实 HAProxy，验证前后端 TLS、Host 过滤、来源重写、轮流强停两个后端和数据库连接恢复。可设 `HAPROXY_BIN` |
 | `make database-restart-smoke` | 使用独立的临时 MariaDB 服务和 TLS 账号，验证证书、只读、停机、重启及节点新回执。`MARIADB_BASEDIR` 默认 `/usr`，需包含 `bin/mariadb-install-db`、`sbin/mariadbd` 和系统表脚本，`localhost` 须解析为回环地址 |
-| `make database-failover-smoke` | 两个临时 MariaDB 经 TLS 异步复制。冻结旧库写入、核对二进制日志位点、停旧库、切换测试入口、提升备库。核验两站会话、幂等、节点重连和新旧回执。依赖同上一项，未模拟随机宕机或自动选主 |
+| `make database-failover-smoke` | 两个临时 MariaDB 经 TLS 异步复制。冻结旧库写入、核对二进制日志位点、停旧库、切换测试入口、提升备库。核验可写但集群标记错误时拒绝连接，再验证两站会话、幂等、节点重连和新旧回执。依赖同上一项，未模拟随机宕机或自动选主 |
 | `make node-restart-smoke` | 在回执入库前和入库后、确认前分别强停 EdgeNode 及其当前 API，核验重启后原始回执编号、执行代次和去重 |
 | `make restore-smoke` | 用 `mariadb-dump` 实际导出再导入另一个库，核验快照时的注销、吊销状态、原设备身份和未决探测。可设 `MARIADB_DUMP_BIN` |

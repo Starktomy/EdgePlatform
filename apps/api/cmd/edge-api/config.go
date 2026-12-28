@@ -1,10 +1,8 @@
 package main
 
 import (
-	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -173,14 +171,6 @@ func (c databaseConfig) options() (*mysql.Config, error) {
 		cfg.TLS.RootCAs = roots
 	}
 	return cfg, nil
-}
-
-func (c databaseConfig) open(ctx context.Context) (*sql.DB, error) {
-	cfg, err := c.options()
-	if err != nil {
-		return nil, err
-	}
-	return openDatabase(ctx, cfg)
 }
 
 func (l listenerConfig) certificate() (tls.Certificate, error) {

@@ -170,6 +170,8 @@ def exercise(stack, work):
     try:
         assert db.sql('SELECT @@GLOBAL.read_only') == '1'
         health(503)
+        portal.request(a, '/api/v1/me', want=503)
+        staff.request(b, '/api/v1/admin/me', want=503)
     finally:
         db.sql('SET GLOBAL read_only=0')
     health(200)
@@ -181,6 +183,8 @@ def exercise(stack, work):
     online = wait_for(lambda: staff.request(b, resource), lambda item: item['lifecycle'] == 'online')
     db.shutdown()
     health(503)
+    portal.request(a, '/api/v1/me', want=503)
+    staff.request(b, '/api/v1/admin/me', want=503)
     # Let the active stream observe at least one failed heartbeat.
     sleep(3)
     health(503)

@@ -21,6 +21,7 @@ import (
 
 	cdnapi "edge.local/platform/apps/api/internal/cdn"
 	"edge.local/platform/apps/api/internal/commerce"
+	"edge.local/platform/apps/api/internal/dbwriter"
 	"edge.local/platform/apps/api/internal/fleet"
 	"edge.local/platform/apps/api/internal/httpapi"
 	"edge.local/platform/apps/api/internal/identity"
@@ -52,7 +53,7 @@ type replica struct {
 	check              func(context.Context) error
 }
 
-func openDatabase(ctx context.Context, cfg *mysql.Config) (*sql.DB, error) {
+func databasePool(cfg *mysql.Config, digest []byte) (*sql.DB, error) {
 	cfg.ParseTime = true
 	cfg.Params = map[string]string{"time_zone": "'+00:00'"}
 	cfg.Timeout = 5 * time.Second
@@ -62,11 +63,22 @@ func openDatabase(ctx context.Context, cfg *mysql.Config) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	if digest != nil {
+		connector = dbwriter.Connector{Connector: connector, Digest: digest}
+	}
 	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(24)
 	db.SetMaxIdleConns(6)
 	db.SetConnMaxLifetime(5 * time.Minute)
 	db.SetConnMaxIdleTime(time.Minute)
+	return db, nil
+}
+
+func openDatabase(ctx context.Context, cfg *mysql.Config) (*sql.DB, error) {
+	db, err := databasePool(cfg, nil)
+	if err != nil {
+		return nil, err
+	}
 	check, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := db.PingContext(check); err != nil {
@@ -130,7 +142,7 @@ func withHealth(ctx context.Context, origin string, check func(context.Context) 
 	})
 }
 
-func (r *replica) serve(parent context.Context, db *sql.DB) error {
+func (r *replica) serve(parent context.Context, db, bootstrap *sql.DB) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	owner := randomKey()[:16]
@@ -192,7 +204,8 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 	// misconfigured first replica must never pin a key in a new database.
 	startup, stopCheck := context.WithTimeout(ctx, 10*time.Second)
 	if !r.development {
-		err = r.join(startup, db)
+		err = r.join(startup, bootstrap, db)
+		_ = bootstrap.Close()
 	}
 	if err == nil {
 		err = r.check(startup)

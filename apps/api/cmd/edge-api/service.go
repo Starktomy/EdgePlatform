@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"edge.local/platform/apps/api/internal/challengemail"
+	"edge.local/platform/apps/api/internal/dbwriter"
 	"edge.local/platform/apps/api/internal/fleet"
 	"edge.local/platform/apps/api/internal/identity"
 	"edge.local/platform/apps/api/internal/migrations"
+	"github.com/go-sql-driver/mysql"
 )
 
 func runServiceCommand(ctx context.Context, command string, args []string) error {
@@ -46,7 +48,11 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	if err != nil {
 		return err
 	}
-	db, err := cfg.Database.open(ctx)
+	options, err := cfg.Database.options()
+	if err != nil {
+		return err
+	}
+	db, err := openDatabase(ctx, options)
 	if err != nil {
 		return err
 	}
@@ -66,7 +72,7 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		return createStaff(startup, db, role, email, password)
 	}
 	cancel()
-	return cfg.serve(ctx, db)
+	return cfg.serve(ctx, db, options)
 }
 
 func createStaff(ctx context.Context, db *sql.DB, role, email, path string) error {
@@ -150,23 +156,17 @@ func (r *replica) clusterDigest() []byte {
 	return mac.Sum(nil)
 }
 
-func (r *replica) join(ctx context.Context, db *sql.DB) error {
+func (r *replica) join(ctx context.Context, bootstrap, db *sql.DB) error {
 	digest := r.clusterDigest()
-	_, err := db.ExecContext(ctx, `INSERT INTO settings_versions(id,category,revision,config_ref,digest)
+	_, err := bootstrap.ExecContext(ctx, `INSERT INTO settings_versions(id,category,revision,config_ref,digest)
  VALUES(?,'edge-api.cluster',1,'edge-api/cluster/v1',?) ON DUPLICATE KEY UPDATE id=id`, randomKey()[:16], digest)
 	if err != nil {
 		return fmt.Errorf("initialize cluster identity: %w", err)
 	}
 	r.check = func(call context.Context) error {
 		var stored []byte
-		var readOnly bool
-		err := db.QueryRowContext(call, `SELECT digest,@@GLOBAL.read_only<>0 FROM settings_versions
- WHERE category='edge-api.cluster' AND revision=1 AND config_ref='edge-api/cluster/v1'`).Scan(&stored, &readOnly)
-		if err != nil {
+		if err := db.QueryRowContext(call, dbwriter.IdentityQuery).Scan(&stored); err != nil {
 			return err
-		}
-		if readOnly {
-			return errors.New("MariaDB writer is read-only")
 		}
 		if !hmac.Equal(stored, digest) {
 			return errors.New("replica web key, control key, origins or device CA differ from the initialized cluster")
@@ -182,7 +182,7 @@ func (r *replica) join(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-func (c serviceConfig) serve(ctx context.Context, db *sql.DB) error {
+func (c serviceConfig) serve(ctx context.Context, bootstrap *sql.DB, options *mysql.Config) error {
 	r, err := c.prepare()
 	if err != nil {
 		return err
@@ -199,5 +199,12 @@ func (c serviceConfig) serve(ctx context.Context, db *sql.DB) error {
 			r.sites[i].listener = l
 		}
 	}
-	return r.serve(ctx, db)
+	// Only the bootstrap connection may initialize an unbound database.
+	// The runtime pool stays lazy until all handlers and the binding exist.
+	db, err := databasePool(options, r.clusterDigest())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return r.serve(ctx, db, bootstrap)
 }

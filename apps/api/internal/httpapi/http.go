@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql/driver"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -26,6 +27,7 @@ import (
 
 	"edge.local/platform/apps/api/internal/cdn"
 	"edge.local/platform/apps/api/internal/commerce"
+	"edge.local/platform/apps/api/internal/dbwriter"
 	"edge.local/platform/apps/api/internal/fleet"
 	"edge.local/platform/apps/api/internal/identity"
 	"edge.local/platform/apps/api/internal/metering"
@@ -285,6 +287,8 @@ func classify(err error) problem {
 	switch {
 	case errors.As(err, &p):
 		return p
+	case errors.Is(err, dbwriter.ErrUnavailable), errors.Is(err, driver.ErrBadConn):
+		return problem{503, "service_unavailable", "服务暂时不可用，请稍后重试"}
 	case errors.Is(err, identity.ErrDenied):
 		return problem{401, "invalid_credentials", "身份信息或验证码无效"}
 	case errors.Is(err, identity.ErrInvalid), errors.Is(err, commerce.ErrInvalid), errors.Is(err, fleet.ErrInvalid):

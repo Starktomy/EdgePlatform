@@ -1,5 +1,6 @@
 """Planned MariaDB switchover using two disposable servers and one local TLS passthrough."""
 from contextlib import ExitStack, contextmanager
+import json
 import os
 from pathlib import Path
 import re
@@ -173,19 +174,35 @@ def exercise(stack, work):
     assert standby.sql('SELECT @@GLOBAL.read_only') == '1'
     proxy.target = standby
     health(503)
-    # Catalog reads do not update the login session's last_seen_at. Confirm
-    # both processes reached the standby before attributing a 503 to read_only.
+    # Even public reads must not get a new pool connection to the standby.
     for cfg in (a, b):
-        assert portal.request(cfg, '/api/v1/public/catalog')['items'] == []
-    connections = standby.sql("SELECT COUNT(*) FROM information_schema.PROCESSLIST "
-                             f"WHERE USER='{name}' AND DB='{name}'")
-    assert int(connections) >= 2
+        for site, path in ((portal, '/api/v1/public/catalog'), (staff, '/api/v1/admin/me')):
+            error = json.loads(site.request(cfg, path, want=503))
+            assert error['code'] == 'service_unavailable' and error['retryable']
     sleep(3)  # allow the old device stream to observe a failed lease renewal
     health(503)
     print('OK  Old writer stopped and both API replicas stayed unready on the reachable read-only standby')
 
+    # Simulate a misdirected writer endpoint without altering a real
+    # deployment. Preserve and restore only this temporary database's key.
+    marker = f"{name}.settings_versions WHERE category='edge-api.cluster' AND revision=1"
+    expected = standby.sql('SELECT HEX(digest) FROM ' + marker)
+    assert re.fullmatch('[A-F0-9]{64}', expected)
+
+    def set_digest(value):
+        standby.sql(f"UPDATE {name}.settings_versions SET digest=UNHEX('{value}') "
+                    "WHERE category='edge-api.cluster' AND revision=1")
+
+    set_digest(secrets.token_hex(32))
     standby.sql('SET GLOBAL read_only=0')
     assert standby.sql('SELECT @@GLOBAL.read_only') == '0'
+    health(503)
+    for cfg in (a, b):
+        staff.request(cfg, machines, dict(name='wrong-writer', fault_domain='local'), want=503)
+        portal.request(cfg, '/api/v1/public/catalog', want=503)
+    assert standby.sql(f"SELECT COUNT(*) FROM {name}.machines") == '1'
+    print('OK  Both pools rejected a writable target with the wrong cluster identity')
+    set_digest(expected)
     health(200)
     for cfg in (a, b):
         assert portal.profile(cfg) == customer and staff.profile(cfg) == employee
