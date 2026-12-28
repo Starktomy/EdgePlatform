@@ -162,4 +162,23 @@ func TestRoutingReleaseSealsDispatchesAndCommits(t *testing.T) {
 	if retry, err := stream.nextRoutingRelease(f.ctx, c); err != nil || retry != nil {
 		t.Fatalf("redispatched terminal revision: %v, %v", retry, err)
 	}
+	health, err = svc.Health(f.ctx, reviewer1)
+	must(t, err)
+	if len(health) != 1 || health[0].Lifecycle != "online" || !health[0].Verified || health[0].WorkerReady ||
+		health[0].WorkerReachable || health[0].ReasonCode != "awaiting_probe" || len(health[0].Peers) != 1 ||
+		health[0].Peers[0].State != "unknown" || health[0].Peers[0].SampledAt == "" {
+		t.Fatalf("reconnect reused old routing readiness: %+v", health)
+	}
+	f.count(1, "SELECT COUNT(*) FROM route_observations")
+	f.count(2, "SELECT COUNT(*) FROM machine_worker_health WHERE module IN (3,4) AND reachable=1")
+	sample.Sequence++
+	sample.SampledAtUnixMs++
+	sample.Health[2].LastProbeUnixMs = sample.SampledAtUnixMs
+	_, err = stream.ReportTelemetry(f.ctx, f.machine, f.cert, sample)
+	must(t, err)
+	health, err = svc.Health(f.ctx, reviewer1)
+	must(t, err)
+	if len(health) != 1 || !health[0].WorkerReady || health[0].FIBCount != 51 || health[0].ReasonCode != "" {
+		t.Fatalf("new probe failed to restore readiness: %+v", health)
+	}
 }

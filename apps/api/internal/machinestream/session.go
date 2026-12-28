@@ -116,6 +116,12 @@ func (s *Service) acquire(ctx context.Context, machineID, certDigest []byte) (*s
 	if _, err := tx.ExecContext(ctx, "UPDATE machines SET lifecycle='online',session_epoch=? WHERE id=?", c.wire.Epoch, c.machine); err != nil {
 		return nil, err
 	}
+	// A new control lease cannot attest to the previous routing probe.
+	// Keep its diagnostics until the agent's first post-Welcome sample.
+	if _, err := tx.ExecContext(ctx, `UPDATE machine_worker_health SET reachable=0,ready=0,
+ reason_code=IF(reason_code='','awaiting_probe',reason_code) WHERE machine_id=? AND module=2`, c.machine); err != nil {
+		return nil, err
+	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM machine_sessions WHERE machine_id=?", c.machine); err != nil {
 		return nil, err
 	}

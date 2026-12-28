@@ -196,24 +196,34 @@ func (s *Service) Health(ctx context.Context, actor string) ([]MachineHealth, er
 	if err = authorizeNetwork(ctx, tx, actor); err != nil {
 		return nil, err
 	}
-	// Read releases and observations on one cursor. A second query while
-	// iterating rows on this transaction would reuse a busy MySQL connection.
-	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(m.id)),m.lifecycle,
+	// Keep the last verified release and diagnostic timestamps even when
+	// a crashed API cannot mark its sessions offline. A peer observation
+	// belongs to this worker probe only when their sample times match.
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(m.id)),
+ CASE WHEN m.lifecycle='online' AND ms.machine_id IS NULL THEN 'unknown' ELSE m.lifecycle END,
  CASE WHEN rr.operation_id IS NULL THEN '' WHEN rr.verified=1 THEN 'verified'
  WHEN rr.verified=0 THEN 'failed' WHEN rr.expires_at<=UTC_TIMESTAMP(6) THEN 'expired' ELSE 'pending' END,
  COALESCE(CAST(rr.revision AS CHAR),''),COALESCE(rr.verified,0),
- COALESCE(w.reachable AND m.lifecycle='online' AND w.updated_at>UTC_TIMESTAMP(6)-INTERVAL 2 MINUTE,0),
- COALESCE(w.ready AND m.lifecycle='online' AND w.updated_at>UTC_TIMESTAMP(6)-INTERVAL 2 MINUTE
- AND w.active_resource_id=m.id AND w.active_assignment_id=a.id AND w.active_revision=a.active_rev AND w.active_digest=a.active_digest,0),
+ COALESCE(w.reachable AND ms.machine_id IS NOT NULL AND w.updated_at>UTC_TIMESTAMP(6)-INTERVAL 2 MINUTE
+ AND w.last_probe_unix_ms>UNIX_TIMESTAMP(NOW(3)-INTERVAL 2 MINUTE)*1000
+ AND w.last_probe_unix_ms<=UNIX_TIMESTAMP(NOW(3)+INTERVAL 2 MINUTE)*1000,0),
+ COALESCE(w.ready AND w.active_resource_id=m.id AND w.active_assignment_id=a.id
+ AND w.active_revision=a.active_rev AND w.active_digest=a.active_digest,0),
  COALESCE(w.reason_code,''),COALESCE(DATE_FORMAT(w.updated_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
  COALESCE(LOWER(HEX(p.id)),''),p.peer_ip,COALESCE(o.state,'unknown'),COALESCE(o.accepted_count,0),
- COALESCE(o.exported_count,0),COALESCE(o.fib_count,0),COALESCE(DATE_FORMAT(o.sampled_at,'%Y-%m-%dT%H:%i:%s.%fZ'),'')
+ COALESCE(o.exported_count,0),COALESCE(o.fib_count,0),COALESCE(DATE_FORMAT(COALESCE(o.sampled_at,
+ (SELECT MAX(x.sampled_at) FROM route_observations x WHERE x.peer_id=p.id)),'%Y-%m-%dT%H:%i:%s.%fZ'),'')
  FROM machines m JOIN assignments a ON a.machine_id=m.id AND a.module=2 AND a.retired_at IS NULL
+ LEFT JOIN machine_sessions ms ON ms.machine_id=m.id AND ms.epoch=m.session_epoch AND m.lifecycle='online'
+ AND ms.lease_until>UTC_TIMESTAMP(6)
+ AND EXISTS(SELECT 1 FROM machine_credentials mc WHERE mc.machine_id=m.id AND mc.cert_digest=ms.cert_digest
+ AND mc.auth_epoch=m.auth_epoch AND mc.revoked_at IS NULL AND mc.expires_at>UTC_TIMESTAMP(6))
  LEFT JOIN routing_releases rr ON rr.machine_id=m.id AND rr.assignment_id=a.id AND rr.revision=a.desired_rev
  LEFT JOIN machine_worker_health w ON w.machine_id=m.id AND w.module=2
  LEFT JOIN router_plans r ON r.assignment_id=a.id AND r.revision=a.active_rev
  LEFT JOIN bgp_peers p ON p.plan_id=r.id AND p.enabled=1
- LEFT JOIN route_observations o ON o.peer_id=p.id AND o.sampled_at=(SELECT MAX(x.sampled_at) FROM route_observations x WHERE x.peer_id=p.id)
+ LEFT JOIN route_observations o ON o.peer_id=p.id
+ AND o.sampled_at=TIMESTAMPADD(MICROSECOND,w.last_probe_unix_ms*1000,'1970-01-01 00:00:00')
  ORDER BY m.id,p.peer_ip`)
 	if err != nil {
 		return nil, err
@@ -229,6 +239,7 @@ func (s *Service) Health(ctx context.Context, actor string) ([]MachineHealth, er
 			&obs.PeerID, &peerRaw, &obs.State, &obs.AcceptedCount, &obs.ExportedCount, &obs.FIBCount, &obs.SampledAt); err != nil {
 			return nil, err
 		}
+		item.WorkerReady = item.WorkerReachable && item.WorkerReady
 		if len(out) == 0 || out[len(out)-1].MachineID != item.MachineID {
 			item.Peers = []PeerObservation{}
 			out = append(out, item)
@@ -239,6 +250,10 @@ func (s *Service) Health(ctx context.Context, actor string) ([]MachineHealth, er
 				return nil, ErrInvalid
 			}
 			obs.PeerIP = addr.String()
+			if !item.WorkerReady {
+				obs.State = "unknown"
+				obs.AcceptedCount, obs.ExportedCount, obs.FIBCount = 0, 0, 0
+			}
 			h := &out[len(out)-1]
 			h.Peers = append(h.Peers, obs)
 			h.FIBCount = max(h.FIBCount, obs.FIBCount)

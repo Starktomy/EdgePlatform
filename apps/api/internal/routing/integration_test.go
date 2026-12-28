@@ -229,6 +229,83 @@ func TestRoutingChangeApprovalPublishAndRollback(t *testing.T) {
 	}
 }
 
+func TestRoutingHealthRequiresCurrentSessionAndWorkerProbe(t *testing.T) {
+	f := newRoutingFixture(t)
+	f.authorize("2001:db8:100::/48", 64512)
+	change := f.approvedChange(f.machine, routingConfig(), "health")
+	release, err := f.svc.PublishRelease(f.ctx, f.reviewer1, "publish", change.ID, ReleaseInput{Digest: change.Digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string, params ...any) {
+		t.Helper()
+		if _, err := f.db.ExecContext(f.ctx, query, params...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE routing_releases SET verified=1,receipt_id=?,executed_under_epoch=1,received_at=UTC_TIMESTAMP(6)
+ WHERE operation_id=UNHEX(?)`, randomTestBytes(16), release.OperationID)
+	exec("UPDATE assignments SET state='active', active_rev=desired_rev, active_digest=?", randomTestBytes(32))
+	exec("UPDATE machines SET session_epoch=2")
+	exec(`INSERT INTO machine_credentials(cert_digest,machine_id,public_key_digest,leaf_der,request_id,request_digest,auth_epoch,expires_at)
+ VALUES(?,?,?,X'01',?,?,1,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR)`, randomTestBytes(32), f.machine, randomTestBytes(32), randomTestBytes(16), randomTestBytes(32))
+	exec(`INSERT INTO machine_sessions(machine_id,session_id,epoch,owner_api,cert_digest,lease_until)
+ SELECT machine_id,?,2,?,cert_digest,UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE FROM machine_credentials`, randomTestBytes(16), randomTestBytes(16))
+	probe := time.Now().UTC().Truncate(time.Millisecond)
+	exec(`INSERT INTO machine_worker_health(machine_id,module,reachable,ready,build_id,features,active_resource_id,
+ active_assignment_id,active_revision,active_digest,reason_code,last_probe_unix_ms,updated_at)
+ SELECT machine_id,2,1,1,'edge-router','[]',resource_id,id,active_rev,active_digest,'',?,UTC_TIMESTAMP(6) FROM assignments`, probe.UnixMilli())
+	exec(`INSERT INTO route_observations(id,peer_id,sampled_at,state,accepted_count,exported_count,fib_count)
+ SELECT ?,id,?,'established',30,2,20 FROM bgp_peers`, randomTestBytes(16), probe)
+
+	check := func(lifecycle string, reachable, ready, established bool) {
+		t.Helper()
+		items, err := f.svc.Health(f.ctx, f.author)
+		if err != nil || len(items) != 1 {
+			t.Fatalf("health: %+v, %v", items, err)
+		}
+		h := items[0]
+		if h.Lifecycle != lifecycle || h.WorkerReachable != reachable || h.WorkerReady != ready ||
+			!h.Verified || h.ReleaseRevision != release.Revision || h.ReleaseState != "verified" ||
+			h.ObservedAt == "" || len(h.Peers) != 1 || h.Peers[0].SampledAt == "" {
+			t.Fatalf("health for %q, reachable=%t ready=%t: %+v", lifecycle, reachable, ready, h)
+		}
+		peer := h.Peers[0]
+		if established {
+			if peer.State != "established" || peer.AcceptedCount != 30 || peer.ExportedCount != 2 || peer.FIBCount != 20 || h.FIBCount != 20 {
+				t.Fatalf("missing current observation: %+v", h)
+			}
+		} else if peer.State != "unknown" || peer.AcceptedCount != 0 || peer.ExportedCount != 0 || peer.FIBCount != 0 || h.FIBCount != 0 {
+			t.Fatalf("stale observation reported as current: %+v", h)
+		}
+	}
+	check("online", true, true, true)
+	for _, tc := range []struct{ invalidate, restore string }{
+		{"UPDATE machine_sessions SET lease_until=UTC_TIMESTAMP(6)", "UPDATE machine_sessions SET lease_until=UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE"},
+		{"UPDATE machine_sessions SET epoch=1", "UPDATE machine_sessions SET epoch=2"},
+		{"UPDATE machine_credentials SET auth_epoch=2", "UPDATE machine_credentials SET auth_epoch=1"},
+		{"UPDATE machine_credentials SET revoked_at=UTC_TIMESTAMP(6)", "UPDATE machine_credentials SET revoked_at=NULL"},
+		{"UPDATE machine_credentials SET expires_at=UTC_TIMESTAMP(6)", "UPDATE machine_credentials SET expires_at=UTC_TIMESTAMP(6)+INTERVAL 1 HOUR"},
+	} {
+		exec(tc.invalidate)
+		check("unknown", false, false, false)
+		exec(tc.restore)
+		check("online", true, true, true)
+	}
+	exec("UPDATE machine_worker_health SET updated_at=UTC_TIMESTAMP(6)-INTERVAL 2 MINUTE")
+	check("online", false, false, false)
+	exec("UPDATE machine_worker_health SET updated_at=UTC_TIMESTAMP(6),last_probe_unix_ms=last_probe_unix_ms-180000")
+	check("online", false, false, false)
+	exec("UPDATE machine_worker_health SET last_probe_unix_ms=?,active_revision=9", probe.UnixMilli())
+	check("online", true, false, false)
+	// A fresh worker probe lacking this peer cannot reuse a previous established sample.
+	exec("UPDATE machine_worker_health SET active_revision=1,last_probe_unix_ms=last_probe_unix_ms+1")
+	check("online", true, true, false)
+	exec("UPDATE machine_worker_health SET last_probe_unix_ms=?", probe.UnixMilli())
+	exec("DELETE FROM machine_sessions")
+	check("unknown", false, false, false)
+}
+
 func TestRoutingWireGuardLinkCompilesIntoBothPlans(t *testing.T) {
 	f := newRoutingFixture(t)
 	second := randomTestBytes(16)
