@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -279,6 +280,137 @@ func TestAllocateGrantReservesOnceAndSharesPeriod(t *testing.T) {
 	must(t, f.db.QueryRowContext(f.ctx, "SELECT outstanding FROM quota_periods").Scan(&outstanding))
 	if count != 1 || outstanding != 200 {
 		t.Fatalf("grants=%d outstanding=%d", count, outstanding)
+	}
+}
+
+func TestAllocateGrantReconcilesOutstandingAndRejectsConflicts(t *testing.T) {
+	f := newFixture(t)
+	now := time.Now()
+	tx, err := f.db.BeginTx(f.ctx, nil)
+	must(t, err)
+	grant, err := AllocateGrantTx(f.ctx, tx, f.assignment, f.entitlement, now, now.Add(time.Hour))
+	must(t, err)
+	must(t, tx.Commit())
+	if grant == nil {
+		t.Fatal("initial grant missing")
+	}
+
+	// A lost or stale denormalized counter is repaired from the locked grant
+	// rows before any further allocation is calculated.
+	f.exec("UPDATE quota_periods SET outstanding=0")
+	tx, err = f.db.BeginTx(f.ctx, nil)
+	must(t, err)
+	again, err := AllocateGrantTx(f.ctx, tx, f.assignment, f.entitlement, now, now.Add(time.Hour))
+	must(t, err)
+	must(t, tx.Commit())
+	if again == nil || !bytes.Equal(again.Id, grant.Id) || again.ReservedUnits != grant.ReservedUnits {
+		t.Fatalf("reconciled grant = %+v", again)
+	}
+	var outstanding uint64
+	must(t, f.db.QueryRowContext(f.ctx, "SELECT outstanding FROM quota_periods").Scan(&outstanding))
+	if outstanding != grant.ReservedUnits {
+		t.Fatalf("reconciled outstanding = %d, want %d", outstanding, grant.ReservedUnits)
+	}
+
+	var period []byte
+	must(t, f.db.QueryRowContext(f.ctx, "SELECT period_id FROM quota_grants WHERE id=?", grant.Id).Scan(&period))
+	conflicting := random(16)
+	f.exec(`INSERT INTO quota_grants(id,project_id,entitlement_id,assignment_id,period_id,reserved,consumed,expires_at,state)
+ VALUES(?,?,?,?,?,100,0,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,'active')`,
+		conflicting, f.project, f.entitlement, f.assignment, period)
+	tx, err = f.db.BeginTx(f.ctx, nil)
+	must(t, err)
+	if _, err = AllocateGrantTx(f.ctx, tx, f.assignment, f.entitlement, now, now.Add(time.Hour)); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate logical grant error = %v", err)
+	}
+	must(t, tx.Rollback())
+
+	f.exec("DELETE FROM quota_grants WHERE id=?", conflicting)
+	f.exec("UPDATE quota_grants SET id=? WHERE id=?", conflicting, grant.Id)
+	tx, err = f.db.BeginTx(f.ctx, nil)
+	must(t, err)
+	if _, err = AllocateGrantTx(f.ctx, tx, f.assignment, f.entitlement, now, now.Add(time.Hour)); !errors.Is(err, ErrConflict) {
+		t.Fatalf("changed grant identity error = %v", err)
+	}
+	must(t, tx.Rollback())
+
+	// A second assignment cannot reserve the exhausted period, even while the
+	// first assignment's reservation has not yet settled through usage.
+	tx, err = f.db.BeginTx(f.ctx, nil)
+	must(t, err)
+	second, err := AllocateGrantTx(f.ctx, tx, random(16), f.entitlement, now, now.Add(time.Hour))
+	must(t, err)
+	must(t, tx.Commit())
+	if second != nil {
+		t.Fatalf("oversubscribed second assignment: %+v", second)
+	}
+}
+
+func TestConcurrentGrantAllocationDoesNotOversubscribe(t *testing.T) {
+	f := newFixture(t)
+	second := random(16)
+	f.exec(`INSERT INTO assignments(id,org_id,machine_id,module,resource_id,desired_rev,active_rev,state)
+ VALUES(?,?,?,4,?,1,1,'active')`, second, f.org, f.machine, second)
+	assignments := [][]byte{f.assignment, second}
+	var results [2]uint64
+	var errs [2]error
+	start := make(chan struct{})
+	ready := make(chan struct{}, len(assignments))
+	var wait sync.WaitGroup
+	for index := range assignments {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			tx, err := f.db.BeginTx(f.ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+			if err != nil {
+				errs[index] = err
+				return
+			}
+			// Perform an initial read before racing for the grant, matching
+			// compilation transactions that read access state first.
+			var organization []byte
+			if err = tx.QueryRowContext(f.ctx, "SELECT id FROM organizations WHERE id=?", f.org).Scan(&organization); err != nil {
+				_ = tx.Rollback()
+				errs[index] = err
+				return
+			}
+			ready <- struct{}{}
+			<-start
+			grant, err := AllocateGrantTx(f.ctx, tx, assignments[index], f.entitlement, time.Now(), time.Now().Add(time.Hour))
+			if err == nil {
+				if grant != nil {
+					results[index] = grant.ReservedUnits
+				}
+				err = tx.Commit()
+			} else {
+				_ = tx.Rollback()
+			}
+			errs[index] = err
+		}()
+	}
+	for range assignments {
+		<-ready
+	}
+	close(start)
+	wait.Wait()
+	for _, err := range errs {
+		must(t, err)
+	}
+	granted := 0
+	var total uint64
+	for _, result := range results {
+		if result > 0 {
+			granted++
+			total += result
+		}
+	}
+	if granted != 1 || total != 200 {
+		t.Fatalf("concurrent grants = %d total=%d", granted, total)
+	}
+	var rows, outstanding uint64
+	must(t, f.db.QueryRowContext(f.ctx, "SELECT COUNT(*),SUM(reserved) FROM quota_grants WHERE state='active'").Scan(&rows, &outstanding))
+	if rows != 1 || outstanding != 200 {
+		t.Fatalf("stored grants=%d reserved=%d", rows, outstanding)
 	}
 }
 

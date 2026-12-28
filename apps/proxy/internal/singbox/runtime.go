@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"edge.local/platform/apps/proxy/internal/limits"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/certificate"
@@ -80,7 +81,8 @@ func userSignature(user User) string {
 		parts = append(parts, endpoint)
 	}
 	sort.Strings(parts)
-	return user.Protocol + "|" + string(user.Grant[:]) + "|" + string(user.Material) + "|" + strings.Join(parts, ",")
+	return user.Protocol + "|" + string(user.Grant[:]) + "|" + string(user.PolicyID[:]) + "|" +
+		string(user.Material) + "|" + strings.Join(parts, ",")
 }
 
 func activeUsers(cfg *Config, now time.Time) map[string]activeUser {
@@ -110,11 +112,19 @@ func usersForInbound(active map[string]activeUser, inbound Inbound) []User {
 func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]byte]*quotaLimit) (*Runtime, error) {
 	active := activeUsers(cfg, now)
 	ctx, cancel := newContext()
+	directOutbound := map[string]any{"type": "direct", "tag": "direct"}
+	if cfg.EgressBind.IsValid() {
+		field := "inet4_bind_address"
+		if cfg.EgressBind.Is6() {
+			field = "inet6_bind_address"
+		}
+		directOutbound[field] = cfg.EgressBind.String()
+	}
 	options := rawOptions{
 		Log:      map[string]any{"disabled": true},
 		Inbounds: make([]map[string]any, 0, len(cfg.Inbounds)),
 		Outbounds: []map[string]any{
-			{"type": "direct", "tag": "direct"},
+			directOutbound,
 			{"type": "block", "tag": "block"},
 		},
 		Route: map[string]any{
@@ -154,7 +164,9 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]b
 		return nil, ErrInvalid
 	}
 	tracker := NewTracker()
+	tracker.SetConnectionTable(cfg.Connections)
 	tracker.SetAliases(userAliases(cfg))
+	tracker.SetPolicies(userPolicies(cfg), userAccounts(cfg))
 	tracker.SetQuotaLimits(quotaLimits(cfg, grants))
 	instance.Router().AppendTracker(tracker)
 	r := &Runtime{
@@ -330,6 +342,16 @@ func (r *Runtime) ActiveConnections() int64 {
 	return r.tracker.ActiveConnections()
 }
 
+func (r *Runtime) QuotaRemaining() map[[16]byte]uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[[16]byte]uint64, len(r.grants))
+	for id, limit := range r.grants {
+		out[id] = limit.remaining.Load()
+	}
+	return out
+}
+
 func (r *Runtime) Stats(key string) UserStats {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -363,6 +385,7 @@ func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Ch
 		desired := activeUsers(cfg, now)
 		if r.tracker != nil {
 			r.tracker.SetAliases(userAliases(cfg))
+			r.tracker.SetPolicies(userPolicies(cfg), userAccounts(cfg))
 			r.tracker.SetQuotaLimits(quotaLimits(cfg, r.grants))
 		}
 		if err := r.updateUsersLocked(desired); err != nil {
@@ -467,10 +490,14 @@ func (r *Runtime) diffChanges(desired map[string]activeUser) []Change {
 // reservation when credentials rotate or listeners are rebuilt.
 func quotaLimits(cfg *Config, grants map[[16]byte]*quotaLimit) map[string]*quotaLimit {
 	for _, quota := range cfg.Quotas {
+		units := quota.Units
+		if floor, ok := cfg.QuotaFloors[quota.ID]; ok && floor < units {
+			units = floor
+		}
 		if existing := grants[quota.ID]; existing != nil {
-			existing.constrain(quota.Units)
+			existing.constrain(units)
 		} else {
-			grants[quota.ID] = newQuotaLimit(quota.Units)
+			grants[quota.ID] = newQuotaLimit(units)
 		}
 	}
 	out := make(map[string]*quotaLimit, len(cfg.Users))
@@ -478,6 +505,22 @@ func quotaLimits(cfg *Config, grants map[[16]byte]*quotaLimit) map[string]*quota
 		if limit := grants[user.Grant]; limit != nil {
 			out[user.Key] = limit
 		}
+	}
+	return out
+}
+
+func userPolicies(cfg *Config) map[string]limits.Policy {
+	out := make(map[string]limits.Policy, len(cfg.Users))
+	for _, user := range cfg.Users {
+		out[user.Key] = user.Policy
+	}
+	return out
+}
+
+func userAccounts(cfg *Config) map[string]string {
+	out := make(map[string]string, len(cfg.Users))
+	for _, user := range cfg.Users {
+		out[user.Key] = hex.EncodeToString(user.Principal[:])
 	}
 	return out
 }

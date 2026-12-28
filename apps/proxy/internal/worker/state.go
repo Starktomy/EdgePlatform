@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"edge.local/platform/apps/proxy/internal/limits"
 	"edge.local/platform/apps/proxy/internal/singbox"
 	control "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
@@ -51,15 +52,23 @@ func ensurePrivateDir(path string) error {
 }
 
 func readPrivate(dir, name string) ([]byte, error) {
+	return readPrivateLimit(dir, name, 4<<20)
+}
+
+func readPrivateLimit(dir, name string, limit int) ([]byte, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	return readFrom(root, name)
+	return readFromLimit(root, name, limit)
 }
 
 func readFrom(root *os.Root, name string) ([]byte, error) {
+	return readFromLimit(root, name, 4<<20)
+}
+
+func readFromLimit(root *os.Root, name string, limit int) ([]byte, error) {
 	info, err := root.Lstat(name)
 	if err != nil {
 		return nil, err
@@ -76,8 +85,7 @@ func readFrom(root *os.Root, name string) ([]byte, error) {
 	if err != nil || !os.SameFile(info, opened) || !private(opened) {
 		return nil, errInvalid
 	}
-	const limit = 4 << 20
-	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	raw, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil || len(raw) > limit {
 		return nil, errInvalid
 	}
@@ -156,6 +164,9 @@ func (w *Worker) restore() error {
 		if w.sbRevocations == nil {
 			w.sbRevocations = make(map[string]uint64)
 		}
+		if err = w.commitSingboxQuotasLocked(cfg, time.Now()); err != nil {
+			return err
+		}
 		if !time.Now().Before(cfg.until) {
 			return nil
 		}
@@ -177,6 +188,9 @@ func (w *Worker) restore() error {
 	}
 	if cp.Revocations != nil {
 		w.sbRevocations = cp.Revocations
+	}
+	if err = w.commitForwardQuotasLocked(cfg, time.Now()); err != nil {
+		return err
 	}
 	if !time.Now().Before(cfg.until) {
 		return nil
@@ -215,9 +229,20 @@ func Open(dir, target string) (*Worker, error) {
 		lock.Close()
 		return nil, err
 	}
+	ownerSettings, err := loadSettings(dir)
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	quotaState, err := newQuotaLedger(dir, usage, time.Now())
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
 	w := &Worker{dir: dir, lock: lock, target: addr, listeners: make(map[string]net.Listener), hashing: make(chan struct{}, 4), changed: make(chan struct{}, 1),
 		connections: make(map[*connection]struct{}), generations: make(map[string]uint64), sbGenerations: make(map[string]uint64),
-		sbRevocations: make(map[string]uint64), usage: usage, quotas: make(map[string]*quotaLimit)}
+		sbRevocations: make(map[string]uint64), usage: usage, settings: ownerSettings, quotaLedger: quotaState,
+		quotas: make(map[[16]byte]*quotaLimit), limitTable: limits.NewTable()}
 	w.mu.Lock()
 	err = w.restore()
 	w.mu.Unlock()

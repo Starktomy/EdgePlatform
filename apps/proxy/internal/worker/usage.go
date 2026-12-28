@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"edge.local/platform/apps/proxy/internal/limits"
 	"edge.local/platform/apps/proxy/internal/singbox"
 	control "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
@@ -142,6 +143,13 @@ func (u *usageStore) counter(key usageKey) *usageCounter {
 	value := &usageCounter{}
 	u.counters[key] = value
 	return value
+}
+
+func (u *usageStore) persistedSequence() uint64 {
+	if u == nil || u.nextSeq <= 1 {
+		return 0
+	}
+	return u.nextSeq - 1
 }
 
 func (u *usageStore) restoreForward(values map[usageKey][2]uint64) {
@@ -391,6 +399,15 @@ func (w *Worker) captureUsageLocked(now time.Time) error {
 		FromUnixMs: from.UnixMilli(), ToUnixMs: to.UnixMilli(), Payload: payload,
 		PayloadSha256: sum[:], PolicyRevision: revision,
 	}
+	if w.quotaLedger != nil {
+		if err = w.quotaLedger.persistProgress(w.currentQuotaLimitsLocked(), w.usage.epoch, batch.Sequence, to); err != nil {
+			w.usage.restoreForward(forwardValues)
+			if w.singbox != nil {
+				w.singbox.RestoreUsage(singboxValues)
+			}
+			return err
+		}
+	}
 	if err = w.usage.persist(batch); err != nil {
 		w.usage.restoreForward(forwardValues)
 		if w.singbox != nil {
@@ -484,6 +501,8 @@ type countingWriter struct {
 	writer  io.Writer
 	counter *usageCounter
 	quota   *quotaLimit
+	limiter *limits.RateLimiter
+	ctx     context.Context
 	upload  bool
 }
 
@@ -491,7 +510,13 @@ func (w countingWriter) Write(p []byte) (int, error) {
 	if w.quota != nil && !w.quota.take(len(p)) {
 		return 0, errQuotaExceeded
 	}
-	n, err := w.writer.Write(p)
+	var n int
+	var err error
+	if w.limiter != nil {
+		n, err = w.limiter.Write(w.ctx, w.writer, p)
+	} else {
+		n, err = w.writer.Write(p)
+	}
 	if w.quota != nil && n < len(p) {
 		w.quota.refund(len(p) - n)
 	}

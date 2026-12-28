@@ -13,6 +13,7 @@ import (
 
 	"edge.local/platform/apps/api/internal/commerce"
 	"edge.local/platform/apps/api/internal/metering"
+	"edge.local/platform/apps/api/internal/proxycontrol"
 	"edge.local/platform/contracts/device"
 	access "edge.local/platform/contracts/gen/access/v1"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
@@ -205,7 +206,8 @@ func forwardPlan(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 	bundle := &access.AccessBundle{AssignmentId: machine, Revision: revision, FullSnapshot: true, ExpiresAtMs: expires.UnixMilli()}
 	grants := make(map[string]*access.Grant)
 	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.entitlement_id,p.login_key,v.generation,v.material_ref,
- TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',LEAST(v.valid_until,c.valid_until)) DIV 1000
+ TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',LEAST(v.valid_until,c.valid_until)) DIV 1000,
+ (SELECT pp.id FROM proxy_policies pp WHERE pp.principal_id=p.id ORDER BY pp.revision DESC LIMIT 1)
  FROM proxy_principals p JOIN credential_versions v ON v.principal_id=p.id AND v.credential_id=p.id
  JOIN entitlements e ON e.id=p.entitlement_id AND e.project_id=p.project_id AND e.kind=p.kind
  JOIN contracts c ON c.id=e.contract_id AND c.project_id=e.project_id
@@ -216,18 +218,22 @@ func forwardPlan(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 		return nil, err
 	}
 	type forwardAccount struct {
-		id, entitlement, verifier []byte
-		username                  string
-		generation                uint64
-		until                     int64
+		id, entitlement, verifier, policyID []byte
+		username                            string
+		generation                          uint64
+		until                               int64
 	}
 	accounts := make([]forwardAccount, 0)
 	for rows.Next() {
 		var account forwardAccount
 		if err := rows.Scan(&account.id, &account.entitlement, &account.username,
-			&account.generation, &account.verifier, &account.until); err != nil {
+			&account.generation, &account.verifier, &account.until, &account.policyID); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if len(account.policyID) != 0 && len(account.policyID) != 16 {
+			rows.Close()
+			return nil, errors.New("invalid forward access policy reference")
 		}
 		accounts = append(accounts, account)
 	}
@@ -255,7 +261,8 @@ func forwardPlan(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 		bundle.Upsert = append(bundle.Upsert, &access.Binding{
 			PrincipalId: account.id, CredentialId: account.id, EntitlementId: right,
 			Generation: account.generation, RealmId: machine,
-			EndpointIds: [][]byte{httpID, socksID}, ValidFromMs: now.Add(-5 * time.Second).UnixMilli(), ValidUntilMs: account.until,
+			AccessPolicyId: bytes.Clone(account.policyID),
+			EndpointIds:    [][]byte{httpID, socksID}, ValidFromMs: now.Add(-5 * time.Second).UnixMilli(), ValidUntilMs: account.until,
 			Identity: &access.Binding_Login{Login: &access.ForwardLogin{
 				Username: account.username, AllowedProtocols: []string{"http", "socks5"},
 				Material: &access.ForwardLogin_SealedVerifier{SealedVerifier: account.verifier},
@@ -265,9 +272,17 @@ func forwardPlan(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	principals := make([][]byte, 0, len(bundle.Upsert))
+	for _, binding := range bundle.Upsert {
+		principals = append(principals, binding.PrincipalId)
+	}
+	egressRef, err := proxycontrol.SelectEgressRefTx(ctx, tx, machine, principals)
+	if err != nil {
+		return nil, err
+	}
 	return &artifact.ProxyPlan{
 		Inbounds: []*artifact.Inbound{inbound(httpID, "http", httpPort), inbound(socksID, "socks5", socksPort)},
-		Access:   bundle,
+		Access:   bundle, EgressPolicyRef: egressRef,
 	}, nil
 }
 

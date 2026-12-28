@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"edge.local/platform/apps/proxy/internal/limits"
 	"edge.local/platform/apps/proxy/internal/singbox"
 	access "edge.local/platform/contracts/gen/access/v1"
 	control "edge.local/platform/contracts/gen/control/v1"
@@ -34,6 +35,7 @@ type Worker struct {
 	connections   map[*connection]struct{}
 	listeners     map[string]net.Listener
 	config        *configuration
+	settings      *settings
 	request       *local.ExecuteRequest
 	result        *control.Result
 	generations   map[string]uint64
@@ -41,7 +43,9 @@ type Worker struct {
 	sbGenerations map[string]uint64
 	sbRevocations map[string]uint64
 	usage         *usageStore
-	quotas        map[string]*quotaLimit
+	quotaLedger   *quotaLedger
+	quotas        map[[16]byte]*quotaLimit
+	limitTable    *limits.Table
 }
 
 func (w *Worker) stopLocked() {
@@ -64,17 +68,6 @@ func (w *Worker) Close() {
 	_ = w.captureUsageLocked(time.Now())
 	w.stopLocked()
 	w.lock.Close()
-}
-
-func (w *Worker) quotaFor(id []byte, remaining uint64) *quotaLimit {
-	key := string(id)
-	if limit := w.quotas[key]; limit != nil {
-		limit.constrain(remaining)
-		return limit
-	}
-	limit := newQuotaLimit(remaining)
-	w.quotas[key] = limit
-	return limit
 }
 
 func (w *Worker) protocol(l net.Listener) string {
@@ -114,7 +107,8 @@ func (w *Worker) keep(c *connection, cfg *configuration, now time.Time) bool {
 		return false
 	}
 	a := cfg.byPrincipal[c.account.principal]
-	return c.account.valid(now) && c.account.same(a) && c.account.grant == a.grant && a.valid(now) && cfg.ports[c.listener.Addr().String()] == w.protocol(c.listener)
+	return c.account.valid(now) && c.account.same(a) && c.account.grant == a.grant && a.valid(now) &&
+		cfg.ports[c.listener.Addr().String()] == w.protocol(c.listener)
 }
 
 func (w *Worker) activate(cfg *configuration, listeners map[string]net.Listener) {
@@ -298,6 +292,11 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	verified.Active = i.Desired
 	verified.EvidenceSha256 = i.Desired.ContentSha256
 	verified.Access = evidence
+	if err = w.commitForwardQuotasLocked(cfg, now); err != nil {
+		w.discard(next)
+		result.ErrorCode = "persist_failed"
+		return result, nil
+	}
 	rawReq, reqErr := proto.Marshal(req)
 	rawResult, resultErr := proto.Marshal(verified)
 	if reqErr != nil || resultErr != nil || w.persist(checkpoint{Request: rawReq, Result: rawResult, Generations: generations,

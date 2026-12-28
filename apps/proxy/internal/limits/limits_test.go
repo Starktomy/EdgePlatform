@@ -1,0 +1,149 @@
+package limits
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/netip"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestTableEnforcesConnectionAndDeviceLimits(t *testing.T) {
+	table := NewTable()
+	policy := Policy{MaxConnections: 2, MaxDevices: 1}
+	first := netip.MustParseAddr("192.0.2.10")
+	second := netip.MustParseAddr("192.0.2.11")
+
+	releaseOne, err := table.Acquire("account", policy, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseTwo, err := table.Acquire("account", policy, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = table.Acquire("account", policy, first); !errors.Is(err, ErrConnectionLimit) {
+		t.Fatalf("third connection error = %v", err)
+	}
+	releaseOne()
+	releaseOne()
+	if _, err = table.Acquire("account", policy, second); !errors.Is(err, ErrDeviceLimit) {
+		t.Fatalf("second device error = %v", err)
+	}
+	releaseTwo()
+	third, err := table.Acquire("account", policy, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third()
+	if active := table.Active("account"); active != 0 {
+		t.Fatalf("active after release = %d", active)
+	}
+}
+
+func TestTableEnforcesSourcePrefixes(t *testing.T) {
+	table := NewTable()
+	policy := Policy{Sources: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}}
+	if _, err := table.Acquire("account", policy, netip.MustParseAddr("198.51.100.1")); !errors.Is(err, ErrSourceDenied) {
+		t.Fatalf("outside source error = %v", err)
+	}
+	release, err := table.Acquire("account", policy, netip.MustParseAddr("203.0.113.9"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+}
+
+func TestRateLimiterUsesConnectionLocalCredit(t *testing.T) {
+	now := time.Unix(1, 0)
+	var waits []time.Duration
+	limiter := newRateLimiter(8000, func() time.Time { return now }, func(_ context.Context, delay time.Duration) error {
+		waits = append(waits, delay)
+		now = now.Add(delay)
+		return nil
+	})
+	if err := limiter.Wait(context.Background(), 600); err != nil {
+		t.Fatal(err)
+	}
+	if len(waits) != 0 {
+		t.Fatalf("initial burst waited for %v", waits)
+	}
+	if err := limiter.Wait(context.Background(), 600); err != nil {
+		t.Fatal(err)
+	}
+	if len(waits) != 1 || waits[0] < 150*time.Millisecond || waits[0] > 250*time.Millisecond {
+		t.Fatalf("waits = %v", waits)
+	}
+
+	other := newRateLimiter(8000, func() time.Time { return now }, func(_ context.Context, delay time.Duration) error {
+		t.Fatalf("independent limiter unexpectedly waited %v", delay)
+		return nil
+	})
+	if err := other.Wait(context.Background(), 500); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRateLimiterWriteSplitsChunksAndRefundsPartial(t *testing.T) {
+	now := time.Unix(1, 0)
+	var waits []time.Duration
+	limiter := newRateLimiter(8000, func() time.Time { return now }, func(_ context.Context, delay time.Duration) error {
+		waits = append(waits, delay)
+		now = now.Add(delay)
+		return nil
+	})
+	var output bytes.Buffer
+	n, err := limiter.Write(context.Background(), &output, bytes.Repeat([]byte{'x'}, 1500))
+	if err != nil || n != 1500 || output.Len() != 1500 {
+		t.Fatalf("write = %d, output=%d, err=%v", n, output.Len(), err)
+	}
+	if len(waits) == 0 {
+		t.Fatal("large write was not paced")
+	}
+
+	short := shortWriter{limit: 2}
+	n, err = limiter.Write(context.Background(), short, []byte("abcd"))
+	if !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("short write error = %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("short write count = %d", n)
+	}
+}
+
+type shortWriter struct{ limit int }
+
+func (w shortWriter) Write(p []byte) (int, error) {
+	if len(p) > w.limit {
+		return w.limit, nil
+	}
+	return len(p), nil
+}
+
+func TestRateLimiterCancellationAndConcurrentUse(t *testing.T) {
+	limiter := NewRateLimiter(8)
+	// Drain the initial burst, then check that cancellation is not blocked by
+	// another direction sharing this connection limiter.
+	if err := limiter.Wait(context.Background(), int(limiter.burst)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := limiter.Wait(ctx, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled wait error = %v", err)
+	}
+
+	var wg sync.WaitGroup
+	fast := NewRateLimiter(80_000_000)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = fast.Wait(context.Background(), 128)
+		}()
+	}
+	wg.Wait()
+}

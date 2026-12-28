@@ -1,6 +1,7 @@
 package metering
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -16,15 +17,11 @@ func AllocateGrantTx(ctx context.Context, tx *sql.Tx, assignment, entitlement []
 	if len(assignment) != 16 || len(entitlement) != 16 || !expires.After(at) {
 		return nil, ErrInvalid
 	}
-	var projectHex string
-	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(project_id)) FROM entitlements WHERE id=?`, entitlement).Scan(&projectHex)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
+	projectBytes, err := txProjectID(ctx, tx, entitlement)
 	if err != nil {
 		return nil, err
 	}
-	period, err := ensureQuota(ctx, tx, mustHex(projectHex), entitlement, "proxy_transfer", at)
+	period, err := ensureQuota(ctx, tx, projectBytes, entitlement, "proxy_transfer", at)
 	if err != nil {
 		return nil, err
 	}
@@ -35,14 +32,50 @@ func AllocateGrantTx(ctx context.Context, tx *sql.Tx, assignment, entitlement []
 		expires = period.endAt
 	}
 	grantID := stableID("quota/grant", string(entitlement), string(period.periodID), string(assignment))
-	var reserved, consumed uint64
-	var grantExpiryMs int64
-	var state string
-	err = tx.QueryRowContext(ctx, `SELECT reserved,consumed,
- TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',expires_at) DIV 1000,state FROM quota_grants
- WHERE id=? AND assignment_id=? FOR UPDATE`, grantID, assignment).Scan(&reserved, &consumed, &grantExpiryMs, &state)
-	grantExpiry := time.UnixMilli(grantExpiryMs).UTC()
-	if err == nil {
+	if err = reconcileOutstandingTx(ctx, tx, projectBytes, period); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id,reserved,consumed,
+ TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',expires_at) DIV 1000,state
+ FROM quota_grants
+ WHERE project_id=? AND entitlement_id=? AND period_id=? AND assignment_id=? AND principal_id IS NULL
+ FOR UPDATE`, projectBytes, entitlement, period.periodID, assignment)
+	if err != nil {
+		return nil, err
+	}
+	type storedGrant struct {
+		id                 []byte
+		reserved, consumed uint64
+		expiry             time.Time
+		state              string
+	}
+	stored := make([]storedGrant, 0, 1)
+	for rows.Next() {
+		var item storedGrant
+		var expiryMs int64
+		if err = rows.Scan(&item.id, &item.reserved, &item.consumed, &expiryMs, &item.state); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		item.expiry = time.UnixMilli(expiryMs).UTC()
+		stored = append(stored, item)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err = rows.Close(); err != nil {
+		return nil, err
+	}
+	if len(stored) > 1 {
+		return nil, ErrConflict
+	}
+	if len(stored) == 1 {
+		item := stored[0]
+		if !bytes.Equal(item.id, grantID) || item.consumed > item.reserved {
+			return nil, ErrConflict
+		}
+		reserved, consumed, grantExpiry, state := item.reserved, item.consumed, item.expiry, item.state
 		if state != "active" || consumed >= reserved {
 			return nil, nil
 		}
@@ -58,9 +91,6 @@ func AllocateGrantTx(ctx context.Context, tx *sql.Tx, assignment, entitlement []
 			PeriodId: period.periodID, ReservedUnits: reserved - consumed,
 			ValidUntilMs: grantExpiry.UnixMilli(), PolicyRevision: 1,
 		}, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
 	}
 
 	var machines int64
@@ -79,8 +109,8 @@ func AllocateGrantTx(ctx context.Context, tx *sql.Tx, assignment, entitlement []
 	var entitlementCount uint64
 	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*)
  FROM entitlements e JOIN contracts c ON c.id=e.contract_id AND c.project_id=e.project_id
- WHERE e.project_id=UNHEX(?) AND e.kind IN ('subscription','forward')
- AND e.state='active' AND c.state='active' AND c.valid_until>?`, projectHex, at).Scan(&entitlementCount); err != nil {
+ WHERE e.project_id=? AND e.kind IN ('subscription','forward')
+ AND e.state='active' AND c.state='active' AND c.valid_until>?`, projectBytes, at).Scan(&entitlementCount); err != nil {
 		return nil, err
 	}
 	if entitlementCount == 0 {
@@ -100,7 +130,7 @@ func AllocateGrantTx(ctx context.Context, tx *sql.Tx, assignment, entitlement []
 	if _, err = tx.ExecContext(ctx, `INSERT INTO quota_grants
  (id,project_id,entitlement_id,assignment_id,period_id,reserved,consumed,expires_at,state)
  VALUES(?,?,?,?,?,?,0,?,'active')`,
-		grantID, mustHex(projectHex), entitlement, assignment, period.periodID, share, expires); err != nil {
+		grantID, projectBytes, entitlement, assignment, period.periodID, share, expires); err != nil {
 		return nil, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE quota_periods SET outstanding=outstanding+? WHERE id=?`, share, period.periodID); err != nil {
@@ -111,4 +141,60 @@ func AllocateGrantTx(ctx context.Context, tx *sql.Tx, assignment, entitlement []
 		PeriodId: period.periodID, ReservedUnits: share,
 		ValidUntilMs: expires.UnixMilli(), PolicyRevision: 1,
 	}, nil
+}
+
+func txProjectID(ctx context.Context, tx *sql.Tx, entitlement []byte) ([]byte, error) {
+	var project []byte
+	// AllocateGrantTx callers use READ COMMITTED write transactions. The
+	// locking read serializes allocation against publication changes without
+	// establishing a stale repeatable-read snapshot.
+	err := tx.QueryRowContext(ctx, `SELECT project_id FROM entitlements WHERE id=? FOR UPDATE`, entitlement).Scan(&project)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(project) != 16 {
+		return nil, ErrInvalid
+	}
+	return project, nil
+}
+
+// reconcileOutstandingTx recomputes the denormalized period counter from the
+// locked grant rows. Multiple API replicas may have crashed or retried around
+// allocation; using the rows as the source of truth prevents both
+// oversubscription and an irrecoverable stale reservation count.
+func reconcileOutstandingTx(ctx context.Context, tx *sql.Tx, project []byte, period *quotaPeriod) error {
+	rows, err := tx.QueryContext(ctx, `SELECT reserved,consumed FROM quota_grants
+ WHERE project_id=? AND period_id=? AND state='active' FOR UPDATE`, project, period.periodID)
+	if err != nil {
+		return err
+	}
+	var outstanding uint64
+	for rows.Next() {
+		var reserved, consumed uint64
+		if err := rows.Scan(&reserved, &consumed); err != nil {
+			rows.Close()
+			return err
+		}
+		if consumed > reserved || outstanding > ^uint64(0)-(reserved-consumed) {
+			rows.Close()
+			return ErrConflict
+		}
+		outstanding += reserved - consumed
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if period.consumed > period.ceiling || outstanding > period.ceiling-period.consumed {
+		return ErrConflict
+	}
+	period.outstanding = outstanding
+	_, err = tx.ExecContext(ctx, `UPDATE quota_periods SET outstanding=? WHERE id=?`, outstanding, period.periodID)
+	return err
 }

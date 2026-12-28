@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"edge.local/platform/apps/proxy/internal/limits"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/buf"
@@ -58,12 +59,15 @@ func (q *quotaLimit) refund(n int) {
 }
 
 type Tracker struct {
-	mu      sync.Mutex
-	users   map[string]*trackedUser
-	aliases map[string]string
-	limits  map[string]*quotaLimit
-	tcp     map[*trackedTCP]struct{}
-	udp     map[*trackedUDP]struct{}
+	mu       sync.Mutex
+	users    map[string]*trackedUser
+	aliases  map[string]string
+	accounts map[string]string
+	policies map[string]limits.Policy
+	limits   map[string]*quotaLimit
+	slots    *limits.Table
+	tcp      map[*trackedTCP]struct{}
+	udp      map[*trackedUDP]struct{}
 }
 
 type trackedUser struct {
@@ -74,27 +78,38 @@ type trackedUser struct {
 
 type trackedTCP struct {
 	net.Conn
-	owner  string
-	tra    *Tracker
-	stats  *trackedUser
-	closed atomic.Bool
+	owner   string
+	tra     *Tracker
+	stats   *trackedUser
+	release func()
+	rate    *limits.RateLimiter
+	ctx     context.Context
+	cancel  context.CancelFunc
+	closed  atomic.Bool
 }
 
 type trackedUDP struct {
 	N.PacketConn
-	owner  string
-	tra    *Tracker
-	stats  *trackedUser
-	closed atomic.Bool
+	owner   string
+	tra     *Tracker
+	stats   *trackedUser
+	release func()
+	rate    *limits.RateLimiter
+	ctx     context.Context
+	cancel  context.CancelFunc
+	closed  atomic.Bool
 }
 
 func NewTracker() *Tracker {
 	return &Tracker{
-		users:   make(map[string]*trackedUser),
-		aliases: make(map[string]string),
-		limits:  make(map[string]*quotaLimit),
-		tcp:     make(map[*trackedTCP]struct{}),
-		udp:     make(map[*trackedUDP]struct{}),
+		users:    make(map[string]*trackedUser),
+		aliases:  make(map[string]string),
+		accounts: make(map[string]string),
+		policies: make(map[string]limits.Policy),
+		limits:   make(map[string]*quotaLimit),
+		slots:    limits.NewTable(),
+		tcp:      make(map[*trackedTCP]struct{}),
+		udp:      make(map[*trackedUDP]struct{}),
 	}
 }
 
@@ -114,6 +129,28 @@ func (t *Tracker) SetQuotaLimits(limits map[string]*quotaLimit) {
 	for key, limit := range limits {
 		t.limits[key] = limit
 	}
+}
+
+func (t *Tracker) SetPolicies(policies map[string]limits.Policy, accounts map[string]string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.policies = make(map[string]limits.Policy, len(policies))
+	for key, policy := range policies {
+		t.policies[key] = policy
+	}
+	t.accounts = make(map[string]string, len(accounts))
+	for key, account := range accounts {
+		t.accounts[key] = account
+	}
+}
+
+func (t *Tracker) SetConnectionTable(table *limits.Table) {
+	if table == nil {
+		table = limits.NewTable()
+	}
+	t.mu.Lock()
+	t.slots = table
+	t.mu.Unlock()
 }
 
 func (t *Tracker) limitFor(owner string) *quotaLimit {
@@ -149,11 +186,33 @@ func (t *Tracker) user(name string) *trackedUser {
 	return u
 }
 
+func (t *Tracker) admission(owner string) (string, limits.Policy) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	account := t.accounts[owner]
+	if account == "" {
+		account = owner
+	}
+	return account, t.policies[owner]
+}
+
 func (t *Tracker) RoutedConnection(_ context.Context, conn net.Conn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {
 	owner := t.canonical(metadata.User)
+	account, policy := t.admission(owner)
+	var release func()
+	var err error
+	if t.slots != nil {
+		release, err = t.slots.Acquire(account, policy, metadata.Source.Addr)
+	}
+	if err != nil {
+		_ = conn.Close()
+		return rejectedConn{Conn: conn, err: err}
+	}
 	u := t.user(owner)
 	u.active.Add(1)
-	c := &trackedTCP{Conn: conn, owner: owner, tra: t, stats: u}
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &trackedTCP{Conn: conn, owner: owner, tra: t, stats: u, release: release,
+		rate: limits.NewRateLimiter(policy.RateBPS), ctx: ctx, cancel: cancel}
 	t.mu.Lock()
 	t.tcp[c] = struct{}{}
 	t.mu.Unlock()
@@ -162,14 +221,45 @@ func (t *Tracker) RoutedConnection(_ context.Context, conn net.Conn, metadata ad
 
 func (t *Tracker) RoutedPacketConnection(_ context.Context, conn N.PacketConn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) N.PacketConn {
 	owner := t.canonical(metadata.User)
+	account, policy := t.admission(owner)
+	var release func()
+	var err error
+	if t.slots != nil {
+		release, err = t.slots.Acquire(account, policy, metadata.Source.Addr)
+	}
+	if err != nil {
+		_ = conn.Close()
+		return rejectedPacketConn{PacketConn: conn, err: err}
+	}
 	u := t.user(owner)
 	u.active.Add(1)
-	c := &trackedUDP{PacketConn: conn, owner: owner, tra: t, stats: u}
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &trackedUDP{PacketConn: conn, owner: owner, tra: t, stats: u, release: release,
+		rate: limits.NewRateLimiter(policy.RateBPS), ctx: ctx, cancel: cancel}
 	t.mu.Lock()
 	t.udp[c] = struct{}{}
 	t.mu.Unlock()
 	return c
 }
+
+type rejectedConn struct {
+	net.Conn
+	err error
+}
+
+func (c rejectedConn) Read([]byte) (int, error)  { return 0, c.err }
+func (c rejectedConn) Write([]byte) (int, error) { return 0, c.err }
+
+type rejectedPacketConn struct {
+	N.PacketConn
+	err error
+}
+
+func (c rejectedPacketConn) ReadPacket(*buf.Buffer) (M.Socksaddr, error) {
+	return M.Socksaddr{}, c.err
+}
+
+func (c rejectedPacketConn) WritePacket(*buf.Buffer, M.Socksaddr) error { return c.err }
 
 // RoutedFlow is unused because this worker exposes stream and packet listeners only.
 func (t *Tracker) RoutedFlow(_ context.Context, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) tun.FlowTracker {
@@ -177,11 +267,22 @@ func (t *Tracker) RoutedFlow(_ context.Context, _ adapter.InboundContext, _ adap
 }
 
 func (c *trackedTCP) Read(p []byte) (int, error) {
+	if c.rate != nil {
+		if chunk := c.rate.ChunkSize(); len(p) > chunk {
+			p = p[:chunk]
+		}
+	}
 	n, err := c.Conn.Read(p)
 	if n > 0 {
 		if limit := c.tra.limitFor(c.owner); limit != nil && !limit.take(n) {
-			_ = c.Conn.Close()
+			_ = c.Close()
 			return 0, ErrQuotaExceeded
+		}
+		if c.rate != nil {
+			if err = c.rate.Wait(c.ctx, n); err != nil {
+				_ = c.Close()
+				return 0, err
+			}
 		}
 		c.stats.up.Add(uint64(n))
 		c.stats.deltaUp.Add(uint64(n))
@@ -192,12 +293,21 @@ func (c *trackedTCP) Read(p []byte) (int, error) {
 func (c *trackedTCP) Write(p []byte) (int, error) {
 	limit := c.tra.limitFor(c.owner)
 	if limit != nil && !limit.take(len(p)) {
-		_ = c.Conn.Close()
+		_ = c.Close()
 		return 0, ErrQuotaExceeded
 	}
-	n, err := c.Conn.Write(p)
+	var n int
+	var err error
+	if c.rate != nil {
+		n, err = c.rate.Write(c.ctx, c.Conn, p)
+	} else {
+		n, err = c.Conn.Write(p)
+	}
 	if limit != nil && n < len(p) {
 		limit.refund(len(p) - n)
+	}
+	if c.rate != nil && n < len(p) {
+		c.rate.Refund(len(p) - n)
 	}
 	if n > 0 {
 		c.stats.down.Add(uint64(n))
@@ -208,6 +318,12 @@ func (c *trackedTCP) Write(p []byte) (int, error) {
 
 func (c *trackedTCP) Close() error {
 	if c.closed.CompareAndSwap(false, true) {
+		if c.cancel != nil {
+			c.cancel()
+		}
+		if c.release != nil {
+			c.release()
+		}
 		c.tra.mu.Lock()
 		delete(c.tra.tcp, c)
 		c.tra.mu.Unlock()
@@ -220,8 +336,14 @@ func (c *trackedUDP) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 	destination, err := c.PacketConn.ReadPacket(buffer)
 	if n := buffer.Len(); n > 0 {
 		if limit := c.tra.limitFor(c.owner); limit != nil && !limit.take(n) {
-			_ = c.PacketConn.Close()
+			_ = c.Close()
 			return M.Socksaddr{}, ErrQuotaExceeded
+		}
+		if c.rate != nil {
+			if err = c.rate.Wait(c.ctx, n); err != nil {
+				_ = c.Close()
+				return M.Socksaddr{}, err
+			}
 		}
 		c.stats.up.Add(uint64(n))
 		c.stats.deltaUp.Add(uint64(n))
@@ -233,12 +355,24 @@ func (c *trackedUDP) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) er
 	n := buffer.Len()
 	limit := c.tra.limitFor(c.owner)
 	if limit != nil && !limit.take(n) {
-		_ = c.PacketConn.Close()
+		_ = c.Close()
 		return ErrQuotaExceeded
+	}
+	if c.rate != nil {
+		if err := c.rate.Wait(c.ctx, n); err != nil {
+			if limit != nil {
+				limit.refund(n)
+			}
+			_ = c.Close()
+			return err
+		}
 	}
 	err := c.PacketConn.WritePacket(buffer, destination)
 	if err != nil && limit != nil {
 		limit.refund(n)
+	}
+	if err != nil && c.rate != nil {
+		c.rate.Refund(n)
 	}
 	if n > 0 && err == nil {
 		c.stats.down.Add(uint64(n))
@@ -249,6 +383,12 @@ func (c *trackedUDP) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) er
 
 func (c *trackedUDP) Close() error {
 	if c.closed.CompareAndSwap(false, true) {
+		if c.cancel != nil {
+			c.cancel()
+		}
+		if c.release != nil {
+			c.release()
+		}
 		c.tra.mu.Lock()
 		delete(c.tra.udp, c)
 		c.tra.mu.Unlock()

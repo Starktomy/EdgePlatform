@@ -19,6 +19,12 @@ import (
 
 func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 	f := newProvisionFixture(t)
+	policyID, egressPoolID, egressID := testOpaqueHex(t), testOpaqueHex(t), testOpaqueHex(t)
+	f.exec(`INSERT INTO proxy_policies(id,principal_id,revision,protocols,sources,destinations,max_sessions,rate_bps)
+ VALUES(UNHEX(?),UNHEX(?),1,'[]','[]','[]',4,1000000)`, policyID, f.principal)
+	f.exec(`INSERT INTO egress_pools(id,region,name,exclusive_ip) VALUES(UNHEX(?),'local',?,FALSE)`, egressPoolID, "shared-"+egressPoolID[:8])
+	f.exec(`INSERT INTO egress_addresses(id,pool_id,machine_id,ip,state) VALUES(UNHEX(?),UNHEX(?),UNHEX(?),X'C000020A','available')`,
+		egressID, egressPoolID, f.machine)
 	type profile struct {
 		protocol, transport, security, flow string
 		options                             string
@@ -104,6 +110,9 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 	if plan == nil || len(plan.Inbounds) != len(profiles) || len(plan.Access.Upsert) != len(profiles) {
 		t.Fatalf("matrix plan has %d inbounds, %d bindings", len(plan.GetInbounds()), len(plan.GetAccess().GetUpsert()))
 	}
+	if hex.EncodeToString(plan.EgressPolicyRef) != egressID {
+		t.Fatalf("egress policy ref = %x, want %s", plan.EgressPolicyRef, egressID)
+	}
 	byProtocol := make(map[string]*artifact.Inbound)
 	for _, inbound := range plan.Inbounds {
 		byProtocol[inbound.Protocol] = inbound
@@ -174,6 +183,9 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 		byBindingProtocol[identity.Protocol] = len(identity.SealedMaterial)
 		if len(binding.EndpointIds) != 1 || binding.ValidUntilMs <= binding.ValidFromMs {
 			t.Fatalf("binding = %+v", binding)
+		}
+		if hex.EncodeToString(binding.AccessPolicyId) != policyID {
+			t.Fatalf("binding policy id = %x, want %s", binding.AccessPolicyId, policyID)
 		}
 	}
 	for protocol, size := range map[string]int{

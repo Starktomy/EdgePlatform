@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
@@ -166,7 +167,9 @@ func TestWorkerSingboxVLESSLifecycle(t *testing.T) {
 	uuid1 := "11111111-1111-4111-8111-111111111111"
 	uuid2 := "22222222-2222-4222-8222-222222222222"
 	w := f.open()
-	cmd := f.request(sbPlan(f, 1, 1, serverPort, uuid1))
+	firstPlan := sbPlan(f, 1, 1, serverPort, uuid1)
+	grantID := [16]byte(firstPlan.Access.Grants[0].Id)
+	cmd := f.request(firstPlan)
 	result, err := w.Execute(context.Background(), cmd)
 	must(t, err)
 	if result.State != control.ResultState_VERIFIED || result.Active.GetTarget().GetModule() != control.Module_PROXY {
@@ -183,6 +186,10 @@ func TestWorkerSingboxVLESSLifecycle(t *testing.T) {
 	must(t, err)
 	must(t, sbEchoRoundTrip(conn, "vless-one"))
 	_ = conn.Close()
+	consumed := w.singbox.QuotaRemaining()[grantID]
+	if consumed >= firstPlan.Access.Grants[0].ReservedUnits {
+		t.Fatalf("sing-box traffic did not consume quota: %d", consumed)
+	}
 	// Rotate the identity (generation must advance), verify evidence and hot
 	// update, then restart from the durable checkpoint.
 	second := f.request(sbPlan(f, 2, 2, serverPort, uuid2))
@@ -200,6 +207,9 @@ func TestWorkerSingboxVLESSLifecycle(t *testing.T) {
 	must(t, err)
 	if !status.Health.Ready {
 		t.Fatalf("restored worker not ready: %v", status)
+	}
+	if remaining := restored.singbox.QuotaRemaining()[grantID]; remaining != consumed {
+		t.Fatalf("restored sing-box quota = %d, want %d", remaining, consumed)
 	}
 	secondPort := sbFreePort(t)
 	_, stopClient2 := sbClient(t, secondPort, serverPort, uuid2)
@@ -226,6 +236,60 @@ func TestWorkerSingboxVLESSLifecycle(t *testing.T) {
 			t.Fatal("revoked VLESS user was accepted")
 		}
 		_ = conn.Close()
+	}
+}
+
+func TestWorkerSingboxUsesConfiguredEgressSource(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	must(t, err)
+	defer listener.Close()
+	remote := make(chan string, 1)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			host, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
+			select {
+			case remote <- host:
+			default:
+			}
+			go func() {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}()
+		}
+	}()
+	f := newFixture(t, listener.Addr().String())
+	egressID := id()
+	writeWorkerSettings(t, f.dir, settingsDocument{
+		Version: settingsVersion,
+		Egress:  map[string]egressRecord{hex.EncodeToString(egressID): {IPv4: "127.0.0.2"}},
+	})
+	serverPort := sbFreePort(t)
+	plan := sbPlan(f, 1, 1, serverPort, "11111111-1111-4111-8111-111111111111")
+	plan.EgressPolicyRef = egressID
+	w := f.open()
+	result, err := w.Execute(context.Background(), f.request(plan))
+	must(t, err)
+	if result.State != control.ResultState_VERIFIED {
+		t.Fatalf("result = %v", result)
+	}
+	socksPort := sbFreePort(t)
+	_, stopClient := sbClient(t, socksPort, serverPort, "11111111-1111-4111-8111-111111111111")
+	defer stopClient()
+	conn, err := sbSocksDial(socksPort, mustPort(t, listener.Addr().String()))
+	must(t, err)
+	must(t, sbEchoRoundTrip(conn, "egress-source"))
+	_ = conn.Close()
+	select {
+	case source := <-remote:
+		if source != "127.0.0.2" {
+			t.Fatalf("sing-box egress source = %s", source)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("origin did not observe an egress connection")
 	}
 }
 

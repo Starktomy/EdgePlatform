@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"edge.local/platform/apps/api/internal/metering"
+	"edge.local/platform/apps/api/internal/proxycontrol"
 	"edge.local/platform/apps/api/internal/subscription"
 	access "edge.local/platform/contracts/gen/access/v1"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
@@ -277,6 +278,7 @@ func buildInbound(item placedEndpoint, realm []byte, secret []byte) (*artifact.I
 type accessAggregate struct {
 	principal   []byte
 	entitlement []byte
+	policyID    []byte
 	generation  uint64
 	protocol    string
 	validUntil  int64
@@ -328,7 +330,8 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
  TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',v.valid_until) DIV 1000,
  TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',c.valid_until) DIV 1000,
  TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',gr.valid_until) DIV 1000,
- LOWER(HEX(ep.id)),s.protocol
+ LOWER(HEX(ep.id)),s.protocol,
+ (SELECT pp.id FROM proxy_policies pp WHERE pp.principal_id=p.id ORDER BY pp.revision DESC LIMIT 1)
  FROM proxy_principals p
  JOIN credential_versions v ON v.principal_id=p.id AND v.credential_id=p.id
   AND v.generation=(SELECT MAX(v2.generation) FROM credential_versions v2
@@ -355,12 +358,16 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
 	groups := make(map[string]*accessAggregate)
 	for rows.Next() {
 		var principal, entitlement, endpoint string
+		var policyID []byte
 		var generation uint64
 		var credentialUntil, contractUntil, rightUntil int64
 		var protocol string
 		if err := rows.Scan(&principal, &entitlement, &generation, &credentialUntil, &contractUntil,
-			&rightUntil, &endpoint, &protocol); err != nil {
+			&rightUntil, &endpoint, &protocol, &policyID); err != nil {
 			return nil, err
+		}
+		if len(policyID) != 0 && len(policyID) != 16 {
+			return nil, ErrInvalid
 		}
 		if generation == 0 || generation <= watermarks[principal] || !subscriptionProtocols[protocol] {
 			continue
@@ -374,7 +381,7 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
 		if group == nil {
 			group = &accessAggregate{
 				principal: mustDecode(principal), entitlement: mustDecode(entitlement), generation: generation,
-				protocol: protocol, validUntil: until, endpoints: make(map[string][]byte),
+				policyID: bytes.Clone(policyID), protocol: protocol, validUntil: until, endpoints: make(map[string][]byte),
 			}
 			if endpointProtocol[endpoint] != protocol {
 				return nil, ErrInvalid
@@ -383,7 +390,7 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
 			groups[key] = group
 		} else {
 			if generation != group.generation || entitlement != hex.EncodeToString(group.entitlement) ||
-				endpointProtocol[endpoint] != protocol {
+				endpointProtocol[endpoint] != protocol || !bytes.Equal(policyID, group.policyID) {
 				return nil, ErrInvalid
 			}
 			if until < group.validUntil {
@@ -440,7 +447,8 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
 		out = append(out, &access.Binding{
 			PrincipalId: bytes.Clone(group.principal), CredentialId: bytes.Clone(group.principal),
 			Generation: group.generation, EntitlementId: bytes.Clone(group.entitlement),
-			RealmId: mustDecode(SubscriptionRealmID), EndpointIds: endpoints,
+			AccessPolicyId: bytes.Clone(group.policyID),
+			RealmId:        mustDecode(SubscriptionRealmID), EndpointIds: endpoints,
 			ValidFromMs: now.Add(-5 * time.Second).UnixMilli(), ValidUntilMs: group.validUntil,
 			Identity: &access.Binding_Protocol{Protocol: &access.ProtocolIdentity{
 				Protocol: group.protocol, SealedMaterial: material,
@@ -510,15 +518,22 @@ func BuildPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 		}
 	}
 	filtered := bindings[:0]
+	principals := make([][]byte, 0, len(bindings))
 	for _, binding := range bindings {
 		if allowed[string(binding.EntitlementId)] {
 			filtered = append(filtered, binding)
+			principals = append(principals, binding.PrincipalId)
 		}
+	}
+	egressRef, err := proxycontrol.SelectEgressRefTx(ctx, tx, machine, principals)
+	if err != nil {
+		return nil, err
 	}
 	plan.Access = &access.AccessBundle{
 		AssignmentId: bytes.Clone(machine), BaseRevision: 0, Revision: revision, FullSnapshot: true,
 		ExpiresAtMs: expires.UnixMilli(), Upsert: filtered, Grants: grants, Revoke: revoke,
 	}
+	plan.EgressPolicyRef = egressRef
 	if len(plan.Inbounds) == 0 || len(plan.Inbounds) > maxPlanInbounds {
 		return nil, ErrInvalid
 	}

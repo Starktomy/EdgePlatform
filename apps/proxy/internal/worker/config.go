@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"edge.local/platform/apps/proxy/internal/engine"
+	"edge.local/platform/apps/proxy/internal/limits"
 	"edge.local/platform/apps/proxy/internal/singbox"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	control "edge.local/platform/contracts/gen/control/v1"
@@ -38,6 +39,8 @@ type account struct {
 	grant           [16]byte
 	generation      uint64
 	quota           *quotaLimit
+	policyID        [16]byte
+	policy          limits.Policy
 	verifier        []byte
 	from, until     time.Time
 }
@@ -46,7 +49,7 @@ func (a *account) valid(now time.Time) bool { return !now.Before(a.from) && now.
 
 func (a *account) same(b *account) bool {
 	return b != nil && b.user == a.user && b.principal == a.principal && b.generation == a.generation &&
-		bytes.Equal(a.credential, b.credential) && bytes.Equal(a.verifier, b.verifier)
+		a.policyID == b.policyID && bytes.Equal(a.credential, b.credential) && bytes.Equal(a.verifier, b.verifier)
 }
 
 type configuration struct {
@@ -54,6 +57,9 @@ type configuration struct {
 	users       map[string]*account
 	byPrincipal map[string]*account
 	singbox     *singbox.Config
+	egress      netip.Addr
+	quotaPlans  []quotaGrantPlan
+	quotas      map[[16]byte]*quotaLimit
 	until       time.Time
 }
 
@@ -82,12 +88,17 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		return nil, errInvalid
 	}
 	p := m.GetProxy()
-	if p == nil || len(p.Inbounds) == 0 || len(p.Inbounds) > singbox.MaxInbounds || len(p.EgressPolicyRef) != 0 {
+	if p == nil || len(p.Inbounds) == 0 || len(p.Inbounds) > singbox.MaxInbounds ||
+		len(p.EgressPolicyRef) != 0 && len(p.EgressPolicyRef) != 16 {
 		return nil, errInvalid
 	}
 	plan, err := proto.MarshalOptions{Deterministic: true}.Marshal(p)
 	hash := sha256.Sum256(plan)
 	if err != nil || !bytes.Equal(hash[:], v.ContentSha256) {
+		return nil, errInvalid
+	}
+	egress, err := w.settings.egressFor(p.EgressPolicyRef, w.target.Addr())
+	if err != nil {
 		return nil, errInvalid
 	}
 	if singbox.Handles(p) {
@@ -99,7 +110,25 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		if !restore && !time.Now().Before(cfg.Until) {
 			return nil, errExpired
 		}
-		return &configuration{singbox: cfg, until: cfg.Until}, nil
+		plans, err := w.quotaLedger.prepare(p.Access.Grants)
+		if err != nil {
+			return nil, err
+		}
+		plans = w.clampQuotaPlansLocked(plans)
+		cfg.EgressBind = egress
+		cfg.QuotaFloors = make(map[[16]byte]uint64, len(plans))
+		for _, plan := range plans {
+			cfg.QuotaFloors[plan.id] = plan.remaining
+		}
+		for index := range cfg.Users {
+			policy, err := w.settings.policyFor(cfg.Users[index].PolicyID)
+			if err != nil {
+				return nil, errInvalid
+			}
+			cfg.Users[index].Policy = policy
+		}
+		cfg.Connections = w.limitTable
+		return &configuration{singbox: cfg, egress: egress, quotaPlans: plans, until: cfg.Until}, nil
 	}
 	if len(p.Inbounds) != 2 {
 		return nil, errInvalid
@@ -111,6 +140,7 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		return nil, errInvalid
 	}
 	cfg := &configuration{ports: make(map[string]string), users: make(map[string]*account), byPrincipal: make(map[string]*account),
+		egress: egress, quotas: make(map[[16]byte]*quotaLimit),
 		until: time.UnixMilli(min(m.ExpiresAtMs, a.ExpiresAtMs))}
 	if !restore && !time.Now().Before(cfg.until) {
 		return nil, errExpired
@@ -150,24 +180,34 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 			return nil, errInvalid
 		}
 		grantID := [16]byte(grant.Id)
-		if _, exists := expiries[grantID]; exists || grantID == ([16]byte{}) {
+		if grantID == ([16]byte{}) {
 			return nil, errInvalid
 		}
 		expiries[grantID] = time.UnixMilli(grant.ValidUntilMs)
-		limit := w.quotaFor(grant.Id, grant.ReservedUnits)
 		if len(grant.PrincipalId) == 0 {
-			if wildcard[string(grant.EntitlementId)] != nil {
-				return nil, errInvalid
-			}
-			wildcard[string(grant.EntitlementId)] = limit
 			wildcardGrant[string(grant.EntitlementId)] = grant.Id
 		} else {
 			key := string(grant.EntitlementId) + string(grant.PrincipalId)
-			if specific[key] != nil {
-				return nil, errInvalid
-			}
-			specific[key] = limit
 			specificGrant[key] = grant.Id
+		}
+	}
+	plans, err := w.quotaLedger.prepare(a.Grants)
+	if err != nil {
+		return nil, err
+	}
+	plans = w.clampQuotaPlansLocked(plans)
+	cfg.quotaPlans = plans
+	quotaByID := make(map[[16]byte]*quotaLimit, len(plans))
+	for _, plan := range plans {
+		quotaByID[plan.id] = w.stagedQuotaLocked(plan)
+		cfg.quotas[plan.id] = quotaByID[plan.id]
+	}
+	for _, grant := range a.Grants {
+		grantID := [16]byte(grant.Id)
+		if len(grant.PrincipalId) == 0 {
+			wildcard[string(grant.EntitlementId)] = quotaByID[grantID]
+		} else {
+			specific[string(grant.EntitlementId)+string(grant.PrincipalId)] = quotaByID[grantID]
 		}
 	}
 	used := make(map[string]bool)
@@ -179,6 +219,7 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 			bytes.Equal(b.EndpointIds[0], b.EndpointIds[1]) || b.ValidUntilMs <= b.ValidFromMs ||
 			len(login.AllowedProtocols) != 2 || login.AllowedProtocols[0] != "http" || login.AllowedProtocols[1] != "socks5" ||
 			!protocols[login.AllowedProtocols[0]] || !protocols[login.AllowedProtocols[1]] || login.Username == "" || len(login.Username) > 255 ||
+			len(b.AccessPolicyId) != 0 && len(b.AccessPolicyId) != 16 ||
 			strings.ContainsAny(login.Username, ":\r\n\x00") {
 			return nil, errInvalid
 		}
@@ -186,8 +227,15 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		if cost, err := bcrypt.Cost(verifier); err != nil || cost != bcrypt.DefaultCost || len(verifier) != 60 {
 			return nil, errInvalid
 		}
+		var policyID [16]byte
+		copy(policyID[:], b.AccessPolicyId)
+		policy, err := w.settings.policyFor(policyID)
+		if err != nil {
+			return nil, errInvalid
+		}
 		u := &account{user: login.Username, principal: hex.EncodeToString(b.PrincipalId),
 			credential: b.CredentialId, generation: b.Generation, verifier: verifier,
+			policyID: policyID, policy: policy,
 			from: time.UnixMilli(b.ValidFromMs), until: time.UnixMilli(b.ValidUntilMs)}
 		copy(u.principalBytes[:], b.PrincipalId)
 		copy(u.entitlement[:], b.EntitlementId)

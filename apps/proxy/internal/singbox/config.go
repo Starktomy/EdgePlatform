@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"edge.local/platform/apps/proxy/internal/limits"
 	access "edge.local/platform/contracts/gen/access/v1"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 )
@@ -111,6 +112,8 @@ func inboundOptionsFromProto(raw *artifact.SingBoxOptions) InboundOptions {
 type User struct {
 	Key         string
 	Grant       [16]byte
+	PolicyID    [16]byte
+	Policy      limits.Policy
 	Principal   [16]byte
 	Credential  [16]byte
 	Entitlement [16]byte
@@ -130,11 +133,15 @@ type Quota struct {
 }
 
 type Config struct {
-	Inbounds []Inbound
-	Users    []User
-	Quotas   []Quota
-	Revoked  map[string]uint64
-	Until    time.Time
+	Inbounds    []Inbound
+	Users       []User
+	Quotas      []Quota
+	Revoked     map[string]uint64
+	EgressRef   [16]byte
+	EgressBind  netip.Addr
+	QuotaFloors map[[16]byte]uint64
+	Connections *limits.Table
+	Until       time.Time
 }
 
 func (c *Config) ActiveUsers(now time.Time) []User {
@@ -166,7 +173,8 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 		!target.IsValid() || target.Addr() != netip.MustParseAddr("127.0.0.1") || target.Port() == 0 {
 		return nil, ErrInvalid
 	}
-	if len(plan.Inbounds) == 0 || len(plan.Inbounds) > MaxInbounds || len(plan.EgressPolicyRef) != 0 {
+	if len(plan.Inbounds) == 0 || len(plan.Inbounds) > MaxInbounds ||
+		len(plan.EgressPolicyRef) != 0 && len(plan.EgressPolicyRef) != 16 {
 		return nil, ErrInvalid
 	}
 	bundle := plan.Access
@@ -180,6 +188,12 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 		until = time.Unix(instructionExpires.Unix(), 0)
 	}
 	cfg := &Config{Revoked: revocations(bundle.Revoke), Until: until}
+	if len(plan.EgressPolicyRef) == 16 {
+		copy(cfg.EgressRef[:], plan.EgressPolicyRef)
+		if cfg.EgressRef == ([16]byte{}) {
+			return nil, ErrInvalid
+		}
+	}
 	if len(bundle.Revoke) > MaxUsers {
 		return nil, ErrInvalid
 	}
@@ -278,7 +292,8 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 	for _, b := range bundle.Upsert {
 		if b == nil || len(b.PrincipalId) != 16 || len(b.CredentialId) != 16 || len(b.EntitlementId) != 16 ||
 			len(b.RealmId) != 16 || !bytes.Equal(b.RealmId, realm[:]) || b.Generation == 0 ||
-			b.ValidUntilMs <= b.ValidFromMs || len(b.EndpointIds) == 0 {
+			b.ValidUntilMs <= b.ValidFromMs || len(b.EndpointIds) == 0 ||
+			len(b.AccessPolicyId) != 0 && len(b.AccessPolicyId) != 16 {
 			return nil, ErrInvalid
 		}
 		identity := b.GetProtocol()
@@ -326,10 +341,11 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 			}
 			endpoints[hex.EncodeToString(raw)] = struct{}{}
 		}
-		var principal, credential, entitlement [16]byte
+		var principal, credential, entitlement, policyID [16]byte
 		copy(principal[:], b.PrincipalId)
 		copy(credential[:], b.CredentialId)
 		copy(entitlement[:], b.EntitlementId)
+		copy(policyID[:], b.AccessPolicyId)
 		var inboundEntry Inbound
 		for _, entry := range cfg.Inbounds {
 			if entry.Protocol == identity.Protocol {
@@ -342,8 +358,8 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 			return nil, ErrInvalid
 		}
 		cfg.Users = append(cfg.Users, User{
-			Key:       identity.Protocol + ":" + hex.EncodeToString(principal[:]) + ":" + strconv.FormatUint(b.Generation, 10),
-			Grant:     quotaGrantID,
+			Key:   identity.Protocol + ":" + hex.EncodeToString(principal[:]) + ":" + strconv.FormatUint(b.Generation, 10),
+			Grant: quotaGrantID, PolicyID: policyID,
 			Principal: principal, Credential: credential, Entitlement: entitlement, Generation: b.Generation,
 			Protocol: identity.Protocol, Material: material, Endpoints: endpoints,
 			From: time.UnixMilli(b.ValidFromMs), Until: time.UnixMilli(min(b.ValidUntilMs, grant.ValidUntilMs)),
@@ -450,6 +466,12 @@ func SpecHash(cfg *Config, target netip.AddrPort) [32]byte {
 	h.Write([]byte("edge-singbox-v1\n"))
 	h.Write(target.Addr().AsSlice())
 	h.Write([]byte{byte(target.Port() >> 8), byte(target.Port())})
+	if cfg.EgressBind.IsValid() {
+		h.Write([]byte{1})
+		h.Write(cfg.EgressBind.AsSlice())
+	} else {
+		h.Write([]byte{0})
+	}
 	for _, in := range cfg.Inbounds {
 		h.Write([]byte(in.Tag))
 		h.Write([]byte{0, byte(in.Port >> 8), byte(in.Port)})
@@ -466,6 +488,7 @@ func SpecHash(cfg *Config, target netip.AddrPort) [32]byte {
 	if !allUpdatesSupported(cfg) {
 		for _, user := range cfg.Users {
 			h.Write([]byte(user.Key))
+			h.Write(user.PolicyID[:])
 			h.Write([]byte{byte(user.Generation >> 56), byte(user.Generation >> 48), byte(user.Generation >> 40), byte(user.Generation >> 32), byte(user.Generation >> 24), byte(user.Generation >> 16), byte(user.Generation >> 8), byte(user.Generation)})
 			h.Write([]byte(user.Protocol))
 			h.Write(user.Material)

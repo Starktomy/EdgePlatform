@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
+	"edge.local/platform/apps/proxy/internal/limits"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -24,6 +28,9 @@ type connection struct {
 	meter    *usageCounter
 	timer    *time.Timer
 	cancel   context.CancelFunc
+	rate     *limits.RateLimiter
+	release  func()
+	once     sync.Once
 }
 
 func (c *connection) close() {
@@ -35,6 +42,11 @@ func (c *connection) close() {
 	if c.upstream != nil {
 		_ = c.upstream.Close()
 	}
+	c.once.Do(func() {
+		if c.release != nil {
+			c.release()
+		}
+	})
 }
 
 func (w *Worker) accept(l net.Listener) {
@@ -75,35 +87,45 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 	handshake, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	_ = c.client.SetDeadline(deadline)
+	source := connectionSource(c.client)
 	// Limit parser allocation during the untrusted handshake.
 	input := &io.LimitedReader{R: c.client, N: 32768}
 	reader := bufio.NewReader(input)
-	login := func(user, pass string) bool {
+	login := func(user, pass string) authDecision {
 		a := cfg.users[user]
 		if a == nil || len(pass) == 0 || len(pass) > 72 || !a.valid(time.Now()) {
-			return false
+			return authRejected
 		}
 		select {
 		case w.hashing <- struct{}{}:
 		case <-handshake.Done():
-			return false
+			return authRejected
 		}
 		err := bcrypt.CompareHashAndPassword(a.verifier, []byte(pass))
 		<-w.hashing
 		if err != nil {
-			return false
+			return authRejected
 		}
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if w.config != cfg || w.stopped || !a.valid(time.Now()) || handshake.Err() != nil {
-			return false
+			return authRejected
+		}
+		release, err := w.limitTable.Acquire(a.principal, a.policy, source)
+		if err != nil {
+			if errors.Is(err, limits.ErrSourceDenied) {
+				return authForbidden
+			}
+			return authLimited
 		}
 		c.account = a
+		c.release = release
+		c.rate = limits.NewRateLimiter(a.policy.RateBPS)
 		if w.usage != nil {
 			c.meter = w.usage.counter(usageKeyForAccount(a))
 		}
 		w.setExpiry(c, a)
-		return true
+		return authAccepted
 	}
 	var request *http.Request
 	switch protocol {
@@ -127,6 +149,9 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 	input.N = 1<<63 - 1
 	// Never resolve, dial or follow redirects to a client-provided authority.
 	d := net.Dialer{Timeout: 5 * time.Second}
+	if cfg.egress.IsValid() {
+		d.LocalAddr = &net.TCPAddr{IP: net.IP(cfg.egress.AsSlice())}
+	}
 	up, err := d.DialContext(ctx, "tcp4", w.target.String())
 	if err != nil {
 		if protocol == "http" {
@@ -144,13 +169,14 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 	}
 	c.upstream = up
 	quota := c.account.quota
+	rate := c.rate
 	w.mu.Unlock()
 	_ = c.client.SetDeadline(time.Time{})
 	upWriter := io.Writer(up)
 	downWriter := io.Writer(c.client)
-	if c.meter != nil {
-		upWriter = countingWriter{writer: up, counter: c.meter, quota: quota, upload: true}
-		downWriter = countingWriter{writer: c.client, counter: c.meter, quota: quota}
+	if c.meter != nil || quota != nil || rate != nil {
+		upWriter = countingWriter{writer: up, counter: c.meter, quota: quota, limiter: rate, ctx: ctx, upload: true}
+		downWriter = countingWriter{writer: c.client, counter: c.meter, quota: quota, limiter: rate, ctx: ctx}
 	}
 	if protocol == "socks5" {
 		if !socksReply(c.client, 0) {
@@ -200,7 +226,16 @@ func refuse(out io.Writer, status string) {
 	_, _ = io.WriteString(out, "HTTP/1.1 "+status+"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 }
 
-type authenticator func(user, pass string) bool
+type authDecision uint8
+
+const (
+	authRejected authDecision = iota
+	authAccepted
+	authForbidden
+	authLimited
+)
+
+type authenticator func(user, pass string) authDecision
 
 func (w *Worker) httpHandshake(r *bufio.Reader, out io.Writer, login authenticator) (*http.Request, bool) {
 	req, err := http.ReadRequest(r)
@@ -212,7 +247,19 @@ func (w *Worker) httpHandshake(r *bufio.Reader, out io.Writer, login authenticat
 	scheme, token, _ := strings.Cut(req.Header.Get("Proxy-Authorization"), " ")
 	data, err := base64.StdEncoding.Strict().DecodeString(token)
 	user, pass, ok := strings.Cut(string(data), ":")
-	if len(auth) != 1 || !strings.EqualFold(scheme, "Basic") || !ok || err != nil || !login(user, pass) {
+	if len(auth) != 1 || !strings.EqualFold(scheme, "Basic") || !ok || err != nil {
+		refuse(out, "407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"edge-local\"")
+		return nil, false
+	}
+	switch decision := login(user, pass); decision {
+	case authAccepted:
+	case authForbidden:
+		refuse(out, "403 Forbidden")
+		return nil, false
+	case authLimited:
+		refuse(out, "429 Too Many Requests")
+		return nil, false
+	default:
 		refuse(out, "407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"edge-local\"")
 		return nil, false
 	}
@@ -278,11 +325,28 @@ func (w *Worker) socksHandshake(r io.Reader, out io.Writer, login authenticator)
 		return false
 	}
 	username, passwordText := field(), field()
-	if !login(username, passwordText) {
+	decision := login(username, passwordText)
+	if decision == authRejected {
 		_, _ = out.Write([]byte{1, 1})
 		return false
 	}
 	if _, err := out.Write([]byte{1, 0}); err != nil {
+		return false
+	}
+	if decision != authAccepted {
+		if head := read(4); head != nil && head[0] == 5 {
+			switch head[3] {
+			case 1:
+				_ = read(6)
+			case 4:
+				_ = read(18)
+			case 3:
+				if length := read(1); length != nil {
+					_ = read(int(length[0]) + 2)
+				}
+			}
+		}
+		socksReply(out, 2)
 		return false
 	}
 	req := read(4)
@@ -306,4 +370,24 @@ func (w *Worker) socksHandshake(r io.Reader, out io.Writer, login authenticator)
 		return false
 	}
 	return true
+}
+
+func connectionSource(conn net.Conn) netip.Addr {
+	if conn == nil {
+		return netip.Addr{}
+	}
+	if addr, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
+		if parsed, valid := netip.AddrFromSlice(addr.IP); valid {
+			return parsed.Unmap()
+		}
+	}
+	host, _, err := net.SplitHostPort(conn.RemoteAddr().String())
+	if err != nil {
+		return netip.Addr{}
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}
+	}
+	return addr.Unmap()
 }
