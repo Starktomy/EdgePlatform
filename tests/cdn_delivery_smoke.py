@@ -1,0 +1,304 @@
+"""Optional end-to-end CDN delivery through the real control plane and Rust worker."""
+from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
+from http.server import ThreadingHTTPServer
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import tempfile
+import threading
+from time import monotonic, sleep
+
+from cdn_service_smoke import _dev_db_execute
+from cdn_smoke import Origin, provision
+
+
+def _wait_for(label, read, done, timeout=30):
+    deadline = monotonic() + timeout
+    last = None
+    while monotonic() < deadline:
+        last = read()
+        if done(last):
+            return last
+        sleep(0.15)
+    raise AssertionError(f"timed out waiting for {label}: {last!r}")
+
+
+def _stop(proc):
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=3)
+
+
+def _free_port():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return listener.getsockname()[1]
+
+
+def _live_control_endpoint(directory):
+    addresses = [(directory / f"control-{i}.addr").read_text().strip() for i in (1, 2)]
+    deadline = monotonic() + 8
+    while monotonic() < deadline:
+        for address in addresses:
+            host, port = address.rsplit(":", 1)
+            try:
+                with socket.create_connection((host, int(port)), timeout=0.25):
+                    return address
+            except OSError:
+                pass
+        sleep(0.1)
+    raise AssertionError("no live local control endpoint")
+
+
+def _origin(stack, label):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Origin)
+    server.label = label
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def close():
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+    stack.callback(close)
+    return server
+
+
+class _RustWorker:
+    def __init__(self, state, machine, port, origins):
+        self.state = state
+        self.machine = machine
+        self.port = port
+        self.origins = origins
+        self.process = None
+
+    def start(self):
+        assert self.process is None
+        args = [
+            os.environ["EDGE_CDN_BIN"], "--state", str(self.state),
+            "--machine", self.machine, "--listen", f"127.0.0.1:{self.port}",
+            "--cache-dir", str(self.state / "cache"), "--cache-bytes", str(1024 * 1024),
+        ]
+        for origin in self.origins:
+            args.extend(["--allow-origin", f"127.0.0.1:{origin.server_port}"])
+        self.process = subprocess.Popen(args)
+        deadline = monotonic() + 10
+        while monotonic() < deadline:
+            assert self.process.poll() is None, "edge-cdn exited during startup"
+            if (self.state / "worker.sock").exists():
+                try:
+                    with socket.create_connection(("127.0.0.1", self.port), timeout=0.25):
+                        return
+                except OSError:
+                    pass
+            sleep(0.05)
+        _stop(self.process)
+        self.process = None
+        raise AssertionError("edge-cdn did not open its listener")
+
+    def stop(self):
+        _stop(self.process)
+        self.process = None
+
+    def restart(self):
+        self.stop()
+        self.start()
+
+
+def _curl(cert, domain, port, *, expect_ok=True):
+    command = [
+        "curl", "--noproxy", "*", "--http1.1", "--silent", "--show-error", "--include",
+        "--max-time", "5", "--cacert", str(cert),
+        "--resolve", f"{domain}:{port}:127.0.0.1", f"https://{domain}:{port}/",
+    ]
+    result = subprocess.run(command, capture_output=True, timeout=10)
+    if not expect_ok:
+        assert result.returncode != 0, "disabled site still accepted TLS"
+        return result
+    assert result.returncode == 0, (result.returncode, result.stderr)
+    head, body = result.stdout.split(b"\r\n\r\n", 1)
+    lines = head.split(b"\r\n")
+    status = int(lines[0].split()[1])
+    cache = None
+    for line in lines[1:]:
+        if line.lower().startswith(b"x-edge-cache:"):
+            cache = line.split(b":", 1)[1].strip().lower()
+    return status, body, cache
+
+
+def _create_site(customer, grants, origin_port, suffix):
+    right, = [grant for grant in grants if grant["kind"] == "cdn" and grant["state"] == "active"]
+    base = f"/projects/{customer.project}/cdn/sites"
+    domain = f"delivery-{suffix}.test"
+    origin = {
+        "scheme": "http", "host": "127.0.0.1", "host_header": "origin.test",
+        "port": origin_port, "weight": 1,
+    }
+    created = customer.request(base, {
+        "entitlement_id": right["id"], "domain": domain, "origins": [origin],
+    }, key=f"cdn-delivery-create-{suffix}")
+    site = created["site"]["id"]
+    claim = created["challenge"]["claim_id"]
+    assert created["challenge"]["record_name"] == "_edge-challenge." + domain
+
+    # This disposable smoke has no authoritative DNS zone. Mark the exact
+    # challenge verified in the test database, then let the real API verify it.
+    _dev_db_execute(
+        "UPDATE domain_claims SET verified_at=UTC_TIMESTAMP(6) "
+        f"WHERE canonical_name='{domain}' AND released_at IS NULL"
+    )
+    verified = customer.request(
+        base + "/" + site + "/verifications", {"claim_id": claim},
+        key=f"cdn-delivery-verify-{suffix}",
+    )
+    assert verified["verified"] is True and verified["state"] == "verified"
+    detail = customer.request(base + "/" + site)
+    assert detail["state"] == "configured" and detail["origins"] == [origin]
+    return base, site, domain, detail
+
+
+def _enroll_node(directory, operator, work, suffix):
+    machine = operator.request("/admin/machines", {
+        "name": "cdn-delivery-" + suffix, "fault_domain": "local-cdn", "forward_proxy": False,
+    }, key=f"cdn-delivery-machine-{suffix}")["resource_id"]
+    expires = datetime.now(timezone.utc) + timedelta(minutes=5)
+    issued = operator.request(
+        "/admin/machines/" + machine + "/enrollments", {"expires_at": expires.isoformat()},
+        key=f"cdn-delivery-enroll-{suffix}",
+    )
+    assert issued["id"] == machine
+    token = work / "enroll-token"
+    token.write_text(issued["value"])
+    token.chmod(0o600)
+    enrollment = subprocess.run([
+        str(directory / "edge-node"), "enroll", "--ca", str(directory / "machine-ca.pem"),
+        "--token-file", str(token), "--state", str(work / "node-state"),
+        "--endpoints", _live_control_endpoint(directory),
+    ], capture_output=True, text=True, timeout=20)
+    token.unlink()
+    assert enrollment.returncode == 0, enrollment.stderr
+    assert enrollment.stdout.strip() == machine
+    return machine
+
+
+def _publish(cdn_staff, machine, listen, key, *, revision):
+    initial = cdn_staff.request(
+        f"/admin/cdn/machines/{machine}/releases",
+        {"listen": listen, "expires_in_seconds": 300}, key=key,
+    )
+    assert initial["revision"] == str(revision), initial
+    release = _wait_for(
+        "CDN release receipt",
+        lambda: cdn_staff.request(f"/admin/cdn/machines/{machine}/releases"),
+        lambda value: not value["pending"] and value["revision"] == str(revision),
+    )
+    assert release["state"] == "verified" and release["verified"] and not release["expired"], release
+    assert not release.get("error_code"), release
+    return release
+
+
+def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operator):
+    """Deliver a customer CDN site through EdgeAPI, EdgeNode and Rust HTTPS."""
+    if not os.environ.get("EDGE_CDN_BIN"):
+        return
+    suffix = secrets.token_hex(4)
+    with ExitStack() as stack:
+        alpha = _origin(stack, "alpha")
+        beta = _origin(stack, "beta")
+        base, site, domain, detail = _create_site(customer, grants, alpha.server_port, suffix)
+        work = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="edge-cdn-delivery-")))
+        machine = _enroll_node(directory, machine_operator, work, suffix)
+
+        listen_port = _free_port()
+        listen = f"127.0.0.1:{listen_port}"
+        cdn_state = work / "cdn-state"
+        cdn_state.mkdir(mode=0o700)
+        cdn_state.chmod(0o700)
+        certs = cdn_state / "certs"
+        certs.mkdir(mode=0o700)
+        certs.chmod(0o700)
+        fingerprint = provision(certs, domain)
+        cert = certs / (fingerprint + ".crt")
+        assert cert.stat().st_mode & 0o777 == 0o600
+        assert (certs / (fingerprint + ".key")).stat().st_mode & 0o777 == 0o600
+
+        rust = _RustWorker(cdn_state, machine, listen_port, [alpha, beta])
+        stack.callback(rust.stop)
+        rust.start()
+        node = subprocess.Popen([
+            str(directory / "edge-node"), "run", "--state", str(work / "node-state"),
+            "--cdn-state", str(cdn_state),
+        ])
+        stack.callback(_stop, node)
+
+        def node_state():
+            assert node.poll() is None, "edge-node exited before CDN delivery"
+            return machine_operator.request("/admin/machines/" + machine)
+
+        online = _wait_for(
+            "EdgeNode CDN capability",
+            node_state,
+            lambda value: value["lifecycle"] == "online" and "cdn_https_v1" in value.get("capabilities", []),
+        )
+        assert "telemetry_v1" in online["capabilities"]
+        assert machine in {
+            item["id"] for item in cdn_staff.request("/admin/cdn/machines?limit=100")["items"]
+        }
+
+        now = datetime.now(timezone.utc)
+        certificate = cdn_staff.request("/admin/cdn/certificates", {
+            "sha256": fingerprint, "label": "delivery-preprovisioned",
+            "not_before": (now - timedelta(minutes=5)).isoformat(),
+            "not_after": (now + timedelta(hours=20)).isoformat(),
+        }, key=f"cdn-delivery-cert-{suffix}")
+        assert certificate["sha256"] == fingerprint
+
+        site_path = base + "/" + site
+        admin_site = "/admin/cdn/sites/" + site
+        placement = cdn_staff.request(admin_site + "/placement", {
+            "machine_id": machine, "certificate_sha256": fingerprint,
+            "public_cache_ttl_seconds": 60, "denied_paths": ["/denied"],
+        }, method="PUT", headers={"If-Match": "0"}, key=f"cdn-delivery-placement-{suffix}")
+        assert placement["machine_id"] == machine
+        assert customer.request(site_path + "/deployment")["state"] == "pending"
+
+        first = _publish(cdn_staff, machine, listen, f"cdn-delivery-release-1-{suffix}", revision=1)
+        deployment = customer.request(site_path + "/deployment")
+        assert deployment["state"] == "verified" and deployment["release_revision"] == first["revision"]
+        assert _curl(cert, domain, listen_port) == (200, b"alpha/", b"miss")
+        assert _curl(cert, domain, listen_port) == (200, b"alpha/", b"hit")
+
+        rust.restart()
+        assert rust.process.poll() is None
+        assert _curl(cert, domain, listen_port) == (200, b"alpha/", b"hit")
+
+        changed_origin = {
+            "scheme": "http", "host": "127.0.0.1", "host_header": "origin.test",
+            "port": beta.server_port, "weight": 1,
+        }
+        changed = customer.request(site_path + "/origins", {"origins": [changed_origin]}, method="PUT",
+                                   headers={"If-Match": detail["revision"]},
+                                   key=f"cdn-delivery-origin-{suffix}")
+        assert int(changed["revision"]) > int(detail["revision"])
+        _publish(cdn_staff, machine, listen, f"cdn-delivery-release-2-{suffix}", revision=2)
+        assert customer.request(site_path + "/deployment")["state"] == "verified"
+        assert _curl(cert, domain, listen_port) == (200, b"beta/", b"miss")
+        assert _curl(cert, domain, listen_port) == (200, b"beta/", b"hit")
+
+        detail = customer.request(site_path)
+        customer.request(site_path, {"enabled": False}, method="PATCH",
+                         headers={"If-Match": detail["revision"]},
+                         key=f"cdn-delivery-disable-{suffix}")
+        _publish(cdn_staff, machine, listen, f"cdn-delivery-release-3-{suffix}", revision=3)
+        assert customer.request(site_path + "/deployment")["state"] == "disabled"
+        assert rust.process.poll() is None
+        _curl(cert, domain, listen_port, expect_ok=False)
+        print("OK  CDN customer site reaches Rust HTTPS through real EdgeNode control and release receipts")

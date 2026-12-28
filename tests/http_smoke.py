@@ -15,6 +15,7 @@ from jsonschema import Draft4Validator
 from fleet_smoke import test_fleet
 from forward_smoke import exercise_forward
 from cdn_service_smoke import exercise_cdn
+from cdn_delivery_smoke import exercise_cdn_delivery
 
 if not __debug__:
     raise SystemExit("Run this test with assertions enabled")
@@ -298,6 +299,7 @@ cdn_staff.request('/admin/auth/mfa', {
     'challenge_id': cdn_login['challenge_id'], 'code': code(cdn_email, 'staff_mfa')})
 assert cdn_staff.profile()['roles'] == ['cdn']
 exercise_cdn(a, b, grants, cdn_staff, staff, machine)
+exercise_cdn_delivery(directory, a, grants, cdn_staff, machine)
 for browser in (a, b, staff, machine, cdn_staff):
     browser.logout()
 assert visited == set(operations), set(operations) - visited
