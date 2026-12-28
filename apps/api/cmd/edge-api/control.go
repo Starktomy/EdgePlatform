@@ -20,6 +20,7 @@ import (
 
 	"edge.local/platform/apps/api/internal/machineauth"
 	"edge.local/platform/apps/api/internal/machinestream"
+	"edge.local/platform/apps/api/internal/metering"
 	pb "edge.local/platform/contracts/gen/control/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -30,8 +31,9 @@ import (
 
 type controlAPI struct {
 	pb.UnimplementedMachineControlServer
-	auth    *machineauth.Service
-	streams *machinestream.Service
+	auth     *machineauth.Service
+	streams  *machinestream.Service
+	metering *metering.Service
 }
 
 // Only Enroll accepts server-authenticated TLS without a client certificate.
@@ -81,6 +83,48 @@ func (s *controlAPI) Connect(stream pb.MachineControl_ConnectServer) error {
 // ReportTelemetry authenticates every sample against the current machine
 // credential. The stream has no machine identifier field, so a node cannot
 // claim another machine's inventory by changing a message value.
+// ReportUsage accepts a bounded bidirectional stream. Every batch is
+// re-authenticated against the current machine credential, and the database
+// acknowledgement is sent only after the immutable batch is committed.
+func (s *controlAPI) ReportUsage(stream pb.MachineControl_ReportUsageServer) error {
+	if s.metering == nil {
+		return status.Error(codes.FailedPrecondition, "metering service unavailable")
+	}
+	cert, err := verifiedPeer(stream.Context())
+	if err != nil {
+		return err
+	}
+	var messages int
+	for {
+		batch, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		messages++
+		if messages > 256 {
+			return status.Error(codes.InvalidArgument, "too many usage batches")
+		}
+		ctx, cancel := context.WithTimeout(stream.Context(), 5*time.Second)
+		id, authErr := s.auth.Authenticate(ctx, cert)
+		var ack *pb.UsageAck
+		if authErr == nil {
+			ack, err = s.metering.Ingest(ctx, id, batch)
+		} else {
+			err = authErr
+		}
+		cancel()
+		if err != nil {
+			return status.Error(codes.Unavailable, "usage storage unavailable")
+		}
+		if err = stream.Send(ack); err != nil {
+			return err
+		}
+	}
+}
+
 func (s *controlAPI) ReportTelemetry(stream pb.MachineControl_ReportTelemetryServer) error {
 	cert, err := verifiedPeer(stream.Context())
 	if err != nil {
@@ -231,8 +275,9 @@ func runControl(ctx context.Context, db *sql.DB, dir, index string) error {
 	rpc := grpc.NewServer(grpc.Creds(credentials.NewTLS(cfg)), grpc.MaxRecvMsgSize(256<<10), grpc.MaxSendMsgSize(256<<10),
 		grpc.MaxConcurrentStreams(64), grpc.ConnectionTimeout(5*time.Second))
 	api := &controlAPI{
-		auth:    machineauth.New(db, ca, signer, endpoints),
-		streams: machinestream.NewWithSecret(db, owner, endpoints, 2*time.Second, 8*time.Second, secret),
+		auth:     machineauth.New(db, ca, signer, endpoints),
+		streams:  machinestream.NewWithSecret(db, owner, endpoints, 2*time.Second, 8*time.Second, secret),
+		metering: metering.New(db),
 	}
 	pb.RegisterMachineControlServer(rpc, api)
 	done := make(chan error, 1)
