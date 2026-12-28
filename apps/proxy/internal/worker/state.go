@@ -3,6 +3,7 @@ package worker
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"edge.local/platform/apps/proxy/internal/singbox"
 	control "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
 	"google.golang.org/grpc"
@@ -22,9 +24,11 @@ import (
 const stateFile = "active.json"
 
 type checkpoint struct {
-	Request     []byte            `json:"execute"`
-	Result      []byte            `json:"result"`
-	Generations map[string]uint64 `json:"generations"`
+	Request            []byte            `json:"execute"`
+	Result             []byte            `json:"result"`
+	Generations        map[string]uint64 `json:"generations"`
+	SingboxGenerations map[string]uint64 `json:"singbox_generations,omitempty"`
+	Revocations        map[string]uint64 `json:"revocations,omitempty"`
 }
 
 func private(info os.FileInfo) bool {
@@ -133,6 +137,34 @@ func (w *Worker) restore() error {
 	if err != nil {
 		return err
 	}
+	if cfg.singbox != nil {
+		if cp.SingboxGenerations == nil {
+			return errInvalid
+		}
+		for _, user := range cfg.singbox.Users {
+			key := hex.EncodeToString(user.Principal[:])
+			if cp.SingboxGenerations[key] != user.Generation {
+				return errInvalid
+			}
+			if user.Generation <= cp.Revocations[hex.EncodeToString(user.Credential[:])] {
+				return errInvalid
+			}
+		}
+		w.request, w.result = req, result
+		w.config, w.singbox = cfg, nil
+		w.sbGenerations, w.sbRevocations = cp.SingboxGenerations, cp.Revocations
+		if w.sbRevocations == nil {
+			w.sbRevocations = make(map[string]uint64)
+		}
+		if !time.Now().Before(cfg.until) {
+			return nil
+		}
+		w.singbox, err = singbox.New(cfg.singbox, w.target, time.Now())
+		if err != nil {
+			return err
+		}
+		return nil
+	}
 	for id, a := range cfg.byPrincipal {
 		if cp.Generations[id] != a.generation {
 			return errInvalid
@@ -140,6 +172,12 @@ func (w *Worker) restore() error {
 	}
 	w.request, w.result, w.generations = req, result, cp.Generations
 	w.config = cfg
+	if cp.SingboxGenerations != nil {
+		w.sbGenerations = cp.SingboxGenerations
+	}
+	if cp.Revocations != nil {
+		w.sbRevocations = cp.Revocations
+	}
 	if !time.Now().Before(cfg.until) {
 		return nil
 	}
@@ -173,7 +211,7 @@ func Open(dir, target string) (*Worker, error) {
 		return nil, errors.New("worker state already in use")
 	}
 	w := &Worker{dir: dir, lock: lock, target: addr, listeners: make(map[string]net.Listener), hashing: make(chan struct{}, 4), changed: make(chan struct{}, 1),
-		connections: make(map[*connection]struct{}), generations: make(map[string]uint64)}
+		connections: make(map[*connection]struct{}), generations: make(map[string]uint64), sbGenerations: make(map[string]uint64), sbRevocations: make(map[string]uint64)}
 	w.mu.Lock()
 	err = w.restore()
 	w.mu.Unlock()

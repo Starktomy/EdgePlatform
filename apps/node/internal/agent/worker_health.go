@@ -27,6 +27,7 @@ var workerFeatureAllowlist = map[pb.Module]map[string]bool{
 	pb.Module_PROXY: {
 		"http": true, "socks5": true, "tcp": true, "udp": true,
 		"loopback_only": true, "disconnect": true, "accounting": true,
+		"singbox_v1": true, "vless": true,
 	},
 	pb.Module_CDN: {
 		"cdn_https_v1": true, "http2": true, "tls": true,

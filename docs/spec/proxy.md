@@ -54,3 +54,9 @@ AMD EPYC 7643、Linux amd64、Go 1.27.4、默认构建标签。固定 Xboard-Nod
 [原始 20 行数据](../reference/proxybench/results.csv) 与 [复现脚本](../reference/proxybench/run.sh) 一起保存。在上述固定提交的干净上游检出目录中执行脚本绝对路径。需 Linux、Go、Python、至少五个可用逻辑 CPU、taskset、iproute2 和可创建隔离网络命名空间的权限。脚本用 Go overlay 注入合成用户与本机负载，不修改上游源码。禁止去掉命名空间保护。此测试不属于默认 CI。
 
 结果涵盖定制核心及其默认适配器统计和日志路径，存在适配器开销差异。协议为普通 VLESS/TCP。未测 TLS、REALITY、WS、QUIC、XHTTP、上传、弱网、客户端实际订阅、真实限速和跨机链路。不能据此承诺公网带宽或为生产定容。上线前按每种协议建立 1/100/1000 并发和用户变动压力组合，另测握手 P99、长稳 RSS、峰值、更新抖动、撤权漏放、计量误差和文件描述符。
+
+### 当前开发实现
+
+`apps/proxy/internal/singbox` 使用 cedar2025 fork 的最小协议注册表，当前实现并实测 VLESS/TCP（明文与 TLS）、用户热更新、按 `principal:generation` 隔离的连接强退和上下行字节 tracker。配置清单只允许 VLESS 计划或原有正向代理计划，混合计划会明确拒绝。后续可注册的协议列表为 Shadowsocks、VMess、Trojan、Hysteria、Hysteria2、TUIC、Naive、AnyTLS、Mieru；XHTTP、SplitHTTP 及仅 Xray 支持的扩展继续由共享准入策略排除。每种协议必须独立实现 material 校验、server options 和可更新用户接口后才能加入 worker 的 Discover 能力。
+
+当前 worker 只允许回源到启动时固定的 loopback `--allow-target`，sing-box 路由会阻断 UDP 并只放行该目标地址和端口；这是开发安全边界，不代表最终公网出口能力。GPL 依赖和发行义务见 `apps/proxy/THIRD_PARTY_NOTICES.md`。

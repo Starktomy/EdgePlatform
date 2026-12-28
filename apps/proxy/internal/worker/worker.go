@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"edge.local/platform/apps/proxy/internal/singbox"
 	access "edge.local/platform/contracts/gen/access/v1"
 	control "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
@@ -23,19 +24,22 @@ import (
 
 type Worker struct {
 	local.UnimplementedWorkloadServer
-	dir         string
-	target      netip.AddrPort
-	lock        *os.File
-	mu          sync.Mutex
-	stopped     bool
-	hashing     chan struct{}
-	changed     chan struct{}
-	connections map[*connection]struct{}
-	listeners   map[string]net.Listener
-	config      *configuration
-	request     *local.ExecuteRequest
-	result      *control.Result
-	generations map[string]uint64
+	dir           string
+	target        netip.AddrPort
+	lock          *os.File
+	mu            sync.Mutex
+	stopped       bool
+	hashing       chan struct{}
+	changed       chan struct{}
+	connections   map[*connection]struct{}
+	listeners     map[string]net.Listener
+	config        *configuration
+	request       *local.ExecuteRequest
+	result        *control.Result
+	generations   map[string]uint64
+	singbox       *singbox.Runtime
+	sbGenerations map[string]uint64
+	sbRevocations map[string]uint64
 }
 
 func (w *Worker) stopLocked() {
@@ -45,6 +49,10 @@ func (w *Worker) stopLocked() {
 	}
 	for c := range w.connections {
 		c.close()
+	}
+	if w.singbox != nil {
+		w.singbox.Close()
+		w.singbox = nil
 	}
 }
 
@@ -119,8 +127,9 @@ func (w *Worker) activate(cfg *configuration, listeners map[string]net.Listener)
 }
 
 func (w *Worker) Describe(context.Context, *local.DescribeRequest) (*local.Capabilities, error) {
-	return &local.Capabilities{Module: control.Module_PROXY, BuildId: build.ID, SchemaVersions: []uint32{1},
-		Features: []string{"http", "socks5", "tcp", "loopback_only", "disconnect"}}, nil
+	features := []string{"http", "socks5", "tcp", "loopback_only", "disconnect", "singbox_v1"}
+	features = append(features, singbox.SupportedProtocols()...)
+	return &local.Capabilities{Module: control.Module_PROXY, BuildId: build.ID, SchemaVersions: []uint32{1}, Features: features}, nil
 }
 
 func (w *Worker) Status(_ context.Context, q *local.StatusRequest) (*local.StatusResponse, error) {
@@ -135,13 +144,20 @@ func (w *Worker) Status(_ context.Context, q *local.StatusRequest) (*local.Statu
 		return nil, status.Error(codes.NotFound, "unknown assignment")
 	}
 	health.Active = w.result.Active
-	health.Ready = !w.stopped && time.Now().Before(w.config.until) && len(w.listeners) == 2
 	resp.EntitlementRevision = w.result.Active.Revision
 	resp.RecoveryResults = []*control.Result{w.result}
 	for c := range w.connections {
 		if c.account != nil {
 			resp.ActiveConnections++
 		}
+	}
+	if w.config != nil && w.config.singbox != nil {
+		health.Ready = !w.stopped && w.singbox != nil && w.singbox.Active(time.Now())
+		if w.singbox != nil {
+			resp.ActiveConnections += uint64(w.singbox.ActiveConnections())
+		}
+	} else {
+		health.Ready = !w.stopped && w.config != nil && time.Now().Before(w.config.until) && len(w.listeners) == 2
 	}
 	return resp, nil
 }
@@ -182,6 +198,9 @@ func (w *Worker) checkVersion(req *local.ExecuteRequest, cfg *configuration) err
 			return errStale
 		}
 	}
+	if cfg.singbox != nil {
+		return w.checkSingboxVersion(cfg.singbox)
+	}
 	return nil
 }
 
@@ -214,6 +233,13 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	}
 	if proto.Equal(req, w.request) {
 		return w.result, nil
+	}
+	if cfg.singbox != nil {
+		return w.executeSingbox(ctx, req, cfg, result)
+	}
+	if w.singbox != nil {
+		w.singbox.Close()
+		w.singbox = nil
 	}
 	next, err := w.prepare(cfg)
 	if err != nil {
@@ -256,7 +282,8 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	verified.Access = evidence
 	rawReq, reqErr := proto.Marshal(req)
 	rawResult, resultErr := proto.Marshal(verified)
-	if reqErr != nil || resultErr != nil || w.persist(checkpoint{Request: rawReq, Result: rawResult, Generations: generations}) != nil {
+	if reqErr != nil || resultErr != nil || w.persist(checkpoint{Request: rawReq, Result: rawResult, Generations: generations,
+		SingboxGenerations: w.sbGenerations, Revocations: w.sbRevocations}) != nil {
 		w.discard(next)
 		result.ErrorCode = "persist_failed"
 		return result, nil

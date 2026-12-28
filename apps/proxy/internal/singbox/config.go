@@ -1,0 +1,372 @@
+// Package singbox contains the bounded sing-box data plane used by edge-proxy.
+// It deliberately registers only the protocols implemented by this worker.
+package singbox
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	access "edge.local/platform/contracts/gen/access/v1"
+	artifact "edge.local/platform/contracts/gen/artifact/v1"
+)
+
+const (
+	MaxInbounds = 64
+	MaxUsers    = 4096
+	maxCertFile = 1 << 20
+)
+
+var (
+	ErrInvalid = errors.New("invalid sing-box snapshot")
+	loopback   = [4]byte{127, 0, 0, 1}
+)
+
+// Handles reports whether a plan belongs to this worker. A mixed plan is
+// intentionally rejected by ParseConfig instead of silently dropping either
+// handler.
+func Handles(plan *artifact.ProxyPlan) bool {
+	if plan == nil || len(plan.Inbounds) == 0 {
+		return false
+	}
+	for _, in := range plan.Inbounds {
+		if in != nil {
+			if _, ok := ProtocolHandlerFor(in.Protocol); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type Inbound struct {
+	EndpointID [16]byte
+	Tag        string
+	RealmID    [16]byte
+	Port       uint16
+	Protocol   string
+	Transport  string
+	Security   string
+	Flow       string
+	CertPath   string
+	KeyPath    string
+}
+
+type User struct {
+	Key        string
+	Principal  [16]byte
+	Credential [16]byte
+	Generation uint64
+	Protocol   string
+	Material   []byte
+	Endpoints  map[string]struct{}
+	From       time.Time
+	Until      time.Time
+}
+
+type Config struct {
+	Inbounds []Inbound
+	Users    []User
+	Revoked  map[string]uint64
+	Until    time.Time
+}
+
+func (c *Config) ActiveUsers(now time.Time) []User {
+	out := make([]User, 0, len(c.Users))
+	for _, user := range c.Users {
+		if !now.Before(user.From) && now.Before(user.Until) && now.Before(c.Until) {
+			out = append(out, user)
+		}
+	}
+	return out
+}
+
+func (c *Config) nextTransition(now time.Time) time.Time {
+	next := c.Until
+	for _, user := range c.Users {
+		if user.From.After(now) && user.From.Before(next) {
+			next = user.From
+		}
+		if user.Until.After(now) && user.Until.Before(next) {
+			next = user.Until
+		}
+	}
+	return next
+}
+
+func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, manifestExpiresAt int64,
+	instructionExpires time.Time, stateDir string, target netip.AddrPort, now time.Time) (*Config, error) {
+	if plan == nil || len(machine) != 16 || revision == 0 || manifestExpiresAt <= 0 || stateDir == "" ||
+		!target.IsValid() || target.Addr() != netip.MustParseAddr("127.0.0.1") || target.Port() == 0 {
+		return nil, ErrInvalid
+	}
+	if len(plan.Inbounds) == 0 || len(plan.Inbounds) > MaxInbounds || len(plan.EgressPolicyRef) != 0 {
+		return nil, ErrInvalid
+	}
+	bundle := plan.Access
+	if bundle == nil || !bundle.FullSnapshot || bundle.Revision != revision || bundle.BaseRevision != 0 ||
+		!bytes.Equal(bundle.AssignmentId, machine) || bundle.ExpiresAtMs <= 0 || len(bundle.Grants) != 0 ||
+		len(bundle.Upsert) > MaxUsers {
+		return nil, ErrInvalid
+	}
+	until := time.UnixMilli(min(manifestExpiresAt, bundle.ExpiresAtMs))
+	if instructionExpires.Unix() < until.Unix() {
+		until = time.Unix(instructionExpires.Unix(), 0)
+	}
+	cfg := &Config{Revoked: revocations(bundle.Revoke), Until: until}
+	if len(bundle.Revoke) > MaxUsers {
+		return nil, ErrInvalid
+	}
+	for _, r := range bundle.Revoke {
+		if r == nil || len(r.CredentialId) != 16 || r.DenyThroughGeneration == 0 {
+			return nil, ErrInvalid
+		}
+	}
+
+	state, err := os.OpenRoot(stateDir)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	defer state.Close()
+	realm := [16]byte{}
+	seenEndpoint := make(map[string]struct{})
+	endpointProtocol := make(map[string]string)
+	seenPort := make(map[uint16]struct{})
+	for _, in := range plan.Inbounds {
+		if in == nil || len(in.EndpointId) != 16 || len(in.RealmId) != 16 {
+			return nil, ErrInvalid
+		}
+		handler, ok := ProtocolHandlerFor(in.Protocol)
+		if !ok || handler.ValidateInbound(in) != nil {
+			return nil, ErrInvalid
+		}
+		l := in.Listener
+		if l == nil || l.Transport != handler.ListenerTransport() || l.Ipv6Only || len(l.Address) != 4 ||
+			!bytes.Equal(l.Address, loopback[:]) || l.Port == 0 || l.Port > 65535 ||
+			netip.MustParseAddrPort(fmt.Sprintf("127.0.0.1:%d", l.Port)) == target {
+			return nil, ErrInvalid
+		}
+		var ep [16]byte
+		copy(ep[:], in.EndpointId)
+		var r [16]byte
+		copy(r[:], in.RealmId)
+		if len(seenEndpoint) == 0 {
+			realm = r
+		} else if realm != r {
+			return nil, ErrInvalid
+		}
+		if _, exists := seenEndpoint[string(ep[:])]; exists {
+			return nil, ErrInvalid
+		}
+		if _, exists := seenPort[uint16(l.Port)]; exists {
+			return nil, ErrInvalid
+		}
+		seenEndpoint[string(ep[:])] = struct{}{}
+		endpointProtocol[string(ep[:])] = in.Protocol
+		seenPort[uint16(l.Port)] = struct{}{}
+		entry := Inbound{
+			EndpointID: ep, Tag: "singbox-" + hex.EncodeToString(ep[:]), RealmID: r,
+			Port: uint16(l.Port), Protocol: in.Protocol, Transport: in.LinkTransport,
+			Security: in.SecurityMode, Flow: in.FlowKey,
+		}
+		if in.SecurityMode == "tls" {
+			if len(in.SealedCertificateRef) != sha256.Size {
+				return nil, ErrInvalid
+			}
+			entry.CertPath, entry.KeyPath, err = readCertificate(state, stateDir, in.SealedCertificateRef, now)
+			if err != nil {
+				return nil, ErrInvalid
+			}
+		} else if len(in.SealedCertificateRef) != 0 {
+			return nil, ErrInvalid
+		}
+		cfg.Inbounds = append(cfg.Inbounds, entry)
+	}
+	if len(cfg.Inbounds) == 0 {
+		return nil, ErrInvalid
+	}
+	seenPrincipal := make(map[string]struct{})
+	seenCredential := make(map[string]struct{})
+	for _, b := range bundle.Upsert {
+		if b == nil || len(b.PrincipalId) != 16 || len(b.CredentialId) != 16 || len(b.EntitlementId) != 16 ||
+			len(b.RealmId) != 16 || !bytes.Equal(b.RealmId, realm[:]) || b.Generation == 0 ||
+			b.ValidUntilMs <= b.ValidFromMs || len(b.EndpointIds) == 0 {
+			return nil, ErrInvalid
+		}
+		identity := b.GetProtocol()
+		if identity == nil {
+			return nil, ErrInvalid
+		}
+		handler, ok := ProtocolHandlerFor(identity.Protocol)
+		if !ok {
+			return nil, ErrInvalid
+		}
+		if _, exists := seenPrincipal[string(b.PrincipalId)]; exists {
+			return nil, ErrInvalid
+		}
+		if _, exists := seenCredential[string(b.CredentialId)]; exists {
+			return nil, ErrInvalid
+		}
+		if b.Generation <= cfg.Revoked[hex.EncodeToString(b.CredentialId)] {
+			return nil, ErrInvalid
+		}
+		seenPrincipal[string(b.PrincipalId)] = struct{}{}
+		seenCredential[string(b.CredentialId)] = struct{}{}
+		endpoints := make(map[string]struct{}, len(b.EndpointIds))
+		for _, raw := range b.EndpointIds {
+			if len(raw) != 16 {
+				return nil, ErrInvalid
+			}
+			if _, ok := seenEndpoint[string(raw)]; !ok {
+				return nil, ErrInvalid
+			}
+			if endpointProtocol[string(raw)] != identity.Protocol {
+				return nil, ErrInvalid
+			}
+			if _, duplicate := endpoints[string(raw)]; duplicate {
+				return nil, ErrInvalid
+			}
+			endpoints[hex.EncodeToString(raw)] = struct{}{}
+		}
+		var principal, credential [16]byte
+		copy(principal[:], b.PrincipalId)
+		copy(credential[:], b.CredentialId)
+		material, err := handler.ValidateMaterial(identity.SealedMaterial)
+		if err != nil {
+			return nil, ErrInvalid
+		}
+		cfg.Users = append(cfg.Users, User{
+			Key:       hex.EncodeToString(principal[:]) + ":" + strconv.FormatUint(b.Generation, 10),
+			Principal: principal, Credential: credential, Generation: b.Generation,
+			Protocol: identity.Protocol, Material: material, Endpoints: endpoints,
+			From: time.UnixMilli(b.ValidFromMs), Until: time.UnixMilli(b.ValidUntilMs),
+		})
+	}
+	return cfg, nil
+}
+
+func revocations(entries []*access.Revocation) map[string]uint64 {
+	out := make(map[string]uint64)
+	for _, entry := range entries {
+		if entry == nil || len(entry.CredentialId) != 16 {
+			continue
+		}
+		key := hex.EncodeToString(entry.CredentialId)
+		if entry.DenyThroughGeneration > out[key] {
+			out[key] = entry.DenyThroughGeneration
+		}
+	}
+	return out
+}
+
+func canonicalUUID(raw []byte) (string, bool) {
+	if len(raw) != 36 {
+		return "", false
+	}
+	for i, b := range raw {
+		switch i {
+		case 8, 13, 18, 23:
+			if b != '-' {
+				return "", false
+			}
+		default:
+			if !(b >= '0' && b <= '9') && !(b >= 'a' && b <= 'f') && !(b >= 'A' && b <= 'F') {
+				return "", false
+			}
+		}
+	}
+	return strings.ToLower(string(raw)), true
+}
+
+func readCertificate(root *os.Root, stateDir string, fingerprint []byte, now time.Time) (string, string, error) {
+	certs, err := root.Lstat("certs")
+	if err != nil || !certs.IsDir() || certs.Mode().Perm() != 0700 || certs.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return "", "", ErrInvalid
+	}
+	dir, err := root.OpenRoot("certs")
+	if err != nil {
+		return "", "", ErrInvalid
+	}
+	defer dir.Close()
+	name := hex.EncodeToString(fingerprint)
+	certPEM, err := readPrivateCertificate(dir, name+".crt")
+	if err != nil {
+		return "", "", ErrInvalid
+	}
+	keyPEM, err := readPrivateCertificate(dir, name+".key")
+	if err != nil {
+		return "", "", ErrInvalid
+	}
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil || len(pair.Certificate) == 0 {
+		return "", "", ErrInvalid
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil || leaf.NotBefore.After(now) || !leaf.NotAfter.After(now) {
+		return "", "", ErrInvalid
+	}
+	digest := sha256.Sum256(leaf.Raw)
+	if !bytes.Equal(digest[:], fingerprint) {
+		return "", "", ErrInvalid
+	}
+	absolute, err := filepath.Abs(stateDir)
+	if err != nil {
+		return "", "", ErrInvalid
+	}
+	return filepath.Join(absolute, "certs", name+".crt"), filepath.Join(absolute, "certs", name+".key"), nil
+}
+
+func readPrivateCertificate(root *os.Root, name string) ([]byte, error) {
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) ||
+		info.Size() <= 0 || info.Size() > maxCertFile {
+		return nil, ErrInvalid
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) || opened.Size() > maxCertFile {
+		return nil, ErrInvalid
+	}
+	out, err := io.ReadAll(io.LimitReader(file, maxCertFile+1))
+	if err != nil || len(out) > maxCertFile {
+		return nil, ErrInvalid
+	}
+	return out, nil
+}
+
+func SpecHash(cfg *Config, target netip.AddrPort) [32]byte {
+	h := sha256.New()
+	h.Write([]byte("edge-singbox-v1\n"))
+	h.Write(target.Addr().AsSlice())
+	h.Write([]byte{byte(target.Port() >> 8), byte(target.Port())})
+	for _, in := range cfg.Inbounds {
+		h.Write([]byte(in.Tag))
+		h.Write([]byte{0, byte(in.Port >> 8), byte(in.Port)})
+		h.Write(in.RealmID[:])
+		h.Write([]byte(in.Protocol))
+		h.Write([]byte(in.Transport))
+		h.Write([]byte(in.Security))
+		h.Write([]byte(in.Flow))
+		h.Write([]byte(in.CertPath))
+		h.Write([]byte(in.KeyPath))
+	}
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}

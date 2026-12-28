@@ -1,0 +1,399 @@
+package singbox
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"net/netip"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/adapter/endpoint"
+	"github.com/sagernet/sing-box/adapter/inbound"
+	"github.com/sagernet/sing-box/adapter/outbound"
+	boxservice "github.com/sagernet/sing-box/adapter/service"
+	"github.com/sagernet/sing-box/dns"
+	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-box/protocol/block"
+	"github.com/sagernet/sing-box/protocol/direct"
+	singjson "github.com/sagernet/sing/common/json"
+	"github.com/sagernet/sing/service"
+)
+
+type Change struct {
+	Credential [16]byte
+	Generation uint64
+	Closed     int
+}
+
+type activeUser struct {
+	user      User
+	signature string
+}
+
+type Runtime struct {
+	mu      sync.Mutex
+	box     *box.Box
+	ctx     context.Context
+	cancel  context.CancelFunc
+	tracker *Tracker
+	cfg     *Config
+	spec    [32]byte
+	target  netip.AddrPort
+	active  map[string]activeUser
+	timer   *time.Timer
+	closed  bool
+}
+
+type rawOptions struct {
+	Log       map[string]any   `json:"log"`
+	Inbounds  []map[string]any `json:"inbounds"`
+	Outbounds []map[string]any `json:"outbounds"`
+	Route     map[string]any   `json:"route"`
+}
+
+func newContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	in := inbound.NewRegistry()
+	for _, handler := range protocolHandlers {
+		handler.RegisterInbound(in)
+	}
+	out := outbound.NewRegistry()
+	direct.RegisterOutbound(out)
+	block.RegisterOutbound(out)
+	ctx = box.Context(ctx, in, out, endpoint.NewRegistry(), dns.NewTransportRegistry(), boxservice.NewRegistry())
+	return ctx, cancel
+}
+
+func userSignature(user User) string {
+	parts := make([]string, 0, len(user.Endpoints))
+	for endpoint := range user.Endpoints {
+		parts = append(parts, endpoint)
+	}
+	sort.Strings(parts)
+	return user.Protocol + "|" + string(user.Material) + "|" + strings.Join(parts, ",")
+}
+
+func activeUsers(cfg *Config, now time.Time) map[string]activeUser {
+	out := make(map[string]activeUser)
+	for _, user := range cfg.ActiveUsers(now) {
+		out[user.Key] = activeUser{user: user, signature: userSignature(user)}
+	}
+	return out
+}
+
+func usersForInbound(active map[string]activeUser, inbound Inbound) []User {
+	endpoint := hex.EncodeToString(inbound.EndpointID[:])
+	keys := make([]string, 0)
+	for key, entry := range active {
+		if _, ok := entry.user.Endpoints[endpoint]; ok {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	users := make([]User, 0, len(keys))
+	for _, key := range keys {
+		users = append(users, active[key].user)
+	}
+	return users
+}
+
+func compile(cfg *Config, target netip.AddrPort, now time.Time) (*Runtime, error) {
+	active := activeUsers(cfg, now)
+	ctx, cancel := newContext()
+	options := rawOptions{
+		Log:      map[string]any{"disabled": true},
+		Inbounds: make([]map[string]any, 0, len(cfg.Inbounds)),
+		Outbounds: []map[string]any{
+			{"type": "direct", "tag": "direct"},
+			{"type": "block", "tag": "block"},
+		},
+		Route: map[string]any{
+			"rules": []map[string]any{
+				{"network": []string{"udp"}, "outbound": "block"},
+				{"ip_cidr": []string{target.Addr().String() + "/32"}, "port": []uint16{target.Port()}, "outbound": "direct"},
+			},
+			"final": "block",
+		},
+	}
+	for _, entry := range cfg.Inbounds {
+		handler, ok := ProtocolHandlerFor(entry.Protocol)
+		if !ok {
+			cancel()
+			return nil, ErrInvalid
+		}
+		in, err := handler.BuildInbound(entry, usersForInbound(active, entry))
+		if err != nil {
+			cancel()
+			return nil, ErrInvalid
+		}
+		if entry.Security == "tls" {
+			in["tls"] = map[string]any{
+				"enabled": true, "certificate_path": entry.CertPath, "key_path": entry.KeyPath,
+			}
+		}
+		options.Inbounds = append(options.Inbounds, in)
+	}
+	raw, err := json.Marshal(options)
+	if err != nil {
+		cancel()
+		return nil, ErrInvalid
+	}
+	parsed, err := singjson.UnmarshalExtendedContext[option.Options](ctx, raw)
+	if err != nil {
+		cancel()
+		return nil, ErrInvalid
+	}
+	instance, err := box.New(box.Options{Context: ctx, Options: parsed})
+	if err != nil {
+		cancel()
+		return nil, ErrInvalid
+	}
+	tracker := NewTracker()
+	instance.Router().AppendTracker(tracker)
+	r := &Runtime{
+		box: instance, ctx: ctx, cancel: cancel, tracker: tracker, cfg: cfg,
+		spec: SpecHash(cfg, target), target: target, active: active,
+	}
+	return r, nil
+}
+
+func New(cfg *Config, target netip.AddrPort, now time.Time) (*Runtime, error) {
+	if cfg == nil || !target.IsValid() || target.Addr() != netip.MustParseAddr("127.0.0.1") {
+		return nil, ErrInvalid
+	}
+	r, err := compile(cfg, target, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.box.Start(); err != nil {
+		r.stopRunning()
+		return nil, ErrInvalid
+	}
+	r.schedule(time.Now())
+	return r, nil
+}
+
+func (r *Runtime) schedule(now time.Time) {
+	if r.timer != nil {
+		r.timer.Stop()
+		r.timer = nil
+	}
+	if r.closed || r.cfg == nil || !now.Before(r.cfg.Until) {
+		return
+	}
+	next := r.cfg.nextTransition(now)
+	delay := next.Sub(now)
+	if delay <= 0 {
+		delay = time.Millisecond
+	}
+	r.timer = time.AfterFunc(delay, r.refresh)
+}
+
+func (r *Runtime) refresh() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refreshLocked(time.Now())
+}
+
+func (r *Runtime) refreshLocked(now time.Time) {
+	if r.closed || r.cfg == nil {
+		return
+	}
+	if !now.Before(r.cfg.Until) {
+		r.stopRunning()
+		return
+	}
+	desired := activeUsers(r.cfg, now)
+	if err := r.updateUsersLocked(desired); err != nil {
+		r.stopRunning()
+		return
+	}
+	for key := range r.active {
+		if next, ok := desired[key]; !ok || r.active[key].signature != next.signature {
+			r.tracker.CloseUser(key)
+		}
+	}
+	r.active = desired
+	r.schedule(now)
+}
+
+func (r *Runtime) updateUsersLocked(desired map[string]activeUser) error {
+	manager := service.FromContext[adapter.InboundManager](r.ctx)
+	if manager == nil {
+		return ErrInvalid
+	}
+	for _, entry := range r.cfg.Inbounds {
+		handler, ok := ProtocolHandlerFor(entry.Protocol)
+		if !ok {
+			return ErrInvalid
+		}
+		if err := handler.UpdateUsers(manager, entry, usersForInbound(desired, entry)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Runtime) stopRunning() {
+	if r.timer != nil {
+		r.timer.Stop()
+		r.timer = nil
+	}
+	if r.box != nil {
+		_ = r.box.Close()
+		r.box = nil
+	}
+	if r.cancel != nil {
+		r.cancel()
+		r.cancel = nil
+	}
+	r.tracker = nil
+	r.active = map[string]activeUser{}
+}
+
+func (r *Runtime) Active(now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.closed && r.box != nil && r.cfg != nil && now.Before(r.cfg.Until)
+}
+
+func (r *Runtime) ActiveConnections() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.tracker == nil {
+		return 0
+	}
+	return r.tracker.ActiveConnections()
+}
+
+func (r *Runtime) Stats(key string) UserStats {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.tracker == nil {
+		return UserStats{}
+	}
+	return r.tracker.Stats(key)
+}
+
+func (r *Runtime) Close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	r.closed = true
+	r.stopRunning()
+}
+
+func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Change, error) {
+	if cfg == nil || !target.IsValid() || target.Addr() != netip.MustParseAddr("127.0.0.1") {
+		return nil, ErrInvalid
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || !now.Before(cfg.Until) {
+		return nil, ErrInvalid
+	}
+	newSpec := SpecHash(cfg, target)
+	if r.box != nil && newSpec == r.spec {
+		desired := activeUsers(cfg, now)
+		if err := r.updateUsersLocked(desired); err != nil {
+			return nil, err
+		}
+		changes := r.diffChanges(desired)
+		for key := range r.active {
+			if next, ok := desired[key]; !ok || r.active[key].signature != next.signature {
+				r.tracker.CloseUser(key)
+			}
+		}
+		r.target = target
+		r.active, r.cfg = desired, cfg
+		r.schedule(now)
+		return changes, nil
+	}
+
+	oldBox, oldCancel, oldTracker, oldCfg, oldSpec, oldActive, oldTarget := r.box, r.cancel, r.tracker, r.cfg, r.spec, r.active, r.target
+	oldChanges := r.activeChanges(oldActive, oldTracker)
+	next, err := compile(cfg, target, now)
+	if err != nil {
+		return nil, err
+	}
+	// Stop the old listener before binding the replacement. If the new box
+	// fails to start, rebuild the old configuration and keep serving it.
+	if r.box != nil {
+		_ = r.box.Close()
+		if r.cancel != nil {
+			r.cancel()
+		}
+	}
+	if err := next.box.Start(); err != nil {
+		_ = next.box.Close()
+		next.cancel()
+		r.box, r.ctx, r.cancel, r.tracker, r.cfg, r.spec, r.active = nil, nil, nil, nil, nil, [32]byte{}, nil
+		if oldBox != nil && oldCfg != nil {
+			rolled, rollbackErr := compile(oldCfg, oldTarget, now)
+			if rollbackErr == nil && rolled.box.Start() == nil {
+				r.box, r.ctx, r.cancel, r.tracker, r.cfg, r.spec, r.active = rolled.box, rolled.ctx, rolled.cancel, rolled.tracker, oldCfg, oldSpec, activeUsers(oldCfg, now)
+				r.target = oldTarget
+				r.schedule(now)
+			} else {
+				if rollbackErr == nil {
+					_ = rolled.box.Close()
+					rolled.cancel()
+				}
+				r.cfg = nil
+			}
+		}
+		_ = oldCancel
+		_ = oldTracker
+		return nil, ErrInvalid
+	}
+	r.box, r.ctx, r.cancel, r.tracker, r.cfg, r.spec, r.active = next.box, next.ctx, next.cancel, next.tracker, cfg, newSpec, activeUsers(cfg, now)
+	r.target = target
+	r.schedule(now)
+	return oldChanges, nil
+}
+
+func (r *Runtime) activeChanges(old map[string]activeUser, tracker *Tracker) []Change {
+	if tracker == nil {
+		return nil
+	}
+	out := make([]Change, 0, len(old))
+	keys := make([]string, 0, len(old))
+	for key := range old {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		entry := old[key]
+		out = append(out, Change{Credential: entry.user.Credential, Generation: entry.user.Generation, Closed: int(tracker.Stats(key).Active)})
+	}
+	return out
+}
+
+func (r *Runtime) diffChanges(desired map[string]activeUser) []Change {
+	keys := make([]string, 0, len(r.active))
+	for key := range r.active {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var out []Change
+	for _, key := range keys {
+		old := r.active[key]
+		now, ok := desired[key]
+		if ok && old.signature == now.signature {
+			continue
+		}
+		closed := 0
+		if r.tracker != nil {
+			closed = int(r.tracker.Stats(key).Active)
+		}
+		out = append(out, Change{Credential: old.user.Credential, Generation: old.user.Generation, Closed: closed})
+	}
+	return out
+}

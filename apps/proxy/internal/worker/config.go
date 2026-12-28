@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"edge.local/platform/apps/proxy/internal/engine"
+	"edge.local/platform/apps/proxy/internal/singbox"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	control "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
@@ -48,6 +49,7 @@ type configuration struct {
 	ports       map[string]string
 	users       map[string]*account
 	byPrincipal map[string]*account
+	singbox     *singbox.Config
 	until       time.Time
 }
 
@@ -76,12 +78,26 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		return nil, errInvalid
 	}
 	p := m.GetProxy()
-	if p == nil || len(p.Inbounds) != 2 || len(p.EgressPolicyRef) != 0 {
+	if p == nil || len(p.Inbounds) == 0 || len(p.Inbounds) > singbox.MaxInbounds || len(p.EgressPolicyRef) != 0 {
 		return nil, errInvalid
 	}
 	plan, err := proto.MarshalOptions{Deterministic: true}.Marshal(p)
 	hash := sha256.Sum256(plan)
 	if err != nil || !bytes.Equal(hash[:], v.ContentSha256) {
+		return nil, errInvalid
+	}
+	if singbox.Handles(p) {
+		cfg, err := singbox.ParseConfig(p, t.ResourceId, v.Revision, m.ExpiresAtMs,
+			time.Unix(i.ExecuteBeforeUnix, 0), w.dir, w.target, time.Now())
+		if err != nil {
+			return nil, errInvalid
+		}
+		if !restore && !time.Now().Before(cfg.Until) {
+			return nil, errExpired
+		}
+		return &configuration{singbox: cfg, until: cfg.Until}, nil
+	}
+	if len(p.Inbounds) != 2 {
 		return nil, errInvalid
 	}
 	a := p.Access
