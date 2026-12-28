@@ -126,7 +126,7 @@ func (s *Service) Routes(ctx context.Context, actor string) (RouteView, error) {
 		return RouteView{}, err
 	}
 	defer rows.Close()
-	out := RouteView{Authorizations: authorizations}
+	out := RouteView{Authorizations: authorizations, Announcements: []Announcement{}}
 	for rows.Next() {
 		var item Announcement
 		var summaryRaw []byte
@@ -137,7 +137,7 @@ func (s *Service) Routes(ctx context.Context, actor string) (RouteView, error) {
 		if json.Unmarshal(summaryRaw, &summary) != nil {
 			return RouteView{}, ErrInvalid
 		}
-		item.Prefixes = append([]string(nil), summary.OriginPrefixes...)
+		item.Prefixes = append([]string{}, summary.OriginPrefixes...)
 		out.Announcements = append(out.Announcements, item)
 	}
 	return out, rows.Err()

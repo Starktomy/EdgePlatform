@@ -254,7 +254,7 @@ func TestRoutingWireGuardLinkCompilesIntoBothPlans(t *testing.T) {
 		t.Fatalf("duplicate link = %v", err)
 	}
 	list, err := f.svc.ListTopology(f.ctx, f.author)
-	if err != nil || len(list) != 1 || list[0].ID != link.ID || list[0].Left.TunnelAddress != link.Left.TunnelAddress {
+	if err != nil || len(list) != 1 || list[0].ID != link.ID || list[0].Left.PlanID != link.Left.PlanID || list[0].Right.PlanID != link.Right.PlanID || list[0].Left.TunnelAddress != link.Left.TunnelAddress {
 		t.Fatalf("topology = %+v, %v", list, err)
 	}
 	for _, original := range []Change{left, right} {
@@ -283,6 +283,12 @@ func TestRoutingWireGuardLinkCompilesIntoBothPlans(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
+	if _, err = f.db.ExecContext(f.ctx, "UPDATE routing_releases SET verified=1 WHERE change_id=UNHEX(?)", left.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.svc.Rollback(f.ctx, f.reviewer1, "rollback-linked", left.ID, "1", "restore pair", time.Hour); !errors.Is(err, ErrLinkedRollback) {
+		t.Fatalf("single-ended rollback: %v", err)
+	}
 	planID, _ := hex.DecodeString(link.Left.PlanID)
 	plan, err := f.svc.buildPlanTx(f.ctx, tx, planID)
 	if err != nil {
@@ -325,6 +331,9 @@ func TestExpiredChangesAndUndeliveredReleasesUnblockNextRevision(t *testing.T) {
 
 func TestImportAndExportPolicy(t *testing.T) {
 	cfg := routingConfig()
+	if _, summary, _, err := normalizeConfig(cfg); err != nil || len(summary.Peers[0].ExportPrefixes) != 0 {
+		t.Fatalf("implicit peer export %v %v", summary, err)
+	}
 	cfg.Peers[0].ImportFullTable = true
 	if _, _, _, err := normalizeConfig(cfg); !errors.Is(err, ErrInvalid) {
 		t.Fatal("accepted conflicting import policies")

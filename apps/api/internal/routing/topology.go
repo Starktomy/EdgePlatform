@@ -92,7 +92,7 @@ func (s *Service) ListPrefixAuthorizations(ctx context.Context, actor string) ([
 		return nil, err
 	}
 	defer rows.Close()
-	var out []PrefixAuthorization
+	out := []PrefixAuthorization{}
 	for rows.Next() {
 		var item PrefixAuthorization
 		var raw []byte
@@ -334,15 +334,15 @@ func (s *Service) ListTopology(ctx context.Context, actor string) ([]Link, error
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(b.id)),b.key_generation,b.mtu,
- LOWER(HEX(l.plan_id)),l.endpoint_ip,l.port,l.tunnel_ip,l.allowed_prefixes,l.public_key,
- LOWER(HEX(r.plan_id)),r.endpoint_ip,r.port,r.tunnel_ip,r.allowed_prefixes,r.public_key
+ l.plan_id,l.endpoint_ip,l.port,l.tunnel_ip,l.allowed_prefixes,l.public_key,
+ r.plan_id,r.endpoint_ip,r.port,r.tunnel_ip,r.allowed_prefixes,r.public_key
  FROM backbone_links b JOIN wireguard_ends l ON l.link_id=b.id AND l.plan_id=b.left_plan
  JOIN wireguard_ends r ON r.link_id=b.id AND r.plan_id=b.right_plan ORDER BY b.id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var links []Link
+	links := []Link{}
 	for rows.Next() {
 		var link Link
 		var generation uint64

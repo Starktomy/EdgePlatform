@@ -299,6 +299,8 @@ func classify(err error) problem {
 		return problem{404, "not_found", "资源不存在"}
 	case errors.Is(err, cdn.ErrPrecondition):
 		return problem{412, "precondition_failed", "站点版本条件不匹配"}
+	case errors.Is(err, routing.ErrLinkedRollback):
+		return problem{409, "linked_rollback_required", "回滚涉及 WireGuard 链路，请创建双端草案并重新审批"}
 	case errors.Is(err, cdn.ErrConflict), errors.Is(err, routing.ErrConflict):
 		return problem{409, "conflict", "记录已存在或请求冲突"}
 	case errors.Is(err, subscription.ErrConflict), errors.Is(err, provision.ErrConflict):

@@ -23,10 +23,11 @@ import (
 )
 
 var (
-	ErrInvalid  = errors.New("invalid routing request")
-	ErrDenied   = errors.New("routing action denied")
-	ErrConflict = errors.New("routing configuration conflict")
-	ErrNotFound = errors.New("routing resource not found")
+	ErrLinkedRollback = errors.New("linked rollback requires two new routing drafts")
+	ErrInvalid        = errors.New("invalid routing request")
+	ErrDenied         = errors.New("routing action denied")
+	ErrConflict       = errors.New("routing configuration conflict")
+	ErrNotFound       = errors.New("routing resource not found")
 )
 
 const (
@@ -115,12 +116,8 @@ func normalizeConfig(input Config) (Config, PlanSummary, [32]byte, error) {
 		!input.BGPEnabled && len(input.Peers) != 0 || len(input.Peers) > maxPlanPeers {
 		return empty, emptySummary, zero, ErrInvalid
 	}
-	origins := make([]netip.Prefix, 0, len(input.OriginPrefixes))
-	for _, raw := range input.OriginPrefixes {
-		origins = append(origins, netip.MustParsePrefix(raw))
-	}
 	summary := PlanSummary{Enabled: input.Enabled, BGPEnabled: input.BGPEnabled, LocalASN: input.LocalASN,
-		RouterID: input.RouterID, FIBMode: input.FIBMode, OriginPrefixes: append([]string(nil), input.OriginPrefixes...)}
+		RouterID: input.RouterID, FIBMode: input.FIBMode, Peers: []peerSummary{}, OriginPrefixes: append([]string{}, input.OriginPrefixes...)}
 	seenIP := make(map[string]bool)
 	for index := range input.Peers {
 		peer := &input.Peers[index]
@@ -157,14 +154,7 @@ func normalizeConfig(input Config) (Config, PlanSummary, [32]byte, error) {
 		if err != nil || len(peer.ExportPrefixes) > maxPeerPrefixes {
 			return empty, emptySummary, zero, ErrInvalid
 		}
-		if len(peer.ExportPrefixes) == 0 {
-			for _, origin := range origins {
-				if origin.Addr().Is4() == remote.Is4() {
-					peer.ExportPrefixes = append(peer.ExportPrefixes, origin.String())
-				}
-			}
-			sort.Strings(peer.ExportPrefixes)
-		}
+		// Authorization to originate a prefix does not grant export to every peer.
 		for _, exported := range peer.ExportPrefixes {
 			if !slices.Contains(input.OriginPrefixes, exported) {
 				return empty, emptySummary, zero, ErrInvalid
@@ -172,8 +162,8 @@ func normalizeConfig(input Config) (Config, PlanSummary, [32]byte, error) {
 		}
 		summary.Peers = append(summary.Peers, peerSummary{ID: peer.ID, PeerASN: peer.PeerASN,
 			LocalIP: peer.LocalIP, PeerIP: peer.PeerIP, Multihop: peer.Multihop, MaxPrefixes: peer.MaxPrefixes,
-			PasswordSet: peer.Password != "", ImportFullTable: peer.ImportFullTable, ImportPrefixes: append([]string(nil), peer.ImportPrefixes...),
-			ExportPrefixes: append([]string(nil), peer.ExportPrefixes...), BFD: peer.BFD})
+			PasswordSet: peer.Password != "", ImportFullTable: peer.ImportFullTable, ImportPrefixes: append([]string{}, peer.ImportPrefixes...),
+			ExportPrefixes: append([]string{}, peer.ExportPrefixes...), BFD: peer.BFD})
 	}
 	sort.Slice(input.Peers, func(i, j int) bool {
 		if input.Peers[i].PeerIP == input.Peers[j].PeerIP {

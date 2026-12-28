@@ -552,36 +552,33 @@ func (s *Service) Rollback(ctx context.Context, actor, key, changeID, targetRevi
 	if err = authorizeNetwork(ctx, tx, actor); err != nil {
 		return Change{}, err
 	}
-	var machine, assignment, sealed, changeRaw []byte
-	err = tx.QueryRowContext(ctx, `SELECT ps.machine_id,r.assignment_id,p.config_ref,ps.change_id
- FROM routing_plan_specs ps JOIN router_plans r ON r.id=ps.plan_id JOIN routing_plan_specs p ON p.plan_id=r.id
- WHERE ps.change_id=UNHEX(?)`, changeID).Scan(&machine, &assignment, &sealed, &changeRaw)
+	var machine, targetChange, targetSealed []byte
+	var linked bool
+	err = tx.QueryRowContext(ctx, `SELECT src.machine_id,dst.change_id,dst.config_ref,
+ EXISTS(SELECT 1 FROM wireguard_ends w JOIN router_plans rp ON rp.id=w.plan_id
+ WHERE rp.assignment_id=a.id AND (rp.id IN (src.plan_id,dst.plan_id) OR rp.revision=a.active_rev))
+ FROM routing_plan_specs src JOIN router_plans current_plan ON current_plan.id=src.plan_id
+ JOIN assignments a ON a.id=current_plan.assignment_id AND a.retired_at IS NULL
+ JOIN router_plans target_plan ON target_plan.assignment_id=a.id AND target_plan.revision=?
+ JOIN routing_plan_specs dst ON dst.plan_id=target_plan.id
+ JOIN routing_releases rel ON rel.change_id=dst.change_id AND rel.verified=1
+ WHERE src.change_id=UNHEX(?)`, target, changeID).Scan(&machine, &targetChange, &targetSealed, &linked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Change{}, ErrNotFound
 	}
 	if err != nil {
 		return Change{}, err
 	}
-	var targetChange []byte
-	err = tx.QueryRowContext(ctx, `SELECT p.change_id FROM router_plans r JOIN routing_plan_specs p ON p.plan_id=r.id
- WHERE r.assignment_id=? AND r.revision=?`, assignment, target).Scan(&targetChange)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Change{}, ErrNotFound
-	}
-	if err != nil {
-		return Change{}, err
-	}
-	var targetSealed []byte
-	if err = tx.QueryRowContext(ctx, `SELECT config_ref FROM routing_plan_specs WHERE change_id=?`, targetChange).Scan(&targetSealed); err != nil {
-		return Change{}, err
+	// Link keys and allowed prefixes are approved as a pair. Copying a
+	// single BGP config would silently remove the WireGuard side.
+	if linked {
+		return Change{}, ErrLinkedRollback
 	}
 	var config Config
 	if err = s.openConfig(targetChange, targetSealed, &config); err != nil {
 		return Change{}, err
 	}
 	machineText := hex.EncodeToString(machine)
-	_ = sealed
-	_ = changeRaw
 	_ = tx.Rollback()
 	return s.CreateChange(ctx, actor, key, machineText, config, ttl)
 }
