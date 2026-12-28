@@ -981,8 +981,11 @@ type Inbound struct {
 	RequireDisconnect    bool   `protobuf:"varint,9,opt,name=require_disconnect,json=requireDisconnect,proto3" json:"require_disconnect,omitempty"`
 	RequireAccounting    bool   `protobuf:"varint,10,opt,name=require_accounting,json=requireAccounting,proto3" json:"require_accounting,omitempty"`
 	SealedCertificateRef []byte `protobuf:"bytes,11,opt,name=sealed_certificate_ref,json=sealedCertificateRef,proto3" json:"sealed_certificate_ref,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// Protocol-specific local server parameters. Secret fields only travel
+	// inside the device-encrypted proxy manifest and are never in client delivery.
+	Singbox       *SingBoxOptions `protobuf:"bytes,12,opt,name=singbox,proto3" json:"singbox,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Inbound) Reset() {
@@ -1092,6 +1095,217 @@ func (x *Inbound) GetSealedCertificateRef() []byte {
 	return nil
 }
 
+func (x *Inbound) GetSingbox() *SingBoxOptions {
+	if x != nil {
+		return x.Singbox
+	}
+	return nil
+}
+
+type SingBoxOptions struct {
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	Method                 string                 `protobuf:"bytes,1,opt,name=method,proto3" json:"method,omitempty"`
+	ServerPassword         string                 `protobuf:"bytes,2,opt,name=server_password,json=serverPassword,proto3" json:"server_password,omitempty"`
+	AlterId                uint32                 `protobuf:"varint,3,opt,name=alter_id,json=alterId,proto3" json:"alter_id,omitempty"`
+	WsPath                 string                 `protobuf:"bytes,4,opt,name=ws_path,json=wsPath,proto3" json:"ws_path,omitempty"`
+	GrpcService            string                 `protobuf:"bytes,5,opt,name=grpc_service,json=grpcService,proto3" json:"grpc_service,omitempty"`
+	HttpPath               string                 `protobuf:"bytes,6,opt,name=http_path,json=httpPath,proto3" json:"http_path,omitempty"`
+	HttpHost               []string               `protobuf:"bytes,7,rep,name=http_host,json=httpHost,proto3" json:"http_host,omitempty"`
+	RealityPrivateKey      string                 `protobuf:"bytes,8,opt,name=reality_private_key,json=realityPrivateKey,proto3" json:"reality_private_key,omitempty"`
+	RealityShortId         []string               `protobuf:"bytes,9,rep,name=reality_short_id,json=realityShortId,proto3" json:"reality_short_id,omitempty"`
+	Obfs                   string                 `protobuf:"bytes,10,opt,name=obfs,proto3" json:"obfs,omitempty"`
+	ObfsPassword           string                 `protobuf:"bytes,11,opt,name=obfs_password,json=obfsPassword,proto3" json:"obfs_password,omitempty"`
+	UpMbps                 uint32                 `protobuf:"varint,12,opt,name=up_mbps,json=upMbps,proto3" json:"up_mbps,omitempty"`
+	DownMbps               uint32                 `protobuf:"varint,13,opt,name=down_mbps,json=downMbps,proto3" json:"down_mbps,omitempty"`
+	CongestionControl      string                 `protobuf:"bytes,14,opt,name=congestion_control,json=congestionControl,proto3" json:"congestion_control,omitempty"`
+	Alpn                   []string               `protobuf:"bytes,15,rep,name=alpn,proto3" json:"alpn,omitempty"`
+	PaddingScheme          string                 `protobuf:"bytes,16,opt,name=padding_scheme,json=paddingScheme,proto3" json:"padding_scheme,omitempty"`
+	MieruTransport         string                 `protobuf:"bytes,17,opt,name=mieru_transport,json=mieruTransport,proto3" json:"mieru_transport,omitempty"`
+	TrafficPattern         string                 `protobuf:"bytes,18,opt,name=traffic_pattern,json=trafficPattern,proto3" json:"traffic_pattern,omitempty"`
+	RealityHandshakeServer string                 `protobuf:"bytes,19,opt,name=reality_handshake_server,json=realityHandshakeServer,proto3" json:"reality_handshake_server,omitempty"`
+	RealityHandshakePort   uint32                 `protobuf:"varint,20,opt,name=reality_handshake_port,json=realityHandshakePort,proto3" json:"reality_handshake_port,omitempty"`
+	RealityServerName      string                 `protobuf:"bytes,21,opt,name=reality_server_name,json=realityServerName,proto3" json:"reality_server_name,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
+}
+
+func (x *SingBoxOptions) Reset() {
+	*x = SingBoxOptions{}
+	mi := &file_artifact_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SingBoxOptions) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SingBoxOptions) ProtoMessage() {}
+
+func (x *SingBoxOptions) ProtoReflect() protoreflect.Message {
+	mi := &file_artifact_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SingBoxOptions.ProtoReflect.Descriptor instead.
+func (*SingBoxOptions) Descriptor() ([]byte, []int) {
+	return file_artifact_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *SingBoxOptions) GetMethod() string {
+	if x != nil {
+		return x.Method
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetServerPassword() string {
+	if x != nil {
+		return x.ServerPassword
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetAlterId() uint32 {
+	if x != nil {
+		return x.AlterId
+	}
+	return 0
+}
+
+func (x *SingBoxOptions) GetWsPath() string {
+	if x != nil {
+		return x.WsPath
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetGrpcService() string {
+	if x != nil {
+		return x.GrpcService
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetHttpPath() string {
+	if x != nil {
+		return x.HttpPath
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetHttpHost() []string {
+	if x != nil {
+		return x.HttpHost
+	}
+	return nil
+}
+
+func (x *SingBoxOptions) GetRealityPrivateKey() string {
+	if x != nil {
+		return x.RealityPrivateKey
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetRealityShortId() []string {
+	if x != nil {
+		return x.RealityShortId
+	}
+	return nil
+}
+
+func (x *SingBoxOptions) GetObfs() string {
+	if x != nil {
+		return x.Obfs
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetObfsPassword() string {
+	if x != nil {
+		return x.ObfsPassword
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetUpMbps() uint32 {
+	if x != nil {
+		return x.UpMbps
+	}
+	return 0
+}
+
+func (x *SingBoxOptions) GetDownMbps() uint32 {
+	if x != nil {
+		return x.DownMbps
+	}
+	return 0
+}
+
+func (x *SingBoxOptions) GetCongestionControl() string {
+	if x != nil {
+		return x.CongestionControl
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetAlpn() []string {
+	if x != nil {
+		return x.Alpn
+	}
+	return nil
+}
+
+func (x *SingBoxOptions) GetPaddingScheme() string {
+	if x != nil {
+		return x.PaddingScheme
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetMieruTransport() string {
+	if x != nil {
+		return x.MieruTransport
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetTrafficPattern() string {
+	if x != nil {
+		return x.TrafficPattern
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetRealityHandshakeServer() string {
+	if x != nil {
+		return x.RealityHandshakeServer
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetRealityHandshakePort() uint32 {
+	if x != nil {
+		return x.RealityHandshakePort
+	}
+	return 0
+}
+
+func (x *SingBoxOptions) GetRealityServerName() string {
+	if x != nil {
+		return x.RealityServerName
+	}
+	return ""
+}
+
 var File_artifact_proto protoreflect.FileDescriptor
 
 const file_artifact_proto_rawDesc = "" +
@@ -1185,7 +1399,7 @@ const file_artifact_proto_rawDesc = "" +
 	"\tProxyPlan\x125\n" +
 	"\binbounds\x18\x01 \x03(\v2\x19.edge.artifact.v1.InboundR\binbounds\x124\n" +
 	"\x06access\x18\x02 \x01(\v2\x1c.edge.access.v1.AccessBundleR\x06access\x12*\n" +
-	"\x11egress_policy_ref\x18\x03 \x01(\fR\x0fegressPolicyRef\"\xa6\x03\n" +
+	"\x11egress_policy_ref\x18\x03 \x01(\fR\x0fegressPolicyRef\"\xe2\x03\n" +
 	"\aInbound\x12\x1f\n" +
 	"\vendpoint_id\x18\x01 \x01(\fR\n" +
 	"endpointId\x12\x19\n" +
@@ -1199,7 +1413,31 @@ const file_artifact_proto_rawDesc = "" +
 	"\x12require_disconnect\x18\t \x01(\bR\x11requireDisconnect\x12-\n" +
 	"\x12require_accounting\x18\n" +
 	" \x01(\bR\x11requireAccounting\x124\n" +
-	"\x16sealed_certificate_ref\x18\v \x01(\fR\x14sealedCertificateRefB:Z8edge.local/platform/contracts/gen/artifact/v1;artifactv1b\x06proto3"
+	"\x16sealed_certificate_ref\x18\v \x01(\fR\x14sealedCertificateRef\x12:\n" +
+	"\asingbox\x18\f \x01(\v2 .edge.artifact.v1.SingBoxOptionsR\asingbox\"\x87\x06\n" +
+	"\x0eSingBoxOptions\x12\x16\n" +
+	"\x06method\x18\x01 \x01(\tR\x06method\x12'\n" +
+	"\x0fserver_password\x18\x02 \x01(\tR\x0eserverPassword\x12\x19\n" +
+	"\balter_id\x18\x03 \x01(\rR\aalterId\x12\x17\n" +
+	"\aws_path\x18\x04 \x01(\tR\x06wsPath\x12!\n" +
+	"\fgrpc_service\x18\x05 \x01(\tR\vgrpcService\x12\x1b\n" +
+	"\thttp_path\x18\x06 \x01(\tR\bhttpPath\x12\x1b\n" +
+	"\thttp_host\x18\a \x03(\tR\bhttpHost\x12.\n" +
+	"\x13reality_private_key\x18\b \x01(\tR\x11realityPrivateKey\x12(\n" +
+	"\x10reality_short_id\x18\t \x03(\tR\x0erealityShortId\x12\x12\n" +
+	"\x04obfs\x18\n" +
+	" \x01(\tR\x04obfs\x12#\n" +
+	"\robfs_password\x18\v \x01(\tR\fobfsPassword\x12\x17\n" +
+	"\aup_mbps\x18\f \x01(\rR\x06upMbps\x12\x1b\n" +
+	"\tdown_mbps\x18\r \x01(\rR\bdownMbps\x12-\n" +
+	"\x12congestion_control\x18\x0e \x01(\tR\x11congestionControl\x12\x12\n" +
+	"\x04alpn\x18\x0f \x03(\tR\x04alpn\x12%\n" +
+	"\x0epadding_scheme\x18\x10 \x01(\tR\rpaddingScheme\x12'\n" +
+	"\x0fmieru_transport\x18\x11 \x01(\tR\x0emieruTransport\x12'\n" +
+	"\x0ftraffic_pattern\x18\x12 \x01(\tR\x0etrafficPattern\x128\n" +
+	"\x18reality_handshake_server\x18\x13 \x01(\tR\x16realityHandshakeServer\x124\n" +
+	"\x16reality_handshake_port\x18\x14 \x01(\rR\x14realityHandshakePort\x12.\n" +
+	"\x13reality_server_name\x18\x15 \x01(\tR\x11realityServerNameB:Z8edge.local/platform/contracts/gen/artifact/v1;artifactv1b\x06proto3"
 
 var (
 	file_artifact_proto_rawDescOnce sync.Once
@@ -1214,7 +1452,7 @@ func file_artifact_proto_rawDescGZIP() []byte {
 }
 
 var file_artifact_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_artifact_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_artifact_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_artifact_proto_goTypes = []any{
 	(Listener_Transport)(0),  // 0: edge.artifact.v1.Listener.Transport
 	(*Manifest)(nil),         // 1: edge.artifact.v1.Manifest
@@ -1227,32 +1465,34 @@ var file_artifact_proto_goTypes = []any{
 	(*CDNOrigin)(nil),        // 8: edge.artifact.v1.CDNOrigin
 	(*ProxyPlan)(nil),        // 9: edge.artifact.v1.ProxyPlan
 	(*Inbound)(nil),          // 10: edge.artifact.v1.Inbound
-	(*v1.Version)(nil),       // 11: edge.control.v1.Version
-	(*v1.RoutingIntent)(nil), // 12: edge.control.v1.RoutingIntent
-	(*v1.BackboneLink)(nil),  // 13: edge.control.v1.BackboneLink
-	(*v11.AccessBundle)(nil), // 14: edge.access.v1.AccessBundle
+	(*SingBoxOptions)(nil),   // 11: edge.artifact.v1.SingBoxOptions
+	(*v1.Version)(nil),       // 12: edge.control.v1.Version
+	(*v1.RoutingIntent)(nil), // 13: edge.control.v1.RoutingIntent
+	(*v1.BackboneLink)(nil),  // 14: edge.control.v1.BackboneLink
+	(*v11.AccessBundle)(nil), // 15: edge.access.v1.AccessBundle
 }
 var file_artifact_proto_depIdxs = []int32{
-	11, // 0: edge.artifact.v1.Manifest.desired:type_name -> edge.control.v1.Version
+	12, // 0: edge.artifact.v1.Manifest.desired:type_name -> edge.control.v1.Version
 	3,  // 1: edge.artifact.v1.Manifest.routing:type_name -> edge.artifact.v1.RouterPlan
 	6,  // 2: edge.artifact.v1.Manifest.cdn:type_name -> edge.artifact.v1.CDNPlan
 	9,  // 3: edge.artifact.v1.Manifest.proxy:type_name -> edge.artifact.v1.ProxyPlan
 	0,  // 4: edge.artifact.v1.Listener.transport:type_name -> edge.artifact.v1.Listener.Transport
-	12, // 5: edge.artifact.v1.RouterPlan.intent:type_name -> edge.control.v1.RoutingIntent
+	13, // 5: edge.artifact.v1.RouterPlan.intent:type_name -> edge.control.v1.RoutingIntent
 	4,  // 6: edge.artifact.v1.RouterPlan.peers:type_name -> edge.artifact.v1.Peer
 	5,  // 7: edge.artifact.v1.RouterPlan.links:type_name -> edge.artifact.v1.Link
-	13, // 8: edge.artifact.v1.Link.intent:type_name -> edge.control.v1.BackboneLink
+	14, // 8: edge.artifact.v1.Link.intent:type_name -> edge.control.v1.BackboneLink
 	2,  // 9: edge.artifact.v1.CDNPlan.listeners:type_name -> edge.artifact.v1.Listener
 	7,  // 10: edge.artifact.v1.CDNPlan.sites:type_name -> edge.artifact.v1.Site
 	8,  // 11: edge.artifact.v1.Site.http_origin:type_name -> edge.artifact.v1.CDNOrigin
 	10, // 12: edge.artifact.v1.ProxyPlan.inbounds:type_name -> edge.artifact.v1.Inbound
-	14, // 13: edge.artifact.v1.ProxyPlan.access:type_name -> edge.access.v1.AccessBundle
+	15, // 13: edge.artifact.v1.ProxyPlan.access:type_name -> edge.access.v1.AccessBundle
 	2,  // 14: edge.artifact.v1.Inbound.listener:type_name -> edge.artifact.v1.Listener
-	15, // [15:15] is the sub-list for method output_type
-	15, // [15:15] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	11, // 15: edge.artifact.v1.Inbound.singbox:type_name -> edge.artifact.v1.SingBoxOptions
+	16, // [16:16] is the sub-list for method output_type
+	16, // [16:16] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_artifact_proto_init() }
@@ -1274,7 +1514,7 @@ func file_artifact_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_artifact_proto_rawDesc), len(file_artifact_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   10,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -13,10 +13,11 @@ import (
 )
 
 type Tracker struct {
-	mu    sync.Mutex
-	users map[string]*trackedUser
-	tcp   map[*trackedTCP]struct{}
-	udp   map[*trackedUDP]struct{}
+	mu      sync.Mutex
+	users   map[string]*trackedUser
+	aliases map[string]string
+	tcp     map[*trackedTCP]struct{}
+	udp     map[*trackedUDP]struct{}
 }
 
 type trackedUser struct {
@@ -42,10 +43,29 @@ type trackedUDP struct {
 
 func NewTracker() *Tracker {
 	return &Tracker{
-		users: make(map[string]*trackedUser),
-		tcp:   make(map[*trackedTCP]struct{}),
-		udp:   make(map[*trackedUDP]struct{}),
+		users:   make(map[string]*trackedUser),
+		aliases: make(map[string]string),
+		tcp:     make(map[*trackedTCP]struct{}),
+		udp:     make(map[*trackedUDP]struct{}),
 	}
+}
+
+func (t *Tracker) SetAliases(aliases map[string]string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.aliases = make(map[string]string, len(aliases))
+	for login, key := range aliases {
+		t.aliases[login] = key
+	}
+}
+
+func (t *Tracker) canonical(login string) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if key := t.aliases[login]; key != "" {
+		return key
+	}
+	return login
 }
 
 func (t *Tracker) user(name string) *trackedUser {
@@ -60,7 +80,7 @@ func (t *Tracker) user(name string) *trackedUser {
 }
 
 func (t *Tracker) RoutedConnection(_ context.Context, conn net.Conn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {
-	owner := metadata.User
+	owner := t.canonical(metadata.User)
 	u := t.user(owner)
 	u.active.Add(1)
 	c := &trackedTCP{Conn: conn, owner: owner, tra: t, stats: u}
@@ -71,7 +91,7 @@ func (t *Tracker) RoutedConnection(_ context.Context, conn net.Conn, metadata ad
 }
 
 func (t *Tracker) RoutedPacketConnection(_ context.Context, conn N.PacketConn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) N.PacketConn {
-	owner := metadata.User
+	owner := t.canonical(metadata.User)
 	u := t.user(owner)
 	u.active.Add(1)
 	c := &trackedUDP{PacketConn: conn, owner: owner, tra: t, stats: u}

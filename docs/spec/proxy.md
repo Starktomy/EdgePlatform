@@ -57,6 +57,8 @@ AMD EPYC 7643、Linux amd64、Go 1.27.4、默认构建标签。固定 Xboard-Nod
 
 ### 当前开发实现
 
-`apps/proxy/internal/singbox` 使用 cedar2025 fork 的最小协议注册表，当前实现并实测 VLESS/TCP（明文与 TLS）、用户热更新、按 `principal:generation` 隔离的连接强退和上下行字节 tracker。配置清单只允许 VLESS 计划或原有正向代理计划，混合计划会明确拒绝。后续可注册的协议列表为 Shadowsocks、VMess、Trojan、Hysteria、Hysteria2、TUIC、Naive、AnyTLS、Mieru；XHTTP、SplitHTTP 及仅 Xray 支持的扩展继续由共享准入策略排除。每种协议必须独立实现 material 校验、server options 和可更新用户接口后才能加入 worker 的 Discover 能力。
+`apps/proxy/internal/singbox` 使用 cedar2025 fork 的最小协议注册表。当前注册并覆盖 Xboard 可用的十个订阅协议：VLESS、VMess、Trojan、Shadowsocks、Hysteria、Hysteria2、TUIC、Naive、AnyTLS、Mieru。VLESS/VMess/Trojan 支持 TCP、WebSocket、gRPC、HTTP 与 HTTPUpgrade 传输组合；Shadowsocks、Mieru 支持 TCP/UDP 入口；Hysteria、Hysteria2、TUIC 使用 QUIC/UDP 入口和 TLS；Naive、AnyTLS 使用 TCP/TLS。仅另一核心支持的传输继续由共享准入策略排除，不进入配置、订阅输出或 worker 能力。
 
-当前 worker 只允许回源到启动时固定的 loopback `--allow-target`，sing-box 路由会阻断 UDP 并只放行该目标地址和端口；这是开发安全边界，不代表最终公网出口能力。GPL 依赖和发行义务见 `apps/proxy/THIRD_PARTY_NOTICES.md`。
+协议材料由 `contracts/proxyidentity` 生成，worker 只接受契约允许的 UUID、密码、Shadowsocks key 和用户名/密码编码。每个入站使用本机私有证书目录或由设备加密制品携带的服务端参数；用户流量由自定义连接跟踪器统计，用户键包含主体与凭据代次。当前只有 VLESS 开启无中断用户热更新；其余协议因上游更新接口存在会话/并发边界，采用完整实例重建以关闭旧连接并阻止撤权用户继续使用。上游 AnyTLS 客户端存在已知的会话关闭竞态，因此真实 AnyTLS 客户端连通性用例不在 `-race` 模式执行，服务端与全部协议的非竞态真实连接用例必须通过。Reality 的参数构建和拒绝校验已实现，但尚未完成真实 Reality 客户端握手验收，暂不宣称生产就绪。
+
+当前 worker 只允许回源到启动时固定的 loopback `--allow-target`，sing-box 路由会阻断 UDP 目标并只放行该目标地址和端口；QUIC 协议自身可以传输已允许的 TCP 目标，但 UDP 负载转发和 UDP tracker 尚未开放。这是开发安全边界，不代表最终公网出口、设备/IP 白名单、速率限制或计量批处理能力。GPL 依赖和发行义务见 `apps/proxy/THIRD_PARTY_NOTICES.md`。

@@ -6,7 +6,7 @@ import (
 )
 
 func TestProtocolCapabilitiesAreExplicit(t *testing.T) {
-	if got := SupportedProtocols(); !reflect.DeepEqual(got, []string{"vless"}) {
+	if got := SupportedProtocols(); !reflect.DeepEqual(got, []string{"anytls", "hysteria", "hysteria2", "mieru", "naive", "shadowsocks", "trojan", "tuic", "vless", "vmess"}) {
 		t.Fatalf("supported protocols = %v", got)
 	}
 	planned := PlannedProtocols()

@@ -8,12 +8,14 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -62,6 +64,48 @@ type Inbound struct {
 	Flow       string
 	CertPath   string
 	KeyPath    string
+	Options    InboundOptions
+}
+
+type InboundOptions struct {
+	Method               string
+	ServerPassword       string
+	AlterID              uint32
+	WSPath               string
+	GRPCService          string
+	HTTPPath             string
+	HTTPHost             []string
+	RealityPrivateKey    string
+	RealityShortID       []string
+	Obfs                 string
+	ObfsPassword         string
+	UpMbps               uint32
+	DownMbps             uint32
+	CongestionControl    string
+	ALPN                 []string
+	PaddingScheme        string
+	MieruTransport       string
+	TrafficPattern       string
+	RealityHandshake     string
+	RealityHandshakePort uint32
+	RealityServerName    string
+}
+
+func inboundOptionsFromProto(raw *artifact.SingBoxOptions) InboundOptions {
+	if raw == nil {
+		return InboundOptions{}
+	}
+	return InboundOptions{
+		Method: raw.Method, ServerPassword: raw.ServerPassword, AlterID: raw.AlterId,
+		WSPath: raw.WsPath, GRPCService: raw.GrpcService, HTTPPath: raw.HttpPath,
+		HTTPHost: append([]string(nil), raw.HttpHost...), RealityPrivateKey: raw.RealityPrivateKey,
+		RealityShortID: append([]string(nil), raw.RealityShortId...), Obfs: raw.Obfs,
+		ObfsPassword: raw.ObfsPassword, UpMbps: raw.UpMbps, DownMbps: raw.DownMbps,
+		CongestionControl: raw.CongestionControl, ALPN: append([]string(nil), raw.Alpn...),
+		PaddingScheme: raw.PaddingScheme, MieruTransport: raw.MieruTransport,
+		TrafficPattern: raw.TrafficPattern, RealityHandshake: raw.RealityHandshakeServer,
+		RealityHandshakePort: raw.RealityHandshakePort, RealityServerName: raw.RealityServerName,
+	}
 }
 
 type User struct {
@@ -153,7 +197,7 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 			return nil, ErrInvalid
 		}
 		l := in.Listener
-		if l == nil || l.Transport != handler.ListenerTransport() || l.Ipv6Only || len(l.Address) != 4 ||
+		if l == nil || !listenerTransportSupported(handler, l.Transport) || l.Ipv6Only || len(l.Address) != 4 ||
 			!bytes.Equal(l.Address, loopback[:]) || l.Port == 0 || l.Port > 65535 ||
 			netip.MustParseAddrPort(fmt.Sprintf("127.0.0.1:%d", l.Port)) == target {
 			return nil, ErrInvalid
@@ -181,6 +225,7 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 			Port: uint16(l.Port), Protocol: in.Protocol, Transport: in.LinkTransport,
 			Security: in.SecurityMode, Flow: in.FlowKey,
 		}
+		entry.Options = inboundOptionsFromProto(in.GetSingbox())
 		if in.SecurityMode == "tls" {
 			if len(in.SealedCertificateRef) != sha256.Size {
 				return nil, ErrInvalid
@@ -243,7 +288,14 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 		var principal, credential [16]byte
 		copy(principal[:], b.PrincipalId)
 		copy(credential[:], b.CredentialId)
-		material, err := handler.ValidateMaterial(identity.SealedMaterial)
+		var inboundEntry Inbound
+		for _, entry := range cfg.Inbounds {
+			if entry.Protocol == identity.Protocol {
+				inboundEntry = entry
+				break
+			}
+		}
+		material, err := handler.ValidateMaterial(inboundEntry, identity.SealedMaterial)
 		if err != nil {
 			return nil, ErrInvalid
 		}
@@ -365,8 +417,37 @@ func SpecHash(cfg *Config, target netip.AddrPort) [32]byte {
 		h.Write([]byte(in.Flow))
 		h.Write([]byte(in.CertPath))
 		h.Write([]byte(in.KeyPath))
+		options, _ := json.Marshal(in.Options)
+		h.Write(options)
+	}
+	if !allUpdatesSupported(cfg) {
+		for _, user := range cfg.Users {
+			h.Write([]byte(user.Key))
+			h.Write([]byte{byte(user.Generation >> 56), byte(user.Generation >> 48), byte(user.Generation >> 40), byte(user.Generation >> 32), byte(user.Generation >> 24), byte(user.Generation >> 16), byte(user.Generation >> 8), byte(user.Generation)})
+			h.Write([]byte(user.Protocol))
+			h.Write(user.Material)
+			endpoints := make([]string, 0, len(user.Endpoints))
+			for endpoint := range user.Endpoints {
+				endpoints = append(endpoints, endpoint)
+			}
+			sort.Strings(endpoints)
+			for _, endpoint := range endpoints {
+				h.Write([]byte(endpoint))
+				h.Write([]byte{0})
+			}
+		}
 	}
 	var out [32]byte
 	copy(out[:], h.Sum(nil))
 	return out
+}
+
+func allUpdatesSupported(cfg *Config) bool {
+	for _, in := range cfg.Inbounds {
+		handler, ok := ProtocolHandlerFor(in.Protocol)
+		if !ok || !handler.UpdatesSupported() {
+			return false
+		}
+	}
+	return true
 }

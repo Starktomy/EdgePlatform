@@ -19,7 +19,8 @@ type ProtocolHandler interface {
 	RegisterInbound(*inbound.Registry)
 	ListenerTransport() artifact.Listener_Transport
 	ValidateInbound(*artifact.Inbound) error
-	ValidateMaterial([]byte) ([]byte, error)
+	ValidateMaterial(Inbound, []byte) ([]byte, error)
+	UpdatesSupported() bool
 	BuildInbound(Inbound, []User) (map[string]any, error)
 	UpdateUsers(adapter.InboundManager, Inbound, []User) error
 }
@@ -65,6 +66,8 @@ type vlessHandler struct{}
 
 func (vlessHandler) Name() string { return "vless" }
 
+func (vlessHandler) UpdatesSupported() bool { return true }
+
 func (vlessHandler) ListenerTransport() artifact.Listener_Transport {
 	return artifact.Listener_TCP
 }
@@ -74,18 +77,38 @@ func (vlessHandler) RegisterInbound(registry *inbound.Registry) {
 }
 
 func (vlessHandler) ValidateInbound(in *artifact.Inbound) error {
-	if in.Protocol != "vless" || in.LinkTransport != "tcp" || in.Udp || !in.RequireDisconnect || !in.RequireAccounting ||
-		(in.SecurityMode != "none" && in.SecurityMode != "tls") {
+	if in.Protocol != "vless" || !in.RequireDisconnect || !in.RequireAccounting ||
+		(in.SecurityMode != "none" && in.SecurityMode != "tls" && in.SecurityMode != "reality") {
 		return ErrInvalid
 	}
-	if in.FlowKey != "" && (in.SecurityMode != "tls" || in.FlowKey != "xtls-rprx-vision") {
+	switch in.LinkTransport {
+	case "tcp", "ws", "grpc", "http", "httpupgrade":
+	default:
+		return ErrInvalid
+	}
+	if in.SecurityMode == "reality" && in.LinkTransport != "tcp" {
+		return ErrInvalid
+	}
+	if in.FlowKey != "" && (in.LinkTransport != "tcp" || (in.SecurityMode != "tls" && in.SecurityMode != "reality") || in.FlowKey != "xtls-rprx-vision") {
+		return ErrInvalid
+	}
+	built, err := inboundFromProto(in)
+	if err != nil || validateTLSConfig(built) != nil {
+		return ErrInvalid
+	}
+	if _, err := transportConfig(built); err != nil {
+		return ErrInvalid
+	}
+	if o := in.GetSingbox(); o != nil && (o.Method != "" || o.ServerPassword != "" || o.AlterId != 0 ||
+		o.Obfs != "" || o.ObfsPassword != "" || o.UpMbps != 0 || o.DownMbps != 0 ||
+		o.CongestionControl != "" || o.PaddingScheme != "" || o.MieruTransport != "" || o.TrafficPattern != "") {
 		return ErrInvalid
 	}
 	return nil
 }
 
-func (vlessHandler) ValidateMaterial(raw []byte) ([]byte, error) {
-	uuid, ok := canonicalUUID(raw)
+func (vlessHandler) ValidateMaterial(_ Inbound, raw []byte) ([]byte, error) {
+	uuid, ok := canonicalLowerUUID(raw)
 	if !ok {
 		return nil, ErrInvalid
 	}
@@ -102,10 +125,17 @@ func (vlessHandler) BuildInbound(in Inbound, users []User) (map[string]any, erro
 		}
 		rawUsers = append(rawUsers, rawUser{Name: user.Key, UUID: string(user.Material), Flow: in.Flow})
 	}
-	return map[string]any{
+	base := map[string]any{
 		"type": "vless", "tag": in.Tag, "listen": "127.0.0.1", "listen_port": in.Port,
 		"users": rawUsers,
-	}, nil
+	}
+	if err := applyTransport(base, in); err != nil {
+		return nil, err
+	}
+	if err := applyTLS(base, in, nil); err != nil {
+		return nil, err
+	}
+	return base, nil
 }
 
 func (vlessHandler) UpdateUsers(manager adapter.InboundManager, in Inbound, users []User) error {

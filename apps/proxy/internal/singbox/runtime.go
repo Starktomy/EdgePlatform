@@ -131,11 +131,6 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time) (*Runtime, error
 			cancel()
 			return nil, ErrInvalid
 		}
-		if entry.Security == "tls" {
-			in["tls"] = map[string]any{
-				"enabled": true, "certificate_path": entry.CertPath, "key_path": entry.KeyPath,
-			}
-		}
 		options.Inbounds = append(options.Inbounds, in)
 	}
 	raw, err := json.Marshal(options)
@@ -154,6 +149,7 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time) (*Runtime, error
 		return nil, ErrInvalid
 	}
 	tracker := NewTracker()
+	tracker.SetAliases(userAliases(cfg))
 	instance.Router().AppendTracker(tracker)
 	r := &Runtime{
 		box: instance, ctx: ctx, cancel: cancel, tracker: tracker, cfg: cfg,
@@ -205,6 +201,13 @@ func (r *Runtime) refreshLocked(now time.Time) {
 		return
 	}
 	if !now.Before(r.cfg.Until) {
+		r.stopRunning()
+		return
+	}
+	if !allUpdatesSupported(r.cfg) {
+		// A handler without native user updates cannot faithfully apply a
+		// time-bound transition without rebuilding its listener. Fail closed
+		// until the supervisor applies a new snapshot.
 		r.stopRunning()
 		return
 	}
@@ -300,8 +303,11 @@ func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Ch
 		return nil, ErrInvalid
 	}
 	newSpec := SpecHash(cfg, target)
-	if r.box != nil && newSpec == r.spec {
+	if r.box != nil && newSpec == r.spec && allUpdatesSupported(cfg) {
 		desired := activeUsers(cfg, now)
+		if r.tracker != nil {
+			r.tracker.SetAliases(userAliases(cfg))
+		}
 		if err := r.updateUsersLocked(desired); err != nil {
 			return nil, err
 		}

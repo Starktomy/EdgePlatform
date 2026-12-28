@@ -109,4 +109,30 @@ message Inbound {
   bool require_disconnect = 9;
   bool require_accounting = 10;
   bytes sealed_certificate_ref = 11;
+  // Protocol-specific local server parameters. Secret fields only travel
+  // inside the device-encrypted proxy manifest and are never in client delivery.
+  SingBoxOptions singbox = 12;
+}
+message SingBoxOptions {
+  string method = 1;
+  string server_password = 2;
+  uint32 alter_id = 3;
+  string ws_path = 4;
+  string grpc_service = 5;
+  string http_path = 6;
+  repeated string http_host = 7;
+  string reality_private_key = 8;
+  repeated string reality_short_id = 9;
+  string obfs = 10;
+  string obfs_password = 11;
+  uint32 up_mbps = 12;
+  uint32 down_mbps = 13;
+  string congestion_control = 14;
+  repeated string alpn = 15;
+  string padding_scheme = 16;
+  string mieru_transport = 17;
+  string traffic_pattern = 18;
+  string reality_handshake_server = 19;
+  uint32 reality_handshake_port = 20;
+  string reality_server_name = 21;
 }
