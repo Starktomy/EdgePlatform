@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"slices"
+	"sync"
 	"time"
 
 	pb "edge.local/platform/contracts/gen/control/v1"
@@ -75,6 +76,28 @@ func RunWithWorkers(ctx context.Context, dir, proxyDir, cdnDir string) error {
 		}
 		s.cdnDir = cdnDir
 	}
+	usage, err := newUsageQueue(s.dir.Name())
+	if err != nil {
+		return err
+	}
+	s.usage = usage
+	ingestCtx, stopIngest := context.WithCancel(ctx)
+	var ingest sync.WaitGroup
+	for _, workerDir := range []string{proxyDir, cdnDir} {
+		if workerDir == "" {
+			continue
+		}
+		ingest.Add(1)
+		go func(dir string) {
+			defer ingest.Done()
+			logUsageIngest(serveUsageIngest(ingestCtx, dir, usage))
+		}(workerDir)
+	}
+	defer func() {
+		stopIngest()
+		ingest.Wait()
+	}()
+
 	boot := random(16)
 	var index, failures int
 	for ctx.Err() == nil {
@@ -206,6 +229,16 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 	telemetryCtx, stopTelemetry := context.WithCancel(ctx)
 	defer stopTelemetry()
 	go s.reportTelemetry(telemetryCtx, client, boot)
+	uploadCtx, stopUpload := context.WithCancel(ctx)
+	uploadDone := make(chan struct{})
+	go func() {
+		defer close(uploadDone)
+		uploadUsage(uploadCtx, client, s.usage)
+	}()
+	defer func() {
+		stopUpload()
+		<-uploadDone
+	}()
 	// Exactly one reader; this goroutine remains the only sender and writer
 	// of persistent state. Bound the receive queue to a single control frame.
 	frames := make(chan *pb.ControlFrame, 1)

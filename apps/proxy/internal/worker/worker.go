@@ -40,6 +40,7 @@ type Worker struct {
 	singbox       *singbox.Runtime
 	sbGenerations map[string]uint64
 	sbRevocations map[string]uint64
+	usage         *usageStore
 }
 
 func (w *Worker) stopLocked() {
@@ -59,6 +60,7 @@ func (w *Worker) stopLocked() {
 func (w *Worker) Close() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	_ = w.captureUsageLocked(time.Now())
 	w.stopLocked()
 	w.lock.Close()
 }
@@ -233,6 +235,9 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	}
 	if proto.Equal(req, w.request) {
 		return w.result, nil
+	}
+	if w.singbox != nil {
+		_ = w.captureUsageLocked(time.Now())
 	}
 	if cfg.singbox != nil {
 		return w.executeSingbox(ctx, req, cfg, result)

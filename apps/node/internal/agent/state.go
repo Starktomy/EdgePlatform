@@ -52,6 +52,7 @@ type store struct {
 	telemetrySequence atomic.Uint64
 	healthMu          sync.RWMutex
 	workerTargets     map[pb.Module]*pb.Target
+	usage             *usageQueue
 	state
 }
 

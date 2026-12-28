@@ -269,6 +269,55 @@ func (r *Runtime) Active(now time.Time) bool {
 	return !r.closed && r.box != nil && r.cfg != nil && now.Before(r.cfg.Until)
 }
 
+type UsageRecord struct {
+	Principal   [16]byte
+	Credential  [16]byte
+	Entitlement [16]byte
+	Generation  uint64
+	Upload      uint64
+	Download    uint64
+}
+
+// TakeUsage returns deltas accumulated by the current runtime and resets its
+// counters. Callers persist the resulting batch before acknowledging delivery.
+func (r *Runtime) TakeUsage() []UsageRecord {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.tracker == nil || r.cfg == nil {
+		return nil
+	}
+	deltas := r.tracker.TakeUsage()
+	out := make([]UsageRecord, 0, len(deltas))
+	for _, user := range r.cfg.Users {
+		delta := deltas[user.Key]
+		if delta[0] == 0 && delta[1] == 0 {
+			continue
+		}
+		out = append(out, UsageRecord{
+			Principal: user.Principal, Credential: user.Credential, Entitlement: user.Entitlement,
+			Generation: user.Generation, Upload: delta[0], Download: delta[1],
+		})
+	}
+	return out
+}
+
+func (r *Runtime) RestoreUsage(records []UsageRecord) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.tracker == nil || r.cfg == nil {
+		return
+	}
+	for _, record := range records {
+		for _, user := range r.cfg.Users {
+			if user.Principal == record.Principal && user.Credential == record.Credential &&
+				user.Entitlement == record.Entitlement && user.Generation == record.Generation {
+				r.tracker.RestoreUsage(user.Key, record.Upload, record.Download)
+				break
+			}
+		}
+	}
+}
+
 func (r *Runtime) ActiveConnections() int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()

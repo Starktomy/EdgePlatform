@@ -32,7 +32,9 @@ var (
 
 type account struct {
 	user, principal string
+	principalBytes  [16]byte
 	credential      []byte
+	entitlement     [16]byte
 	generation      uint64
 	verifier        []byte
 	from, until     time.Time
@@ -148,8 +150,11 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		if cost, err := bcrypt.Cost(verifier); err != nil || cost != bcrypt.DefaultCost || len(verifier) != 60 {
 			return nil, errInvalid
 		}
-		u := &account{user: login.Username, principal: hex.EncodeToString(b.PrincipalId), credential: b.CredentialId,
-			generation: b.Generation, verifier: verifier, from: time.UnixMilli(b.ValidFromMs), until: time.UnixMilli(b.ValidUntilMs)}
+		u := &account{user: login.Username, principal: hex.EncodeToString(b.PrincipalId),
+			credential: b.CredentialId, generation: b.Generation, verifier: verifier,
+			from: time.UnixMilli(b.ValidFromMs), until: time.UnixMilli(b.ValidUntilMs)}
+		copy(u.principalBytes[:], b.PrincipalId)
+		copy(u.entitlement[:], b.EntitlementId)
 		if cfg.until.Before(u.until) {
 			u.until = cfg.until
 		}

@@ -21,6 +21,7 @@ type connection struct {
 	upstream net.Conn
 	listener net.Listener
 	account  *account
+	meter    *usageCounter
 	timer    *time.Timer
 	cancel   context.CancelFunc
 }
@@ -98,6 +99,9 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 			return false
 		}
 		c.account = a
+		if w.usage != nil {
+			c.meter = w.usage.counter(usageKeyForAccount(a))
+		}
 		w.setExpiry(c, a)
 		return true
 	}
@@ -141,6 +145,12 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 	c.upstream = up
 	w.mu.Unlock()
 	_ = c.client.SetDeadline(time.Time{})
+	upWriter := io.Writer(up)
+	downWriter := io.Writer(c.client)
+	if c.meter != nil {
+		upWriter = countingWriter{writer: up, counter: c.meter, upload: true}
+		downWriter = countingWriter{writer: c.client, counter: c.meter}
+	}
 	if protocol == "socks5" {
 		if !socksReply(c.client, 0) {
 			return
@@ -154,19 +164,19 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 		// never a pipelined request or the proxy authorization headers.
 		_ = c.client.SetReadDeadline(time.Now().Add(30 * time.Second))
 		_ = up.SetDeadline(time.Now().Add(30 * time.Second))
-		if err := request.Write(up); err != nil {
+		if err := request.Write(upWriter); err != nil {
 			return
 		}
-		_, _ = io.Copy(c.client, up)
+		_, _ = io.Copy(downWriter, up)
 		return
 	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = io.Copy(up, reader)
+		_, _ = io.Copy(upWriter, reader)
 		_ = up.(*net.TCPConn).CloseWrite()
 	}()
-	_, _ = io.Copy(c.client, up)
+	_, _ = io.Copy(downWriter, up)
 	_ = c.client.Close()
 	_ = up.Close()
 	<-done

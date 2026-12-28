@@ -210,8 +210,14 @@ func Open(dir, target string) (*Worker, error) {
 		lock.Close()
 		return nil, errors.New("worker state already in use")
 	}
+	usage, err := newUsageStore(dir, time.Now())
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
 	w := &Worker{dir: dir, lock: lock, target: addr, listeners: make(map[string]net.Listener), hashing: make(chan struct{}, 4), changed: make(chan struct{}, 1),
-		connections: make(map[*connection]struct{}), generations: make(map[string]uint64), sbGenerations: make(map[string]uint64), sbRevocations: make(map[string]uint64)}
+		connections: make(map[*connection]struct{}), generations: make(map[string]uint64), sbGenerations: make(map[string]uint64),
+		sbRevocations: make(map[string]uint64), usage: usage}
 	w.mu.Lock()
 	err = w.restore()
 	w.mu.Unlock()
@@ -274,9 +280,15 @@ func (w *Worker) Serve(ctx context.Context) error {
 		defer close(done)
 		w.collectLoop(maintenance)
 	}()
+	usageDone := make(chan struct{})
+	go func() {
+		defer close(usageDone)
+		w.usageLoop(maintenance)
+	}()
 	err = server.Serve(privateListener{l})
 	cancel()
 	<-done
+	<-usageDone
 	if ctx.Err() != nil {
 		return nil
 	}

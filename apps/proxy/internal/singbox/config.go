@@ -109,15 +109,16 @@ func inboundOptionsFromProto(raw *artifact.SingBoxOptions) InboundOptions {
 }
 
 type User struct {
-	Key        string
-	Principal  [16]byte
-	Credential [16]byte
-	Generation uint64
-	Protocol   string
-	Material   []byte
-	Endpoints  map[string]struct{}
-	From       time.Time
-	Until      time.Time
+	Key         string
+	Principal   [16]byte
+	Credential  [16]byte
+	Entitlement [16]byte
+	Generation  uint64
+	Protocol    string
+	Material    []byte
+	Endpoints   map[string]struct{}
+	From        time.Time
+	Until       time.Time
 }
 
 type Config struct {
@@ -287,9 +288,10 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 			}
 			endpoints[hex.EncodeToString(raw)] = struct{}{}
 		}
-		var principal, credential [16]byte
+		var principal, credential, entitlement [16]byte
 		copy(principal[:], b.PrincipalId)
 		copy(credential[:], b.CredentialId)
+		copy(entitlement[:], b.EntitlementId)
 		var inboundEntry Inbound
 		for _, entry := range cfg.Inbounds {
 			if entry.Protocol == identity.Protocol {
@@ -303,7 +305,7 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 		}
 		cfg.Users = append(cfg.Users, User{
 			Key:       identity.Protocol + ":" + hex.EncodeToString(principal[:]) + ":" + strconv.FormatUint(b.Generation, 10),
-			Principal: principal, Credential: credential, Generation: b.Generation,
+			Principal: principal, Credential: credential, Entitlement: entitlement, Generation: b.Generation,
 			Protocol: identity.Protocol, Material: material, Endpoints: endpoints,
 			From: time.UnixMilli(b.ValidFromMs), Until: time.UnixMilli(b.ValidUntilMs),
 		})

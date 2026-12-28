@@ -22,8 +22,9 @@ type Tracker struct {
 }
 
 type trackedUser struct {
-	up, down atomic.Uint64
-	active   atomic.Int64
+	up, down           atomic.Uint64
+	deltaUp, deltaDown atomic.Uint64
+	active             atomic.Int64
 }
 
 type trackedTCP struct {
@@ -111,6 +112,7 @@ func (c *trackedTCP) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 {
 		c.stats.down.Add(uint64(n))
+		c.stats.deltaDown.Add(uint64(n))
 	}
 	return n, err
 }
@@ -119,6 +121,7 @@ func (c *trackedTCP) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
 	if n > 0 {
 		c.stats.up.Add(uint64(n))
+		c.stats.deltaUp.Add(uint64(n))
 	}
 	return n, err
 }
@@ -137,6 +140,7 @@ func (c *trackedUDP) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 	destination, err := c.PacketConn.ReadPacket(buffer)
 	if n := buffer.Len(); n > 0 {
 		c.stats.down.Add(uint64(n))
+		c.stats.deltaDown.Add(uint64(n))
 	}
 	return destination, err
 }
@@ -146,6 +150,7 @@ func (c *trackedUDP) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) er
 	err := c.PacketConn.WritePacket(buffer, destination)
 	if n > 0 && err == nil {
 		c.stats.up.Add(uint64(n))
+		c.stats.deltaUp.Add(uint64(n))
 	}
 	return err
 }
@@ -204,4 +209,32 @@ func (t *Tracker) Stats(user string) UserStats {
 		return UserStats{}
 	}
 	return UserStats{Up: u.up.Load(), Down: u.down.Load(), Active: u.active.Load()}
+}
+
+// TakeUsage atomically returns traffic accumulated since the previous call and
+// resets only the delta counters. Lifetime connection statistics stay intact.
+func (t *Tracker) RestoreUsage(key string, upload, download uint64) {
+	t.mu.Lock()
+	user := t.users[key]
+	if user == nil {
+		user = &trackedUser{}
+		t.users[key] = user
+	}
+	t.mu.Unlock()
+	if upload != 0 {
+		user.deltaUp.Add(upload)
+	}
+	if download != 0 {
+		user.deltaDown.Add(download)
+	}
+}
+
+func (t *Tracker) TakeUsage() map[string][2]uint64 {
+	t.mu.Lock()
+	users := make(map[string][2]uint64, len(t.users))
+	for key, user := range t.users {
+		users[key] = [2]uint64{user.deltaUp.Swap(0), user.deltaDown.Swap(0)}
+	}
+	t.mu.Unlock()
+	return users
 }
