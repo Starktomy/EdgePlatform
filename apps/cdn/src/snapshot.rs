@@ -624,7 +624,6 @@ fn load_route(
             cfg.origins.contains(&address)
                 && dns_name(&o.host)
                 && (o.tls_name.is_empty() || dns_name(&o.tls_name))
-                && o.weight > 0
                 && o.weight <= 1000,
             "origin not allowed"
         );
@@ -632,7 +631,7 @@ fn load_route(
             address,
             host: o.host.clone(),
             tls_name: o.tls_name.clone(),
-            weight: o.weight,
+            weight: o.weight.max(1),
         });
     }
     let directory = cfg.dir.join("certs");

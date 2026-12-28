@@ -79,16 +79,16 @@ message Site {
   bytes entitlement_id = 8;
   bytes cache_namespace = 9;
   bytes project_id = 10;
-  // v1 uses a pinned socket, not a DNS name resolved on the request path.
-  // Only an HTTP origin can be activated. Pages and Wasm require future capabilities.
-  oneof backend {
-    CDNOrigin http_origin = 15;
-  }
-  repeated CDNOrigin origins = 16;
   // SHA-256 of the leaf DER in the local private certificate store.
   bytes certificate_sha256 = 12;
   uint32 public_cache_ttl_seconds = 13;
   repeated string denied_paths = 14;
+  // v1 uses a pinned socket, not a DNS name resolved on the request path.
+  // Only an HTTP origin can be activated. Pages and Wasm require future capabilities.
+  oneof backend {
+    CDNOrigin http_origin = 20;
+  }
+  repeated CDNOrigin origins = 16;
   repeated PurgeRule purges = 19;
 }
 message PurgeRule {

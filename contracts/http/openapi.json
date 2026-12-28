@@ -20784,6 +20784,10 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
           "site_id": {
             "type": "string",
             "pattern": "^[a-f0-9]{32}$"
@@ -20823,6 +20827,7 @@
           }
         },
         "required": [
+          "id",
           "site_id",
           "machine_id",
           "certificate_sha256",

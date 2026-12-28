@@ -823,21 +823,21 @@ type Site struct {
 	EntitlementId        []byte                 `protobuf:"bytes,8,opt,name=entitlement_id,json=entitlementId,proto3" json:"entitlement_id,omitempty"`
 	CacheNamespace       []byte                 `protobuf:"bytes,9,opt,name=cache_namespace,json=cacheNamespace,proto3" json:"cache_namespace,omitempty"`
 	ProjectId            []byte                 `protobuf:"bytes,10,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	// SHA-256 of the leaf DER in the local private certificate store.
+	CertificateSha256     []byte   `protobuf:"bytes,12,opt,name=certificate_sha256,json=certificateSha256,proto3" json:"certificate_sha256,omitempty"`
+	PublicCacheTtlSeconds uint32   `protobuf:"varint,13,opt,name=public_cache_ttl_seconds,json=publicCacheTtlSeconds,proto3" json:"public_cache_ttl_seconds,omitempty"`
+	DeniedPaths           []string `protobuf:"bytes,14,rep,name=denied_paths,json=deniedPaths,proto3" json:"denied_paths,omitempty"`
 	// v1 uses a pinned socket, not a DNS name resolved on the request path.
 	// Only an HTTP origin can be activated. Pages and Wasm require future capabilities.
 	//
 	// Types that are valid to be assigned to Backend:
 	//
 	//	*Site_HttpOrigin
-	Backend isSite_Backend `protobuf_oneof:"backend"`
-	Origins []*CDNOrigin   `protobuf:"bytes,16,rep,name=origins,proto3" json:"origins,omitempty"`
-	// SHA-256 of the leaf DER in the local private certificate store.
-	CertificateSha256     []byte       `protobuf:"bytes,12,opt,name=certificate_sha256,json=certificateSha256,proto3" json:"certificate_sha256,omitempty"`
-	PublicCacheTtlSeconds uint32       `protobuf:"varint,13,opt,name=public_cache_ttl_seconds,json=publicCacheTtlSeconds,proto3" json:"public_cache_ttl_seconds,omitempty"`
-	DeniedPaths           []string     `protobuf:"bytes,14,rep,name=denied_paths,json=deniedPaths,proto3" json:"denied_paths,omitempty"`
-	Purges                []*PurgeRule `protobuf:"bytes,19,rep,name=purges,proto3" json:"purges,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	Backend       isSite_Backend `protobuf_oneof:"backend"`
+	Origins       []*CDNOrigin   `protobuf:"bytes,16,rep,name=origins,proto3" json:"origins,omitempty"`
+	Purges        []*PurgeRule   `protobuf:"bytes,19,rep,name=purges,proto3" json:"purges,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Site) Reset() {
@@ -940,6 +940,27 @@ func (x *Site) GetProjectId() []byte {
 	return nil
 }
 
+func (x *Site) GetCertificateSha256() []byte {
+	if x != nil {
+		return x.CertificateSha256
+	}
+	return nil
+}
+
+func (x *Site) GetPublicCacheTtlSeconds() uint32 {
+	if x != nil {
+		return x.PublicCacheTtlSeconds
+	}
+	return 0
+}
+
+func (x *Site) GetDeniedPaths() []string {
+	if x != nil {
+		return x.DeniedPaths
+	}
+	return nil
+}
+
 func (x *Site) GetBackend() isSite_Backend {
 	if x != nil {
 		return x.Backend
@@ -963,27 +984,6 @@ func (x *Site) GetOrigins() []*CDNOrigin {
 	return nil
 }
 
-func (x *Site) GetCertificateSha256() []byte {
-	if x != nil {
-		return x.CertificateSha256
-	}
-	return nil
-}
-
-func (x *Site) GetPublicCacheTtlSeconds() uint32 {
-	if x != nil {
-		return x.PublicCacheTtlSeconds
-	}
-	return 0
-}
-
-func (x *Site) GetDeniedPaths() []string {
-	if x != nil {
-		return x.DeniedPaths
-	}
-	return nil
-}
-
 func (x *Site) GetPurges() []*PurgeRule {
 	if x != nil {
 		return x.Purges
@@ -996,7 +996,7 @@ type isSite_Backend interface {
 }
 
 type Site_HttpOrigin struct {
-	HttpOrigin *CDNOrigin `protobuf:"bytes,15,opt,name=http_origin,json=httpOrigin,proto3,oneof"`
+	HttpOrigin *CDNOrigin `protobuf:"bytes,20,opt,name=http_origin,json=httpOrigin,proto3,oneof"`
 }
 
 func (*Site_HttpOrigin) isSite_Backend() {}
@@ -1741,13 +1741,13 @@ const file_artifact_proto_rawDesc = "" +
 	"\x0fcache_namespace\x18\t \x01(\fR\x0ecacheNamespace\x12\x1d\n" +
 	"\n" +
 	"project_id\x18\n" +
-	" \x01(\fR\tprojectId\x12>\n" +
-	"\vhttp_origin\x18\x0f \x01(\v2\x1b.edge.artifact.v1.CDNOriginH\x00R\n" +
-	"httpOrigin\x125\n" +
-	"\aorigins\x18\x10 \x03(\v2\x1b.edge.artifact.v1.CDNOriginR\aorigins\x12-\n" +
+	" \x01(\fR\tprojectId\x12-\n" +
 	"\x12certificate_sha256\x18\f \x01(\fR\x11certificateSha256\x127\n" +
 	"\x18public_cache_ttl_seconds\x18\r \x01(\rR\x15publicCacheTtlSeconds\x12!\n" +
-	"\fdenied_paths\x18\x0e \x03(\tR\vdeniedPaths\x123\n" +
+	"\fdenied_paths\x18\x0e \x03(\tR\vdeniedPaths\x12>\n" +
+	"\vhttp_origin\x18\x14 \x01(\v2\x1b.edge.artifact.v1.CDNOriginH\x00R\n" +
+	"httpOrigin\x125\n" +
+	"\aorigins\x18\x10 \x03(\v2\x1b.edge.artifact.v1.CDNOriginR\aorigins\x123\n" +
 	"\x06purges\x18\x13 \x03(\v2\x1b.edge.artifact.v1.PurgeRuleR\x06purgesB\t\n" +
 	"\abackend\"W\n" +
 	"\tPurgeRule\x12\x1e\n" +

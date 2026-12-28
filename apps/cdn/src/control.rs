@@ -109,8 +109,12 @@ impl Runtime {
             }
         }
         let next = Arc::new(
-            Self::load(&self.cfg, &r, false, self.current.load_full().as_deref())
-                .map_err(|_| "invalid_cdn_snapshot")?,
+            Self::load(&self.cfg, &r, false, self.current.load_full().as_deref()).map_err(
+                |error| {
+                    eprintln!("invalid CDN snapshot: {error:#}");
+                    "invalid_cdn_snapshot"
+                },
+            )?,
         );
         if now_ms() / 1000 >= i.execute_before_unix || !next.live() {
             return Err("expired_snapshot");
