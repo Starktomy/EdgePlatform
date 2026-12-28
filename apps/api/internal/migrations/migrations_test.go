@@ -119,11 +119,12 @@ func TestConcurrentInitializationAndDrift(t *testing.T) {
 
 	exec("INSERT INTO organizations(id,name) VALUES('test','preserved')")
 	ready()
-	exec("UPDATE edge_schema_migrations SET version=2")
+	exec("UPDATE edge_schema_migrations SET version=3 WHERE version=2")
 	reject()
-	exec("UPDATE edge_schema_migrations SET version=1,source_sha256=REPEAT('0',64)")
+	exec("UPDATE edge_schema_migrations SET version=2 WHERE version=3")
+	exec("UPDATE edge_schema_migrations SET source_sha256=REPEAT('0',64) WHERE version=2")
 	reject()
-	exec("UPDATE edge_schema_migrations SET source_sha256='" + baselineSHA256 + "'")
+	exec("UPDATE edge_schema_migrations SET source_sha256='" + migration2SHA256 + "' WHERE version=2")
 	ready()
 	exec("ALTER TABLE organizations MODIFY name VARCHAR(127) NOT NULL")
 	reject()
@@ -135,7 +136,7 @@ func TestConcurrentInitializationAndDrift(t *testing.T) {
 	reject()
 	exec("ALTER TABLE organizations DROP CONSTRAINT changed")
 	ready()
-	exec("UPDATE edge_schema_migrations SET applied_at=NULL,structure_sha256=NULL")
+	exec("UPDATE edge_schema_migrations SET applied_at=NULL,structure_sha256=NULL WHERE version=2")
 	reject()
 	var stored string
 	if err := db.QueryRowContext(ctx, "SELECT name FROM organizations").Scan(&stored); err != nil || stored != "preserved" {

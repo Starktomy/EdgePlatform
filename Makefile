@@ -1,7 +1,7 @@
 MODULES = ./contracts/... ./apps/api/... ./apps/node/... ./apps/proxy/...
 export GOTOOLCHAIN ?= go1.27.5
 
-.PHONY: generate proto check test schema docs web api-bundle api-bundle-smoke node-bundle node-bundle-smoke dev dev-ha smoke integration browser routing-integration
+.PHONY: generate proto check test schema docs web api-bundle api-bundle-smoke node-bundle node-bundle-smoke backup-smoke dev dev-ha smoke integration browser routing-integration
 generate:
 	python3 tools/models.py
 proto:
@@ -27,6 +27,10 @@ node-bundle:
 	python3 tools/node_bundle.py
 node-bundle-smoke: node-bundle
 	python3 -u tests/node_bundle_smoke.py
+backup-smoke:
+	@set -eu; dir="$$(mktemp -d)"; trap 'rm -f "$$dir/edge-api"; rmdir "$$dir"' EXIT; \
+	go build -o "$$dir/edge-api" ./apps/api/cmd/edge-api; \
+	EDGE_API_BIN="$$dir/edge-api" python3 -u tests/backup_smoke.py
 dev: web
 	bash tools/dev.sh
 dev-ha: web

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
+	_ "embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -14,13 +15,18 @@ import (
 	"strings"
 )
 
-// Pin the exact v1 artifact shipped with this binary. Future upgrades need their
-// own numbered migration and must preserve existing ledger entries.
+// Pin the exact v1 artifact shipped with this binary. Every later upgrade has
+// its own numbered, embedded migration and preserves the complete ledger.
 const (
-	version        = 1
-	baselineSHA256 = "c7c90e805c7b6c811a9309f3b87c054e5494faf054e2ee9df5ec53de8c1fc17a"
-	baselineTables = 170
+	baselineVersion  = 1
+	latestVersion    = 2
+	baselineSHA256   = "c7c90e805c7b6c811a9309f3b87c054e5494faf054e2ee9df5ec53de8c1fc17a"
+	baselineTables   = 170
+	migration2SHA256 = "4ca3fa3a3ff48115050459be7e6933fe324af7dac8eb5121514b1a7ce1de236d"
 )
+
+//go:embed sql/002_operational_controls.sql
+var migration2 []byte
 
 // The lock is scoped to the selected database on a single writable primary.
 const acquireLock = `SELECT GET_LOCK(CONCAT('edge:schema:', LEFT(SHA2(DATABASE(),256),48)),30)`
@@ -59,9 +65,21 @@ func checkSession(ctx context.Context, conn *sql.Conn) error {
 	return nil
 }
 
-// Apply runs only as an explicit administrative command on an empty database.
-// MariaDB DDL implicitly commits. Leave a dirty entry on any failure so retries
-// cannot silently adopt a partial installation or destroy existing data.
+// Every later upgrade has a stable source digest so a binary cannot silently
+// apply a different SQL file under an existing version number.
+type migration struct {
+	version uint
+	sha256  string
+	script  string
+}
+
+func pendingMigrations() []migration {
+	return []migration{{version: 2, sha256: migration2SHA256, script: string(migration2)}}
+}
+
+// Apply initializes an empty database or advances a managed database through
+// every embedded migration. MariaDB DDL implicitly commits. A failed entry is
+// left incomplete so operators must inspect and repair it before retrying.
 func Apply(ctx context.Context, db *sql.DB, schemaPath string) error {
 	script, err := baseline(schemaPath)
 	if err != nil {
@@ -71,9 +89,6 @@ func Apply(ctx context.Context, db *sql.DB, schemaPath string) error {
 	if err != nil {
 		return err
 	}
-	// GET_LOCK and SET in the pinned script are session-scoped. Discard this
-	// physical connection on every exit, even on cancellation, to release the
-	// lock and keep migration-specific settings out of the service pool.
 	defer func() {
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		_ = conn.Close()
@@ -97,22 +112,44 @@ func Apply(ctx context.Context, db *sql.DB, schemaPath string) error {
  AND TABLE_NAME='edge_schema_migrations' AND TABLE_TYPE='BASE TABLE')`).Scan(&occupied, &managed); err != nil {
 		return fmt.Errorf("inspect migration target: %w", err)
 	}
-	if managed {
-		return check(ctx, conn)
+	if !managed {
+		if occupied {
+			return errors.New("refusing to initialize a nonempty database without an EdgeAPI migration ledger")
+		}
+		if _, err := conn.ExecContext(ctx, createLedger); err != nil {
+			return fmt.Errorf("create schema migration ledger: %w", err)
+		}
+		if err := applyOne(ctx, conn, baselineVersion, baselineSHA256, script); err != nil {
+			return err
+		}
 	}
-	if occupied {
-		return errors.New("refusing to initialize a nonempty database without an EdgeAPI migration ledger")
+	if err := validateLedger(ctx, conn, false); err != nil {
+		return err
 	}
+	var current uint
+	if err := conn.QueryRowContext(ctx, `SELECT version FROM edge_schema_migrations ORDER BY version DESC LIMIT 1`).Scan(&current); err != nil {
+		return err
+	}
+	for _, next := range pendingMigrations() {
+		if current >= next.version {
+			continue
+		}
+		if next.version != current+1 {
+			return fmt.Errorf("missing migration %d before %d", current+1, next.version)
+		}
+		if err := applyOne(ctx, conn, next.version, next.sha256, next.script); err != nil {
+			return err
+		}
+		current = next.version
+	}
+	return check(ctx, conn)
+}
 
-	if _, err := conn.ExecContext(ctx, createLedger); err != nil {
-		return fmt.Errorf("create schema migration ledger: %w", err)
-	}
+func applyOne(ctx context.Context, conn *sql.Conn, version uint, source, script string) error {
 	if _, err := conn.ExecContext(ctx, `INSERT INTO edge_schema_migrations(version,source_sha256,started_at)
- VALUES(?,?,UTC_TIMESTAMP(6))`, version, baselineSHA256); err != nil {
-		return fmt.Errorf("begin schema migration: %w", err)
+ VALUES(?,?,UTC_TIMESTAMP(6))`, version, source); err != nil {
+		return fmt.Errorf("begin schema migration v%d: %w", version, err)
 	}
-	// The pinned v1 file contains only SET and CREATE TABLE statements,
-	// with no embedded semicolons. Keep driver multiStatements disabled.
 	for i, statement := range strings.Split(script, ";") {
 		if statement = strings.TrimSpace(statement); statement == "" {
 			continue
@@ -127,12 +164,12 @@ func Apply(ctx context.Context, db *sql.DB, schemaPath string) error {
 	}
 	result, err := conn.ExecContext(ctx, `UPDATE edge_schema_migrations
  SET structure_sha256=?,applied_at=UTC_TIMESTAMP(6)
- WHERE version=? AND source_sha256=? AND applied_at IS NULL`, digest, version, baselineSHA256)
+ WHERE version=? AND source_sha256=? AND applied_at IS NULL`, digest, version, source)
 	if err != nil {
-		return fmt.Errorf("finish schema migration: %w", err)
+		return fmt.Errorf("finish schema migration v%d: %w", version, err)
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		return errors.New("schema migration ledger changed during initialization")
+		return fmt.Errorf("schema migration v%d ledger changed during initialization", version)
 	}
 	return nil
 }
@@ -151,28 +188,54 @@ func Check(ctx context.Context, db *sql.DB) error {
 }
 
 func check(ctx context.Context, conn *sql.Conn) error {
-	var count, current int
-	var source string
-	var applied bool
-	var expected sql.NullString
-	err := conn.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM edge_schema_migrations),
- version,source_sha256,structure_sha256,applied_at IS NOT NULL
- FROM edge_schema_migrations ORDER BY version DESC LIMIT 1`).Scan(&count, &current, &source, &expected, &applied)
-	if err != nil {
-		return fmt.Errorf("read schema migration ledger (initialize an empty database with migrate): %w", err)
+	if err := validateLedger(ctx, conn, true); err != nil {
+		return err
 	}
-	if count != 1 || current != version || source != baselineSHA256 {
-		return errors.New("schema version or migration checksum does not match this EdgeAPI release")
-	}
-	if !applied || !expected.Valid {
-		return errors.New("incomplete schema migration, inspect the database and restore from a verified backup")
+	var expected string
+	if err := conn.QueryRowContext(ctx, `SELECT structure_sha256 FROM edge_schema_migrations
+ WHERE version=? AND applied_at IS NOT NULL`, latestVersion).Scan(&expected); err != nil {
+		return errors.New("incomplete migration, inspect the database and restore from a verified backup")
 	}
 	actual, err := fingerprint(ctx, conn)
 	if err != nil {
 		return err
 	}
-	if actual != expected.String {
+	if actual != expected {
 		return errors.New("database structure has drifted from the applied schema")
+	}
+	return nil
+}
+
+func validateLedger(ctx context.Context, conn *sql.Conn, requireLatest bool) error {
+	rows, err := conn.QueryContext(ctx, `SELECT version,source_sha256,structure_sha256,applied_at
+ FROM edge_schema_migrations ORDER BY version`)
+	if err != nil {
+		return fmt.Errorf("read schema migration ledger (initialize an empty database with migrate): %w", err)
+	}
+	defer rows.Close()
+	var expected uint = baselineVersion
+	var count int
+	for rows.Next() {
+		var version uint
+		var source string
+		var structure sql.NullString
+		var applied sql.NullTime
+		if err := rows.Scan(&version, &source, &structure, &applied); err != nil {
+			return err
+		}
+		if version != expected || !applied.Valid || !structure.Valid ||
+			(version == baselineVersion && source != baselineSHA256) ||
+			(version == 2 && source != migration2SHA256) {
+			return errors.New("schema version or migration checksum does not match this EdgeAPI release")
+		}
+		expected++
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if count == 0 || requireLatest && expected-1 != latestVersion {
+		return errors.New("database requires pending migrations before serving")
 	}
 	return nil
 }
@@ -206,7 +269,6 @@ func fingerprint(ctx context.Context, conn *sql.Conn) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("inspect schema metadata: %w", err)
 		}
-		var count int
 		for rows.Next() {
 			var row []byte
 			if err := rows.Scan(&row); err != nil {
@@ -215,13 +277,9 @@ func fingerprint(ctx context.Context, conn *sql.Conn) (string, error) {
 			}
 			h.Write([]byte{byte(group)})
 			h.Write(row)
-			count++
 		}
 		if err := rows.Err(); err != nil {
 			return "", err
-		}
-		if group == 0 && count != baselineTables+1 {
-			return "", fmt.Errorf("expected %d tables including the migration ledger, found %d", baselineTables+1, count)
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

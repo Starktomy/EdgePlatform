@@ -141,6 +141,7 @@ make check
 | `make restore-smoke` | 跨库导入、吊销与注销保留、原设备完成排队任务 | `replica-smoke` 环境和 mariadb-dump |
 | `make api-bundle-smoke` | 构建、解压、校验清单和模板，启动包内两套服务 | `replica-smoke` 环境、Python 3.11.4+ 和 sha256sum |
 | `make node-bundle-smoke` | 构建独立 EdgeNode 包，校验清单、权限和 systemd 单元 | Go、Python 3.11+、systemd-analyze |
+| `make backup-smoke` | 验证增量迁移、私有逻辑备份、SHA-256 清单和空库恢复 | 隔离 MariaDB、`TEST_DB_SOCKET`、mariadb 客户端 |
 | `make browser` | 客户下单、员工二次验证、节点接入等浏览器操作 | 先执行 `npm --prefix tests/browser ci`，用 `CHROME_PATH` 指定 Chromium |
 | `make cdn-check` | Rust 格式、Clippy 和单元测试 | Rust / Cargo 1.93+ 及 [CDN 构建依赖](apps/cdn/README.md) |
 | `make cdn-smoke` | 真实 Rust 进程、HTTPS 回源、缓存、WAF、清理和用量回传 | `smoke` 环境、CDN 构建依赖、支持 HTTP/2 的 curl |

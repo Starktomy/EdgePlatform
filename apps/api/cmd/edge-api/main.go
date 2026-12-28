@@ -53,15 +53,15 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if len(os.Args) < 2 {
-		return errors.New("usage: edge-api serve | migrate | create-staff --config FILE (local development via tools/dev.sh)")
+		return errors.New("usage: edge-api serve | migrate | backup | restore | create-staff --config FILE")
 	}
 	switch os.Args[1] {
 	case "dev", "dev-ha", "replica-dev", "cdn-status-dev", "cdn-publish-dev":
 		return runDevelopment(ctx, os.Args[1:])
-	case "serve", "migrate", "create-staff":
+	case "serve", "migrate", "backup", "restore", "create-staff":
 		return runServiceCommand(ctx, os.Args[1], os.Args[2:])
 	default:
-		return errors.New("unknown command (expected serve, migrate or create-staff)")
+		return errors.New("unknown command (expected serve, migrate, backup, restore or create-staff)")
 	}
 }
 

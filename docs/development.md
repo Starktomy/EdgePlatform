@@ -121,6 +121,7 @@ make integration
 - `make routing-integration` 需要 Linux 网络命名空间权限、内核 WireGuard、BIRD 2、birdc、iproute2 和 util-linux。仅在隔离的测试环境执行。测试先检查子进程位于独立且只有回环接口的网络，再验证内核握手、配置重载、双栈 eBGP、BFD 和故障撤路。无需真实节点地址或上游口令。
 - `make routing-delivery-smoke` 使用相同的隔离网络条件，另需两站依赖、OpenSSL 和隔离的 `TEST_DB_SOCKET`。两个持久 EdgeAPI 副本处理设备注册、变更预览、独立审批和加密发布。两个 EdgeNode 通过各自的本机 socket 调用独立命名空间中的 edge-router 和 BIRD。测试核对真实回执、WireGuard 上的单跳 IPv4 iBGP、内核下一跳和跨前缀 TCP 收发。强停当前 API 后再次验证节点接管和转发，最后暂停远端 BIRD，检查本端在 10 秒内撤掉路由。没有向公网宣告前缀。
 - `make node-bundle-smoke` 构建独立 EdgeNode 包，校验清单、权限、摘要和 hardened systemd 单元。EdgeNode 包不包含任何 CA、令牌或节点状态。
+- `make backup-smoke` 在两个隔离数据库中运行生产 `backup` 和 `restore` 命令，验证编号迁移、私有输出、清单摘要和空库恢复。测试不会覆盖非空目标。
 - `make browser` 可选。使用本地 Chromium 运行客户注册、下单、取消与确认模拟付款、合同与权益展示、会话恢复、员工二次验证和退出。还会以设备管理员身份在页面下载令牌，用它启动实际节点，等待自动刷新后完成探测和撤销。截图写入 `dist/screenshots/`。只在本次回环测试中允许自签证书。
 
 ~~~bash

@@ -111,7 +111,18 @@ cd /opt/edge-api/current
 ./edge-api migrate --config /etc/edge-migrations/migrate.json --schema "$PWD/schema.sql"
 ~~~
 
-`migrate` 验证本版本锁定的 SQL 摘要，在写库上获取互斥锁，初始化 170 张业务表、迁移记录表和默认机器池。重复执行会验证现有版本与结构。`serve` 每次启动检查迁移记录和结构摘要。**目前仅有空库 v1 基线**，遇到无迁移记录的非空库、未完成的迁移或结构漂移会退出。保留失败现场，恢复到已核实的备份或重新准备空库。不要手工填完成标记或把开发库直接接入。
+`migrate` 验证本版本锁定的 SQL 摘要，在写库上获取互斥锁，初始化业务表和默认机器池。后续 SQL 迁移以编号、源摘要和结构摘要写入 `edge_schema_migrations`，重复执行只应用未完成版本。`serve` 每次启动检查全部迁移记录和结构摘要。遇到无迁移记录的非空库、未完成的迁移或结构漂移会退出。保留失败现场，恢复到已核实的备份或重新准备空库。不要手工填完成标记或把开发库直接接入。
+
+正式运行模式提供受限的逻辑备份和空库恢复命令。备份文件必须放在私有目录，命令会用独立的 `mariadb-dump` 进程、单事务快照、二进制安全格式和 SHA-256 写入 `backup_manifests`。恢复只接受常规文件、可选摘要匹配且目标库必须为空，导入后再次校验全部迁移和结构。增量日志和物理快照由数据库运维系统负责，位置和校验结果应回填备份清单。
+
+~~~bash
+edge-api backup --config /etc/edge-api/server.json \
+  --output /secure/backups/edge-$(date -u +%Y%m%dT%H%M%SZ).sql \
+  --expires 30d
+edge-api restore --config /etc/edge-restore/server.json \
+  --input /secure/backups/edge-20261229T000000Z.sql \
+  --sha256 REPLACE_WITH_VERIFIED_SHA256
+~~~
 
 ## 配置并启动副本
 

@@ -27,16 +27,26 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	path := flags.String("config", "", "service configuration file")
-	var schema, role, email, password string
+	var schema, role, email, password, output, kind, input, checksum string
+	var expires time.Duration
 	switch command {
 	case "migrate":
 		flags.StringVar(&schema, "schema", "", "pinned db/schema.sql")
+	case "backup":
+		flags.StringVar(&output, "output", "", "private backup output")
+		flags.StringVar(&kind, "kind", "logical", "logical backup kind")
+		flags.DurationVar(&expires, "expires", 30*24*time.Hour, "backup manifest lifetime")
+	case "restore":
+		flags.StringVar(&input, "input", "", "backup input")
+		flags.StringVar(&checksum, "sha256", "", "expected backup SHA-256")
 	case "create-staff":
 		flags.StringVar(&role, "role", "", "finance, machine, cdn, proxy or network")
 		flags.StringVar(&email, "email", "", "staff login")
 		flags.StringVar(&password, "password-file", "", "private staff password file")
 	}
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || *path == "" || command == "migrate" && schema == "" {
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || *path == "" ||
+		(command == "migrate" && schema == "") || (command == "backup" && output == "") ||
+		(command == "restore" && input == "") {
 		flags.SetOutput(os.Stderr)
 		flags.Usage()
 		if errors.Is(err, flag.ErrHelp) {
@@ -65,8 +75,17 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		}
 		return fleet.New(db).EnsureDefaultPool(startup)
 	}
+	if command == "restore" {
+		if err = runRestore(startup, cfg, input, checksum); err != nil {
+			return err
+		}
+		return migrations.Check(startup, db)
+	}
 	if err = migrations.Check(startup, db); err != nil {
 		return err
+	}
+	if command == "backup" {
+		return runBackup(startup, cfg, output, kind, expires)
 	}
 	if command == "create-staff" {
 		return createStaff(startup, db, role, email, password)
