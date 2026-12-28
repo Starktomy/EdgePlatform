@@ -327,6 +327,10 @@ def exercise(stack, directory):
             '--password-file', password)
     portal, staff = Website('portal', cert), Website('console', cert)
     sites = (portal, staff)
+    invalid = write(directory / 'bad-ingress.json',
+                    dict(a, portal=dict(a['portal'], trusted_proxy_ips=['0.0.0.0'])))
+    command('serve', '--config', invalid, reject=True)
+    assert sql("SELECT COUNT(*) FROM settings_versions WHERE category='edge-api.cluster'") == '0'
     first = serve(stack, api, env, path_a, a, sites)
     bad_key = write(directory / 'wrong-secret', secrets.token_urlsafe(32))
     other = certificates(directory / 'other')

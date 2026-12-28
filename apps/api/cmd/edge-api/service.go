@@ -199,11 +199,5 @@ func (c serviceConfig) serve(ctx context.Context, db *sql.DB) error {
 			r.sites[i].listener = l
 		}
 	}
-	startup, cancel := context.WithTimeout(ctx, 10*time.Second)
-	err = r.join(startup, db)
-	cancel()
-	if err != nil {
-		return err
-	}
 	return r.serve(ctx, db)
 }

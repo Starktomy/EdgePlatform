@@ -182,18 +182,27 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 			})
 		}
 		servers[i] = &http.Server{
-			Handler:           withHealth(ctx, ep.origin, r.check, h),
+			Handler:           h,
 			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second,
 			IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10,
 			TLSConfig: &tls.Config{Certificates: []tls.Certificate{ep.cert}, MinVersion: tls.VersionTLS12},
 		}
 	}
-	// No listener or scheduler starts before the full process is configured.
-	startup, stopCheck := context.WithTimeout(ctx, 5*time.Second)
-	err = r.check(startup)
+	// Validate all handlers before binding the initial cluster identity. A
+	// misconfigured first replica must never pin a key in a new database.
+	startup, stopCheck := context.WithTimeout(ctx, 10*time.Second)
+	if !r.development {
+		err = r.join(startup, db)
+	}
+	if err == nil {
+		err = r.check(startup)
+	}
 	stopCheck()
 	if err != nil {
 		return err
+	}
+	for i, s := range servers {
+		s.Handler = withHealth(ctx, r.sites[i].origin, r.check, s.Handler)
 	}
 	failures := make(chan error, 3)
 	var workers sync.WaitGroup
