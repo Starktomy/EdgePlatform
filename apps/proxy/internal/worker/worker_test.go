@@ -285,3 +285,26 @@ func TestUnixWorkerAndAuth(t *testing.T) {
 	closed(t, tunnel, time.Second)
 	f.requestHTTP("GET", f.target, "two", 407).Close()
 }
+
+func TestForwardAccountBoundToGrantExpiry(t *testing.T) {
+	f := newFixture(t, "127.0.0.1:18093")
+	w := f.open()
+	plan := f.plan(1, 1, hash(t, "test-login"))
+	grant := plan.Access.Grants[0]
+	grant.ValidUntilMs = time.Now().Add(20 * time.Second).UnixMilli()
+	cfg, err := w.load(f.request(plan), false)
+	must(t, err)
+	if cfg.users["test"].until.UnixMilli() != grant.ValidUntilMs {
+		t.Fatal("grant expiry ignored")
+	}
+	grant.ValidUntilMs = time.Now().Add(-time.Second).UnixMilli()
+	expired := f.request(plan)
+	if _, err = w.load(expired, false); err == nil {
+		t.Fatal("expired grant accepted")
+	}
+	cfg, err = w.load(expired, true)
+	must(t, err)
+	if cfg.users["test"].valid(time.Now()) {
+		t.Fatal("expired grant restored access")
+	}
+}

@@ -43,6 +43,7 @@ type Runtime struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	tracker *Tracker
+	grants  map[[16]byte]*quotaLimit
 	cfg     *Config
 	spec    [32]byte
 	target  netip.AddrPort
@@ -79,7 +80,7 @@ func userSignature(user User) string {
 		parts = append(parts, endpoint)
 	}
 	sort.Strings(parts)
-	return user.Protocol + "|" + string(user.Material) + "|" + strings.Join(parts, ",")
+	return user.Protocol + "|" + string(user.Grant[:]) + "|" + string(user.Material) + "|" + strings.Join(parts, ",")
 }
 
 func activeUsers(cfg *Config, now time.Time) map[string]activeUser {
@@ -106,7 +107,7 @@ func usersForInbound(active map[string]activeUser, inbound Inbound) []User {
 	return users
 }
 
-func compile(cfg *Config, target netip.AddrPort, now time.Time) (*Runtime, error) {
+func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]byte]*quotaLimit) (*Runtime, error) {
 	active := activeUsers(cfg, now)
 	ctx, cancel := newContext()
 	options := rawOptions{
@@ -154,10 +155,10 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time) (*Runtime, error
 	}
 	tracker := NewTracker()
 	tracker.SetAliases(userAliases(cfg))
-	tracker.SetQuotaLimits(quotaLimits(cfg))
+	tracker.SetQuotaLimits(quotaLimits(cfg, grants))
 	instance.Router().AppendTracker(tracker)
 	r := &Runtime{
-		box: instance, ctx: ctx, cancel: cancel, tracker: tracker, cfg: cfg,
+		box: instance, ctx: ctx, cancel: cancel, tracker: tracker, grants: grants, cfg: cfg,
 		spec: SpecHash(cfg, target), target: target, active: active,
 	}
 	return r, nil
@@ -167,7 +168,7 @@ func New(cfg *Config, target netip.AddrPort, now time.Time) (*Runtime, error) {
 	if cfg == nil || !target.IsValid() || target.Addr() != netip.MustParseAddr("127.0.0.1") {
 		return nil, ErrInvalid
 	}
-	r, err := compile(cfg, target, now)
+	r, err := compile(cfg, target, now, make(map[[16]byte]*quotaLimit))
 	if err != nil {
 		return nil, err
 	}
@@ -362,9 +363,11 @@ func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Ch
 		desired := activeUsers(cfg, now)
 		if r.tracker != nil {
 			r.tracker.SetAliases(userAliases(cfg))
-			r.tracker.SetQuotaLimits(quotaLimits(cfg))
+			r.tracker.SetQuotaLimits(quotaLimits(cfg, r.grants))
 		}
 		if err := r.updateUsersLocked(desired); err != nil {
+			// A partially updated inbound set cannot serve as the old revision.
+			r.stopRunning()
 			return nil, err
 		}
 		changes := r.diffChanges(desired)
@@ -381,7 +384,7 @@ func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Ch
 
 	oldBox, oldCancel, oldTracker, oldCfg, oldSpec, oldActive, oldTarget := r.box, r.cancel, r.tracker, r.cfg, r.spec, r.active, r.target
 	oldChanges := r.activeChanges(oldActive, oldTracker)
-	next, err := compile(cfg, target, now)
+	next, err := compile(cfg, target, now, r.grants)
 	if err != nil {
 		return nil, err
 	}
@@ -398,7 +401,7 @@ func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Ch
 		next.cancel()
 		r.box, r.ctx, r.cancel, r.tracker, r.cfg, r.spec, r.active = nil, nil, nil, nil, nil, [32]byte{}, nil
 		if oldBox != nil && oldCfg != nil {
-			rolled, rollbackErr := compile(oldCfg, oldTarget, now)
+			rolled, rollbackErr := compile(oldCfg, oldTarget, now, r.grants)
 			if rollbackErr == nil && rolled.box.Start() == nil {
 				r.box, r.ctx, r.cancel, r.tracker, r.cfg, r.spec, r.active = rolled.box, rolled.ctx, rolled.cancel, rolled.tracker, oldCfg, oldSpec, activeUsers(oldCfg, now)
 				r.target = oldTarget
@@ -460,24 +463,19 @@ func (r *Runtime) diffChanges(desired map[string]activeUser) []Change {
 	return out
 }
 
-func quotaLimits(cfg *Config) map[string]*quotaLimit {
-	wildcard := make(map[[16]byte]*quotaLimit)
-	specific := make(map[string]*quotaLimit)
+// A fresh snapshot may predate unreported traffic. Never replenish a
+// reservation when credentials rotate or listeners are rebuilt.
+func quotaLimits(cfg *Config, grants map[[16]byte]*quotaLimit) map[string]*quotaLimit {
 	for _, quota := range cfg.Quotas {
-		limit := newQuotaLimit(quota.Units)
-		if quota.Principal == ([16]byte{}) {
-			wildcard[quota.Entitlement] = limit
+		if existing := grants[quota.ID]; existing != nil {
+			existing.constrain(quota.Units)
 		} else {
-			specific[string(quota.Entitlement[:])+string(quota.Principal[:])] = limit
+			grants[quota.ID] = newQuotaLimit(quota.Units)
 		}
 	}
 	out := make(map[string]*quotaLimit, len(cfg.Users))
 	for _, user := range cfg.Users {
-		limit := specific[string(user.Entitlement[:])+string(user.Principal[:])]
-		if limit == nil {
-			limit = wildcard[user.Entitlement]
-		}
-		if limit != nil {
+		if limit := grants[user.Grant]; limit != nil {
 			out[user.Key] = limit
 		}
 	}

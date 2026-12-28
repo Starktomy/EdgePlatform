@@ -102,8 +102,12 @@ func (w *Worker) executeSingbox(ctx context.Context, req *local.ExecuteRequest, 
 		var err error
 		changes, err = w.singbox.Apply(cfg.singbox, w.target, now)
 		if err != nil {
-			w.singbox.Close()
-			w.singbox = nil
+			// Apply can already have restored the previous listener set.
+			// Preserve it when it still serves the last committed revision.
+			if !w.singbox.Active(time.Now()) {
+				w.singbox.Close()
+				w.singbox = nil
+			}
 			result.ErrorCode = "singbox_failed"
 			return result, nil
 		}

@@ -359,3 +359,58 @@ func TestParserRejectsWrongProtocol(t *testing.T) {
 		t.Fatal("unknown protocol accepted")
 	}
 }
+
+func TestGrantSelectionExpiryAndReloadBudget(t *testing.T) {
+	dir := t.TempDir()
+	cfg, fp, _ := testConfig(t, dir, freePort(t), true)
+	target := netipAddrPortFromPort(freePort(t))
+	plan := buildPlanForTest(t, cfg, fp)
+	specific := testGrant(plan.Access.Grants[0].EntitlementId)
+	specific.Id[0] = 3
+	specific.PrincipalId = plan.Access.Upsert[0].PrincipalId
+	specific.ReservedUnits = 10
+	specific.ValidUntilMs = time.Now().Add(2 * time.Minute).UnixMilli()
+	plan.Access.Grants = append(plan.Access.Grants, specific)
+	cfg, err := ParseConfig(plan, plan.Access.AssignmentId, 1, cfg.Until.UnixMilli(), cfg.Until, dir, target, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := cfg.Users[0]
+	if user.Grant != [16]byte(specific.Id) || user.Until.UnixMilli() != specific.ValidUntilMs {
+		t.Fatal("principal grant not selected or expiry ignored")
+	}
+	r, err := New(cfg, target, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if !r.tracker.limitFor(user.Key).take(7) {
+		t.Fatal("initial budget")
+	}
+	for _, port := range []uint16{cfg.Inbounds[0].Port, freePort(t)} {
+		next := *cfg
+		next.Inbounds = append([]Inbound{}, cfg.Inbounds...)
+		next.Inbounds[0].Port = port
+		if _, err = r.Apply(&next, target, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if limit := r.tracker.limitFor(user.Key); limit == nil || limit.take(4) || limit.remaining.Load() != 3 {
+			t.Fatal("snapshot replenished a partially consumed grant")
+		}
+	}
+
+	unavailable, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unavailable.Close()
+	rejected := *cfg
+	rejected.Inbounds = append([]Inbound{}, cfg.Inbounds...)
+	rejected.Inbounds[0].Port = uint16(unavailable.Addr().(*net.TCPAddr).Port)
+	if _, err = r.Apply(&rejected, target, time.Now()); err == nil || !r.Active(time.Now()) {
+		t.Fatal("failed replacement lost previous runtime")
+	}
+	if limit := r.tracker.limitFor(user.Key); limit == nil || limit.remaining.Load() != 3 {
+		t.Fatal("rollback replenished quota")
+	}
+}

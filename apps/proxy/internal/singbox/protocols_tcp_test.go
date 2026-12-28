@@ -347,8 +347,17 @@ func TestNaiveRealConnection(t *testing.T) {
 	}
 	_ = badResponse.Body.Close()
 	_ = badWriter.Close()
-	if stats := server.Stats(cfg.Users[0].Key); stats.Up == 0 || stats.Down == 0 {
-		t.Fatalf("naive stats = %+v", stats)
+	// The HTTP/2 client can read the echo while Flush is still returning
+	// on the server. The tracker counts bytes only after a successful Write.
+	for deadline := time.Now().Add(time.Second); ; {
+		stats := server.Stats(cfg.Users[0].Key)
+		if stats.Up == 8 && stats.Down == 8 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("naive stats = %+v", stats)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

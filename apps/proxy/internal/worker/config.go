@@ -141,13 +141,19 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 	specific := make(map[string]*quotaLimit)
 	wildcardGrant := make(map[string][]byte)
 	specificGrant := make(map[string][]byte)
+	expiries := map[[16]byte]time.Time{}
 	for _, grant := range a.Grants {
 		if grant == nil || len(grant.Id) != 16 || len(grant.EntitlementId) != 16 ||
 			len(grant.PeriodId) != 16 || grant.ReservedUnits == 0 ||
-			grant.ValidUntilMs <= time.Now().UnixMilli() || grant.PolicyRevision == 0 ||
+			grant.ValidUntilMs <= 0 || !restore && grant.ValidUntilMs <= time.Now().UnixMilli() || grant.PolicyRevision == 0 ||
 			len(grant.PrincipalId) != 0 && len(grant.PrincipalId) != 16 {
 			return nil, errInvalid
 		}
+		grantID := [16]byte(grant.Id)
+		if _, exists := expiries[grantID]; exists || grantID == ([16]byte{}) {
+			return nil, errInvalid
+		}
+		expiries[grantID] = time.UnixMilli(grant.ValidUntilMs)
 		limit := w.quotaFor(grant.Id, grant.ReservedUnits)
 		if len(grant.PrincipalId) == 0 {
 			if wildcard[string(grant.EntitlementId)] != nil {
@@ -194,6 +200,9 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		}
 		if u.quota == nil {
 			continue
+		}
+		if expires := expiries[u.grant]; expires.Before(u.until) {
+			u.until = expires
 		}
 		if cfg.until.Before(u.until) {
 			u.until = cfg.until

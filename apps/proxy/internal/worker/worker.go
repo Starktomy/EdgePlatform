@@ -114,7 +114,7 @@ func (w *Worker) keep(c *connection, cfg *configuration, now time.Time) bool {
 		return false
 	}
 	a := cfg.byPrincipal[c.account.principal]
-	return c.account.valid(now) && c.account.same(a) && a.valid(now) && cfg.ports[c.listener.Addr().String()] == w.protocol(c.listener)
+	return c.account.valid(now) && c.account.same(a) && c.account.grant == a.grant && a.valid(now) && cfg.ports[c.listener.Addr().String()] == w.protocol(c.listener)
 }
 
 func (w *Worker) activate(cfg *configuration, listeners map[string]net.Listener) {
@@ -248,8 +248,9 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	if proto.Equal(req, w.request) {
 		return w.result, nil
 	}
-	if w.singbox != nil {
-		_ = w.captureUsageLocked(time.Now())
+	if err = w.captureUsageLocked(time.Now()); err != nil {
+		result.ErrorCode = "usage_persist_failed"
+		return result, nil
 	}
 	if cfg.singbox != nil {
 		return w.executeSingbox(ctx, req, cfg, result)
@@ -280,7 +281,7 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	evidence := &access.AccessEvidence{AccessRevision: i.Desired.Revision, ActiveDigest: i.Desired.ContentSha256}
 	if w.config != nil {
 		for id, a := range w.config.byPrincipal {
-			if b := cfg.byPrincipal[id]; a.same(b) && b.valid(now) {
+			if b := cfg.byPrincipal[id]; a.same(b) && a.grant == b.grant && b.valid(now) {
 				continue
 			}
 			change := &access.CredentialResult{CredentialId: a.credential, Generation: a.generation, NewAdmissionsBlocked: true, Applied: true}

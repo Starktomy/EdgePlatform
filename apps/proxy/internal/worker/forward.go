@@ -143,13 +143,14 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 		return
 	}
 	c.upstream = up
+	quota := c.account.quota
 	w.mu.Unlock()
 	_ = c.client.SetDeadline(time.Time{})
 	upWriter := io.Writer(up)
 	downWriter := io.Writer(c.client)
 	if c.meter != nil {
-		upWriter = countingWriter{writer: up, counter: c.meter, quota: c.account.quota, upload: true}
-		downWriter = countingWriter{writer: c.client, counter: c.meter, quota: c.account.quota}
+		upWriter = countingWriter{writer: up, counter: c.meter, quota: quota, upload: true}
+		downWriter = countingWriter{writer: c.client, counter: c.meter, quota: quota}
 	}
 	if protocol == "socks5" {
 		if !socksReply(c.client, 0) {

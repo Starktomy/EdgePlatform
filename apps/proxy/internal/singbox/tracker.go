@@ -42,6 +42,15 @@ func (q *quotaLimit) take(n int) bool {
 	}
 }
 
+func (q *quotaLimit) constrain(units uint64) {
+	for {
+		remaining := q.remaining.Load()
+		if remaining <= units || q.remaining.CompareAndSwap(remaining, units) {
+			return
+		}
+	}
+}
+
 func (q *quotaLimit) refund(n int) {
 	if n > 0 {
 		q.remaining.Add(uint64(n))
@@ -113,7 +122,11 @@ func (t *Tracker) limitFor(owner string) *quotaLimit {
 	if key := t.aliases[owner]; key != "" {
 		owner = key
 	}
-	return t.limits[owner]
+	limit := t.limits[owner]
+	if limit == nil && len(t.limits) > 0 {
+		return &quotaLimit{}
+	}
+	return limit
 }
 
 func (t *Tracker) canonical(login string) string {
