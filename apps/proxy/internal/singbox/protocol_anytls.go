@@ -20,7 +20,7 @@ func (anyTLSHandler) ListenerTransport() artifact.Listener_Transport {
 	return artifact.Listener_TCP
 }
 
-func (anyTLSHandler) UpdatesSupported() bool { return false }
+func (anyTLSHandler) UpdatesSupported() bool { return true }
 
 func (anyTLSHandler) RegisterInbound(registry *inbound.Registry) {
 	anytls.RegisterInbound(registry)

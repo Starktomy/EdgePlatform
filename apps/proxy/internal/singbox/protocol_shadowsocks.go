@@ -33,7 +33,7 @@ func (shadowsocksHandler) SupportsListenerTransport(t artifact.Listener_Transpor
 	return t == artifact.Listener_TCP || t == artifact.Listener_UDP
 }
 
-func (shadowsocksHandler) UpdatesSupported() bool { return false }
+func (shadowsocksHandler) UpdatesSupported() bool { return true }
 
 func (shadowsocksHandler) RegisterInbound(registry *inbound.Registry) {
 	shadowsocks.RegisterInbound(registry)

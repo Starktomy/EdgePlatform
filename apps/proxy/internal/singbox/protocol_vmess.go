@@ -18,7 +18,7 @@ func (vmessHandler) ListenerTransport() artifact.Listener_Transport {
 	return artifact.Listener_TCP
 }
 
-func (vmessHandler) UpdatesSupported() bool { return false }
+func (vmessHandler) UpdatesSupported() bool { return true }
 
 func (vmessHandler) RegisterInbound(registry *inbound.Registry) {
 	vmess.RegisterInbound(registry)
