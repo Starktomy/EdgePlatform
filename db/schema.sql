@@ -1173,6 +1173,30 @@ CREATE TABLE machine_inventory (
   FOREIGN KEY(machine_id) REFERENCES machines(id)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
+-- @model fleet MachineWorkerHealth 节点工作进程最近一次健康探测
+CREATE TABLE machine_worker_health (
+  machine_id BINARY(16) NOT NULL,
+  module SMALLINT UNSIGNED NOT NULL,
+  reachable BOOLEAN NOT NULL,
+  ready BOOLEAN NOT NULL,
+  build_id VARCHAR(128) NOT NULL,
+  features JSON NOT NULL,
+  active_resource_id BINARY(16),
+  active_assignment_id BINARY(16),
+  active_revision BIGINT UNSIGNED,
+  active_digest BINARY(32),
+  reason_code VARCHAR(64) NOT NULL,
+  last_probe_unix_ms BIGINT UNSIGNED NOT NULL,
+  updated_at DATETIME(6) NOT NULL,
+  PRIMARY KEY(machine_id,module),
+  CHECK(module IN (3,4)),
+  CHECK(last_probe_unix_ms>0),
+  CHECK(active_revision IS NULL OR active_revision>0),
+  CHECK((active_resource_id IS NULL AND active_assignment_id IS NULL AND active_revision IS NULL AND active_digest IS NULL)
+    OR (active_resource_id IS NOT NULL AND active_assignment_id IS NOT NULL AND active_revision IS NOT NULL AND active_digest IS NOT NULL)),
+  FOREIGN KEY(machine_id) REFERENCES machines(id)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
 -- @model fleet Assignment 资源到机器的一次副本部署
 CREATE TABLE assignments (
   id BINARY(16) PRIMARY KEY,

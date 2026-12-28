@@ -16004,6 +16004,13 @@
           },
           "capacity": {
             "$ref": "#/components/schemas/MachineCapacity"
+          },
+          "modules": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/MachineWorkerHealth"
+            }
           }
         },
         "required": [
@@ -19956,6 +19963,63 @@
         "required": [
           "site_revision",
           "state"
+        ]
+      },
+      "MachineWorkerHealth": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "module": {
+            "type": "string",
+            "enum": [
+              "cdn",
+              "proxy"
+            ]
+          },
+          "reachable": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "build_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "features": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "active_revision": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "active_content_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "reason_code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "last_probe_unix_ms": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "module",
+          "reachable",
+          "ready",
+          "features",
+          "last_probe_unix_ms"
         ]
       }
     },

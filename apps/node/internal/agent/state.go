@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 
@@ -49,6 +50,8 @@ type store struct {
 	proxyDir          string
 	cdnDir            string
 	telemetrySequence atomic.Uint64
+	healthMu          sync.RWMutex
+	workerTargets     map[pb.Module]*pb.Target
 	state
 }
 
@@ -81,6 +84,7 @@ func openStore(dir string, create bool) (*store, error) {
 		f.Close()
 		return nil, err
 	}
+	s.rememberLoadedTargets()
 	return s, nil
 }
 

@@ -122,6 +122,11 @@ def test_fleet(directory, console, browser, staff, code):
             assert capacity['memory_used_bytes'] <= inventory['memory_total_bytes']
             assert capacity['disk_used_bytes'] <= inventory['disk_total_bytes']
             if cdn:
+                telemetry = wait_for(read, lambda m: any(
+                    worker.get('module') == 'cdn' and worker.get('reachable')
+                    for worker in m.get('modules', [])), timeout=15)
+                cdn_worker, = [worker for worker in telemetry['modules'] if worker.get('module') == 'cdn']
+                assert cdn_worker['ready'] is False and isinstance(cdn_worker['last_probe_unix_ms'], int)
                 cdn.exercise()
             # Stop only the replica launched by this invocation of tools/dev.sh.
             index, = [n for n in (1, 2) if 'owner ' + online['owner_api'] in

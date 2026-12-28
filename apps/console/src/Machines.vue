@@ -17,6 +17,7 @@ type Machine = {
   capabilities?: string[]
   inventory?: Inventory
   capacity?: Capacity
+  modules?: WorkerHealth[]
 }
 type Inventory = {
   hostname: string
@@ -36,6 +37,17 @@ type Capacity = {
   memory_used_bytes: number
   disk_used_bytes: number
   open_fds: number
+}
+type WorkerHealth = {
+  module: 'cdn' | 'proxy'
+  reachable: boolean
+  ready: boolean
+  build_id?: string
+  features: string[]
+  active_revision?: string
+  active_content_sha256?: string
+  reason_code?: string
+  last_probe_unix_ms: number
 }
 type Token = { id: string; value: string; expires_at: string; endpoints: string[] }
 type Receipt = { resource_id: string }
@@ -68,6 +80,19 @@ function cpuPercent(m: Machine) {
   return Math.min(100, Math.round(m.capacity.cpu_millis * 100 / (m.inventory.logical_cpus * 1000)))
 }
 function visibleCapabilities(m: Machine) { return m.capabilities ?? [] }
+const moduleLabels: Record<string, string> = { cdn: 'CDN', proxy: '代理' }
+const workerStates: Record<string, string> = { ready: '正常', degraded: '未就绪', down: '不可达' }
+const workerReasons: Record<string, string> = {
+  worker_unavailable: '工作进程不可达', module_mismatch: '工作进程模块不匹配',
+  invalid_capability: '能力信息无效', target_unknown: '尚未取得活动目标',
+  probe_timeout: '健康探测超时', status_unavailable: '状态接口不可用',
+  invalid_status: '状态信息无效', not_serving: '尚无可用配置', not_ready: '尚未就绪'
+}
+function moduleLabel(value: string) { return moduleLabels[value] ?? value }
+function workerState(value: WorkerHealth) { return value.ready ? 'ready' : value.reachable ? 'degraded' : 'down' }
+function workerStateLabel(value: WorkerHealth) { return workerStates[workerState(value)] ?? workerState(value) }
+function workerReason(value: string) { return workerReasons[value] ?? value }
+function lastProbe(ms: number) { return localTime(new Date(ms).toISOString()) }
 const props = defineProps<{ csrf: string }>()
 const emit = defineEmits<{ expired: [] }>()
 const base = '/api/v1/admin/machines'
@@ -221,6 +246,16 @@ function confirmRevoke() {
             <span v-else>—</span>
           </td>
           <td data-label="系统与资源">
+            <div v-if="m.modules?.length" class="worker-health" aria-label="工作进程状态">
+              <div v-for="worker in m.modules" :key="worker.module" class="worker-row">
+                <div class="worker-head"><b>{{ moduleLabel(worker.module) }}</b>
+                  <span class="tag" :class="workerState(worker)">{{ workerStateLabel(worker) }}</span>
+                </div>
+                <div class="worker-meta">{{ worker.build_id || '版本未知' }}<template v-if="worker.active_revision"> · 生效 v{{ worker.active_revision }}</template></div>
+                <div v-if="worker.reason_code" class="worker-reason">{{ workerReason(worker.reason_code) }}</div>
+                <div class="worker-time">探测于 {{ lastProbe(worker.last_probe_unix_ms) }}</div>
+              </div>
+            </div>
             <div v-if="m.inventory" class="telemetry">
               <div class="resource-head"><b>{{ m.inventory.hostname }}</b>
                 <span>{{ m.inventory.os }}/{{ m.inventory.arch }} · {{ m.inventory.agent_version }}</span></div>
@@ -318,6 +353,14 @@ td { white-space: normal; }
 .meter { height: 5px; overflow: hidden; background: #e0eaf0; border-radius: 999px; }
 .meter i { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
 .telemetry p { margin: 3px 0 0; font-size: 13px; }
+.worker-health { display: grid; gap: 6px; margin-bottom: 10px; padding-bottom: 9px; border-bottom: 1px solid #dbe6ed; }
+.worker-row { display: grid; gap: 2px; }
+.worker-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.worker-meta, .worker-time { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.worker-reason { color: #9b4b00; font-size: 12px; overflow-wrap: anywhere; }
+.worker-health .ready { background: #e5f7f1; color: #016152; }
+.worker-health .degraded { background: #fff3d6; color: #805900; }
+.worker-health .down { background: #fde8eb; color: #ad2738; }
 .online { background: #e5f7f1; color: #016152; }
 .unknown, .revoked { background: #eef1f4; color: var(--muted); }
 dialog { border: none; padding: 24px; border-radius: 14px; max-width: min(440px, 90%); color: var(--ink); }
@@ -328,5 +371,6 @@ dialog label { margin: 20px 0; }
   .actions { justify-content: flex-end; }
   .telemetry { min-width: 0; }
   .resource-head span, .cpu-model, .resource-foot { font-size: 13px; }
+  .worker-meta, .worker-time, .worker-reason { font-size: 13px; }
 }
 </style>

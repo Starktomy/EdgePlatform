@@ -84,20 +84,35 @@ func TestMachineTelemetryInventoryAndCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	resource, assignment := fleetRandom(16), fleetRandom(16)
+	_, err = db.ExecContext(ctx, `INSERT INTO machine_worker_health
+ (machine_id,module,reachable,ready,build_id,features,active_resource_id,active_assignment_id,
+  active_revision,active_digest,reason_code,last_probe_unix_ms,updated_at)
+ VALUES(?,3,1,1,'edge-cdn-test',JSON_ARRAY('cdn_https_v1','http2'),?,?,5,?,'',UNIX_TIMESTAMP(NOW(3))*1000,UTC_TIMESTAMP(6)),
+       (?,4,1,0,'forward-test',JSON_ARRAY('http','socks5'),NULL,NULL,NULL,NULL,'not_serving',UNIX_TIMESTAMP(NOW(3))*1000,UTC_TIMESTAMP(6))`,
+		machine, resource, assignment, fleetRandom(32), machine)
+	if err != nil {
+		t.Fatal(err)
+	}
 	got, err := service.Machine(ctx, machineHex)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got.Capabilities) != 2 || got.Capabilities[0] != "cdn_https_v1" || got.Inventory == nil ||
 		got.Inventory.Hostname != "host-a" || got.Inventory.LogicalCPUs != 8 || got.Capacity == nil ||
-		got.Capacity.CPUMillis != 1250 || got.Capacity.MemoryUsedBytes != 262144 || got.Capacity.OpenFDs != 37 {
+		got.Capacity.CPUMillis != 1250 || got.Capacity.MemoryUsedBytes != 262144 || got.Capacity.OpenFDs != 37 ||
+		len(got.Modules) != 2 || got.Modules[0].Module != "cdn" || !got.Modules[0].Reachable || !got.Modules[0].Ready ||
+		got.Modules[0].BuildID != "edge-cdn-test" || len(got.Modules[0].Features) != 2 ||
+		got.Modules[0].ActiveRevision != "5" || len(got.Modules[0].ActiveContentSHA256) != 64 ||
+		got.Modules[1].Module != "proxy" || got.Modules[1].Ready || got.Modules[1].ReasonCode != "not_serving" {
 		t.Fatalf("machine telemetry = %+v", got)
 	}
 	items, err := service.Machines(ctx, "", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || items[0].Inventory == nil || items[0].Capacity == nil || items[0].ID != machineHex {
+	if len(items) != 1 || items[0].Inventory == nil || items[0].Capacity == nil || items[0].ID != machineHex ||
+		len(items[0].Modules) != 2 {
 		t.Fatalf("machine list telemetry = %+v", items)
 	}
 }

@@ -164,6 +164,36 @@ CHECK(logical_cpus BETWEEN 1 AND 4096)
 FOREIGN KEY(machine_id) REFERENCES machines(id)
 ```
 
+## MachineWorkerHealth · 节点工作进程最近一次健康探测
+
+表 `machine_worker_health`
+
+| 字段 | 含义 | SQL 定义 | Go 类型 |
+| --- | --- | --- | --- |
+| `machine_id` | 物理或虚拟设备 | `BINARY(16) NOT NULL` | `[]byte` |
+| `module` | 执行模块 | `SMALLINT UNSIGNED NOT NULL` | `uint16` |
+| `reachable` | 工作进程是否可达 | `BOOLEAN NOT NULL` | `bool` |
+| `ready` | 就绪标志 | `BOOLEAN NOT NULL` | `bool` |
+| `build_id` | 工作进程构建标识 | `VARCHAR(128) NOT NULL` | `string` |
+| `features` | 工作进程能力列表 | `JSON NOT NULL` | `json.RawMessage` |
+| `active_resource_id` | 生效资源 | `BINARY(16)` | `[]byte` |
+| `active_assignment_id` | 生效副本 | `BINARY(16)` | `[]byte` |
+| `active_revision` | 已确认的生效版本 | `BIGINT UNSIGNED` | `*uint64` |
+| `active_digest` | 生效摘要 | `BINARY(32)` | `[]byte` |
+| `reason_code` | 诊断代码 | `VARCHAR(64) NOT NULL` | `string` |
+| `last_probe_unix_ms` | 最近探测时间毫秒 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
+| `updated_at` | 最近更新时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+
+```sql
+PRIMARY KEY(machine_id,module)
+CHECK(module IN (3,4))
+CHECK(last_probe_unix_ms>0)
+CHECK(active_revision IS NULL OR active_revision>0)
+CHECK((active_resource_id IS NULL AND active_assignment_id IS NULL AND active_revision IS NULL AND active_digest IS NULL)
+OR (active_resource_id IS NOT NULL AND active_assignment_id IS NOT NULL AND active_revision IS NOT NULL AND active_digest IS NOT NULL))
+FOREIGN KEY(machine_id) REFERENCES machines(id)
+```
+
 ## Assignment · 资源到机器的一次副本部署
 
 表 `assignments`

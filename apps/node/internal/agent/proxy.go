@@ -201,6 +201,7 @@ func (s *store) startWorker(ctx context.Context, client pb.MachineControlClient,
 	if err := s.save(); err != nil {
 		return false, err
 	}
+	s.rememberWorkerTarget(i.Desired.Target)
 	job := workerJob{i, session, dir, s.MachineID, s.Seed}
 	go func() {
 		result, err := applyWorker(ctx, client, job)

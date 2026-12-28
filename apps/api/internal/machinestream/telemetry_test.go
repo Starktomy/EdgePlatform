@@ -2,6 +2,7 @@ package machinestream
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,16 +12,25 @@ import (
 )
 
 func telemetrySample(boot []byte, sequence uint64) *pb.Telemetry {
+	now := time.Now().UnixMilli()
+	cdnTarget := &pb.Target{Module: pb.Module_CDN, ResourceId: random(16), AssignmentId: random(16)}
 	return &pb.Telemetry{
 		BootId:          boot,
 		Sequence:        sequence,
-		SampledAtUnixMs: time.Now().UnixMilli(),
+		SampledAtUnixMs: now,
 		Inventory: &pb.Inventory{Hostname: "edge-test", Os: "linux", Arch: "amd64",
 			AgentVersion: "edge-node/0.1", LogicalCpus: 4, CpuModel: "test cpu",
 			MemoryTotalBytes: 4096, DiskTotalBytes: 8192},
 		Resources: &pb.ResourceUsage{CpuMillis: 500, MemoryUsedBytes: 1024, MemoryAvailableBytes: 3072,
 			DiskUsedBytes: 2048, DiskAvailableBytes: 6144, OpenFds: 42,
 			Load1Milli: 100, Load5Milli: 200, Load15Milli: 300},
+		Health: []*pb.Health{
+			{Module: pb.Module_CDN, Reachable: true, Ready: true, BuildId: "edge-cdn-test",
+				Features: []string{"cdn_https_v1", "http2"}, Active: &pb.Version{Target: cdnTarget, Revision: 2, ContentSha256: random(32)},
+				LastProbeUnixMs: now},
+			{Module: pb.Module_PROXY, Reachable: true, Ready: false, BuildId: "forward-test",
+				Features: []string{"http", "socks5"}, ReasonCode: "not_serving", LastProbeUnixMs: now},
+		},
 	}
 }
 
@@ -48,6 +58,16 @@ func TestTelemetryValidation(t *testing.T) {
 		func(v *pb.Telemetry) { v.Resources.Load1Milli = 1_000_001 },
 		func(v *pb.Telemetry) { v.Inventory = nil },
 		func(v *pb.Telemetry) { v.Resources = nil },
+		func(v *pb.Telemetry) { v.Health[0].Module = pb.Module_ROUTING },
+		func(v *pb.Telemetry) { v.Health[1].Module = pb.Module_CDN },
+		func(v *pb.Telemetry) { v.Health[0].Active = nil },
+		func(v *pb.Telemetry) { v.Health[0].Reachable = false },
+		func(v *pb.Telemetry) { v.Health[0].ReasonCode = "bad reason" },
+		func(v *pb.Telemetry) { v.Health[0].BuildId = strings.Repeat("x", 129) },
+		func(v *pb.Telemetry) { v.Health[0].Features = make([]string, 17) },
+		func(v *pb.Telemetry) { v.Health[0].Features = []string{"cdn_https_v1", "cdn_https_v1"} },
+		func(v *pb.Telemetry) { v.Health[0].LastProbeUnixMs = time.Now().Add(-10 * time.Minute).UnixMilli() },
+		func(v *pb.Telemetry) { v.Health[0].Active.Target.Module = pb.Module_PROXY },
 		func(v *pb.Telemetry) {
 			v.Health = []*pb.Health{{Active: &pb.Version{Target: &pb.Target{Module: pb.Module_CDN,
 				ResourceId: random(16)[:15], AssignmentId: random(16)}, Revision: 1, ContentSha256: random(32)}}}
@@ -74,6 +94,20 @@ func TestTelemetryBindingDeduplicationAndCapabilities(t *testing.T) {
 	}
 	f.count(1, "SELECT COUNT(*) FROM machine_inventory")
 	f.count(1, "SELECT COUNT(*) FROM capacity_samples")
+	f.count(2, "SELECT COUNT(*) FROM machine_worker_health")
+	var build string
+	var reachable, ready bool
+	var features []byte
+	var revision, reason string
+	must(t, f.db.QueryRowContext(f.ctx, `SELECT build_id,reachable,ready,features,
+ COALESCE(CAST(active_revision AS CHAR),''),reason_code FROM machine_worker_health WHERE module=3`).
+		Scan(&build, &reachable, &ready, &features, &revision, &reason))
+	var featureList []string
+	must(t, json.Unmarshal(features, &featureList))
+	if build != "edge-cdn-test" || !reachable || !ready || len(featureList) != 2 || revision != "2" || reason != "" {
+		t.Fatalf("worker health row: build=%q reachable=%v ready=%v features=%v revision=%q reason=%q",
+			build, reachable, ready, featureList, revision, reason)
+	}
 	seen, err = s.ReportTelemetry(f.ctx, f.machine, f.cert, first)
 	must(t, err)
 	if seen != 1 {
@@ -88,12 +122,31 @@ func TestTelemetryBindingDeduplicationAndCapabilities(t *testing.T) {
 	if seen != 2 {
 		t.Fatalf("new sequence = %d", seen)
 	}
+	third := telemetrySample(boot, 3)
+	third.SampledAtUnixMs += 2000
+	third.Health = third.Health[:1]
+	seen, err = s.ReportTelemetry(f.ctx, f.machine, f.cert, third)
+	must(t, err)
+	if seen != 3 {
+		t.Fatalf("changed health sequence = %d", seen)
+	}
+	f.count(1, "SELECT COUNT(*) FROM machine_worker_health")
+	seen, err = s.ReportTelemetry(f.ctx, f.machine, f.cert, &pb.Telemetry{
+		BootId: boot, Sequence: 4, SampledAtUnixMs: time.Now().UnixMilli(),
+		Health: []*pb.Health{{Module: pb.Module_PROXY, Reachable: false, ReasonCode: "worker_unavailable",
+			LastProbeUnixMs: time.Now().UnixMilli()}},
+	})
+	must(t, err)
+	if seen != 4 {
+		t.Fatalf("health-only sequence = %d", seen)
+	}
+	f.count(1, "SELECT COUNT(*) FROM machine_worker_health")
 	seen, err = s.ReportTelemetry(f.ctx, f.machine, f.cert, prev)
 	must(t, err)
-	if seen != 2 {
+	if seen != 3 {
 		t.Fatalf("stale sequence acknowledgment = %d", seen)
 	}
-	f.count(2, "SELECT COUNT(*) FROM capacity_samples")
+	f.count(3, "SELECT COUNT(*) FROM capacity_samples")
 
 	// A different boot resets the sequence namespace and replaces only the
 	// latest inventory. Historical samples remain available for observation.
@@ -105,7 +158,7 @@ func TestTelemetryBindingDeduplicationAndCapabilities(t *testing.T) {
 		t.Fatalf("reboot sequence = %d", seen)
 	}
 	f.count(1, "SELECT COUNT(*) FROM machine_inventory")
-	f.count(3, "SELECT COUNT(*) FROM capacity_samples")
+	f.count(4, "SELECT COUNT(*) FROM capacity_samples")
 
 	_, err = s.ReportTelemetry(f.ctx, random(16), f.cert, telemetrySample(boot, 3))
 	if status.Code(err) != codes.Unauthenticated {

@@ -1,0 +1,226 @@
+package agent
+
+import (
+	"context"
+	"net"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	pb "edge.local/platform/contracts/gen/control/v1"
+	local "edge.local/platform/contracts/gen/local/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+)
+
+const (
+	workerProbeTimeout = 2 * time.Second
+	maxWorkerFeatures  = 16
+)
+
+var workerFeatureAllowlist = map[pb.Module]map[string]bool{
+	pb.Module_PROXY: {
+		"http": true, "socks5": true, "tcp": true, "udp": true,
+		"loopback_only": true, "disconnect": true, "accounting": true,
+	},
+	pb.Module_CDN: {
+		"cdn_https_v1": true, "http2": true, "tls": true,
+		"cache_memory": true, "cache_disk": true, "websocket": true,
+	},
+}
+
+func cloneTarget(target *pb.Target) *pb.Target {
+	if target == nil {
+		return nil
+	}
+	return &pb.Target{
+		Module:       target.Module,
+		ResourceId:   append([]byte(nil), target.ResourceId...),
+		AssignmentId: append([]byte(nil), target.AssignmentId...),
+	}
+}
+
+func (s *store) rememberLoadedTargets() {
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	s.workerTargets = make(map[pb.Module]*pb.Target)
+	for _, worker := range []*workerState{s.Proxy, s.CDN} {
+		if worker == nil || worker.Latest == nil || worker.Latest.Desired == nil || worker.Latest.Desired.Target == nil {
+			continue
+		}
+		target := worker.Latest.Desired.Target
+		s.workerTargets[target.Module] = cloneTarget(target)
+	}
+}
+
+func (s *store) rememberWorkerTarget(target *pb.Target) {
+	if target == nil {
+		return
+	}
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	if s.workerTargets == nil {
+		s.workerTargets = make(map[pb.Module]*pb.Target)
+	}
+	s.workerTargets[target.Module] = cloneTarget(target)
+}
+
+func (s *store) workerTarget(module pb.Module) *pb.Target {
+	s.healthMu.RLock()
+	defer s.healthMu.RUnlock()
+	return cloneTarget(s.workerTargets[module])
+}
+
+func validHealthVersion(v *pb.Version, module pb.Module) bool {
+	return v != nil && v.Target != nil && v.Target.Module == module &&
+		len(v.Target.ResourceId) == 16 && len(v.Target.AssignmentId) == 16 &&
+		v.Revision > 0 && len(v.ContentSha256) == 32
+}
+
+func probeReason(value string) string {
+	if value == "" {
+		return ""
+	}
+	if len(value) > 64 || !utf8.ValidString(value) {
+		return "not_ready"
+	}
+	for _, r := range value {
+		if !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9') && r != '_' {
+			return "not_ready"
+		}
+	}
+	return value
+}
+
+func probeText(value string, limit int) (string, bool) {
+	if !utf8.ValidString(value) || value == "" || len([]rune(value)) > limit || strings.TrimSpace(value) != value ||
+		strings.IndexFunc(value, unicode.IsControl) >= 0 {
+		return "", false
+	}
+	return value, true
+}
+
+func probeFeatures(module pb.Module, reported []string) []string {
+	allowed := workerFeatureAllowlist[module]
+	seen := make(map[string]bool)
+	out := make([]string, 0, min(len(reported), maxWorkerFeatures))
+	for _, feature := range reported {
+		if !allowed[feature] || seen[feature] {
+			continue
+		}
+		seen[feature] = true
+		out = append(out, feature)
+		if len(out) == maxWorkerFeatures {
+			break
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s *store) probeWorkerHealth(ctx context.Context, module pb.Module, dir string) *pb.Health {
+	health := &pb.Health{Module: module, LastProbeUnixMs: time.Now().UnixMilli()}
+	if dir == "" {
+		return nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, workerProbeTimeout)
+	defer cancel()
+	socket := filepath.Join(dir, "worker.sock")
+	conn, err := grpc.NewClient("passthrough:///edge-worker-health",
+		grpc.WithContextDialer(func(c context.Context, _ string) (net.Conn, error) {
+			return dialWorker(c, socket)
+		}),
+		grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDisableRetry(),
+		grpc.WithDisableServiceConfig(), grpc.WithNoProxy())
+	if err != nil {
+		health.ReasonCode = "worker_unavailable"
+		return health
+	}
+	defer conn.Close()
+	client := local.NewWorkloadClient(conn)
+	capabilities, err := client.Describe(probeCtx, &local.DescribeRequest{})
+	if err != nil {
+		if status.Code(err) == codes.DeadlineExceeded {
+			health.ReasonCode = "probe_timeout"
+		} else {
+			health.ReasonCode = "worker_unavailable"
+		}
+		return health
+	}
+	health.Reachable = true
+	if capabilities.GetModule() != module {
+		health.ReasonCode = "module_mismatch"
+		return health
+	}
+	buildID, ok := probeText(capabilities.GetBuildId(), 128)
+	if !ok {
+		health.ReasonCode = "invalid_capability"
+		return health
+	}
+	health.BuildId = buildID
+	health.Features = probeFeatures(module, capabilities.GetFeatures())
+	response, err := client.Status(probeCtx, &local.StatusRequest{Target: s.workerTarget(module)})
+	if err != nil {
+		switch status.Code(err) {
+		case codes.NotFound:
+			health.ReasonCode = "target_unknown"
+		case codes.DeadlineExceeded:
+			health.ReasonCode = "probe_timeout"
+		default:
+			health.ReasonCode = "status_unavailable"
+		}
+		return health
+	}
+	workerHealth := response.GetHealth()
+	if workerHealth == nil || workerHealth.Active != nil && !validHealthVersion(workerHealth.Active, module) {
+		health.ReasonCode = "invalid_status"
+		return health
+	}
+	health.Active = workerHealth.Active
+	health.Ready = workerHealth.Ready
+	health.ReasonCode = probeReason(workerHealth.ReasonCode)
+	if health.Ready && health.Active == nil {
+		health.Ready = false
+		health.ReasonCode = "invalid_status"
+	}
+	if !health.Ready && health.ReasonCode == "" {
+		health.ReasonCode = "not_ready"
+	}
+	health.LastProbeUnixMs = time.Now().UnixMilli()
+	return health
+}
+
+func (s *store) workerHealth(ctx context.Context) []*pb.Health {
+	type request struct {
+		module pb.Module
+		dir    string
+	}
+	requests := make([]request, 0, 2)
+	if s.proxyDir != "" {
+		requests = append(requests, request{pb.Module_PROXY, s.proxyDir})
+	}
+	if s.cdnDir != "" {
+		requests = append(requests, request{pb.Module_CDN, s.cdnDir})
+	}
+	if len(requests) == 0 {
+		return nil
+	}
+	results := make(chan *pb.Health, len(requests))
+	for _, item := range requests {
+		item := item
+		go func() { results <- s.probeWorkerHealth(ctx, item.module, item.dir) }()
+	}
+	health := make([]*pb.Health, 0, len(requests))
+	for range requests {
+		if result := <-results; result != nil {
+			health = append(health, result)
+		}
+	}
+	sort.Slice(health, func(i, j int) bool { return health[i].Module < health[j].Module })
+	return health
+}

@@ -2633,6 +2633,10 @@ type Health struct {
 	Ready           bool                   `protobuf:"varint,2,opt,name=ready,proto3" json:"ready,omitempty"`
 	ReasonCode      string                 `protobuf:"bytes,3,opt,name=reason_code,json=reasonCode,proto3" json:"reason_code,omitempty"`
 	LastProbeUnixMs int64                  `protobuf:"varint,4,opt,name=last_probe_unix_ms,json=lastProbeUnixMs,proto3" json:"last_probe_unix_ms,omitempty"`
+	Module          Module                 `protobuf:"varint,5,opt,name=module,proto3,enum=edge.control.v1.Module" json:"module,omitempty"`
+	BuildId         string                 `protobuf:"bytes,6,opt,name=build_id,json=buildId,proto3" json:"build_id,omitempty"`
+	Features        []string               `protobuf:"bytes,7,rep,name=features,proto3" json:"features,omitempty"`
+	Reachable       bool                   `protobuf:"varint,8,opt,name=reachable,proto3" json:"reachable,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -2693,6 +2697,34 @@ func (x *Health) GetLastProbeUnixMs() int64 {
 		return x.LastProbeUnixMs
 	}
 	return 0
+}
+
+func (x *Health) GetModule() Module {
+	if x != nil {
+		return x.Module
+	}
+	return Module_MODULE_UNSPECIFIED
+}
+
+func (x *Health) GetBuildId() string {
+	if x != nil {
+		return x.BuildId
+	}
+	return ""
+}
+
+func (x *Health) GetFeatures() []string {
+	if x != nil {
+		return x.Features
+	}
+	return nil
+}
+
+func (x *Health) GetReachable() bool {
+	if x != nil {
+		return x.Reachable
+	}
+	return false
 }
 
 type TelemetryAck struct {
@@ -2948,13 +2980,17 @@ const file_control_proto_rawDesc = "" +
 	"load1Milli\x12\x1f\n" +
 	"\vload5_milli\x18\b \x01(\rR\n" +
 	"load5Milli\x12!\n" +
-	"\fload15_milli\x18\t \x01(\rR\vload15Milli\"\x9e\x01\n" +
+	"\fload15_milli\x18\t \x01(\rR\vload15Milli\"\xa4\x02\n" +
 	"\x06Health\x120\n" +
 	"\x06active\x18\x01 \x01(\v2\x18.edge.control.v1.VersionR\x06active\x12\x14\n" +
 	"\x05ready\x18\x02 \x01(\bR\x05ready\x12\x1f\n" +
 	"\vreason_code\x18\x03 \x01(\tR\n" +
 	"reasonCode\x12+\n" +
-	"\x12last_probe_unix_ms\x18\x04 \x01(\x03R\x0flastProbeUnixMs\"<\n" +
+	"\x12last_probe_unix_ms\x18\x04 \x01(\x03R\x0flastProbeUnixMs\x12/\n" +
+	"\x06module\x18\x05 \x01(\x0e2\x17.edge.control.v1.ModuleR\x06module\x12\x19\n" +
+	"\bbuild_id\x18\x06 \x01(\tR\abuildId\x12\x1a\n" +
+	"\bfeatures\x18\a \x03(\tR\bfeatures\x12\x1c\n" +
+	"\treachable\x18\b \x01(\bR\treachable\"<\n" +
 	"\fTelemetryAck\x12,\n" +
 	"\x12last_seen_sequence\x18\x01 \x01(\x04R\x10lastSeenSequence*P\n" +
 	"\x06Module\x12\x16\n" +
@@ -3098,23 +3134,24 @@ var file_control_proto_depIdxs = []int32{
 	33, // 35: edge.control.v1.Telemetry.inventory:type_name -> edge.control.v1.Inventory
 	34, // 36: edge.control.v1.Telemetry.resources:type_name -> edge.control.v1.ResourceUsage
 	9,  // 37: edge.control.v1.Health.active:type_name -> edge.control.v1.Version
-	5,  // 38: edge.control.v1.MachineControl.Enroll:input_type -> edge.control.v1.Enrollment
-	6,  // 39: edge.control.v1.MachineControl.Renew:input_type -> edge.control.v1.Renewal
-	13, // 40: edge.control.v1.MachineControl.Connect:input_type -> edge.control.v1.NodeFrame
-	26, // 41: edge.control.v1.MachineControl.Fetch:input_type -> edge.control.v1.ArtifactRequest
-	28, // 42: edge.control.v1.MachineControl.ReportUsage:input_type -> edge.control.v1.UsageBatch
-	32, // 43: edge.control.v1.MachineControl.ReportTelemetry:input_type -> edge.control.v1.Telemetry
-	7,  // 44: edge.control.v1.MachineControl.Enroll:output_type -> edge.control.v1.Certificate
-	7,  // 45: edge.control.v1.MachineControl.Renew:output_type -> edge.control.v1.Certificate
-	14, // 46: edge.control.v1.MachineControl.Connect:output_type -> edge.control.v1.ControlFrame
-	27, // 47: edge.control.v1.MachineControl.Fetch:output_type -> edge.control.v1.Chunk
-	31, // 48: edge.control.v1.MachineControl.ReportUsage:output_type -> edge.control.v1.UsageAck
-	36, // 49: edge.control.v1.MachineControl.ReportTelemetry:output_type -> edge.control.v1.TelemetryAck
-	44, // [44:50] is the sub-list for method output_type
-	38, // [38:44] is the sub-list for method input_type
-	38, // [38:38] is the sub-list for extension type_name
-	38, // [38:38] is the sub-list for extension extendee
-	0,  // [0:38] is the sub-list for field type_name
+	0,  // 38: edge.control.v1.Health.module:type_name -> edge.control.v1.Module
+	5,  // 39: edge.control.v1.MachineControl.Enroll:input_type -> edge.control.v1.Enrollment
+	6,  // 40: edge.control.v1.MachineControl.Renew:input_type -> edge.control.v1.Renewal
+	13, // 41: edge.control.v1.MachineControl.Connect:input_type -> edge.control.v1.NodeFrame
+	26, // 42: edge.control.v1.MachineControl.Fetch:input_type -> edge.control.v1.ArtifactRequest
+	28, // 43: edge.control.v1.MachineControl.ReportUsage:input_type -> edge.control.v1.UsageBatch
+	32, // 44: edge.control.v1.MachineControl.ReportTelemetry:input_type -> edge.control.v1.Telemetry
+	7,  // 45: edge.control.v1.MachineControl.Enroll:output_type -> edge.control.v1.Certificate
+	7,  // 46: edge.control.v1.MachineControl.Renew:output_type -> edge.control.v1.Certificate
+	14, // 47: edge.control.v1.MachineControl.Connect:output_type -> edge.control.v1.ControlFrame
+	27, // 48: edge.control.v1.MachineControl.Fetch:output_type -> edge.control.v1.Chunk
+	31, // 49: edge.control.v1.MachineControl.ReportUsage:output_type -> edge.control.v1.UsageAck
+	36, // 50: edge.control.v1.MachineControl.ReportTelemetry:output_type -> edge.control.v1.TelemetryAck
+	45, // [45:51] is the sub-list for method output_type
+	39, // [39:45] is the sub-list for method input_type
+	39, // [39:39] is the sub-list for extension type_name
+	39, // [39:39] is the sub-list for extension extendee
+	0,  // [0:39] is the sub-list for field type_name
 }
 
 func init() { file_control_proto_init() }

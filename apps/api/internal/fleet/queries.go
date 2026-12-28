@@ -9,17 +9,18 @@ import (
 )
 
 type Machine struct {
-	ID           string     `json:"id"`
-	Name         string     `json:"name"`
-	FaultDomain  string     `json:"fault_domain"`
-	Lifecycle    string     `json:"lifecycle"`
-	Epoch        string     `json:"session_epoch"`
-	Owner        string     `json:"owner_api,omitempty"`
-	LeaseUntil   string     `json:"lease_until,omitempty"`
-	ForwardProxy bool       `json:"forward_proxy"`
-	Capabilities []string   `json:"capabilities"`
-	Inventory    *Inventory `json:"inventory,omitempty"`
-	Capacity     *Capacity  `json:"capacity,omitempty"`
+	ID           string         `json:"id"`
+	Name         string         `json:"name"`
+	FaultDomain  string         `json:"fault_domain"`
+	Lifecycle    string         `json:"lifecycle"`
+	Epoch        string         `json:"session_epoch"`
+	Owner        string         `json:"owner_api,omitempty"`
+	LeaseUntil   string         `json:"lease_until,omitempty"`
+	ForwardProxy bool           `json:"forward_proxy"`
+	Capabilities []string       `json:"capabilities"`
+	Inventory    *Inventory     `json:"inventory,omitempty"`
+	Capacity     *Capacity      `json:"capacity,omitempty"`
+	Modules      []ModuleHealth `json:"modules,omitempty"`
 }
 
 type Inventory struct {
@@ -41,6 +42,18 @@ type Capacity struct {
 	MemoryUsedBytes uint64 `json:"memory_used_bytes"`
 	DiskUsedBytes   uint64 `json:"disk_used_bytes"`
 	OpenFDs         uint64 `json:"open_fds"`
+}
+
+type ModuleHealth struct {
+	Module              string   `json:"module"`
+	Reachable           bool     `json:"reachable"`
+	Ready               bool     `json:"ready"`
+	BuildID             string   `json:"build_id,omitempty"`
+	Features            []string `json:"features"`
+	ActiveRevision      string   `json:"active_revision,omitempty"`
+	ActiveContentSHA256 string   `json:"active_content_sha256,omitempty"`
+	ReasonCode          string   `json:"reason_code,omitempty"`
+	LastProbeUnixMs     uint64   `json:"last_probe_unix_ms"`
 }
 
 type ProbeStatus struct {
@@ -197,7 +210,59 @@ func (s *Service) attachTelemetry(ctx context.Context, items []Machine) error {
 				MemoryUsedBytes: uint64(memory.Int64), DiskUsedBytes: uint64(disk.Int64), OpenFDs: uint64(fds.Int64)}
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	moduleRows, err := s.db.QueryContext(ctx, `SELECT LOWER(HEX(machine_id)),module,reachable,ready,build_id,features,
+ COALESCE(CAST(active_revision AS CHAR),''),COALESCE(LOWER(HEX(active_digest)),''),reason_code,last_probe_unix_ms
+ FROM machine_worker_health
+ WHERE machine_id IN (SELECT id FROM machines WHERE org_id=UNHEX(?))
+ AND LOWER(HEX(machine_id)) IN (`+strings.Join(placeholders, ",")+`)
+ ORDER BY machine_id,module`, args...)
+	if err != nil {
+		return err
+	}
+	defer moduleRows.Close()
+	for moduleRows.Next() {
+		var id, buildID, activeRevision, activeDigest, reason string
+		var module uint16
+		var reachable, ready bool
+		var featuresRaw []byte
+		var lastProbe uint64
+		if err := moduleRows.Scan(&id, &module, &reachable, &ready, &buildID, &featuresRaw,
+			&activeRevision, &activeDigest, &reason, &lastProbe); err != nil {
+			return err
+		}
+		machine := index[id]
+		if machine == nil {
+			continue
+		}
+		moduleName := ""
+		switch module {
+		case 3:
+			moduleName = "cdn"
+		case 4:
+			moduleName = "proxy"
+		default:
+			continue
+		}
+		var features []string
+		if err := json.Unmarshal(featuresRaw, &features); err != nil {
+			return err
+		}
+		if features == nil {
+			features = []string{}
+		}
+		machine.Modules = append(machine.Modules, ModuleHealth{
+			Module: moduleName, Reachable: reachable, Ready: ready, BuildID: buildID,
+			Features: features, ActiveRevision: activeRevision, ActiveContentSHA256: activeDigest,
+			ReasonCode: reason, LastProbeUnixMs: lastProbe,
+		})
+	}
+	return moduleRows.Err()
 }
 
 func (s *Service) ProbeStatus(ctx context.Context, machine, job string) (ProbeStatus, error) {

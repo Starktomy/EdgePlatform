@@ -34,6 +34,7 @@ func (s *store) reportTelemetry(ctx context.Context, client pb.MachineControlCli
 			SampledAtUnixMs: time.Now().UnixMilli(),
 			Inventory:       inventoryMessage(snapshot.Inventory),
 			Resources:       resourceMessage(snapshot.Resources),
+			Health:          s.workerHealth(ctx),
 		}
 		callCtx, cancel := context.WithTimeout(ctx, rpcTimeout)
 		stream, err := client.ReportTelemetry(callCtx)

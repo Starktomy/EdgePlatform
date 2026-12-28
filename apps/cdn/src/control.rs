@@ -150,6 +150,7 @@ impl Runtime {
                 "not_serving".into()
             },
             last_probe_unix_ms: 0,
+            ..Default::default()
         }
     }
 }

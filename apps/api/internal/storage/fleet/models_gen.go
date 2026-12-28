@@ -116,6 +116,25 @@ type MachineInventory struct {
 
 func (MachineInventory) TableName() string { return "machine_inventory" }
 
+// MachineWorkerHealth stores machine_worker_health. 节点工作进程最近一次健康探测
+type MachineWorkerHealth struct {
+	MachineID          []byte          `db:"machine_id" json:"-"`           // 物理或虚拟设备
+	Module             uint16          `db:"module" json:"-"`               // 执行模块
+	Reachable          bool            `db:"reachable" json:"-"`            // 工作进程是否可达
+	Ready              bool            `db:"ready" json:"-"`                // 就绪标志
+	BuildID            string          `db:"build_id" json:"-"`             // 工作进程构建标识
+	Features           json.RawMessage `db:"features" json:"-"`             // 工作进程能力列表
+	ActiveResourceID   []byte          `db:"active_resource_id" json:"-"`   // 生效资源
+	ActiveAssignmentID []byte          `db:"active_assignment_id" json:"-"` // 生效副本
+	ActiveRevision     *uint64         `db:"active_revision" json:"-"`      // 已确认的生效版本
+	ActiveDigest       []byte          `db:"active_digest" json:"-"`        // 生效摘要
+	ReasonCode         string          `db:"reason_code" json:"-"`          // 诊断代码
+	LastProbeUnixMs    uint64          `db:"last_probe_unix_ms" json:"-"`   // 最近探测时间毫秒
+	UpdatedAt          time.Time       `db:"updated_at" json:"-"`           // 最近更新时间
+}
+
+func (MachineWorkerHealth) TableName() string { return "machine_worker_health" }
+
 // Assignment stores assignments. 资源到机器的一次副本部署
 type Assignment struct {
 	ID           []byte     `db:"id" json:"-"`                          // 主键

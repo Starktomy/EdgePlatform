@@ -22,6 +22,8 @@ const (
 	telemetryClockSkew  = 5 * time.Minute
 	telemetryMaxBytes   = uint64(1) << 50
 	telemetryMaxSample  = 512
+	telemetryMaxHealth  = 16
+	maxHealthFeatures   = 16
 	telemetryCapability = "telemetry_v1"
 )
 
@@ -140,6 +142,9 @@ func (s *Service) ReportTelemetry(ctx context.Context, machine, cert []byte, msg
 	if err != nil {
 		return 0, status.Error(codes.Unavailable, "telemetry unavailable")
 	}
+	if err := persistWorkerHealth(ctx, tx, machine, msg.Health); err != nil {
+		return 0, status.Error(codes.Unavailable, "telemetry unavailable")
+	}
 	if err = tx.Commit(); err != nil {
 		return 0, status.Error(codes.Unavailable, "telemetry unavailable")
 	}
@@ -150,7 +155,7 @@ var errInvalidTelemetry = status.Error(codes.InvalidArgument, "invalid telemetry
 
 func validateTelemetry(msg *pb.Telemetry) error {
 	if len(msg.BootId) != 16 || msg.Sequence == 0 || msg.SampledAtUnixMs <= 0 ||
-		len(msg.Health) > 16 || len(msg.ProtoReflect().GetUnknown()) != 0 {
+		len(msg.Health) > telemetryMaxHealth || len(msg.ProtoReflect().GetUnknown()) != 0 {
 		return errInvalidTelemetry
 	}
 	now := time.Now()
@@ -158,14 +163,10 @@ func validateTelemetry(msg *pb.Telemetry) error {
 	if sampled.Before(now.Add(-telemetryClockSkew)) || sampled.After(now.Add(telemetryClockSkew)) {
 		return errInvalidTelemetry
 	}
+	seen := make(map[pb.Module]bool)
 	for _, h := range msg.Health {
-		if h == nil || len(h.ReasonCode) > 64 || !utf8.ValidString(h.ReasonCode) ||
-			strings.IndexFunc(h.ReasonCode, unicode.IsControl) >= 0 || h.LastProbeUnixMs < 0 {
-			return errInvalidTelemetry
-		}
-		if h.Active != nil && (h.Active.Target == nil || !validTarget(h.Active.Target) || h.Active.Revision == 0 ||
-			len(h.Active.ContentSha256) != 32) {
-			return errInvalidTelemetry
+		if err := validateHealth(h, now, seen); err != nil {
+			return err
 		}
 	}
 	if msg.Inventory == nil && msg.Resources == nil {
@@ -194,6 +195,112 @@ func validateTelemetry(msg *pb.Telemetry) error {
 		inv.DiskTotalBytes > 0 && (res.DiskUsedBytes > inv.DiskTotalBytes || res.DiskAvailableBytes > inv.DiskTotalBytes ||
 			res.DiskUsedBytes+res.DiskAvailableBytes > inv.DiskTotalBytes) {
 		return errInvalidTelemetry
+	}
+	return nil
+}
+
+func validWorkerModule(module pb.Module) bool {
+	return module == pb.Module_PROXY || module == pb.Module_CDN
+}
+
+func validReasonCode(value string) bool {
+	if len(value) > 64 || !utf8.ValidString(value) {
+		return false
+	}
+	for _, r := range value {
+		if !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9') && r != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func validHealthVersion(version *pb.Version, module pb.Module) bool {
+	return version != nil && version.Target != nil && version.Target.Module == module &&
+		validTarget(version.Target) && version.Revision > 0 && len(version.ContentSha256) == 32 &&
+		len(version.ProtoReflect().GetUnknown()) == 0
+}
+
+func validateHealth(h *pb.Health, now time.Time, seen map[pb.Module]bool) error {
+	if h == nil || len(h.ReasonCode) > 64 || !utf8.ValidString(h.ReasonCode) ||
+		strings.IndexFunc(h.ReasonCode, unicode.IsControl) >= 0 || h.LastProbeUnixMs < 0 ||
+		len(h.ProtoReflect().GetUnknown()) != 0 {
+		return errInvalidTelemetry
+	}
+	if h.Module == pb.Module_MODULE_UNSPECIFIED {
+		if h.Reachable || h.BuildId != "" || len(h.Features) != 0 {
+			return errInvalidTelemetry
+		}
+		if h.Active != nil && (h.Active.Target == nil || !validTarget(h.Active.Target) || h.Active.Revision == 0 ||
+			len(h.Active.ContentSha256) != 32) {
+			return errInvalidTelemetry
+		}
+		return nil
+	}
+	if !validWorkerModule(h.Module) || seen[h.Module] || h.LastProbeUnixMs <= 0 || len(h.Features) > maxHealthFeatures ||
+		!validReasonCode(h.ReasonCode) {
+		return errInvalidTelemetry
+	}
+	seen[h.Module] = true
+	probed := time.UnixMilli(h.LastProbeUnixMs)
+	if probed.Before(now.Add(-telemetryClockSkew)) || probed.After(now.Add(telemetryClockSkew)) {
+		return errInvalidTelemetry
+	}
+	if h.BuildId != "" && !validTelemetryText(h.BuildId, 128, true) {
+		return errInvalidTelemetry
+	}
+	if h.Reachable && h.BuildId == "" && h.ReasonCode != "invalid_capability" {
+		return errInvalidTelemetry
+	}
+	if !h.Reachable && (h.Ready || h.Active != nil) {
+		return errInvalidTelemetry
+	}
+	if h.Ready && (h.Active == nil || h.ReasonCode != "") {
+		return errInvalidTelemetry
+	}
+	if h.Active != nil && !validHealthVersion(h.Active, h.Module) {
+		return errInvalidTelemetry
+	}
+	features := make(map[string]bool, len(h.Features))
+	for _, feature := range h.Features {
+		if !validTelemetryText(feature, 64, true) || features[feature] {
+			return errInvalidTelemetry
+		}
+		features[feature] = true
+	}
+	return nil
+}
+
+func persistWorkerHealth(ctx context.Context, tx *sql.Tx, machine []byte, health []*pb.Health) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM machine_worker_health WHERE machine_id=?", machine); err != nil {
+		return err
+	}
+	for _, h := range health {
+		if h == nil || h.Module == pb.Module_MODULE_UNSPECIFIED {
+			continue
+		}
+		features := h.Features
+		if features == nil {
+			features = []string{}
+		}
+		rawFeatures, err := json.Marshal(features)
+		if err != nil {
+			return err
+		}
+		var resource, assignment, digest any
+		var revision any
+		if h.Active != nil && h.Active.Target != nil {
+			resource, assignment, revision, digest = h.Active.Target.ResourceId, h.Active.Target.AssignmentId,
+				h.Active.Revision, h.Active.ContentSha256
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO machine_worker_health
+ (machine_id,module,reachable,ready,build_id,features,active_resource_id,active_assignment_id,
+  active_revision,active_digest,reason_code,last_probe_unix_ms,updated_at)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6))`,
+			machine, uint16(h.Module), h.Reachable, h.Ready, h.BuildId, rawFeatures, resource, assignment,
+			revision, digest, h.ReasonCode, h.LastProbeUnixMs); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -32,12 +32,17 @@ run_query "INSERT INTO organizations VALUES ('a','a'),('b','b');
  INSERT INTO contracts VALUES('c','p','i','v',NULL,'active');
  INSERT INTO entitlements VALUES('en','p','c','v',1,'forward',1,'active'),('ec','p','c','v',2,'cdn',1,'active');
  INSERT INTO proxy_principals VALUES ('u','p','en','forward','realm','sub','{}');
- INSERT INTO cdn_sites(id,project_id,entitlement_id,kind,revision,config_ref) VALUES ('site','p','ec','cdn',1,'config');"
+ INSERT INTO cdn_sites(id,project_id,entitlement_id,kind,revision,config_ref) VALUES ('site','p','ec','cdn',1,'config');
+ INSERT INTO machine_worker_health VALUES ('m',3,1,1,'build','[]',NULL,NULL,NULL,NULL,'',100,NOW());"
 reject_query 'duplicate payment' "INSERT INTO payments VALUES('other','o','merchant','tx',100,'USD','verified')" 1062
 reject_query 'duplicate meter sequence' "INSERT INTO usage_batches VALUES('different','as','epoch',1,'digest',1,0,10,NOW(),NULL)" 1062
 reject_query 'cross-org order' "INSERT INTO orders VALUES('ord','a','q','key2','digest','pending',100,'USD','{}',NULL)" 1452
 reject_query 'cross-project site' "INSERT INTO cdn_sites(id,project_id,entitlement_id,kind,revision,config_ref) VALUES ('site2','q','ec','cdn',1,'config')" 1452
 reject_query 'wrong product site' "INSERT INTO cdn_sites(id,project_id,entitlement_id,kind,revision,config_ref) VALUES ('site3','p','en','cdn',1,'config')" 1452
+reject_query 'invalid worker module' "INSERT INTO machine_worker_health VALUES ('m',5,1,1,'build','[]',NULL,NULL,NULL,NULL,'',100,NOW())" 4025
+reject_query 'partial worker version' "INSERT INTO machine_worker_health VALUES ('m2',4,1,1,'build','[]',UNHEX('11111111111111111111111111111111'),NULL,NULL,NULL,'',100,NOW())" 4025
+reject_query 'zero worker probe' "INSERT INTO machine_worker_health VALUES ('m',4,1,1,'build','[]',NULL,NULL,NULL,NULL,'',0,NOW())" 4025
+reject_query 'orphan worker health' "INSERT INTO machine_worker_health VALUES ('missing',3,1,1,'build','[]',NULL,NULL,NULL,NULL,'',100,NOW())" 1452
 reject_query 'same login' "INSERT INTO proxy_principals VALUES ('u2','p','en','forward','realm','sub','{}')" 1062
 reject_query 'BGP catalog' "INSERT INTO plan_items VALUES('v',3,'bgp','{}')" 4025
 reject_query 'quota overgrant' "INSERT INTO quota_periods VALUES ('qp','pool','p','transfer','2026-01-01','2026-02-01',100,70,40)" 4025

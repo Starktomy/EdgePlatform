@@ -248,5 +248,9 @@ message Health {
   bool ready = 2;
   string reason_code = 3;
   int64 last_probe_unix_ms = 4;
+  Module module = 5;
+  string build_id = 6;
+  repeated string features = 7;
+  bool reachable = 8;
 }
 message TelemetryAck { uint64 last_seen_sequence = 1; }
