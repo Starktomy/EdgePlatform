@@ -22,7 +22,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -183,11 +183,48 @@ pub struct OriginRoute {
     pub weight: u32,
 }
 
+pub struct OriginHealth {
+    failures: AtomicU32,
+    open_until_ms: AtomicU64,
+}
+
+impl Default for OriginHealth {
+    fn default() -> Self {
+        Self {
+            failures: AtomicU32::new(0),
+            open_until_ms: AtomicU64::new(0),
+        }
+    }
+}
+
+impl OriginHealth {
+    pub fn available(&self, now_ms: u64) -> bool {
+        self.open_until_ms.load(Ordering::Acquire) <= now_ms
+    }
+
+    pub fn mark_failure(&self, now_ms: u64) {
+        let failures = self
+            .failures
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
+        let shift = failures.min(5);
+        let cooldown_ms = 1_000_u64.saturating_mul(1_u64 << shift);
+        let retry_at = now_ms.saturating_add(cooldown_ms.min(30_000));
+        self.open_until_ms.fetch_max(retry_at, Ordering::AcqRel);
+    }
+
+    pub fn mark_success(&self) {
+        self.failures.store(0, Ordering::Release);
+        self.open_until_ms.store(0, Ordering::Release);
+    }
+}
+
 pub struct Route {
     pub binding: Binding,
     pub chain: Vec<X509>,
     pub key: PKey<Private>,
     pub origins: Vec<OriginRoute>,
+    pub origin_health: Vec<OriginHealth>,
     pub next_origin: AtomicUsize,
     pub group: u64,
     pub ttl: u32,
@@ -198,18 +235,84 @@ pub struct Route {
     pub expires: i64,
 }
 impl Route {
-    pub fn choose_origin(&self) -> (usize, &OriginRoute) {
-        let total: usize = self.origins.iter().map(|o| o.weight as usize).sum();
-        let cursor = self.next_origin.fetch_add(1, Ordering::Relaxed) % total;
-        let mut left = cursor;
-        for (index, origin) in self.origins.iter().enumerate() {
-            if left < origin.weight as usize {
-                return (index, origin);
-            }
-            left -= origin.weight as usize;
-        }
-        (0, &self.origins[0])
+    pub fn choose_origin(&self, excluded: &[usize], now_ms: u64) -> Option<(usize, &OriginRoute)> {
+        choose_origin(
+            &self.origins,
+            &self.origin_health,
+            &self.next_origin,
+            excluded,
+            now_ms,
+        )
     }
+
+    pub fn mark_origin_failure(&self, index: usize, now_ms: u64) {
+        if let Some(health) = self.origin_health.get(index) {
+            health.mark_failure(now_ms);
+        }
+    }
+
+    pub fn mark_origin_success(&self, index: usize) {
+        if let Some(health) = self.origin_health.get(index) {
+            health.mark_success();
+        }
+    }
+}
+
+fn choose_origin<'a>(
+    origins: &'a [OriginRoute],
+    health: &[OriginHealth],
+    next: &AtomicUsize,
+    excluded: &[usize],
+    now_ms: u64,
+) -> Option<(usize, &'a OriginRoute)> {
+    let candidates: Vec<usize> = (0..origins.len())
+        .filter(|index| !excluded.contains(index) && origin_available(health, *index, now_ms))
+        .collect();
+    let candidates = if candidates.is_empty() {
+        // When every origin is cooling down, permit one probe through instead
+        // of turning a transient full outage into a permanent one.
+        (0..origins.len())
+            .filter(|index| !excluded.contains(index))
+            .collect::<Vec<_>>()
+    } else {
+        candidates
+    };
+    if candidates.is_empty() {
+        return None;
+    }
+    let available: Vec<usize> = candidates
+        .into_iter()
+        .filter(|index| origin_available(health, *index, now_ms))
+        .collect();
+    let pool = if available.is_empty() {
+        (0..origins.len())
+            .filter(|index| !excluded.contains(index))
+            .collect()
+    } else {
+        available
+    };
+    let total: usize = pool
+        .iter()
+        .map(|index| origins[*index].weight as usize)
+        .sum();
+    if total == 0 {
+        return None;
+    }
+    let mut cursor = next.fetch_add(1, Ordering::Relaxed) % total;
+    for index in pool {
+        let weight = origins[index].weight as usize;
+        if cursor < weight {
+            return Some((index, &origins[index]));
+        }
+        cursor -= weight;
+    }
+    None
+}
+
+fn origin_available(health: &[OriginHealth], index: usize, now_ms: u64) -> bool {
+    health
+        .get(index)
+        .is_none_or(|state| state.available(now_ms))
 }
 
 pub struct Snapshot {
@@ -546,6 +649,9 @@ fn load_route(
         binding,
         chain,
         key,
+        origin_health: (0..origins.len())
+            .map(|_| OriginHealth::default())
+            .collect(),
         origins,
         next_origin: AtomicUsize::new(0),
         group: u64::from_be_bytes(namespace[..8].try_into()?),
@@ -1063,6 +1169,52 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &path).unwrap();
         let linked = Runtime::open(config(&state)).unwrap();
         assert_ne!(namespace(&linked), committed);
+    }
+
+    #[test]
+    fn weighted_origin_selection_skips_cooling_and_retries_through_outage() {
+        let origins = vec![
+            OriginRoute {
+                address: "127.0.0.1:18092".parse().unwrap(),
+                host: "one.test".into(),
+                tls_name: String::new(),
+                weight: 1,
+            },
+            OriginRoute {
+                address: "127.0.0.1:18093".parse().unwrap(),
+                host: "two.test".into(),
+                tls_name: String::new(),
+                weight: 2,
+            },
+        ];
+        let health = vec![OriginHealth::default(), OriginHealth::default()];
+        let next = AtomicUsize::new(0);
+        let mut counts = [0; 2];
+        for _ in 0..300 {
+            let (index, _) = choose_origin(&origins, &health, &next, &[], 10).unwrap();
+            counts[index] += 1;
+        }
+        assert_eq!(counts, [100, 200]);
+        health[1].mark_failure(10);
+        for _ in 0..20 {
+            assert_eq!(
+                choose_origin(&origins, &health, &next, &[], 11).unwrap().0,
+                0
+            );
+        }
+        assert_eq!(
+            choose_origin(&origins, &health, &next, &[0], 11).unwrap().0,
+            1
+        );
+        health[0].mark_failure(11);
+        health[1].mark_failure(11);
+        assert!(choose_origin(&origins, &health, &next, &[], 12).is_some());
+        health[1].mark_success();
+        assert!(health[1].available(12));
+        assert_eq!(
+            choose_origin(&origins, &health, &next, &[0], 12).unwrap().0,
+            1
+        );
     }
 
     #[test]

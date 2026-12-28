@@ -89,6 +89,9 @@ impl Cdn {
 pub struct Request {
     route: Option<Arc<Route>>,
     origin: Option<crate::snapshot::OriginRoute>,
+    origin_index: Option<usize>,
+    excluded_origins: Vec<usize>,
+    origin_attempts: usize,
     key: Option<Key>,
     fill: Option<Fill>,
     hit: bool,
@@ -128,6 +131,28 @@ async fn reject(s: &mut Session, code: u16) -> Result<bool> {
     s.respond_error(code).await?;
     Ok(true)
 }
+impl Cdn {
+    fn record_origin_failure(&self, request: &mut Request, retry_safe: bool, error: &mut Error) {
+        let Some(route) = request.route.as_ref() else {
+            error.set_retry(false);
+            return;
+        };
+        let Some(index) = request.origin_index else {
+            error.set_retry(false);
+            return;
+        };
+        let now = crate::snapshot::now_ms().max(0) as u64;
+        route.mark_origin_failure(index, now);
+        if !request.excluded_origins.contains(&index) {
+            request.excluded_origins.push(index);
+        }
+        request.origin_attempts += 1;
+        let can_try_again =
+            retry_safe && request.origin_attempts < route.origins.len() && route.origins.len() > 1;
+        error.set_retry(can_try_again);
+    }
+}
+
 #[async_trait]
 impl ProxyHttp for Cdn {
     type CTX = Request;
@@ -200,8 +225,15 @@ impl ProxyHttp for Cdn {
         let r = c.route.as_ref().ok_or_else(|| {
             Error::explain(pingora::ErrorType::InternalError, "route unavailable")
         })?;
-        let (index, origin) = r.choose_origin();
+        let now = crate::snapshot::now_ms().max(0) as u64;
+        let Some((index, origin)) = r.choose_origin(&c.excluded_origins, now) else {
+            return Err(Error::explain(
+                pingora::ErrorType::InternalError,
+                "no permitted origin available",
+            ));
+        };
         c.origin = Some(origin.clone());
+        c.origin_index = Some(index);
         let mut p = HttpPeer::new(
             origin.address,
             !origin.tls_name.is_empty(),
@@ -217,6 +249,36 @@ impl ProxyHttp for Cdn {
         p.options.idle_timeout = Some(Duration::from_secs(45));
         Ok(Box::new(p))
     }
+    fn fail_to_connect(
+        &self,
+        session: &mut Session,
+        _peer: &HttpPeer,
+        c: &mut Request,
+        mut error: Box<Error>,
+    ) -> Box<Error> {
+        let retry = session.req_header().method.is_idempotent()
+            && !session.as_ref().retry_buffer_truncated();
+        self.record_origin_failure(c, retry, &mut error);
+        error
+    }
+
+    fn error_while_proxy(
+        &self,
+        _peer: &HttpPeer,
+        session: &mut Session,
+        mut error: Box<Error>,
+        c: &mut Request,
+        _client_reused: bool,
+    ) -> Box<Error> {
+        let retry = session.req_header().method.is_idempotent()
+            && !session.as_ref().retry_buffer_truncated();
+        self.record_origin_failure(c, retry, &mut error);
+        if !retry {
+            error.set_retry(false);
+        }
+        error
+    }
+
     async fn upstream_request_filter(
         &self,
         s: &mut Session,
@@ -258,6 +320,14 @@ impl ProxyHttp for Cdn {
         h.remove_header("alt-svc");
         if let (Some(key), Some(route)) = (c.key, c.route.as_ref()) {
             c.fill = self.cache.begin(key, h, route.ttl);
+        }
+        if let (Some(route), Some(index)) = (c.route.as_ref(), c.origin_index) {
+            let now = crate::snapshot::now_ms().max(0) as u64;
+            if matches!(h.status.as_u16(), 502..=504) {
+                route.mark_origin_failure(index, now);
+            } else {
+                route.mark_origin_success(index);
+            }
         }
         h.insert_header(
             "X-Edge-Cache",

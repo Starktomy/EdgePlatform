@@ -3,6 +3,7 @@
 mod cache;
 mod control;
 mod disk;
+mod health;
 mod proxy;
 mod snapshot;
 
@@ -177,7 +178,14 @@ fn main() -> Result<()> {
     srv.add_service(http);
     srv.add_service(background_service(
         "edge-cdn-control",
-        control::Control { state, socket },
+        control::Control {
+            state: state.clone(),
+            socket,
+        },
+    ));
+    srv.add_service(background_service(
+        "edge-cdn-origin-health",
+        health::OriginProbes { state },
     ));
     srv.run_forever()
 }
