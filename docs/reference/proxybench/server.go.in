@@ -1,0 +1,52 @@
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"github.com/cedar2025/xboard-node/internal/config"
+	"github.com/cedar2025/xboard-node/internal/kernel"
+	engine "github.com/cedar2025/xboard-node/internal/kernel/ENGINE"
+	"github.com/cedar2025/xboard-node/internal/model"
+	"net"
+	"os"
+	"runtime"
+	"runtime/debug"
+	"strconv"
+	"time"
+)
+
+func main() {
+	if dev, e := net.Interfaces(); e != nil || len(dev) != 1 || dev[0].Name != "lo" {
+		panic("requires isolated loopback")
+	}
+	n, e := strconv.Atoi(os.Args[1])
+	if e != nil || n < 1 || n > 10000 {
+		panic("unexpected cohort")
+	}
+	users := make([]model.UserSpec, n)
+	for i := range users {
+		users[i] = model.UserSpec{ID: i + 1, UUID: fmt.Sprintf("00000000-0000-4000-8000-%012x", i+1)}
+	}
+	k := engine.New(config.KernelConfig{Type: "ENGINE", LogLevel: "error", ConfigDir: os.Args[2]})
+	defer k.Stop()
+	start := time.Now()
+	if e := k.Start(&model.NodeSpec{Protocol: "vless", ListenIP: "::", ServerPort: 20177, Network: "tcp", Decryption: "none"}, users, kernel.TLSCert{}); e != nil {
+		panic(e)
+	}
+	elapsed := time.Since(start).Microseconds()
+	signal := os.NewFile(3, "ready")
+	sample := func() {
+		debug.FreeOSMemory()
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		fmt.Fprintln(signal, elapsed, ms.HeapAlloc)
+	}
+	sample()
+	in := bufio.NewScanner(os.Stdin)
+	for in.Scan() {
+		if in.Text() == "stop" {
+			return
+		}
+		sample()
+	}
+}

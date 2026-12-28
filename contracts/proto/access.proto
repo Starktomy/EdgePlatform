@@ -1,0 +1,76 @@
+syntax = "proto3";
+package edge.access.v1;
+option go_package = "edge.local/platform/contracts/gen/access/v1;accessv1";
+
+// The artifact is fetched via MachineControl.Fetch. The signed instruction
+// and the encrypted artifact must agree on target, revision and digest.
+message AccessBundle {
+  bytes assignment_id = 1;
+  uint64 base_revision = 2;
+  uint64 revision = 3;
+  bool full_snapshot = 4;
+  int64 expires_at_ms = 5;
+  repeated Binding upsert = 6;
+  repeated Revocation revoke = 7;
+  repeated Grant grants = 8;
+  bytes policy_digest = 9;
+}
+message Binding {
+  bytes principal_id = 1;
+  bytes credential_id = 2;
+  uint64 generation = 3;
+  bytes entitlement_id = 4;
+  bytes realm_id = 5;
+  repeated bytes endpoint_ids = 6;
+  int64 valid_from_ms = 7;
+  int64 valid_until_ms = 8;
+  oneof identity {
+    ProtocolIdentity protocol = 9;
+    ForwardLogin login = 10;
+  }
+  bytes access_policy_id = 11;
+}
+message ProtocolIdentity {
+  string protocol = 1;
+  bytes sealed_material = 2;
+}
+message ForwardLogin {
+  string username = 1;
+  repeated string allowed_protocols = 2;
+  oneof material {
+    bytes sealed_verifier = 3;
+    bytes sealed_runtime_secret = 4;
+  }
+}
+message Grant {
+  bytes id = 1;
+  bytes entitlement_id = 2;
+  bytes period_id = 3;
+  bytes principal_id = 4;
+  uint64 reserved_units = 5;
+  int64 valid_until_ms = 6;
+  uint64 policy_revision = 7;
+}
+message Revocation {
+  bytes credential_id = 1;
+  uint64 deny_through_generation = 2;
+  bool close_existing = 3;
+  int64 deadline_ms = 4;
+}
+// Attach evidence to the same operation that delivered the change.
+// The worker persists a revocation watermark across restarts and rollbacks.
+message AccessEvidence {
+  uint64 access_revision = 1;
+  bytes active_digest = 2;
+  repeated CredentialResult changed = 3;
+  bytes full_results_ref = 4; // optional opaque handle for oversized evidence
+}
+message CredentialResult {
+  bytes credential_id = 1;
+  uint64 generation = 2;
+  bool new_admissions_blocked = 3;
+  uint64 closed_connections = 4;
+  uint64 remaining_connections = 5;
+  string error_code = 6;
+  bool applied = 7;
+}

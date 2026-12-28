@@ -1,0 +1,94 @@
+﻿分类,上游配置键,目标模块,处理方式,源文件行
+invite,invite_force,referrals,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L92
+invite,invite_commission,referrals,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L93
+invite,invite_gen_limit,referrals,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L94
+invite,invite_never_expire,referrals,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L95
+invite,commission_first_time_enable,referrals,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L96
+invite,commission_auto_check_enable,referrals,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L97
+invite,commission_withdraw_limit,referrals,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L98
+invite,commission_withdraw_method,referrals,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L99
+invite,withdraw_close_enable,referrals,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L100
+invite,commission_distribution_enable,referrals,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L101
+invite,commission_distribution_l1,referrals,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L102
+invite,commission_distribution_l2,referrals,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L103
+invite,commission_distribution_l3,referrals,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L104
+site,logo,settings,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L107
+site,force_https,settings,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L108
+site,stop_register,settings,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L109
+site,app_name,settings,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L110
+site,app_description,settings,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L111
+site,app_url,settings,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L112
+site,subscribe_url,settings,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L113
+site,try_out_plan_id,settings,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L114
+site,try_out_hour,settings,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L115
+site,tos_url,settings,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L116
+site,currency,settings,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L117
+site,currency_symbol,settings,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L118
+site,ticket_must_wait_reply,settings,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L119
+subscribe,plan_change_enable,catalog + subscriptions,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L122
+subscribe,reset_traffic_method,catalog + subscriptions,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L123
+subscribe,surplus_enable,catalog + subscriptions,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L124
+subscribe,new_order_event_id,catalog + subscriptions,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L125
+subscribe,renew_order_event_id,catalog + subscriptions,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L126
+subscribe,change_order_event_id,catalog + subscriptions,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L127
+subscribe,show_info_to_server_enable,catalog + subscriptions,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L128
+subscribe,show_protocol_to_server_enable,catalog + subscriptions,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L129
+subscribe,default_remind_expire,catalog + subscriptions,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L130
+subscribe,default_remind_traffic,catalog + subscriptions,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L131
+subscribe,subscribe_path,catalog + subscriptions,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L132
+frontend,frontend_theme,branding,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L135
+frontend,frontend_theme_sidebar,branding,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L136
+frontend,frontend_theme_header,branding,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L137
+frontend,frontend_theme_color,branding,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L138
+frontend,frontend_background_url,branding,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L139
+server,server_token,machines,设备 mTLS、能力协商和租约替代,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L142
+server,server_pull_interval,machines,设备 mTLS、能力协商和租约替代,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L143
+server,server_push_interval,machines,设备 mTLS、能力协商和租约替代,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L144
+server,device_limit_mode,machines,在线来源与会话策略,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L145
+server,server_ws_enable,machines,设备 mTLS、能力协商和租约替代,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L146
+server,server_ws_url,machines,设备 mTLS、能力协商和租约替代,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L147
+email,email_host,notifications,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L150
+email,email_port,notifications,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L151
+email,email_username,notifications,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L152
+email,email_password,notifications,密钥引用,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L153
+email,email_encryption,notifications,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L154
+email,email_from_address,notifications,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L155
+email,remind_mail_enable,notifications,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L156
+telegram,telegram_bot_enable,notifications,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L159
+telegram,telegram_bot_token,notifications,密钥引用,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L160
+telegram,telegram_webhook_url,notifications,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L161
+telegram,telegram_discuss_link,notifications,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L162
+app,windows_version,clients,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L165
+app,windows_download_url,clients,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L166
+app,macos_version,clients,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L167
+app,macos_download_url,clients,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L168
+app,android_version,clients,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L169
+app,android_download_url,clients,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L170
+safe,email_verify,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L173
+safe,safe_mode_enable,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L174
+safe,secure_path,accounts,运营域名与身份授权,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L175
+safe,email_whitelist_enable,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L176
+safe,email_whitelist_suffix,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L177
+safe,email_gmail_limit_enable,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L178
+safe,captcha_enable,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L179
+safe,captcha_type,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L180
+safe,recaptcha_key,accounts,密钥引用,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L181
+safe,recaptcha_site_key,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L182
+safe,recaptcha_v3_secret_key,accounts,密钥引用,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L183
+safe,recaptcha_v3_site_key,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L184
+safe,recaptcha_v3_score_threshold,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L185
+safe,turnstile_secret_key,accounts,密钥引用,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L186
+safe,turnstile_site_key,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L187
+safe,register_limit_by_ip_enable,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L188
+safe,register_limit_count,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L189
+safe,register_limit_expire,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L190
+safe,password_limit_enable,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L191
+safe,password_limit_count,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L192
+safe,password_limit_expire,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L193
+safe,recaptcha_enable,accounts,配置版本与审计,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L195
+subscribe_template,subscribe_template_singbox,subscriptions,模板渲染与客户端测试,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L198
+subscribe_template,subscribe_template_clash,subscriptions,模板渲染与客户端测试,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L202
+subscribe_template,subscribe_template_clashmeta,subscriptions,模板渲染与客户端测试,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L203
+subscribe_template,subscribe_template_stash,subscriptions,模板渲染与客户端测试,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L204
+subscribe_template,subscribe_template_surge,subscriptions,模板渲染与客户端测试,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L205
+subscribe_template,subscribe_template_surfboard,subscriptions,模板渲染与客户端测试,https://github.com/cedar2025/Xboard/blob/d826a3b32f73bde24acce2a3ab033c6538ce121d/app/Http/Controllers/V2/Admin/ConfigController.php#L206

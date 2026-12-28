@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EdgePlatform · 技术手册</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f2f5f8;font:16px/1.8 system-ui,"Noto Sans CJK SC",sans-serif;color:#233b50}
+.wrap{max-width:1380px;margin:auto;display:grid;grid-template-columns:272px minmax(0,1fr)}
+nav{position:sticky;height:100vh;top:0;overflow:auto;padding:28px 16px 50px}
+nav strong{color:#122e49;font-size:22px;letter-spacing:-.7px}
+nav small{display:block;font-weight:650;margin:20px 10px 6px;color:#54748a}
+nav a{display:block;padding:6px 10px;font-size:14px;border-radius:6px;color:#284661;text-decoration:none}
+nav a:hover,nav a.active{background:#dcece8;color:#056352}
+main{background:white;min-height:100vh;padding:38px 5% 72px;min-width:0}
+a{color:#17679b;text-underline-offset:3px}
+header,.tools{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{color:#54748a;font-size:13px}
+header span{letter-spacing:1px;font-weight:600}
+button,select,input{font:inherit;font-size:14px;border:1px solid #c5d3de;border-radius:7px;background:white;padding:6px 10px;max-width:100%;color:#174566}
+input{flex:1;min-width:150px}
+button,select,summary{cursor:pointer}
+h1,h2,h3{line-height:1.4;color:#102c48}
+h1{font-size:clamp(26px,3.5vw,40px);letter-spacing:-1px;margin:25px 0 21px}
+h2{font-size:22px;margin:40px 0 16px;padding-top:24px;border-top:1px solid #dbe5ed}
+h3{font-size:18px;margin:26px 0 14px}
+li,p,td,summary,h2,h1{overflow-wrap:anywhere}
+li{margin:7px 0}
+code,pre{font:14px/1.55 ui-monospace,monospace}
+code{background:#edf3f7;color:#204f79;padding:2px 4px;border-radius:4px}
+pre{overflow:auto;background:#112a43;color:white;padding:18px;border-radius:8px}
+pre code{color:inherit;background:none;padding:0}
+.table{overflow:auto;border-radius:8px;border:1px solid #d8e2ea}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;vertical-align:top;padding:10px 12px}
+th{background:#e9f0f6;color:#1a3954;white-space:nowrap}
+tr+tr td{border-top:1px solid #e5ebf0}
+tr:nth-child(even){background:#f8fafc}
+td:first-child{min-width:100px;font-weight:550}
+.hero{padding:18px 22px;border-left:4px solid #0d866d;background:#edf8f5;border-radius:0 8px 8px 0}
+.hero b{color:#126450}
+.hero p{margin:4px 0}
+.metrics,.twocol,.three{display:grid;gap:12px}
+.metrics{grid-template-columns:repeat(4,1fr);margin:20px 0}
+.metrics a,.diagram{background:#f4f8fb;border:1px solid #dce6ed;border-radius:10px;text-align:center;color:#45657b}
+.metrics a{padding:15px 5px;font-size:14px;text-decoration:none}
+.metrics strong{display:block;color:#103e5d;font-size:28px;line-height:1.35}
+.twocol{grid-template-columns:1fr 1fr}
+.three{grid-template-columns:repeat(3,1fr);margin-top:16px}
+.diagram{padding:22px}
+.diagram b{background:white;border:1px solid #d3e2ea;display:block;padding:12px;border-radius:7px;color:#244563}
+.diagram small{display:block;margin:10px 0}
+.diagram .control{background:#1b4365;color:white}
+.diagram .agent{background:#0e6e5b;color:white}
+details{border:1px solid #dce6ed;border-radius:8px;margin:8px 0;padding:11px}
+summary{font-size:14px}
+summary code{color:#07594d}
+#mobile{display:none}
+@media(max-width:860px){
+.wrap{display:block}nav{display:none}#mobile{display:block;width:100%;position:sticky;top:0;background:#edf4f7;border-radius:0;padding:12px;font-size:15px;z-index:1}
+main{padding:18px 15px 60px}header{font-size:12px}body{font-size:15px}.metrics{grid-template-columns:1fr 1fr;gap:8px}.diagram{font-size:13px;padding:12px}.diagram b{padding:8px 2px}.three,.twocol{gap:6px}.three{grid-template-columns:1fr}.table td{min-width:110px;padding:9px}td code{font-size:13px}
+}
+@media print{nav,header,#mobile,.tools{display:none}.wrap{display:block}main{padding:0}body{font-size:11pt}pre{white-space:pre-wrap;overflow-wrap:anywhere}tr{break-inside:avoid}}
+</style>
+<select id="mobile" aria-label="选择章节"></select>
+<div class="wrap"><nav><strong>EdgePlatform</strong>{{NAV}}</nav>
+<main><header><span>技术手册　/　设计与开发规范</span><button onclick="print()">打印本章</button></header>{{PAGES}}</main></div>
+<script>
+const api={{API}},by=id=>document.getElementById(id),links=[...document.querySelectorAll('nav a')],pages=[...document.querySelectorAll('article')];
+const routes=Object.entries(api.paths).flatMap(([path,methods])=>Object.entries(methods).map(([v,m])=>[v.toUpperCase(),path,m]));
+for(const a of links)by('mobile').add(new Option(a.textContent,a.hash));
+by('mobile').onchange=()=>location.hash=by('mobile').value;
+function navigate(){
+ let page=pages.find(p=>p.id===location.hash.slice(1))||pages[0];
+ for(const p of pages)p.hidden=p!==page;
+ for(const a of links)a.classList.toggle('active',a.hash==='#'+page.id);
+ by('mobile').value='#'+page.id;
+ const nav=document.querySelector('nav'),a=nav.querySelector('.active');
+ if(a.offsetTop>nav.scrollTop+nav.clientHeight-50||a.offsetTop<nav.scrollTop)nav.scrollTop=Math.max(0,a.offsetTop-90);
+ window.scrollTo(0,0);
+}
+window.addEventListener('hashchange',navigate);
+navigate();
+for(const role of new Set(routes.map(r=>r[2]['x-audience'])))by('role').add(new Option(role,role));
+function show(){
+ const dest=by('ops');dest.replaceChildren();
+ for(const [v,p,m] of routes){
+  if(by('role').value&&m['x-audience']!==by('role').value)continue;
+  if(![v,p,m['x-permission'],m.tags[0]].join(' ').toLowerCase().includes(by('find').value.toLowerCase()))continue;
+  const d=document.createElement('details'),h=document.createElement('summary'),c=document.createElement('code');
+  c.textContent=v+' '+p;h.append(c,document.createElement('br'),m['x-audience']+' · '+m['x-permission']+(m['x-reserved']?' · 预留':''));
+  d.append(h);dest.append(d);
+  d.ontoggle=()=>{
+   if(!d.open||d.childElementCount>1)return;
+   const pre=document.createElement('pre');
+   pre.textContent=JSON.stringify(m,(k,val)=>val&&val.$ref?api.components.schemas[val.$ref.split('/').pop()]:val,2);
+   d.append(pre);
+  }
+ }
+ by('total').textContent='共 '+dest.children.length+' 项';
+}
+by('role').onchange=show;by('find').oninput=show;show();
+</script>
+</html>

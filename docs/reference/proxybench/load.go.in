@@ -1,0 +1,122 @@
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"github.com/sagernet/sing-vmess/vless"
+	"github.com/sagernet/sing/common/logger"
+	"github.com/sagernet/sing/common/metadata"
+	"io"
+	"net"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+func main() {
+	if dev, e := net.Interfaces(); e != nil || len(dev) != 1 || dev[0].Name != "lo" {
+		panic("requires isolated loopback")
+	}
+	ln, e := net.Listen("tcp4", "192.0.2.123:20178")
+	must(e)
+	defer ln.Close()
+	go func() {
+		for {
+			s, e := ln.Accept()
+			if e != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				var buf [1]byte
+				if _, e := io.ReadFull(c, buf[:]); e != nil {
+					return
+				}
+				if buf[0] == 1 {
+					c.Write(buf[:])
+					io.Copy(io.Discard, c)
+					return
+				}
+				chunk := make([]byte, 64<<10)
+				for {
+					if _, e := c.Write(chunk); e != nil {
+						return
+					}
+				}
+			}(s)
+		}
+	}()
+	dial := func(id int, action byte) net.Conn {
+		c, e := net.DialTimeout("tcp4", "127.0.0.1:20177", time.Second)
+		must(e)
+		must(c.SetDeadline(time.Now().Add(8 * time.Second)))
+		cl, e := vless.NewClient(fmt.Sprintf("00000000-0000-4000-8000-%012x", id), "", logger.NOP())
+		must(e)
+		out, e := cl.DialConn(c, metadata.ParseSocksaddr(ln.Addr().String()))
+		must(e)
+		_, e = out.Write([]byte{action})
+		must(e)
+		var b [1]byte
+		_, e = io.ReadFull(out, b[:])
+		must(e)
+		if b[0] != action {
+			panic("bad reply")
+		}
+		must(out.SetDeadline(time.Time{}))
+		return out
+	}
+	for i := 1; i <= 512; i++ {
+		c := dial(i, 1)
+		defer c.Close()
+	}
+	input := bufio.NewScanner(os.Stdin)
+	fmt.Println("held")
+	if !input.Scan() {
+		return
+	}
+	var total atomic.Uint64
+	var wg sync.WaitGroup
+	var conns []net.Conn
+	var done atomic.Bool
+	for i := 1; i <= 8; i++ {
+		c := dial(i, 0)
+		conns = append(conns, c)
+		wg.Add(1)
+		go func(c net.Conn) {
+			defer wg.Done()
+			p := make([]byte, 64<<10)
+			for {
+				n, e := c.Read(p)
+				total.Add(uint64(n))
+				if e != nil {
+					if !done.Load() {
+						panic(e)
+					}
+					return
+				}
+			}
+		}(c)
+	}
+	time.Sleep(500 * time.Millisecond)
+	fmt.Println("warm")
+	if !input.Scan() {
+		return
+	}
+	t := time.Now()
+	a := total.Load()
+	time.Sleep(2500 * time.Millisecond)
+	b := total.Load()
+	secs := time.Since(t).Seconds()
+	fmt.Println(b-a, secs)
+	done.Store(true)
+	for _, c := range conns {
+		c.Close()
+	}
+	wg.Wait()
+}

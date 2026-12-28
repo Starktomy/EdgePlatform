@@ -1,0 +1,64 @@
+// Local worker contract. No public listener. Both parties verify Unix peer credentials.
+syntax = "proto3";
+package edge.local.v1;
+option go_package = "edge.local/platform/contracts/gen/local/v1;localv1";
+import "control.proto";
+
+// EdgeNode calls the socket of one registered worker. Control traffic stays separate
+// from usage. Operation ids are stable even after a worker or supervisor restart.
+service Workload {
+  rpc Describe(DescribeRequest) returns (Capabilities);
+  rpc Execute(ExecuteRequest) returns (edge.control.v1.Result);
+  rpc Probe(ProbeRequest) returns (ProbeResult);
+  rpc Status(StatusRequest) returns (StatusResponse);
+  rpc Drain(DrainRequest) returns (DrainState);
+}
+
+// The worker calls EdgeNode on a separate socket. Confirm only after durable handoff.
+service AgentIngest {
+  rpc SubmitUsage(edge.control.v1.UsageBatch) returns (edge.control.v1.UsageAck);
+  rpc ReportHealth(edge.control.v1.Health) returns (HealthAck);
+}
+message DescribeRequest {}
+message Capabilities {
+  edge.control.v1.Module module = 1;
+  string build_id = 2;
+  repeated string features = 3;
+  repeated uint32 schema_versions = 4;
+}
+message ExecuteRequest {
+  edge.control.v1.Instruction instruction = 1;
+  uint64 session_epoch = 2;
+  // Only an opaque handle into the worker's private read-only artifact store.
+  bytes local_handle = 3;
+  uint32 schema_version = 4;
+}
+message ProbeRequest {
+  edge.control.v1.Version expected = 1;
+  bytes probe_policy_id = 2;
+}
+message ProbeResult {
+  edge.control.v1.Health health = 1;
+  bytes evidence_sha256 = 2;
+  uint64 entitlement_revision = 3;
+}
+message StatusRequest { edge.control.v1.Target target = 1; }
+message StatusResponse {
+  edge.control.v1.Health health = 1;
+  repeated edge.control.v1.Result recovery_results = 2;
+  uint64 entitlement_revision = 3;
+  uint64 active_connections = 4;
+  uint64 last_durable_usage_sequence = 5;
+}
+message DrainRequest {
+  edge.control.v1.Target target = 1;
+  bytes operation_id = 2;
+  int64 stop_admission_before_ms = 3;
+  int64 disconnect_after_ms = 4;
+}
+message DrainState {
+  bool accepting = 1;
+  uint64 remaining_connections = 2;
+  bool usage_flushed = 3;
+}
+message HealthAck {}

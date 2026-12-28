@@ -1,0 +1,49 @@
+// Package policy defines admission constraints shared by control and data planes.
+package policy
+
+type Handler string
+
+const (
+	SingBox Handler = "singbox"
+	Forward Handler = "forward"
+)
+
+// Profile is a normalized wire profile. An absent capability is never inferred.
+type Profile struct {
+	Protocol, Transport, Security, Flow       string
+	UDP, RequireDisconnect, RequireAccounting bool
+}
+
+// HandlerFor returns eligibility, not proof of a tested core or a valid credential.
+func HandlerFor(p Profile) (Handler, bool) {
+	if p.Flow != "" && !(p.Protocol == "vless" && p.Transport == "tcp" &&
+		(p.Security == "tls" || p.Security == "reality") && p.Flow == "xtls-rprx-vision") {
+		return "", false
+	}
+	switch p.Protocol {
+	case "http", "socks5":
+		if p.Transport == "tcp" && (p.Security == "tls" || p.Security == "none") && (!p.UDP || p.Protocol == "socks5") {
+			return Forward, true
+		}
+	case "vless", "vmess", "trojan":
+		switch p.Transport {
+		case "tcp", "ws", "grpc", "http", "httpupgrade":
+			if p.Security == "tls" || p.Security == "none" || (p.Security == "reality" && p.Protocol == "vless" && p.Transport == "tcp") {
+				return SingBox, true
+			}
+		}
+	case "hysteria", "hysteria2", "tuic":
+		if p.Transport == "quic" && p.Security == "tls" {
+			return SingBox, true
+		}
+	case "anytls", "naive":
+		if p.Transport == "tcp" && p.Security == "tls" {
+			return SingBox, true
+		}
+	case "shadowsocks", "mieru":
+		if (p.Transport == "tcp" || p.Transport == "udp") && p.Security == "native" {
+			return SingBox, true
+		}
+	}
+	return "", false
+}

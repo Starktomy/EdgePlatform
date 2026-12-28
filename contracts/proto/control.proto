@@ -1,0 +1,209 @@
+syntax = "proto3";
+package edge.control.v1;
+import "access.proto";
+option go_package = "edge.local/platform/contracts/gen/control/v1;controlv1";
+
+// Enroll uses verified TLS + a scoped enrollment token and proof of possession.
+// All other calls require a machine certificate. Identity comes from the peer.
+service MachineControl {
+  rpc Enroll(Enrollment) returns (Certificate);
+  rpc Renew(Renewal) returns (Certificate);
+  rpc Connect(stream NodeFrame) returns (stream ControlFrame);
+  rpc Fetch(ArtifactRequest) returns (stream Chunk);
+  rpc ReportUsage(stream UsageBatch) returns (stream UsageAck);
+  rpc ReportTelemetry(stream Telemetry) returns (TelemetryAck);
+}
+
+message Enrollment {
+  bytes token = 1;
+  bytes enrollment_id = 2;
+  bytes csr_der = 3;
+  // Machine identity does not depend on BGP or WireGuard.
+  reserved 4;
+  reserved "backbone_public_key";
+  bytes proof = 5; // signature over the enrollment transcript
+}
+message Renewal { bytes csr_der = 1; bytes request_id = 2; }
+message Certificate {
+  bytes machine_id = 1;
+  repeated bytes certificate_chain_der = 2;
+  repeated string endpoints = 3;
+  int64 renew_after_unix = 4;
+}
+enum Module {
+  MODULE_UNSPECIFIED = 0;
+  // Network planning is internal to the control plane. Only ROUTING can own WG.
+  reserved 1;
+  reserved "NETWORK";
+  ROUTING = 2;
+  CDN = 3;
+  PROXY = 4;
+}
+message Target { Module module = 1; bytes resource_id = 2; bytes assignment_id = 3; }
+message Version {
+  Target target = 1;
+  uint64 revision = 2;
+  bytes content_sha256 = 3;
+}
+message Session { bytes session_id = 1; uint64 epoch = 2; }
+message Hello {
+  bytes boot_id = 1;
+  string agent_version = 2;
+  repeated string capabilities = 3;
+  repeated Version applied = 4;
+  repeated bytes unresolved_jobs = 5;
+  repeated bytes pending_receipts = 6;
+}
+message Welcome {
+  Session session = 1;
+  uint32 heartbeat_seconds = 2;
+  uint32 lease_seconds = 3;
+  repeated string endpoints = 4;
+}
+message NodeFrame {
+  Session session = 1; // unset only on hello
+  oneof body {
+    Hello hello = 2;
+    Heartbeat heartbeat = 3;
+    Result result = 4;
+    Reconcile reconcile = 5;
+  }
+}
+message ControlFrame {
+  Session session = 1;
+  oneof body {
+    Welcome welcome = 2;
+    Heartbeat lease_renewed = 3;
+    Instruction instruction = 4;
+    ReceiptAck receipt_ack = 5;
+    Drain drain = 6;
+  }
+}
+message Heartbeat { uint64 nonce = 1; } // echoed nonce, expiration uses a local monotonic clock
+message Reconcile { repeated Version applied = 1; repeated Target need_snapshot = 2; }
+message Drain { uint32 grace_seconds = 1; }
+enum Phase {
+  PHASE_UNSPECIFIED = 0;
+  PREPARE = 1;
+  NETWORK_APPLY = 2;
+  APPLY = 3;
+  VERIFY = 4;
+  COMMIT = 5;
+  ROLLBACK = 6;
+  RETIRE = 7;
+  PREPARE_BACKBONE_KEY = 8; // Optional step before final peer configuration, ROUTING only.
+}
+// Immutable intent included in the authorized ROUTING plan. Neither link count
+// nor a runtime neighbor status alone is sufficient authorization to enable WG.
+message RoutingIntent {
+  enum Engine {
+    ENGINE_UNSPECIFIED = 0;
+    BIRD = 1;
+  }
+  bool enabled = 1;
+  Engine engine = 2;
+  bool bgp_enabled = 3;
+  repeated BackboneLink enabled_wireguard_links = 4;
+}
+message BackboneLink {
+  bytes link_id = 1;
+  bytes peer_routing_assignment_id = 2;
+  uint64 key_generation = 3;
+}
+message BackboneKey {
+  bytes link_id = 1;
+  uint64 key_generation = 2;
+  bytes public_key = 3; // Never transmit private key material.
+}
+message Instruction {
+  bytes job_id = 1;
+  uint64 coordinator_epoch = 2;
+  Phase phase = 3;
+  Version desired = 4;
+  uint64 base_revision = 5;
+  bytes artifact_id = 6;
+  bytes artifact_sha256 = 7;
+  int64 execute_before_unix = 8;
+  bool full_snapshot = 9;
+  bytes operation_id = 10; // stable across transport retries and owner changes
+  RoutingIntent routing = 11; // Forbidden for all non-ROUTING modules.
+}
+enum ResultState {
+  RESULT_UNSPECIFIED = 0;
+  RECEIVED = 1;
+  PREPARED = 2;
+  APPLIED = 3;
+  VERIFIED = 4;
+  COMMITTED = 5;
+  ROLLED_BACK = 6;
+  FAILED = 7;
+  RETIRED = 8;
+  BACKBONE_KEY_PREPARED = 9;
+}
+message Result {
+  bytes receipt_id = 1;
+  bytes operation_id = 2;
+  Version requested = 3;
+  Version active = 4;
+  ResultState state = 5;
+  string error_code = 6;
+  bytes evidence_sha256 = 7;
+  uint64 executed_under_epoch = 8;
+  uint64 coordinator_epoch = 9;
+  repeated BackboneKey backbone_keys = 10; // Only for BACKBONE_KEY_PREPARED.
+  edge.access.v1.AccessEvidence access = 11; // PROXY only
+}
+message ReceiptAck {
+  bytes receipt_id = 1;
+  Disposition disposition = 2;
+}
+enum Disposition {
+  DISPOSITION_UNSPECIFIED = 0;
+  STORED = 1;
+  DUPLICATE = 2;
+  SUPERSEDED = 3;
+  QUARANTINE = 4;
+  RETRY = 5;
+}
+message ArtifactRequest { bytes artifact_id = 1; uint64 offset = 2; Target target = 3; }
+message Chunk { uint64 offset = 1; bytes data = 2; }
+message UsageBatch {
+  bytes batch_id = 1;
+  bytes assignment_id = 2;
+  bytes meter_epoch = 3;
+  uint64 sequence = 4;
+  int64 from_unix_ms = 5;
+  int64 to_unix_ms = 6;
+  bytes payload = 7; // immutable serialized UsageLines, kept byte-identical on retries
+  bytes payload_sha256 = 8;
+  uint64 policy_revision = 9;
+}
+message UsageLines { repeated UsageLine lines = 1; }
+message UsageLine {
+  bytes principal_id = 1;
+  uint64 upload_bytes = 2;
+  uint64 download_bytes = 3;
+  bytes quota_grant_id = 4;
+  bytes entitlement_id = 5;
+  bytes credential_id = 6;
+  uint64 credential_generation = 7;
+  bytes resource_id = 8;
+  bytes period_id = 9;
+  string metric = 10; // proxy_transfer, cdn_delivery, cdn_request, cdn_bandwidth_sample
+  uint64 quantity = 11; // unit bound to the metric and policy, never double-count traffic
+  bytes endpoint_id = 12;
+}
+message UsageAck { bytes batch_id = 1; Disposition disposition = 2; }
+message Telemetry {
+  bytes boot_id = 1;
+  uint64 sequence = 2;
+  int64 sampled_at_unix_ms = 3;
+  repeated Health health = 4;
+}
+message Health {
+  Version active = 1;
+  bool ready = 2;
+  string reason_code = 3;
+  int64 last_probe_unix_ms = 4;
+}
+message TelemetryAck { uint64 last_seen_sequence = 1; }

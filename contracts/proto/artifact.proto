@@ -1,0 +1,95 @@
+syntax = "proto3";
+package edge.artifact.v1;
+option go_package = "edge.local/platform/contracts/gen/artifact/v1;artifactv1";
+import "access.proto";
+import "control.proto";
+
+// Fetch returns immutable bytes. The envelope and instruction must bind the same
+// machine, version, digest and target, with exactly one matching module payload.
+message Manifest {
+  bytes machine_id = 1;
+  edge.control.v1.Version desired = 2;
+  uint32 schema_version = 3;
+  int64 expires_at_ms = 4;
+  oneof payload {
+    RouterPlan routing = 5;
+    CDNPlan cdn = 6;
+    ProxyPlan proxy = 7;
+  }
+}
+message Listener {
+  bytes address = 1;
+  uint32 port = 2;
+  enum Transport { UNKNOWN = 0; TCP = 1; UDP = 2; }
+  Transport transport = 3;
+  bool ipv6_only = 4;
+}
+message RouterPlan {
+  edge.control.v1.RoutingIntent intent = 1;
+  bytes approved_plan_digest = 2;
+  uint32 local_asn = 3;
+  bytes router_id_v4 = 4;
+  repeated Peer peers = 5;
+  repeated Link links = 6;
+  bytes static_network_ref = 7;
+  bytes ospf_bfd_ref = 8;
+  bytes rpki_policy_ref = 9;
+  bytes origin_policy_ref = 10;
+  string fib_mode = 11;
+}
+message Peer {
+  bytes id = 1;
+  bytes local_ip = 2;
+  bytes remote_ip = 3;
+  uint32 peer_asn = 4;
+  uint32 max_prefixes = 5;
+  uint32 multihop = 6;
+  bytes import_policy_ref = 7;
+  bytes export_policy_ref = 8;
+  bytes sealed_auth = 9;
+}
+message Link {
+  edge.control.v1.BackboneLink intent = 1;
+  bytes peer_public_key = 2;
+  bytes endpoint_ip = 3;
+  uint32 endpoint_port = 4;
+  uint32 mtu = 5;
+  repeated string allowed_prefixes = 6;
+  string local_address = 7;
+}
+message CDNPlan {
+  repeated Listener listeners = 1;
+  repeated Site sites = 2;
+  repeated bytes removed_site_ids = 3;
+  bytes platform_baseline_ref = 4;
+}
+message Site {
+  bytes id = 1;
+  uint64 revision = 2;
+  repeated string verified_hosts = 3;
+  bytes origins_ref = 4;
+  bytes sealed_certificate_ref = 5;
+  bytes rules_ref = 6;
+  bytes waf_ref = 7;
+  bytes entitlement_id = 8;
+  bytes cache_namespace = 9;
+}
+message ProxyPlan {
+  repeated Inbound inbounds = 1;
+  edge.access.v1.AccessBundle access = 2;
+  bytes egress_policy_ref = 3;
+}
+message Inbound {
+  bytes endpoint_id = 1;
+  bytes realm_id = 2;
+  Listener listener = 3;
+  // Closed admission via contracts/policy.HandlerFor and verified build profile.
+  string protocol = 4;
+  string link_transport = 5;
+  string security_mode = 6;
+  string flow_key = 7;
+  bool udp = 8;
+  bool require_disconnect = 9;
+  bool require_accounting = 10;
+  bytes sealed_certificate_ref = 11;
+}

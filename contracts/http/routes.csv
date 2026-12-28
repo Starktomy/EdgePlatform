@@ -1,0 +1,199 @@
+﻿受众,功能域,方法,路径,最低范围，另核验资源归属和动作,状态
+访客,认证和目录,GET,/api/v1/public/catalog,anonymous.throttled,正式设计
+访客,认证和目录,GET,/api/v1/public/branding,anonymous.throttled,正式设计
+访客,认证和目录,GET,/api/v1/public/apps,anonymous.throttled,正式设计
+访客,认证和目录,GET,/api/v1/public/knowledge,anonymous.throttled,正式设计
+访客,认证和目录,POST,/api/v1/auth/registrations,anonymous.throttled,正式设计
+访客,认证和目录,POST,/api/v1/auth/sessions,anonymous.throttled,正式设计
+访客,认证和目录,POST,/api/v1/auth/email-challenges,anonymous.throttled,正式设计
+访客,认证和目录,POST,/api/v1/auth/recoveries,anonymous.throttled,正式设计
+访客,认证和目录,POST,/api/v1/auth/magic-links,anonymous.throttled,正式设计
+访客,认证和目录,POST,/api/v1/auth/invite-visits,anonymous.throttled,正式设计
+客户,用户与组织,GET,/api/v1/me,customer.self,正式设计
+客户,用户与组织,PATCH,/api/v1/me,customer.self,正式设计
+客户,用户与组织,GET,/api/v1/me/sessions,customer.self,正式设计
+客户,用户与组织,DELETE,/api/v1/me/sessions/{id},customer.self,正式设计
+客户,用户与组织,POST,/api/v1/me/password-changes,customer.self,正式设计
+客户,用户与组织,POST,/api/v1/me/mfa,customer.self,正式设计
+客户,用户与组织,POST,/api/v1/me/telegram-bindings,customer.self,正式设计
+客户,用户与组织,DELETE,/api/v1/me/telegram-bindings/{id},customer.self,正式设计
+客户,用户与组织,GET,/api/v1/me/notices,customer.self,正式设计
+客户,用户与组织,GET,/api/v1/organizations,customer.self,正式设计
+客户,用户与组织,POST,/api/v1/organizations,customer.self,正式设计
+客户,用户与组织,GET,/api/v1/organizations/{org},org.read,正式设计
+客户,用户与组织,GET,/api/v1/organizations/{org}/members,org.read,正式设计
+客户,用户与组织,GET,/api/v1/organizations/{org}/projects,org.read,正式设计
+客户,用户与组织,POST,/api/v1/organizations/{org}/members,org.manage,正式设计
+客户,用户与组织,DELETE,/api/v1/organizations/{org}/members/{id},org.manage,正式设计
+客户,用户与组织,POST,/api/v1/organizations/{org}/projects,org.manage,正式设计
+客户,用户与组织,PATCH,/api/v1/organizations/{org}/members/{id},org.manage,正式设计
+客户,组织结算,GET,/api/v1/organizations/{org}/orders,finance.read,正式设计
+客户,组织结算,GET,/api/v1/organizations/{org}/orders/{id},finance.read,正式设计
+客户,组织结算,GET,/api/v1/organizations/{org}/invoices,finance.read,正式设计
+客户,组织结算,GET,/api/v1/organizations/{org}/invoices/{id},finance.read,正式设计
+客户,组织结算,GET,/api/v1/organizations/{org}/wallet,finance.read,正式设计
+客户,组织结算,GET,/api/v1/organizations/{org}/transactions,finance.read,正式设计
+客户,组织结算,GET,/api/v1/organizations/{org}/contracts,finance.read,正式设计
+客户,组织结算,GET,/api/v1/organizations/{org}/payment-methods,finance.read,正式设计
+客户,组织结算,GET,/api/v1/organizations/{org}/commissions,finance.read,正式设计
+客户,组织结算,GET,/api/v1/organizations/{org}/invites,finance.read,正式设计
+客户,组织结算,GET,/api/v1/organizations/{org}/redemptions,finance.read,正式设计
+客户,组织结算,POST,/api/v1/organizations/{org}/quotes,finance.manage,正式设计
+客户,组织结算,POST,/api/v1/organizations/{org}/orders,finance.manage,正式设计
+客户,组织结算,POST,/api/v1/organizations/{org}/orders/{id}/checkout,finance.manage,正式设计
+客户,组织结算,POST,/api/v1/organizations/{org}/orders/{id}/cancellations,finance.manage,正式设计
+客户,组织结算,POST,/api/v1/organizations/{org}/orders/{id}/refund-requests,finance.manage,正式设计
+客户,组织结算,POST,/api/v1/organizations/{org}/contracts/{id}/renewals,finance.manage,正式设计
+客户,组织结算,PATCH,/api/v1/organizations/{org}/contracts/{id},finance.manage,正式设计
+客户,组织结算,POST,/api/v1/organizations/{org}/coupon-checks,finance.manage,正式设计
+客户,组织结算,POST,/api/v1/organizations/{org}/redemptions,finance.manage,正式设计
+客户,组织结算,POST,/api/v1/organizations/{org}/redemption-previews,finance.manage,正式设计
+客户,组织结算,POST,/api/v1/organizations/{org}/invites,finance.manage,正式设计
+客户,组织结算,POST,/api/v1/organizations/{org}/wallet-transfers,finance.manage,正式设计
+客户,组织结算,POST,/api/v1/organizations/{org}/payout-requests,finance.manage,正式设计
+客户,自助服务,GET,/api/v1/projects/{project}/overview,project.read,正式设计
+客户,自助服务,GET,/api/v1/projects/{project}/usage,project.read,正式设计
+客户,自助服务,GET,/api/v1/projects/{project}/entitlements,project.read,正式设计
+客户,自助服务,GET,/api/v1/projects/{project}/jobs/{id},project.read,正式设计
+客户,自助服务,GET,/api/v1/projects/{project}/audit,project.read,正式设计
+客户,自助服务,GET,/api/v1/projects/{project}/alerts,project.read,正式设计
+客户,自助服务,GET,/api/v1/projects/{project}/tickets,project.read,正式设计
+客户,自助服务,GET,/api/v1/projects/{project}/tickets/{id},project.read,正式设计
+客户,自助服务,POST,/api/v1/projects/{project}/tickets,support.write,正式设计
+客户,自助服务,POST,/api/v1/projects/{project}/tickets/{id}/messages,support.write,正式设计
+客户,自助服务,POST,/api/v1/projects/{project}/tickets/{id}/closures,support.write,正式设计
+客户,自助服务,POST,/api/v1/projects/{project}/service-accounts,project.manage,正式设计
+客户,自助服务,POST,/api/v1/projects/{project}/service-accounts/{id}/keys,project.manage,正式设计
+客户,自助服务,DELETE,/api/v1/projects/{project}/service-accounts/{id}/keys/{key},project.manage,正式设计
+客户,自助服务,POST,/api/v1/projects/{project}/webhooks,project.manage,正式设计
+客户,自助服务,POST,/api/v1/projects/{project}/usage-exports,project.manage,正式设计
+客户,自助服务,PATCH,/api/v1/projects/{project}/alerts/{id},project.manage,正式设计
+客户,用户代理,GET,/api/v1/projects/{project}/proxy/endpoints,proxy.read,正式设计
+客户,用户代理,GET,/api/v1/projects/{project}/proxy/subscriptions,proxy.read,正式设计
+客户,用户代理,GET,/api/v1/projects/{project}/proxy/logins,proxy.read,正式设计
+客户,用户代理,GET,/api/v1/projects/{project}/proxy/sessions,proxy.read,正式设计
+客户,用户代理,GET,/api/v1/projects/{project}/proxy/usage,proxy.read,正式设计
+客户,用户代理,POST,/api/v1/projects/{project}/proxy/subscriptions,proxy.credentials,正式设计
+客户,用户代理,POST,/api/v1/projects/{project}/proxy/subscriptions/{id}/rotations,proxy.credentials,正式设计
+客户,用户代理,DELETE,/api/v1/projects/{project}/proxy/subscriptions/{id},proxy.credentials,正式设计
+客户,用户代理,POST,/api/v1/projects/{project}/proxy/identities/{id}/rotations,proxy.credentials,正式设计
+客户,用户代理,POST,/api/v1/projects/{project}/proxy/logins,proxy.credentials,正式设计
+客户,用户代理,PATCH,/api/v1/projects/{project}/proxy/logins/{id},proxy.credentials,正式设计
+客户,用户代理,POST,/api/v1/projects/{project}/proxy/logins/{id}/rotations,proxy.credentials,正式设计
+客户,用户代理,DELETE,/api/v1/projects/{project}/proxy/logins/{id},proxy.credentials,正式设计
+客户,用户代理,POST,/api/v1/projects/{project}/proxy/disconnects,proxy.credentials,正式设计
+客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites,cdn.read,正式设计
+客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site},cdn.read,正式设计
+客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/analytics,cdn.read,正式设计
+客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/access-logs,cdn.read,正式设计
+客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/certificates,cdn.read,正式设计
+客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/versions,cdn.read,正式设计
+客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites,cdn.manage,正式设计
+客户,自助 CDN,PATCH,/api/v1/projects/{project}/cdn/sites/{site},cdn.manage,正式设计
+客户,自助 CDN,DELETE,/api/v1/projects/{project}/cdn/sites/{site},cdn.manage,正式设计
+客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/domains,cdn.manage,正式设计
+客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/verifications,cdn.manage,正式设计
+客户,自助 CDN,PUT,/api/v1/projects/{project}/cdn/sites/{site}/origins,cdn.manage,正式设计
+客户,自助 CDN,PUT,/api/v1/projects/{project}/cdn/sites/{site}/waf,cdn.manage,正式设计
+客户,自助 CDN,PUT,/api/v1/projects/{project}/cdn/sites/{site}/cache-rules,cdn.manage,正式设计
+客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/certificates,cdn.manage,正式设计
+客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/previews,cdn.manage,正式设计
+客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/releases,cdn.manage,正式设计
+客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/rollbacks,cdn.manage,正式设计
+客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/purges,cdn.cache,正式设计
+客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/prefetches,cdn.cache,正式设计
+客户,项目助手,POST,/api/v1/projects/{project}/assistant/runs,assistant.project,预留，需开启并逐工具授权
+客户,项目助手,GET,/api/v1/projects/{project}/assistant/runs/{id},assistant.project,预留，需开启并逐工具授权
+客户,项目助手,GET,/api/v1/projects/{project}/assistant/runs/{id}/events,assistant.project,预留，需开启并逐工具授权
+客户,项目助手,POST,/api/v1/projects/{project}/assistant/runs/{id}/cancellations,assistant.project,预留，需开启并逐工具授权
+员工,员工登录,POST,/api/v1/admin/auth/sessions,staff.challenge,正式设计
+员工,员工登录,POST,/api/v1/admin/auth/mfa,staff.challenge,正式设计
+员工,员工登录,GET,/api/v1/admin/me,staff.self,正式设计
+员工,员工登录,DELETE,/api/v1/admin/auth/sessions/{id},staff.self,正式设计
+员工,运营,GET,/api/v1/admin/customers,staff.customers,正式设计
+员工,运营,GET,/api/v1/admin/customers/{id},staff.customers,正式设计
+员工,运营,PATCH,/api/v1/admin/customers/{id},staff.customers,正式设计
+员工,运营,POST,/api/v1/admin/customer-imports,staff.customers,正式设计
+员工,运营,POST,/api/v1/admin/customer-exports,staff.customers,正式设计
+员工,运营,POST,/api/v1/admin/customers/{id}/suspensions,staff.customers,正式设计
+员工,运营,POST,/api/v1/admin/customers/{id}/session-revocations,staff.customers,正式设计
+员工,运营,GET,/api/v1/admin/products,staff.catalog,正式设计
+员工,运营,POST,/api/v1/admin/products,staff.catalog,正式设计
+员工,运营,POST,/api/v1/admin/products/{id}/versions,staff.catalog,正式设计
+员工,运营,POST,/api/v1/admin/products/{id}/publications,staff.catalog,正式设计
+员工,运营,GET,/api/v1/admin/orders,staff.finance,正式设计
+员工,运营,GET,/api/v1/admin/invoices,staff.finance,正式设计
+员工,运营,POST,/api/v1/admin/orders,staff.finance,正式设计
+员工,运营,POST,/api/v1/admin/orders/{id}/reconciliations,staff.finance,正式设计
+员工,运营,POST,/api/v1/admin/refunds,staff.finance,正式设计
+员工,运营,POST,/api/v1/admin/payout-reviews,staff.finance,正式设计
+员工,运营,GET,/api/v1/admin/payments,staff.finance,正式设计
+员工,运营,POST,/api/v1/admin/payment-channels,staff.finance,正式设计
+员工,运营,POST,/api/v1/admin/credit-adjustments,staff.finance,正式设计
+员工,运营,GET,/api/v1/admin/campaigns,staff.growth,正式设计
+员工,运营,POST,/api/v1/admin/coupons,staff.growth,正式设计
+员工,运营,POST,/api/v1/admin/gift-card-templates,staff.growth,正式设计
+员工,运营,POST,/api/v1/admin/gift-card-batches,staff.growth,正式设计
+员工,运营,GET,/api/v1/admin/redemptions,staff.growth,正式设计
+员工,运营,GET,/api/v1/admin/referrals,staff.growth,正式设计
+员工,运营,GET,/api/v1/admin/tickets,staff.support,正式设计
+员工,运营,POST,/api/v1/admin/tickets/{id}/messages,staff.support,正式设计
+员工,运营,POST,/api/v1/admin/tickets/{id}/closures,staff.support,正式设计
+员工,运营,GET,/api/v1/admin/notices,staff.support,正式设计
+员工,运营,POST,/api/v1/admin/notices,staff.support,正式设计
+员工,运营,GET,/api/v1/admin/knowledge,staff.support,正式设计
+员工,运营,POST,/api/v1/admin/knowledge,staff.support,正式设计
+员工,运营,POST,/api/v1/admin/notifications,staff.support,正式设计
+员工,站点和代理,GET,/api/v1/admin/proxy/services,staff.proxy,正式设计
+员工,站点和代理,POST,/api/v1/admin/proxy/services,staff.proxy,正式设计
+员工,站点和代理,PATCH,/api/v1/admin/proxy/services/{id},staff.proxy,正式设计
+员工,站点和代理,POST,/api/v1/admin/proxy/endpoint-pools,staff.proxy,正式设计
+员工,站点和代理,POST,/api/v1/admin/proxy/egress-pools,staff.proxy,正式设计
+员工,站点和代理,GET,/api/v1/admin/proxy/usage,staff.proxy,正式设计
+员工,站点和代理,POST,/api/v1/admin/proxy/disconnects,staff.proxy,正式设计
+员工,站点和代理,GET,/api/v1/admin/cdn/sites,staff.cdn,正式设计
+员工,站点和代理,GET,/api/v1/admin/cdn/pools,staff.cdn,正式设计
+员工,站点和代理,POST,/api/v1/admin/cdn/pools,staff.cdn,正式设计
+员工,站点和代理,POST,/api/v1/admin/cdn/waf-templates,staff.cdn,正式设计
+员工,站点和代理,GET,/api/v1/admin/cdn/certificates,staff.cdn,正式设计
+员工,站点和代理,POST,/api/v1/admin/cdn/changes,staff.cdn,正式设计
+员工,网络,GET,/api/v1/admin/bgp/peers,staff.network.read,正式设计
+员工,网络,GET,/api/v1/admin/bgp/routes,staff.network.read,正式设计
+员工,网络,GET,/api/v1/admin/bgp/topology,staff.network.read,正式设计
+员工,网络,GET,/api/v1/admin/bgp/changes,staff.network.read,正式设计
+员工,网络,GET,/api/v1/admin/bgp/health,staff.network.read,正式设计
+员工,网络,POST,/api/v1/admin/bgp/changes,staff.network.plan,正式设计
+员工,网络,POST,/api/v1/admin/bgp/changes/{id}/plans,staff.network.plan,正式设计
+员工,网络,POST,/api/v1/admin/bgp/changes/{id}/approvals,staff.network.approve,正式设计
+员工,网络,POST,/api/v1/admin/bgp/changes/{id}/releases,staff.network.apply,正式设计
+员工,网络,POST,/api/v1/admin/bgp/changes/{id}/rollbacks,staff.network.apply,正式设计
+员工,平台,GET,/api/v1/admin/machines,staff.machine,正式设计
+员工,平台,POST,/api/v1/admin/machines,staff.machine,正式设计
+员工,平台,GET,/api/v1/admin/machines/{id},staff.machine,正式设计
+员工,平台,POST,/api/v1/admin/machines/{id}/enrollments,staff.machine,正式设计
+员工,平台,POST,/api/v1/admin/machines/{id}/revocations,staff.machine,正式设计
+员工,平台,GET,/api/v1/admin/machines/{id}/deployments,staff.machine,正式设计
+员工,平台,GET,/api/v1/admin/settings,staff.settings,正式设计
+员工,平台,PATCH,/api/v1/admin/settings,staff.settings,正式设计
+员工,平台,POST,/api/v1/admin/domains,staff.settings,正式设计
+员工,平台,POST,/api/v1/admin/themes,staff.settings,正式设计
+员工,平台,POST,/api/v1/admin/integrations,staff.settings,正式设计
+员工,平台,POST,/api/v1/admin/mail-templates,staff.settings,正式设计
+员工,平台,GET,/api/v1/admin/jobs,staff.ops,正式设计
+员工,平台,GET,/api/v1/admin/jobs/{id},staff.ops,正式设计
+员工,平台,POST,/api/v1/admin/jobs/{id}/retries,staff.ops,正式设计
+员工,平台,GET,/api/v1/admin/automation-rules,staff.ops,正式设计
+员工,平台,POST,/api/v1/admin/automation-rules,staff.ops,正式设计
+员工,平台,POST,/api/v1/admin/automation-rules/{id}/simulations,staff.ops,正式设计
+员工,平台,GET,/api/v1/admin/events,staff.ops,正式设计
+员工,平台,GET,/api/v1/admin/audit,staff.audit,正式设计
+员工,平台,GET,/api/v1/admin/reports,staff.audit,正式设计
+员工,平台,GET,/api/v1/admin/usage,staff.audit,正式设计
+员工,运营助手,POST,/api/v1/admin/assistant/runs,staff.assistant,预留，需开启并逐工具授权
+员工,运营助手,GET,/api/v1/admin/assistant/runs/{id},staff.assistant,预留，需开启并逐工具授权
+员工,运营助手,GET,/api/v1/admin/assistant/runs/{id}/events,staff.assistant,预留，需开启并逐工具授权
+员工,运营助手,POST,/api/v1/admin/assistant/runs/{id}/cancellations,staff.assistant,预留，需开启并逐工具授权
+员工,运营助手,GET,/api/v1/admin/assistant/proposals/{id},staff.assistant,预留，需开启并逐工具授权
+签名回调,集成,POST,/api/v1/hooks/payments/{channel},merchant.signature,正式设计
+签名回调,集成,POST,/api/v1/hooks/telegram/{bot},bot.signature,正式设计
+订阅客户端,交付,GET,/s/{token},subscription.download,独立文件下载

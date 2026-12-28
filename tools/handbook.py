@@ -1,0 +1,85 @@
+"""Create the offline design reader. All content is local, links to evidence are optional."""
+import html
+import json
+from pathlib import Path
+import re
+import markdown
+
+root = Path(__file__).resolve().parents[1]
+pages = []
+links = {}
+def add(key, title, content, kind='设计', path=None):
+    if path:
+        links[path] = key
+    pages.append([key, title, content, kind, path])
+
+arch = (root/'docs/architecture.md').read_text()
+add('home', '架构总览', '''# EdgePlatform 技术手册
+
+<div class="hero"><b>一个仓库，独立部署</b><p>一个客户项目可以同时使用订阅代理、账号密码代理和 CDN。BGP 仅限运营网络管理员。设备通过 EdgeNode 统一管理。AI 能力可选。</p></div>
+
+<div class="metrics"><a href="#models"><strong>156</strong>数据模型</a><a href="#models"><strong>1,034</strong>字段</a><a href="#http"><strong>198</strong>接口操作</a><a href="#states"><strong>40</strong>状态图</a></div>
+
+<div class="diagram"><div class="twocol"><b>EdgePortal · 客户域名</b><b>EdgeConsole · 员工域名</b></div><small>独立身份与会话 · HTTPS</small><b class="control">EdgeAPI 集群 · 业务与控制</b><small>设备主动建立双向 gRPC · mTLS</small><b class="agent">edge-node · 设备管理</b><div class="three"><b>BIRD + 内核 WG</b><b>edge-cdn</b><b>edge-proxy</b></div></div>
+
+## 从哪里开始
+
+- [查看代理调用与性能对照](#proxy)。订阅只使用 sing-box，HTTP 与 SOCKS5 使用 Go 正向代理处理器。
+- [查找全部数据模型](#models)。选择业务域可查看字段类型、中文含义、约束和索引。
+- [查接口与权限](#http)。支持按受众、动作、路径或权限搜索，并可展开请求响应结构。
+- [查看工程规范](#standards)和[实施顺序](#build)。当前交付为设计与可执行规则，尚未部署完整服务。''')
+for section in re.split(r'(?m)^## (?=\d\d )', arch)[1:]:
+    heading, content = section.split('\n', 1)
+    add('ch'+heading[:2], heading, '# '+heading+'\n'+content, '业务与架构', 'docs/architecture.md')
+for key,title,path in [
+        ('proxy','代理调用与性能','docs/spec/proxy.md'),
+        ('standards','工程与事务规范','docs/spec/standards.md'),
+        ('build','实施与验收','docs/spec/implementation.md')]:
+    add(key,title,(root/path).read_text(),'开发规范',path)
+add('http','接口与权限','# HTTP 接口与权限\n\n在每条操作上展开参数和响应定义。预留助手默认禁用。','开发规范')
+graph=json.loads((root/'apps/api/internal/lifecycle/states.json').read_text())
+states=['# 状态转换表','','空状态表示新建，未列为起点的目标是终态。实际写入还须核对授权、业务条件和版本。']
+for t,edges in sorted(graph.items()):
+    states+=['',f'## {t}','','| 起点 | 允许到达 |','| --- | --- |']
+    for src,dst in edges.items():
+        states.append('| '+(src or '创建')+' | '+', '.join(dst)+' |')
+add('states','状态转换表','\n'.join(states),'开发规范')
+for p in [root/'docs/models/README.md',*sorted((root/'docs/models').glob('[a-z]*.md'))]:
+    md=p.read_text()
+    add('models' if p.stem=='README' else 'm-'+p.stem,md.splitlines()[0][2:],md,'数据字典',str(p.relative_to(root)))
+for file in sorted((root/'contracts/proto').glob('*.proto')):
+    add('proto-'+file.stem,file.name,'# '+file.name+'\n\n~~~proto\n'+file.read_text()+'\n~~~','设备协议',str(file.relative_to(root)))
+for file in ['apps/proxy/internal/engine/engine.go','contracts/policy/proxy.go','db/schema.sql','docs/reference/proxybench/results.csv','docs/reference/proxybench/run.sh']:
+    add(Path(file).stem,Path(file).name,'# '+Path(file).name+'\n\n~~~\n'+(root/file).read_text()+'\n~~~','附录',file)
+parts=[]
+nav=[]
+last=''
+for key,title,content,kind,path in pages:
+    if last!=kind:
+        nav.append('<small>'+kind+'</small>')
+        last=kind
+    nav.append(f'<a href="#{key}">{html.escape(title)}</a>')
+    rendered=markdown.markdown(content,extensions=['tables','fenced_code'])
+    if path:
+        def rewrite(m):
+            target=(root/path).parent/m[1]
+            return 'href="#'+links[str(target.resolve().relative_to(root))]+'"'
+        rendered=re.sub(r'href="((?!https?://|#)[^"]+)"',rewrite,rendered)
+    rendered=rendered.replace('<table>','<div class="table"><table>').replace('</table>','</table></div>')
+    if key=='http':
+        rendered+='''<div class="tools"><select id="role" aria-label="受众"><option value="">全部受众</option></select><input type="search" id="find" placeholder="搜索操作或权限" aria-label="搜索操作或权限"></div><p id="total" aria-live="polite"></p><div id="ops"></div>'''
+    parts.append(f'<article hidden id="{key}">{rendered}</article>')
+tpl=(root/'tools/handbook.html').read_text()
+doc=json.loads((root/'contracts/http/openapi.json').read_text())
+counts = {
+    '>156</strong>': (root/'db/schema.sql').read_text().count('CREATE TABLE '),
+    '>1,034</strong>': len(re.findall(r'^  [a-z]\w* ',(root/'db/schema.sql').read_text(),re.M)),
+    '>198</strong>': sum(len(v) for v in doc['paths'].values()),
+    '>40</strong>': len(graph),
+}
+s=tpl.replace('{{NAV}}',''.join(nav)).replace('{{PAGES}}',''.join(parts)).replace('{{API}}',json.dumps(doc,ensure_ascii=False).replace('<',r'\u003c'))
+for token,count in counts.items():
+    s=s.replace(token,f'>{count:,}</strong>')
+(root/'dist').mkdir(exist_ok=True)
+(root/'dist/edge-platform.html').write_text(s)
+print(len(pages),'pages')
