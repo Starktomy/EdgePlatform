@@ -254,6 +254,7 @@ FOREIGN KEY(certificate_id) REFERENCES certificates(id)
 | `account_ref` | 账户材料引用 | `VARBINARY(512) NOT NULL` | `[]byte` |
 | `connection_id` | DNS授权 | `BINARY(16) NOT NULL` | `[]byte` |
 | `challenge_type` | 挑战类型 | `VARCHAR(96) NOT NULL` | `string` |
+| `challenge_value` | 待清理的 ACME DNS-01 验证记录值 | `VARBINARY(128)` | `[]byte` |
 | `request_key` | 请求幂等键 | `VARBINARY(128) NOT NULL` | `[]byte` |
 | `state` | 业务状态 | `VARCHAR(96) NOT NULL` | `string` |
 | `retry_at` | 重试时间 | `DATETIME(6)` | `*time.Time` |

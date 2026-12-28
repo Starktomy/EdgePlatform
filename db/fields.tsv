@@ -62,6 +62,7 @@ certificate_ref	证书引用
 chain_ref	证书链引用
 challenge_digest	挑战摘要
 challenge_type	挑战类型
+challenge_value	待清理的 ACME DNS-01 验证记录值
 change_id	变更单
 channel	投递渠道
 channel_ref	渠道回执

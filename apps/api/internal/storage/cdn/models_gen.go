@@ -172,6 +172,7 @@ type ACMEOrder struct {
 	AccountRef      []byte     `db:"account_ref" json:"-"`               // 账户材料引用
 	ConnectionID    []byte     `db:"connection_id" json:"-"`             // DNS授权
 	ChallengeType   string     `db:"challenge_type" json:"-"`            // 挑战类型
+	ChallengeValue  []byte     `db:"challenge_value" json:"-"`           // 待清理的 ACME DNS-01 验证记录值
 	RequestKey      []byte     `db:"request_key" json:"-"`               // 请求幂等键
 	State           string     `db:"state" json:"-"`                     // 业务状态
 	RetryAt         *time.Time `db:"retry_at" json:"-"`                  // 重试时间

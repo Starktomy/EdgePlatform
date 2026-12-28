@@ -990,6 +990,7 @@ CREATE TABLE acme_orders (
   account_ref VARBINARY(512) NOT NULL,
   connection_id BINARY(16) NOT NULL,
   challenge_type VARCHAR(96) NOT NULL,
+  challenge_value VARBINARY(128),
   request_key VARBINARY(128) NOT NULL,
   state VARCHAR(96) NOT NULL,
   retry_at DATETIME(6),
