@@ -59,6 +59,6 @@ EdgeAPI → MachineControl.Connect / Fetch → edge-node
 
 `apps/proxy/internal/singbox` 使用 `Starktomy/sing-box` 的最小协议注册表；该 fork 基于官方稳定版并保留 Cedar2025 的 Mieru 与多用户更新扩展。当前注册并覆盖 Xboard 可用的十个订阅协议：VLESS、VMess、Trojan、Shadowsocks、Hysteria、Hysteria2、TUIC、Naive、AnyTLS、Mieru。VLESS/VMess/Trojan 支持 TCP、WebSocket、gRPC、HTTP 与 HTTPUpgrade 传输组合；Shadowsocks、Mieru 支持 TCP/UDP 入口；Hysteria、Hysteria2、TUIC 使用 QUIC/UDP 入口和 TLS；Naive、AnyTLS 使用 TCP/TLS。仅另一核心支持的传输继续由共享准入策略排除，不进入配置、订阅输出或 worker 能力。
 
-协议材料由 `contracts/proxyidentity` 生成，worker 只接受契约允许的 UUID、密码、Shadowsocks key 和用户名/密码编码。每个入站使用本机私有证书目录或由设备加密制品携带的服务端参数；用户流量由自定义连接跟踪器统计，用户键包含主体与凭据代次。VLESS、VMess、Trojan、Shadowsocks、AnyTLS 和 Naive 使用原生用户列表热更新，并同步关闭被移除或换代用户的存量连接。Hysteria v1、Hysteria2、TUIC 和 Mieru 仍采用完整实例重建，原因是当前更新接口不能可靠收回已复用的认证会话。上游 AnyTLS 客户端存在已知的会话关闭竞态，因此真实 AnyTLS 客户端连通性用例不在 `-race` 模式执行，服务端与全部协议的非竞态真实连接用例必须通过。Reality 的参数构建和拒绝校验已实现，但尚未完成真实 Reality 客户端握手验收，暂不宣称生产就绪。
+协议材料由 `contracts/proxyidentity` 生成，worker 只接受契约允许的 UUID、密码、Shadowsocks key 和用户名/密码编码。每个入站使用本机私有证书目录或由设备加密制品携带的服务端参数；用户流量由自定义连接跟踪器统计，用户键包含主体与凭据代次。VLESS、Trojan、Shadowsocks、AnyTLS 和 Naive 使用原生用户列表热更新，并同步关闭被移除或换代用户的存量连接。VMess、Hysteria v1、Hysteria2、TUIC 和 Mieru 仍采用完整实例重建，原因是当前更新接口不能可靠收回已复用的认证会话。上游 AnyTLS 客户端存在已知的会话关闭竞态，因此真实 AnyTLS 客户端连通性用例不在 `-race` 模式执行，服务端与全部协议的非竞态真实连接用例必须通过。Reality 的参数构建和拒绝校验已实现，但尚未完成真实 Reality 客户端握手验收，暂不宣称生产就绪。
 
 当前 worker 只允许回源到启动时固定的 loopback `--allow-target`，sing-box 路由会阻断 UDP 目标并只放行该目标地址和端口；QUIC 协议自身可以传输已允许的 TCP 目标，但 UDP 负载转发和 UDP tracker 尚未开放。这是开发安全边界，不代表最终公网出口、设备/IP 白名单、速率限制或计量批处理能力。GPL 依赖和发行义务见 `apps/proxy/THIRD_PARTY_NOTICES.md`。
