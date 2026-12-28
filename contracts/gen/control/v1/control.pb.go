@@ -2636,18 +2636,21 @@ func (x *ResourceUsage) GetLoad15Milli() uint32 {
 }
 
 type Health struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	Active          *Version               `protobuf:"bytes,1,opt,name=active,proto3" json:"active,omitempty"`
-	Ready           bool                   `protobuf:"varint,2,opt,name=ready,proto3" json:"ready,omitempty"`
-	ReasonCode      string                 `protobuf:"bytes,3,opt,name=reason_code,json=reasonCode,proto3" json:"reason_code,omitempty"`
-	LastProbeUnixMs int64                  `protobuf:"varint,4,opt,name=last_probe_unix_ms,json=lastProbeUnixMs,proto3" json:"last_probe_unix_ms,omitempty"`
-	Module          Module                 `protobuf:"varint,5,opt,name=module,proto3,enum=edge.control.v1.Module" json:"module,omitempty"`
-	BuildId         string                 `protobuf:"bytes,6,opt,name=build_id,json=buildId,proto3" json:"build_id,omitempty"`
-	Features        []string               `protobuf:"bytes,7,rep,name=features,proto3" json:"features,omitempty"`
-	Reachable       bool                   `protobuf:"varint,8,opt,name=reachable,proto3" json:"reachable,omitempty"`
-	RoutingPeers    []*RoutingPeerSample   `protobuf:"bytes,9,rep,name=routing_peers,json=routingPeers,proto3" json:"routing_peers,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Active              *Version               `protobuf:"bytes,1,opt,name=active,proto3" json:"active,omitempty"`
+	Ready               bool                   `protobuf:"varint,2,opt,name=ready,proto3" json:"ready,omitempty"`
+	ReasonCode          string                 `protobuf:"bytes,3,opt,name=reason_code,json=reasonCode,proto3" json:"reason_code,omitempty"`
+	LastProbeUnixMs     int64                  `protobuf:"varint,4,opt,name=last_probe_unix_ms,json=lastProbeUnixMs,proto3" json:"last_probe_unix_ms,omitempty"`
+	Module              Module                 `protobuf:"varint,5,opt,name=module,proto3,enum=edge.control.v1.Module" json:"module,omitempty"`
+	BuildId             string                 `protobuf:"bytes,6,opt,name=build_id,json=buildId,proto3" json:"build_id,omitempty"`
+	Features            []string               `protobuf:"bytes,7,rep,name=features,proto3" json:"features,omitempty"`
+	Reachable           bool                   `protobuf:"varint,8,opt,name=reachable,proto3" json:"reachable,omitempty"`
+	RoutingPeers        []*RoutingPeerSample   `protobuf:"bytes,9,rep,name=routing_peers,json=routingPeers,proto3" json:"routing_peers,omitempty"`
+	KernelFibCount      uint64                 `protobuf:"varint,10,opt,name=kernel_fib_count,json=kernelFibCount,proto3" json:"kernel_fib_count,omitempty"`
+	MultipathRouteCount uint64                 `protobuf:"varint,11,opt,name=multipath_route_count,json=multipathRouteCount,proto3" json:"multipath_route_count,omitempty"`
+	BirdFibCount        uint64                 `protobuf:"varint,12,opt,name=bird_fib_count,json=birdFibCount,proto3" json:"bird_fib_count,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *Health) Reset() {
@@ -2741,6 +2744,27 @@ func (x *Health) GetRoutingPeers() []*RoutingPeerSample {
 		return x.RoutingPeers
 	}
 	return nil
+}
+
+func (x *Health) GetKernelFibCount() uint64 {
+	if x != nil {
+		return x.KernelFibCount
+	}
+	return 0
+}
+
+func (x *Health) GetMultipathRouteCount() uint64 {
+	if x != nil {
+		return x.MultipathRouteCount
+	}
+	return 0
+}
+
+func (x *Health) GetBirdFibCount() uint64 {
+	if x != nil {
+		return x.BirdFibCount
+	}
+	return 0
 }
 
 type RoutingPeerSample struct {
@@ -3073,7 +3097,7 @@ const file_control_proto_rawDesc = "" +
 	"load1Milli\x12\x1f\n" +
 	"\vload5_milli\x18\b \x01(\rR\n" +
 	"load5Milli\x12!\n" +
-	"\fload15_milli\x18\t \x01(\rR\vload15Milli\"\xed\x02\n" +
+	"\fload15_milli\x18\t \x01(\rR\vload15Milli\"\xf1\x03\n" +
 	"\x06Health\x120\n" +
 	"\x06active\x18\x01 \x01(\v2\x18.edge.control.v1.VersionR\x06active\x12\x14\n" +
 	"\x05ready\x18\x02 \x01(\bR\x05ready\x12\x1f\n" +
@@ -3084,7 +3108,11 @@ const file_control_proto_rawDesc = "" +
 	"\bbuild_id\x18\x06 \x01(\tR\abuildId\x12\x1a\n" +
 	"\bfeatures\x18\a \x03(\tR\bfeatures\x12\x1c\n" +
 	"\treachable\x18\b \x01(\bR\treachable\x12G\n" +
-	"\rrouting_peers\x18\t \x03(\v2\".edge.control.v1.RoutingPeerSampleR\froutingPeers\"\xc4\x01\n" +
+	"\rrouting_peers\x18\t \x03(\v2\".edge.control.v1.RoutingPeerSampleR\froutingPeers\x12(\n" +
+	"\x10kernel_fib_count\x18\n" +
+	" \x01(\x04R\x0ekernelFibCount\x122\n" +
+	"\x15multipath_route_count\x18\v \x01(\x04R\x13multipathRouteCount\x12$\n" +
+	"\x0ebird_fib_count\x18\f \x01(\x04R\fbirdFibCount\"\xc4\x01\n" +
 	"\x11RoutingPeerSample\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x14\n" +
 	"\x05state\x18\x02 \x01(\tR\x05state\x12%\n" +

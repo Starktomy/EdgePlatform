@@ -121,6 +121,11 @@ type LinkInput struct {
 
 type LinkLeg struct {
 	PlanID          string   `json:"plan_id"`
+	MachineID       string   `json:"machine_id"`
+	ChangeID        string   `json:"change_id"`
+	ChangeState     string   `json:"change_state"`
+	Digest          string   `json:"digest"`
+	Revision        string   `json:"revision"`
 	EndpointIP      string   `json:"endpoint_ip"`
 	EndpointPort    uint32   `json:"endpoint_port"`
 	TunnelAddress   string   `json:"tunnel_address"`
@@ -334,10 +339,14 @@ func (s *Service) ListTopology(ctx context.Context, actor string) ([]Link, error
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(b.id)),b.key_generation,b.mtu,
- l.plan_id,l.endpoint_ip,l.port,l.tunnel_ip,l.allowed_prefixes,l.public_key,
- r.plan_id,r.endpoint_ip,r.port,r.tunnel_ip,r.allowed_prefixes,r.public_key
+	l.plan_id,lps.machine_id,lps.change_id,lc.state,lc.plan_digest,lr.revision,l.endpoint_ip,l.port,l.tunnel_ip,l.allowed_prefixes,l.public_key,
+ r.plan_id,rps.machine_id,rps.change_id,rc.state,rc.plan_digest,rr.revision,r.endpoint_ip,r.port,r.tunnel_ip,r.allowed_prefixes,r.public_key
  FROM backbone_links b JOIN wireguard_ends l ON l.link_id=b.id AND l.plan_id=b.left_plan
- JOIN wireguard_ends r ON r.link_id=b.id AND r.plan_id=b.right_plan ORDER BY b.id`)
+ JOIN wireguard_ends r ON r.link_id=b.id AND r.plan_id=b.right_plan
+ JOIN routing_plan_specs lps ON lps.plan_id=l.plan_id JOIN change_sets lc ON lc.id=lps.change_id
+ JOIN router_plans lr ON lr.id=lps.plan_id
+ JOIN routing_plan_specs rps ON rps.plan_id=r.plan_id JOIN change_sets rc ON rc.id=rps.change_id
+ JOIN router_plans rr ON rr.id=rps.plan_id ORDER BY b.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -347,22 +356,28 @@ func (s *Service) ListTopology(ctx context.Context, actor string) ([]Link, error
 		var link Link
 		var generation uint64
 		var legs [2]struct {
-			plan, ip, tunnel, prefixRaw, public []byte
-			port                                uint32
+			plan, machine, change, digest, ip, tunnel, prefixRaw, public []byte
+			state                                                        string
+			revision                                                     uint64
+			port                                                         uint32
 		}
 		if err := rows.Scan(&link.ID, &generation, &link.MTU,
-			&legs[0].plan, &legs[0].ip, &legs[0].port, &legs[0].tunnel, &legs[0].prefixRaw, &legs[0].public,
-			&legs[1].plan, &legs[1].ip, &legs[1].port, &legs[1].tunnel, &legs[1].prefixRaw, &legs[1].public); err != nil {
+			&legs[0].plan, &legs[0].machine, &legs[0].change, &legs[0].state, &legs[0].digest, &legs[0].revision,
+			&legs[0].ip, &legs[0].port, &legs[0].tunnel, &legs[0].prefixRaw, &legs[0].public,
+			&legs[1].plan, &legs[1].machine, &legs[1].change, &legs[1].state, &legs[1].digest, &legs[1].revision,
+			&legs[1].ip, &legs[1].port, &legs[1].tunnel, &legs[1].prefixRaw, &legs[1].public); err != nil {
 			return nil, err
 		}
 		link.Generation = strconv.FormatUint(generation, 10)
 		parse := func(raw struct {
-			plan, ip, tunnel, prefixRaw, public []byte
-			port                                uint32
+			plan, machine, change, digest, ip, tunnel, prefixRaw, public []byte
+			state                                                        string
+			revision                                                     uint64
+			port                                                         uint32
 		}) (LinkLeg, error) {
 			ip, ok1 := netip.AddrFromSlice(raw.ip)
 			tunnel, ok2 := netip.AddrFromSlice(raw.tunnel)
-			if !ok1 || !ok2 {
+			if !ok1 || !ok2 || len(raw.machine) != 16 || len(raw.change) != 16 || len(raw.digest) != 32 {
 				return LinkLeg{}, ErrInvalid
 			}
 			var prefixes []string
@@ -370,7 +385,10 @@ func (s *Service) ListTopology(ctx context.Context, actor string) ([]Link, error
 				return LinkLeg{}, ErrInvalid
 			}
 			sort.Strings(prefixes)
-			return LinkLeg{PlanID: hex.EncodeToString(raw.plan), EndpointIP: ip.String(), EndpointPort: raw.port,
+			return LinkLeg{PlanID: hex.EncodeToString(raw.plan), MachineID: hex.EncodeToString(raw.machine),
+				ChangeID: hex.EncodeToString(raw.change), ChangeState: raw.state, Digest: hex.EncodeToString(raw.digest),
+				Revision:   strconv.FormatUint(raw.revision, 10),
+				EndpointIP: ip.String(), EndpointPort: raw.port,
 				TunnelAddress: netip.PrefixFrom(tunnel, tunnel.BitLen()).String(), AllowedPrefixes: prefixes, PublicKey: hex.EncodeToString(raw.public)}, nil
 		}
 		link.Left, err = parse(legs[0])

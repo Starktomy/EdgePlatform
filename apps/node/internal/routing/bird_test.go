@@ -133,3 +133,37 @@ func TestExplicitDefaultRouteImport(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderRPKIAndECMPAreExplicit(t *testing.T) {
+	cfg := Config{
+		RouterID: netip.MustParseAddr("192.0.2.1"), LocalASN: 64512, FibMode: "full",
+		ECMP: true, ECMPMax: 8, RPKI: []netip.AddrPort{netip.MustParseAddrPort("192.0.2.10:3323")},
+		Peers: []Peer{{LocalIP: netip.MustParseAddr("192.0.2.1"), RemoteIP: netip.MustParseAddr("192.0.2.2"),
+			RemoteASN: 64513, MaxPrefixes: 1000000, Multihop: 1, ImportFullTable: true}},
+	}
+	rendered, err := Render(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"roa4 table edge_roa4;", "roa6 table edge_roa6;", "protocol rpki edge_rpki0",
+		`remote "192.0.2.10" port 3323;`, "merge paths on limit 8;",
+		"if roa_check(edge_roa4, net, bgp_path.last) = ROA_INVALID then reject;",
+	} {
+		if !bytes.Contains(rendered, []byte(want)) {
+			t.Fatalf("missing %q in:\n%s", want, rendered)
+		}
+	}
+	if bytes.Count(rendered, []byte("merge paths on limit 8;")) != 2 {
+		t.Fatalf("ECMP must cover IPv4 and IPv6 kernel channels:\n%s", rendered)
+	}
+	if binary, err := exec.LookPath("bird"); err == nil {
+		path := filepath.Join(t.TempDir(), "bird.conf")
+		if err = os.WriteFile(path, rendered, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if output, parseErr := exec.CommandContext(t.Context(), binary, "-p", "-c", path).CombinedOutput(); parseErr != nil {
+			t.Fatalf("BIRD parser rejected RPKI/ECMP configuration: %v: %s", parseErr, output)
+		}
+	}
+}

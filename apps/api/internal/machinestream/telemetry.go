@@ -243,6 +243,7 @@ func validHealthVersion(version *pb.Version, module pb.Module) bool {
 func validateHealth(h *pb.Health, now time.Time, seen map[pb.Module]bool) error {
 	if h == nil || len(h.ReasonCode) > 64 || !utf8.ValidString(h.ReasonCode) ||
 		strings.IndexFunc(h.ReasonCode, unicode.IsControl) >= 0 || h.LastProbeUnixMs < 0 ||
+		h.BirdFibCount > 1000000000 || h.KernelFibCount > 1000000000 || h.MultipathRouteCount > 1000000000 ||
 		len(h.ProtoReflect().GetUnknown()) != 0 {
 		return errInvalidTelemetry
 	}
@@ -251,7 +252,8 @@ func validateHealth(h *pb.Health, now time.Time, seen map[pb.Module]bool) error 
 			return errInvalidTelemetry
 		}
 		ids := map[string]bool{}
-		for _, peer := range h.RoutingPeers {
+		var embeddedFIB uint64
+		for index, peer := range h.RoutingPeers {
 			if peer == nil || len(peer.PeerId) != 16 || ids[string(peer.PeerId)] || len(peer.ProtoReflect().GetUnknown()) > 0 ||
 				peer.AcceptedCount > 10000000 || peer.ExportedCount > 10000000 || peer.KernelExportedCount > 1000000000 {
 				return errInvalidTelemetry
@@ -261,8 +263,23 @@ func validateHealth(h *pb.Health, now time.Time, seen map[pb.Module]bool) error 
 			default:
 				return errInvalidTelemetry
 			}
+			if index == 0 {
+				embeddedFIB = peer.KernelExportedCount
+			} else if peer.KernelExportedCount != embeddedFIB {
+				return errInvalidTelemetry
+			}
 			ids[string(peer.PeerId)] = true
 		}
+		if h.BirdFibCount != 0 && h.BirdFibCount != embeddedFIB ||
+			h.Ready && h.KernelFibCount != embeddedFIB {
+			return errInvalidTelemetry
+		}
+	}
+	if h.Module == pb.Module_ROUTING && h.BirdFibCount != 0 && h.KernelFibCount != h.BirdFibCount && h.Ready {
+		return errInvalidTelemetry
+	}
+	if h.Module != pb.Module_ROUTING && (h.BirdFibCount != 0 || h.KernelFibCount != 0 || h.MultipathRouteCount != 0) {
+		return errInvalidTelemetry
 	}
 	if h.Module == pb.Module_MODULE_UNSPECIFIED {
 		if h.Reachable || h.BuildId != "" || len(h.Features) != 0 {
@@ -339,6 +356,22 @@ func persistWorkerHealth(ctx context.Context, tx *sql.Tx, machine []byte, health
 				return err
 			}
 		}
+		if h.Module == pb.Module_ROUTING && h.Active != nil && h.Active.Target != nil && h.Reachable {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO routing_fib_observations
+ (id,machine_id,assignment_id,revision,sampled_at,bird_count,kernel_count,multipath_count)
+ SELECT ?,a.machine_id,a.id,a.active_rev,?,?,?,? FROM assignments a
+ WHERE a.id=? AND a.machine_id=? AND a.module=2 AND a.retired_at IS NULL AND a.active_rev=? AND a.active_digest=?
+ ON DUPLICATE KEY UPDATE id=routing_fib_observations.id`,
+				releaseID(), time.UnixMilli(h.LastProbeUnixMs).UTC(), birdFIB(h),
+				h.KernelFibCount, h.MultipathRouteCount, h.Active.Target.AssignmentId, machine,
+				h.Active.Revision, h.Active.ContentSha256); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM routing_fib_observations
+ WHERE machine_id=? AND sampled_at<UTC_TIMESTAMP(6)-INTERVAL 1 DAY`, machine); err != nil {
+				return err
+			}
+		}
 		features := h.Features
 		if features == nil {
 			features = []string{}
@@ -363,6 +396,20 @@ func persistWorkerHealth(ctx context.Context, tx *sql.Tx, machine []byte, health
 		}
 	}
 	return nil
+}
+
+func birdFIB(h *pb.Health) uint64 {
+	if h.GetBirdFibCount() != 0 {
+		return h.GetBirdFibCount()
+	}
+	return maxKernelExport(h.GetRoutingPeers())
+}
+
+func maxKernelExport(peers []*pb.RoutingPeerSample) uint64 {
+	for _, peer := range peers {
+		return peer.GetKernelExportedCount()
+	}
+	return 0
 }
 
 func validTarget(t *pb.Target) bool {

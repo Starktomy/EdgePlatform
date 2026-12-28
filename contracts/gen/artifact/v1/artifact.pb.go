@@ -392,6 +392,9 @@ type RouterPlan struct {
 	OriginPolicyRef    []byte                 `protobuf:"bytes,10,opt,name=origin_policy_ref,json=originPolicyRef,proto3" json:"origin_policy_ref,omitempty"`
 	FibMode            string                 `protobuf:"bytes,11,opt,name=fib_mode,json=fibMode,proto3" json:"fib_mode,omitempty"`
 	OriginPrefixes     []string               `protobuf:"bytes,12,rep,name=origin_prefixes,json=originPrefixes,proto3" json:"origin_prefixes,omitempty"`
+	Ecmp               bool                   `protobuf:"varint,13,opt,name=ecmp,proto3" json:"ecmp,omitempty"`
+	EcmpMaxPaths       uint32                 `protobuf:"varint,14,opt,name=ecmp_max_paths,json=ecmpMaxPaths,proto3" json:"ecmp_max_paths,omitempty"`
+	RpkiServers        []string               `protobuf:"bytes,15,rep,name=rpki_servers,json=rpkiServers,proto3" json:"rpki_servers,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -499,6 +502,27 @@ func (x *RouterPlan) GetFibMode() string {
 func (x *RouterPlan) GetOriginPrefixes() []string {
 	if x != nil {
 		return x.OriginPrefixes
+	}
+	return nil
+}
+
+func (x *RouterPlan) GetEcmp() bool {
+	if x != nil {
+		return x.Ecmp
+	}
+	return false
+}
+
+func (x *RouterPlan) GetEcmpMaxPaths() uint32 {
+	if x != nil {
+		return x.EcmpMaxPaths
+	}
+	return 0
+}
+
+func (x *RouterPlan) GetRpkiServers() []string {
+	if x != nil {
+		return x.RpkiServers
 	}
 	return nil
 }
@@ -1714,7 +1738,7 @@ const file_artifact_proto_rawDesc = "" +
 	"\tTransport\x12\v\n" +
 	"\aUNKNOWN\x10\x00\x12\a\n" +
 	"\x03TCP\x10\x01\x12\a\n" +
-	"\x03UDP\x10\x02\"\xd7\x03\n" +
+	"\x03UDP\x10\x02\"\xb4\x04\n" +
 	"\n" +
 	"RouterPlan\x126\n" +
 	"\x06intent\x18\x01 \x01(\v2\x1e.edge.control.v1.RoutingIntentR\x06intent\x120\n" +
@@ -1729,7 +1753,10 @@ const file_artifact_proto_rawDesc = "" +
 	"\x11origin_policy_ref\x18\n" +
 	" \x01(\fR\x0foriginPolicyRef\x12\x19\n" +
 	"\bfib_mode\x18\v \x01(\tR\afibMode\x12'\n" +
-	"\x0forigin_prefixes\x18\f \x03(\tR\x0eoriginPrefixes\"\xcd\x03\n" +
+	"\x0forigin_prefixes\x18\f \x03(\tR\x0eoriginPrefixes\x12\x12\n" +
+	"\x04ecmp\x18\r \x01(\bR\x04ecmp\x12$\n" +
+	"\x0eecmp_max_paths\x18\x0e \x01(\rR\fecmpMaxPaths\x12!\n" +
+	"\frpki_servers\x18\x0f \x03(\tR\vrpkiServers\"\xcd\x03\n" +
 	"\x04Peer\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\fR\x02id\x12\x19\n" +
 	"\blocal_ip\x18\x02 \x01(\fR\alocalIp\x12\x1b\n" +

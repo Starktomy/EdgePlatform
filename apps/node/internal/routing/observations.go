@@ -12,16 +12,21 @@ import (
 
 // Read a bounded protocol summary, never dump a full routing table on a heartbeat.
 func (s BIRDSpeaker) observe(ctx context.Context, peers []*artifact.Peer) ([]*pb.RoutingPeerSample, error) {
+	samples, _, err := s.observeWithKernel(ctx, peers)
+	return samples, err
+}
+
+func (s BIRDSpeaker) observeWithKernel(ctx context.Context, peers []*artifact.Peer) ([]*pb.RoutingPeerSample, uint64, error) {
 	raw, err := s.command(ctx, s.Client, "-s", s.Socket, "show protocols all")
 	if err != nil || len(raw) > 2<<20 {
-		return nil, fmt.Errorf("cannot read BIRD protocol summary")
+		return nil, 0, fmt.Errorf("cannot read BIRD protocol summary")
 	}
 	known := make(map[string]*pb.RoutingPeerSample, len(peers))
 	samples := make([]*pb.RoutingPeerSample, 0, len(peers))
 	for _, peer := range peers {
 		addr, ok := netip.AddrFromSlice(peer.RemoteIp)
 		if !ok || len(peer.Id) != 16 {
-			return nil, fmt.Errorf("invalid BIRD peer identity")
+			return nil, 0, fmt.Errorf("invalid BIRD peer identity")
 		}
 		item := &pb.RoutingPeerSample{PeerId: peer.Id, State: "unknown"}
 		samples = append(samples, item)
@@ -56,7 +61,7 @@ func (s BIRDSpeaker) observe(ctx context.Context, peers []*artifact.Peer) ([]*pb
 		if fields[0] == "Routes:" && (kernel || current != nil) {
 			var imported, exported uint64
 			if n, _ := fmt.Sscanf(strings.TrimSpace(line), "Routes: %d imported, %d exported,", &imported, &exported); n != 2 {
-				return nil, fmt.Errorf("unexpected BIRD counters")
+				return nil, 0, fmt.Errorf("unexpected BIRD counters")
 			}
 			if kernel {
 				exportedTotal += exported
@@ -67,10 +72,10 @@ func (s BIRDSpeaker) observe(ctx context.Context, peers []*artifact.Peer) ([]*pb
 		}
 	}
 	if len(seen) != len(peers) {
-		return nil, fmt.Errorf("BIRD protocol missing")
+		return nil, 0, fmt.Errorf("BIRD protocol missing")
 	}
 	for _, item := range samples {
 		item.KernelExportedCount = exportedTotal
 	}
-	return samples, nil
+	return samples, exportedTotal, nil
 }

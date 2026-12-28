@@ -68,6 +68,10 @@ type Config struct {
 	LocalASN       uint32       `json:"local_asn"`
 	RouterID       string       `json:"router_id"`
 	FIBMode        string       `json:"fib_mode"`
+	ECMP           bool         `json:"ecmp"`
+	ECMPMaxPaths   uint32       `json:"ecmp_max_paths,omitempty"`
+	RPKIEnabled    bool         `json:"rpki_enabled"`
+	RPKIServers    []string     `json:"rpki_servers,omitempty"`
 	OriginPrefixes []string     `json:"origin_prefixes"`
 	Peers          []PeerConfig `json:"peers"`
 }
@@ -92,6 +96,10 @@ type PlanSummary struct {
 	LocalASN       uint32        `json:"local_asn"`
 	RouterID       string        `json:"router_id"`
 	FIBMode        string        `json:"fib_mode"`
+	ECMP           bool          `json:"ecmp"`
+	ECMPMaxPaths   uint32        `json:"ecmp_max_paths,omitempty"`
+	RPKIEnabled    bool          `json:"rpki_enabled"`
+	RPKIServers    []string      `json:"rpki_servers,omitempty"`
 	OriginPrefixes []string      `json:"origin_prefixes"`
 	Peers          []peerSummary `json:"peers"`
 }
@@ -111,13 +119,49 @@ func normalizeConfig(input Config) (Config, PlanSummary, [32]byte, error) {
 		input.BGPEnabled && !input.Enabled {
 		return empty, emptySummary, zero, ErrInvalid
 	}
+	if input.ECMP && !input.BGPEnabled || !input.ECMP && input.ECMPMaxPaths != 0 {
+		return empty, emptySummary, zero, ErrInvalid
+	}
+	if input.ECMP {
+		if input.ECMPMaxPaths == 0 {
+			input.ECMPMaxPaths = 8
+		}
+		if input.ECMPMaxPaths < 2 || input.ECMPMaxPaths > 16 {
+			return empty, emptySummary, zero, ErrInvalid
+		}
+	}
+	if !input.RPKIEnabled && len(input.RPKIServers) != 0 || input.RPKIEnabled && !input.BGPEnabled {
+		return empty, emptySummary, zero, ErrInvalid
+	}
+	if input.RPKIEnabled {
+		if len(input.RPKIServers) == 0 || len(input.RPKIServers) > 4 {
+			return empty, emptySummary, zero, ErrInvalid
+		}
+		servers := make([]string, 0, len(input.RPKIServers))
+		seenServers := make(map[string]bool, len(input.RPKIServers))
+		for _, raw := range input.RPKIServers {
+			address, parseErr := netip.ParseAddrPort(strings.TrimSpace(raw))
+			if parseErr != nil || !validPeerAddr(address.Addr()) || address.Port() == 0 ||
+				address.String() != strings.TrimSpace(raw) {
+				return empty, emptySummary, zero, ErrInvalid
+			}
+			if !seenServers[address.String()] {
+				seenServers[address.String()] = true
+				servers = append(servers, address.String())
+			}
+		}
+		slices.Sort(servers)
+		input.RPKIServers = servers
+	}
 	input.OriginPrefixes, err = normalizePrefixes(input.OriginPrefixes, 0, true)
 	if err != nil || !input.Enabled && (len(input.OriginPrefixes) != 0 || len(input.Peers) != 0 || input.BGPEnabled) ||
 		!input.BGPEnabled && len(input.Peers) != 0 || len(input.Peers) > maxPlanPeers {
 		return empty, emptySummary, zero, ErrInvalid
 	}
 	summary := PlanSummary{Enabled: input.Enabled, BGPEnabled: input.BGPEnabled, LocalASN: input.LocalASN,
-		RouterID: input.RouterID, FIBMode: input.FIBMode, Peers: []peerSummary{}, OriginPrefixes: append([]string{}, input.OriginPrefixes...)}
+		RouterID: input.RouterID, FIBMode: input.FIBMode, ECMP: input.ECMP, ECMPMaxPaths: input.ECMPMaxPaths,
+		RPKIEnabled: input.RPKIEnabled, RPKIServers: append([]string{}, input.RPKIServers...),
+		Peers: []peerSummary{}, OriginPrefixes: append([]string{}, input.OriginPrefixes...)}
 	// A failed validation must not erase a caller's filters on retry.
 	input.Peers = slices.Clone(input.Peers)
 	seenIP := make(map[string]bool)

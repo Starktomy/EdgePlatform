@@ -24,6 +24,14 @@ func (s *server) bgpPeers(r *request) (any, error) {
 	return page(s, r, items)
 }
 
+func (s *server) bgpMachines(r *request) (any, error) {
+	items, err := s.Routing.ListRouterMachines(r.Context(), r.principal.ID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"items": items}, nil
+}
+
 func (s *server) bgpRoutes(r *request) (any, error) {
 	items, err := s.Routing.Routes(r.Context(), r.principal.ID)
 	if err != nil {
@@ -90,22 +98,33 @@ func (s *server) bgpApproveChange(r *request) (any, error) {
 
 func (s *server) bgpPublishRelease(r *request) (any, error) {
 	var body struct {
-		Digest           string `json:"digest"`
-		ExpiresInSeconds uint32 `json:"expires_in_seconds"`
+		Digest           string            `json:"digest"`
+		ExpiresInSeconds uint32            `json:"expires_in_seconds"`
+		PeerDigests      map[string]string `json:"peer_digests"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	return s.Routing.PublishRelease(routing.WithRequestID(r.Context(), r.requestID), r.principal.ID,
-		r.Header.Get("Idempotency-Key"), r.PathValue("change"),
-		routing.ReleaseInput{Digest: body.Digest, ExpiresInSeconds: body.ExpiresInSeconds})
+	ctx := routing.WithRequestID(r.Context(), r.requestID)
+	if len(body.PeerDigests) > 0 {
+		ttl := 5 * time.Minute
+		if body.ExpiresInSeconds != 0 {
+			ttl = time.Duration(body.ExpiresInSeconds) * time.Second
+		}
+		return s.Routing.PublishLinkedRelease(ctx, r.principal.ID, r.Header.Get("Idempotency-Key"),
+			r.PathValue("change"), body.Digest, body.PeerDigests, ttl)
+	}
+	return s.Routing.PublishRelease(ctx, r.principal.ID, r.Header.Get("Idempotency-Key"),
+		r.PathValue("change"), routing.ReleaseInput{Digest: body.Digest, ExpiresInSeconds: body.ExpiresInSeconds})
 }
 
 func (s *server) bgpRollback(r *request) (any, error) {
 	var body struct {
-		TargetRevision   string `json:"target_revision"`
-		Reason           string `json:"reason"`
-		ExpiresInSeconds uint32 `json:"expires_in_seconds"`
+		TargetRevision     string `json:"target_revision"`
+		PeerChangeID       string `json:"peer_change_id"`
+		PeerTargetRevision string `json:"peer_target_revision"`
+		Reason             string `json:"reason"`
+		ExpiresInSeconds   uint32 `json:"expires_in_seconds"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
@@ -114,8 +133,16 @@ func (s *server) bgpRollback(r *request) (any, error) {
 	if body.ExpiresInSeconds != 0 {
 		ttl = time.Duration(body.ExpiresInSeconds) * time.Second
 	}
-	return s.Routing.Rollback(routing.WithRequestID(r.Context(), r.requestID), r.principal.ID,
-		r.Header.Get("Idempotency-Key"), r.PathValue("change"), body.TargetRevision, body.Reason, ttl)
+	ctx := routing.WithRequestID(r.Context(), r.requestID)
+	if body.PeerChangeID != "" || body.PeerTargetRevision != "" {
+		if body.PeerChangeID == "" || body.PeerTargetRevision == "" {
+			return nil, problem{400, "invalid_request", "请同时提供对端计划和对端版本"}
+		}
+		return s.Routing.RollbackLinked(ctx, r.principal.ID, r.Header.Get("Idempotency-Key"),
+			r.PathValue("change"), body.TargetRevision, body.PeerChangeID, body.PeerTargetRevision, body.Reason, ttl)
+	}
+	return s.Routing.Rollback(ctx, r.principal.ID, r.Header.Get("Idempotency-Key"),
+		r.PathValue("change"), body.TargetRevision, body.Reason, ttl)
 }
 
 func (s *server) bgpHealth(r *request) (any, error) {

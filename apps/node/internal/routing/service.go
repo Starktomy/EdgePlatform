@@ -21,7 +21,8 @@ type workService struct {
 
 func (s *workService) Describe(context.Context, *local.DescribeRequest) (*local.Capabilities, error) {
 	return &local.Capabilities{Module: control.Module_ROUTING, BuildId: "edge-router/0.1",
-		Features: []string{"bird", "wireguard_kernel", "routing_v1"}, SchemaVersions: []uint32{1}}, nil
+		Features:       []string{"bird", "wireguard_kernel", "routing_v1", "ecmp", "rpki", "kernel_fib"},
+		SchemaVersions: []uint32{1}}, nil
 }
 
 func (s *workService) Execute(ctx context.Context, req *local.ExecuteRequest) (*control.Result, error) {

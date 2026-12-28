@@ -254,6 +254,9 @@ message Health {
   repeated string features = 7;
   bool reachable = 8;
   repeated RoutingPeerSample routing_peers = 9;
+  uint64 kernel_fib_count = 10;
+  uint64 multipath_route_count = 11;
+  uint64 bird_fib_count = 12;
 }
 message RoutingPeerSample {
   bytes peer_id = 1;

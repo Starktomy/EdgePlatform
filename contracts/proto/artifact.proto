@@ -36,6 +36,9 @@ message RouterPlan {
   bytes origin_policy_ref = 10;
   string fib_mode = 11;
   repeated string origin_prefixes = 12;
+  bool ecmp = 13;
+  uint32 ecmp_max_paths = 14;
+  repeated string rpki_servers = 15;
 }
 message Peer {
   bytes id = 1;

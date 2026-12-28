@@ -26,17 +26,33 @@ type WireGuardLink struct {
 func Compile(plan *artifact.RouterPlan) (Config, []WireGuardLink, error) {
 	if plan == nil || plan.Intent == nil || plan.Intent.Engine != control.RoutingIntent_BIRD || plan.LocalAsn == 0 ||
 		(!plan.Intent.Enabled && (plan.Intent.BgpEnabled || len(plan.OriginPrefixes) != 0)) ||
-		(!plan.Intent.BgpEnabled && (len(plan.Peers) != 0 || len(plan.Links) != 0)) || len(plan.Links) != len(plan.Intent.EnabledWireguardLinks) ||
+		(!plan.Intent.BgpEnabled && (len(plan.Peers) != 0 || len(plan.Links) != 0 || plan.Ecmp || plan.EcmpMaxPaths != 0 || len(plan.RpkiServers) != 0)) ||
+		len(plan.Links) != len(plan.Intent.EnabledWireguardLinks) ||
 		len(plan.RouterIdV4) != 4 || (plan.FibMode != "full" && plan.FibMode != "filtered" && plan.FibMode != "default" && plan.FibMode != "none") {
 		return Config{}, nil, fmt.Errorf("invalid routing plan envelope")
+	}
+	if plan.Ecmp && (plan.EcmpMaxPaths < 2 || plan.EcmpMaxPaths > 16) || !plan.Ecmp && plan.EcmpMaxPaths != 0 {
+		return Config{}, nil, fmt.Errorf("invalid ECMP path limit")
 	}
 	routerID, ok := netip.AddrFromSlice(plan.RouterIdV4)
 	if !ok || !routerID.Is4() || routerID.IsUnspecified() {
 		return Config{}, nil, fmt.Errorf("invalid router identifier")
 	}
-	cfg := Config{RouterID: routerID, LocalASN: plan.LocalAsn, FibMode: plan.FibMode}
+	cfg := Config{RouterID: routerID, LocalASN: plan.LocalAsn, FibMode: plan.FibMode,
+		ECMP: plan.Ecmp, ECMPMax: plan.EcmpMaxPaths}
 	if !plan.Intent.Enabled {
 		cfg.FibMode = "none"
+	}
+	if len(plan.RpkiServers) > 4 {
+		return Config{}, nil, fmt.Errorf("too many RPKI servers")
+	}
+	for _, raw := range plan.RpkiServers {
+		server, err := netip.ParseAddrPort(raw)
+		if err != nil || server.String() != raw || server.Port() == 0 || server.Addr().Zone() != "" ||
+			server.Addr().IsUnspecified() || server.Addr().IsMulticast() {
+			return Config{}, nil, fmt.Errorf("invalid RPKI server")
+		}
+		cfg.RPKI = append(cfg.RPKI, server)
 	}
 	for _, raw := range plan.OriginPrefixes {
 		prefix, err := netip.ParsePrefix(raw)

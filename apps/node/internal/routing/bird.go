@@ -26,6 +26,9 @@ type Config struct {
 	RouterID netip.Addr
 	LocalASN uint32
 	FibMode  string
+	ECMP     bool
+	ECMPMax  uint32
+	RPKI     []netip.AddrPort
 	Origin   []netip.Prefix
 	Peers    []Peer
 }
@@ -36,6 +39,20 @@ type Config struct {
 func Render(cfg Config) ([]byte, error) {
 	if !cfg.RouterID.Is4() || cfg.RouterID.IsUnspecified() || cfg.LocalASN == 0 || !validFibMode(cfg.FibMode) {
 		return nil, fmt.Errorf("invalid BIRD router identity or FIB mode")
+	}
+	if cfg.ECMP && (cfg.ECMPMax < 2 || cfg.ECMPMax > 16) || !cfg.ECMP && cfg.ECMPMax != 0 {
+		return nil, fmt.Errorf("invalid ECMP path limit")
+	}
+	if len(cfg.RPKI) > 4 {
+		return nil, fmt.Errorf("too many RPKI servers")
+	}
+	seenRPKI := make(map[netip.AddrPort]bool, len(cfg.RPKI))
+	for _, server := range cfg.RPKI {
+		if !server.IsValid() || server.Port() == 0 || server.Addr().Zone() != "" ||
+			server.Addr().IsUnspecified() || server.Addr().IsMulticast() || seenRPKI[server] {
+			return nil, fmt.Errorf("invalid RPKI server")
+		}
+		seenRPKI[server] = true
 	}
 	origin := slices.Clone(cfg.Origin)
 	slices.SortFunc(origin, netip.Prefix.Compare)
@@ -49,8 +66,11 @@ func Render(cfg Config) ([]byte, error) {
 	fmt.Fprintln(&out, "log stderr { error, fatal };")
 	fmt.Fprintf(&out, "router id %s;\n", cfg.RouterID)
 	fmt.Fprintln(&out, "protocol device {}")
-	writeKernel(&out, "edge_kernel4", "ipv4", cfg.FibMode)
-	writeKernel(&out, "edge_kernel6", "ipv6", cfg.FibMode)
+	writeKernel(&out, "edge_kernel4", "ipv4", cfg.FibMode, cfg.ECMP, cfg.ECMPMax)
+	writeKernel(&out, "edge_kernel6", "ipv6", cfg.FibMode, cfg.ECMP, cfg.ECMPMax)
+	if len(cfg.RPKI) > 0 {
+		writeRPKI(&out, cfg.RPKI)
+	}
 	writeOrigin(&out, "edge_origin4", "ipv4", origin, false)
 	writeOrigin(&out, "edge_origin6", "ipv6", origin, true)
 	if slices.ContainsFunc(cfg.Peers, func(p Peer) bool { return p.BFD }) {
@@ -76,9 +96,9 @@ func Render(cfg Config) ([]byte, error) {
 		importName, exportName := "edge_import_"+name, "edge_export_"+name
 		if peer.ImportFullTable {
 			// Full-table import is explicit and never authorizes a default route.
-			fmt.Fprintf(&out, "filter %s { if net.len > 0 then accept; reject; }\n", importName)
+			writeFullTableFilter(&out, importName, family, len(cfg.RPKI) > 0)
 		} else {
-			writeFilter(&out, importName, "", peer.Import)
+			writeImportFilter(&out, importName, family, len(cfg.RPKI) > 0, peer.Import)
 		}
 		writeFilter(&out, exportName, "source = RTS_STATIC && ", peer.Export)
 		fmt.Fprintf(&out, "protocol bgp %s {\n", name)
@@ -164,7 +184,7 @@ func isPrintableASCII(value string) bool {
 	return true
 }
 
-func writeKernel(out *bytes.Buffer, name, family, mode string) {
+func writeKernel(out *bytes.Buffer, name, family, mode string, ecmp bool, limit uint32) {
 	if mode == "none" {
 		return
 	}
@@ -181,8 +201,62 @@ func writeKernel(out *bytes.Buffer, name, family, mode string) {
 	}
 	fmt.Fprintln(out, "    import none;")
 	fmt.Fprintln(out, "  };")
+	if ecmp {
+		fmt.Fprintf(out, "  merge paths on limit %d;\n", limit)
+	}
 	fmt.Fprintln(out, "  scan time 10;")
 	fmt.Fprintln(out, "}")
+}
+
+func writeRPKI(out *bytes.Buffer, servers []netip.AddrPort) {
+	fmt.Fprintln(out, "roa4 table edge_roa4;")
+	fmt.Fprintln(out, "roa6 table edge_roa6;")
+	for index, server := range servers {
+		fmt.Fprintf(out, "protocol rpki edge_rpki%d {\n", index)
+		fmt.Fprintln(out, "  roa4 { table edge_roa4; };")
+		fmt.Fprintln(out, "  roa6 { table edge_roa6; };")
+		fmt.Fprintf(out, "  remote %q port %d;\n", server.Addr().String(), server.Port())
+		fmt.Fprintln(out, "  retry keep 90;")
+		fmt.Fprintln(out, "  refresh keep 900;")
+		fmt.Fprintln(out, "  expire keep 172800;")
+		fmt.Fprintln(out, "}")
+	}
+}
+
+func writeFullTableFilter(out *bytes.Buffer, name, family string, rpki bool) {
+	fmt.Fprintf(out, "filter %s {\n", name)
+	writeRPKIGuard(out, family, rpki)
+	fmt.Fprintln(out, "  if net.len > 0 then accept; reject;")
+	fmt.Fprintln(out, "}")
+}
+
+func writeImportFilter(out *bytes.Buffer, name, family string, rpki bool, prefixes []netip.Prefix) {
+	if len(prefixes) == 0 {
+		fmt.Fprintf(out, "filter %s { reject; }\n", name)
+		return
+	}
+	fmt.Fprintf(out, "filter %s {\n", name)
+	writeRPKIGuard(out, family, rpki)
+	fmt.Fprint(out, "  if net ~ [")
+	for i, prefix := range prefixes {
+		if i > 0 {
+			fmt.Fprint(out, ", ")
+		}
+		fmt.Fprint(out, prefix)
+	}
+	fmt.Fprintln(out, "] then accept; reject;")
+	fmt.Fprintln(out, "}")
+}
+
+func writeRPKIGuard(out *bytes.Buffer, family string, enabled bool) {
+	if !enabled {
+		return
+	}
+	table := "edge_roa4"
+	if family == "ipv6" {
+		table = "edge_roa6"
+	}
+	fmt.Fprintf(out, "  if roa_check(%s, net, bgp_path.last) = ROA_INVALID then reject;\n", table)
 }
 
 func writeOrigin(out *bytes.Buffer, name, family string, prefixes []netip.Prefix, v6 bool) {

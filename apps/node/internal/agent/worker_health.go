@@ -35,6 +35,7 @@ var workerFeatureAllowlist = map[pb.Module]map[string]bool{
 	},
 	pb.Module_ROUTING: {
 		"bird": true, "wireguard_kernel": true, "routing_v1": true,
+		"ecmp": true, "rpki": true, "kernel_fib": true,
 	},
 }
 
@@ -188,6 +189,9 @@ func (s *store) probeWorkerHealth(ctx context.Context, module pb.Module, dir str
 	health.Active = workerHealth.Active
 	if module == pb.Module_ROUTING && len(workerHealth.RoutingPeers) <= 64 {
 		health.RoutingPeers = workerHealth.RoutingPeers
+		health.BirdFibCount = workerHealth.BirdFibCount
+		health.KernelFibCount = workerHealth.KernelFibCount
+		health.MultipathRouteCount = workerHealth.MultipathRouteCount
 	}
 	health.Ready = workerHealth.Ready
 	health.ReasonCode = probeReason(workerHealth.ReasonCode)

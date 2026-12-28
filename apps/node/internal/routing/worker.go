@@ -23,6 +23,15 @@ type Kernel interface {
 	Remove(string) error
 }
 
+type FIBObservation struct {
+	KernelRoutes    uint64
+	MultipathRoutes uint64
+}
+
+type FIBObserver interface {
+	ObserveFIB() (FIBObservation, error)
+}
+
 type Worker struct {
 	mu        sync.Mutex
 	dir       string
@@ -233,10 +242,12 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	if w.speaker.Status(ctx) != nil {
 		return fail("bird_status_failed", true)
 	}
-	if len(plan.Peers) > 0 {
-		if _, err = w.speaker.observe(ctx, plan.Peers); err != nil {
-			return fail("bird_protocols_failed", true)
-		}
+	_, expectedFIB, observeErr := w.speaker.observeWithKernel(ctx, plan.Peers)
+	if observeErr != nil {
+		return fail("bird_protocols_failed", true)
+	}
+	if _, err = w.verifyFIB(ctx, expectedFIB); err != nil {
+		return fail("kernel_fib_mismatch", true)
 	}
 	committed := proto.Clone(result).(*control.Result)
 	committed.State = control.ResultState_VERIFIED
@@ -269,17 +280,56 @@ func (w *Worker) Status(ctx context.Context) *control.Health {
 		if w.speaker.Status(ctx) != nil {
 			h.Ready = false
 			h.ReasonCode = "bird_unavailable"
-		} else if len(w.peers) > 0 {
-			samples, err := w.speaker.observe(ctx, w.peers)
+		} else {
+			samples, expectedFIB, err := w.speaker.observeWithKernel(ctx, w.peers)
 			if err != nil {
 				h.Ready = false
 				h.ReasonCode = "bird_protocols_unavailable"
 			} else {
+				h.BirdFibCount = expectedFIB
 				h.RoutingPeers = samples
+				if observer, ok := w.kernel.(FIBObserver); ok {
+					observation, observeErr := observer.ObserveFIB()
+					if observeErr != nil {
+						h.Ready = false
+						h.ReasonCode = "kernel_fib_unavailable"
+					} else {
+						h.KernelFibCount = observation.KernelRoutes
+						h.MultipathRouteCount = observation.MultipathRoutes
+						if observation.KernelRoutes != expectedFIB {
+							h.Ready = false
+							h.ReasonCode = "kernel_fib_mismatch"
+						}
+					}
+				}
 			}
 		}
 	}
 	return h
+}
+
+func (w *Worker) verifyFIB(ctx context.Context, expected uint64) (FIBObservation, error) {
+	observer, ok := w.kernel.(FIBObserver)
+	if !ok {
+		return FIBObservation{}, nil
+	}
+	var last FIBObservation
+	var lastErr error
+	for attempt := 0; attempt < 10; attempt++ {
+		last, lastErr = observer.ObserveFIB()
+		if lastErr == nil && last.KernelRoutes == expected {
+			return last, nil
+		}
+		select {
+		case <-ctx.Done():
+			return last, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	if lastErr != nil {
+		return last, lastErr
+	}
+	return last, errors.New("kernel FIB count differs from BIRD export count")
 }
 
 func (w *Worker) Drain() {

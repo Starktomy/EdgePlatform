@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"edge.local/platform/apps/api/internal/migrations"
 	"github.com/go-sql-driver/mysql"
 )
 
@@ -57,15 +58,11 @@ func newRoutingFixture(t *testing.T) *routingFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	schema, err := os.ReadFile("../../../../db/schema.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = db.Exec(string(schema)); err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
+	if err = migrations.Apply(ctx, db, "../../../../db/schema.sql"); err != nil {
+		t.Fatal(err)
+	}
 	org, machine := randomTestBytes(16), randomTestBytes(16)
 	if _, err = db.ExecContext(ctx, `INSERT INTO organizations(id,name) VALUES(?,'routing')`, org); err != nil {
 		t.Fatal(err)
@@ -257,6 +254,8 @@ func TestRoutingHealthRequiresCurrentSessionAndWorkerProbe(t *testing.T) {
  SELECT machine_id,2,1,1,'edge-router','[]',resource_id,id,active_rev,active_digest,'',?,UTC_TIMESTAMP(6) FROM assignments`, probe.UnixMilli())
 	exec(`INSERT INTO route_observations(id,peer_id,sampled_at,state,accepted_count,exported_count,fib_count)
  SELECT ?,id,?,'established',30,2,20 FROM bgp_peers`, randomTestBytes(16), probe)
+	exec(`INSERT INTO routing_fib_observations(id,machine_id,assignment_id,revision,sampled_at,bird_count,kernel_count,multipath_count)
+ SELECT ?,machine_id,id,active_rev,?,20,20,1 FROM assignments`, randomTestBytes(16), probe)
 
 	check := func(lifecycle string, reachable, ready, established bool) {
 		t.Helper()
@@ -272,7 +271,8 @@ func TestRoutingHealthRequiresCurrentSessionAndWorkerProbe(t *testing.T) {
 		}
 		peer := h.Peers[0]
 		if established {
-			if peer.State != "established" || peer.AcceptedCount != 30 || peer.ExportedCount != 2 || peer.FIBCount != 20 || h.FIBCount != 20 {
+			if peer.State != "established" || peer.AcceptedCount != 30 || peer.ExportedCount != 2 || peer.FIBCount != 20 || h.FIBCount != 20 ||
+				peer.KernelFIBCount != 20 || peer.MultipathRouteCount != 1 || h.KernelFIBCount != 20 || h.MultipathRoutes != 1 || h.FIBMismatch {
 				t.Fatalf("missing current observation: %+v", h)
 			}
 		} else if peer.State != "unknown" || peer.AcceptedCount != 0 || peer.ExportedCount != 0 || peer.FIBCount != 0 || h.FIBCount != 0 {
@@ -389,6 +389,110 @@ func TestRoutingWireGuardLinkCompilesIntoBothPlans(t *testing.T) {
 		plan.Links[0].AllowedPrefixes[0] != link.Left.AllowedPrefixes[0] || len(plan.Intent.EnabledWireguardLinks) != 1 ||
 		!bytes.Equal(plan.Links[0].PeerPublicKey, mustHex(link.Right.PublicKey)) {
 		t.Fatalf("compiled link = %+v", plan.Links)
+	}
+}
+
+func TestRoutingLinkedPublishAndRollbackAtomically(t *testing.T) {
+	f := newRoutingFixture(t)
+	second := randomTestBytes(16)
+	if _, err := f.db.ExecContext(f.ctx, `INSERT INTO machines(id,org_id,name,fault_domain,lifecycle,auth_epoch,capabilities)
+ VALUES(?,?,'router-pair','test','online',1,'[]')`, second, f.org); err != nil {
+		t.Fatal(err)
+	}
+	f.authorize("2001:db8:100::/48", 64512)
+	f.authorize("2001:db8:200::/48", 64512)
+	leftConfig, rightConfig := routingConfig(), routingConfig()
+	leftConfig.ECMP, leftConfig.ECMPMaxPaths = true, 4
+	leftConfig.RPKIEnabled, rightConfig.RPKIEnabled = true, true
+	leftConfig.RPKIServers = []string{"192.0.2.10:3323"}
+	rightConfig.RPKIServers = []string{"192.0.2.10:3323"}
+	rightConfig.Peers[0].LocalIP, rightConfig.Peers[0].PeerIP = "2001:db8:3::1", "2001:db8:3::2"
+	rightConfig.OriginPrefixes = []string{"2001:db8:200::/48"}
+	left, err := f.svc.CreateChange(f.ctx, f.author, "pair-left", hex.EncodeToString(f.machine), leftConfig, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := f.svc.CreateChange(f.ctx, f.author, "pair-right", hex.EncodeToString(second), rightConfig, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.svc.CreateLink(f.ctx, f.author, LinkInput{LeftPlan: left.PlanID, RightPlan: right.PlanID,
+		LeftEndpointIP: "198.51.100.1", RightEndpointIP: "198.51.100.2", LeftPort: 51820, RightPort: 51821,
+		LeftTunnel: "10.20.0.1/32", RightTunnel: "10.20.0.2/32", LeftAllowed: []string{"2001:db8:200::/48"},
+		RightAllowed: []string{"2001:db8:100::/48"}, MTU: 1400}); err != nil {
+		t.Fatal(err)
+	}
+	approve := func(changeID string, reviewers ...string) Change {
+		t.Helper()
+		if len(reviewers) == 0 {
+			reviewers = []string{f.reviewer1, f.reviewer2}
+		}
+		current, err := f.svc.GetChange(f.ctx, f.author, changeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, reviewer := range reviewers {
+			current, err = f.svc.ApproveChange(f.ctx, reviewer, changeID, current.Digest, "approve", "linked review")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if current.State != "approved" {
+			t.Fatalf("approved state = %+v", current)
+		}
+		return current
+	}
+	left, right = approve(left.ID), approve(right.ID)
+	released, err := f.svc.PublishLinkedRelease(f.ctx, f.reviewer1, "pair-publish", left.ID, left.Digest,
+		map[string]string{right.ID: right.Digest}, time.Minute)
+	if err != nil || len(released.Members) != 2 {
+		t.Fatalf("linked release = %+v, %v", released, err)
+	}
+	if _, err = f.db.ExecContext(f.ctx, `UPDATE routing_releases SET verified=1,receipt_id=?,executed_under_epoch=1,
+ received_at=UTC_TIMESTAMP(6) WHERE change_id=UNHEX(?)`, randomTestBytes(16), left.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.db.ExecContext(f.ctx, `UPDATE routing_releases SET verified=1,receipt_id=?,executed_under_epoch=1,
+ received_at=UTC_TIMESTAMP(6) WHERE change_id=UNHEX(?)`, randomTestBytes(16), right.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.db.ExecContext(f.ctx, `UPDATE change_sets SET state='committed' WHERE id IN (UNHEX(?),UNHEX(?))`, left.ID, right.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.db.ExecContext(f.ctx, `UPDATE assignments assignment
+ JOIN router_plans plan ON plan.assignment_id=assignment.id AND plan.revision=assignment.desired_rev
+ SET assignment.state='active',assignment.active_rev=plan.revision,
+	     assignment.active_digest=UNHEX(SHA2(LOWER(HEX(plan.id)),256))`); err != nil {
+		t.Fatal(err)
+	}
+	rollback, err := f.svc.RollbackLinked(f.ctx, f.reviewer1, "pair-rollback", left.ID, "1", right.ID, "1",
+		"restore linked pair", time.Hour)
+	if err != nil || rollback.LinkID == "" || len(rollback.Changes) != 2 {
+		t.Fatalf("linked rollback = %+v, %v", rollback, err)
+	}
+	replayed, err := f.svc.RollbackLinked(f.ctx, f.reviewer1, "pair-rollback", left.ID, "1", right.ID, "1",
+		"restore linked pair", time.Hour)
+	if err != nil || replayed.LinkID != rollback.LinkID || replayed.Changes[0].ID != rollback.Changes[0].ID || replayed.Changes[1].ID != rollback.Changes[1].ID {
+		t.Fatalf("linked rollback replay = %+v, %v", replayed, err)
+	}
+	var links int
+	if err = f.db.QueryRowContext(f.ctx, "SELECT COUNT(*) FROM backbone_links").Scan(&links); err != nil || links != 2 {
+		t.Fatalf("backbone links = %d, %v", links, err)
+	}
+	firstDraft := approve(rollback.Changes[0].ID, f.author, f.reviewer2)
+	secondDraft := approve(rollback.Changes[1].ID, f.author, f.reviewer2)
+	if _, err = f.svc.PublishLinkedRelease(f.ctx, f.reviewer2, "pair-bad", firstDraft.ID, firstDraft.Digest,
+		map[string]string{secondDraft.ID: strings.Repeat("0", 64)}, time.Minute); !errors.Is(err, ErrConflict) {
+		t.Fatalf("invalid linked publish = %v", err)
+	}
+	var prematurelyReleased int
+	if err = f.db.QueryRowContext(f.ctx, `SELECT COUNT(*) FROM routing_releases WHERE change_id IN (UNHEX(?),UNHEX(?))`,
+		firstDraft.ID, secondDraft.ID).Scan(&prematurelyReleased); err != nil || prematurelyReleased != 0 {
+		t.Fatalf("partial linked publish releases = %d, %v", prematurelyReleased, err)
+	}
+	if _, err = f.svc.PublishLinkedRelease(f.ctx, f.reviewer2, "pair-bad", firstDraft.ID, firstDraft.Digest,
+		map[string]string{secondDraft.ID: secondDraft.Digest}, time.Minute); err != nil {
+		t.Fatalf("retry linked publish = %v", err)
 	}
 }
 

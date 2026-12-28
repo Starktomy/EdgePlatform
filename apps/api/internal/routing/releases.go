@@ -49,6 +49,25 @@ func (s *Service) PublishRelease(ctx context.Context, actor, key, changeID strin
 	if !validID(actor) || !validKey(key) || !validID(changeID) || !validDigest(input.Digest) {
 		return ReleaseStatus{}, ErrInvalid
 	}
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	defer tx.Rollback()
+	status, err := s.publishReleaseTx(ctx, tx, actor, key, changeID, input)
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return ReleaseStatus{}, err
+	}
+	return status, nil
+}
+
+func (s *Service) publishReleaseTx(ctx context.Context, tx *sql.Tx, actor, key, changeID string, input ReleaseInput) (ReleaseStatus, error) {
+	if !validID(actor) || !validKey(key) || !validID(changeID) || !validDigest(input.Digest) {
+		return ReleaseStatus{}, ErrInvalid
+	}
 	ttl := time.Duration(input.ExpiresInSeconds) * time.Second
 	if ttl == 0 {
 		ttl = defaultReleaseTTL
@@ -56,18 +75,13 @@ func (s *Service) PublishRelease(ctx context.Context, actor, key, changeID strin
 	if ttl < minReleaseTTL || ttl > maxReleaseTTL {
 		return ReleaseStatus{}, ErrInvalid
 	}
-	tx, err := s.begin(ctx, false)
-	if err != nil {
-		return ReleaseStatus{}, err
-	}
-	defer tx.Rollback()
-	if err = authorizeNetwork(ctx, tx, actor); err != nil {
+	if err := authorizeNetwork(ctx, tx, actor); err != nil {
 		return ReleaseStatus{}, err
 	}
 	var author, digest []byte
 	var state string
 	var expired bool
-	err = tx.QueryRowContext(ctx, `SELECT author_id,plan_digest,state,expires_at<=UTC_TIMESTAMP(6) FROM change_sets
+	err := tx.QueryRowContext(ctx, `SELECT author_id,plan_digest,state,expires_at<=UTC_TIMESTAMP(6) FROM change_sets
  WHERE id=UNHEX(?) AND kind='routing' FOR UPDATE`, changeID).Scan(&author, &digest, &state, &expired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReleaseStatus{}, ErrNotFound
@@ -86,9 +100,6 @@ func (s *Service) PublishRelease(ctx context.Context, actor, key, changeID strin
 			return ReleaseStatus{}, ErrConflict
 		}
 		status, loadErr := loadReleaseByOperationTx(ctx, tx, resultRef)
-		if loadErr == nil {
-			_ = tx.Commit()
-		}
 		return status, loadErr
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -200,9 +211,6 @@ func (s *Service) PublishRelease(ctx context.Context, actor, key, changeID strin
 	if err != nil {
 		return ReleaseStatus{}, err
 	}
-	if err = tx.Commit(); err != nil {
-		return ReleaseStatus{}, err
-	}
 	return ReleaseStatus{OperationID: hex.EncodeToString(operationID), Revision: strconv.FormatUint(revision, 10),
 		ChangeID: changeID, MachineID: hex.EncodeToString(machine), State: "pending", Pending: true,
 		ExpiresAt: releaseExpires.Format("2006-01-02T15:04:05.000000Z")}, nil
@@ -268,7 +276,8 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, planID []byte) (*
 	}
 	intent := &control.RoutingIntent{Enabled: enabled, Engine: control.RoutingIntent_BIRD, BgpEnabled: bgp}
 	plan := &artifact.RouterPlan{Intent: intent, ApprovedPlanDigest: approvedDigest, LocalAsn: localASN,
-		RouterIdV4: bytes.Clone(routerRaw), FibMode: fibMode, OriginPrefixes: cloneStrings(config.OriginPrefixes)}
+		RouterIdV4: bytes.Clone(routerRaw), FibMode: fibMode, OriginPrefixes: cloneStrings(config.OriginPrefixes),
+		Ecmp: config.ECMP, EcmpMaxPaths: config.ECMPMaxPaths, RpkiServers: cloneStrings(config.RPKIServers)}
 	for _, peer := range config.Peers {
 		id, _ := hex.DecodeString(peer.ID)
 		local, _ := netip.ParseAddr(peer.LocalIP)

@@ -39,13 +39,15 @@ type RouteView struct {
 }
 
 type PeerObservation struct {
-	PeerID        string `json:"peer_id"`
-	PeerIP        string `json:"peer_ip"`
-	State         string `json:"state"`
-	AcceptedCount uint64 `json:"accepted_count"`
-	ExportedCount uint64 `json:"exported_count"`
-	FIBCount      uint64 `json:"fib_count"`
-	SampledAt     string `json:"sampled_at"`
+	PeerID              string `json:"peer_id"`
+	PeerIP              string `json:"peer_ip"`
+	State               string `json:"state"`
+	AcceptedCount       uint64 `json:"accepted_count"`
+	ExportedCount       uint64 `json:"exported_count"`
+	FIBCount            uint64 `json:"fib_count"`
+	KernelFIBCount      uint64 `json:"kernel_fib_count"`
+	MultipathRouteCount uint64 `json:"multipath_route_count"`
+	SampledAt           string `json:"sampled_at"`
 }
 
 type MachineHealth struct {
@@ -58,8 +60,49 @@ type MachineHealth struct {
 	WorkerReady     bool              `json:"worker_ready"`
 	ReasonCode      string            `json:"reason_code"`
 	FIBCount        uint64            `json:"fib_count"`
+	KernelFIBCount  uint64            `json:"kernel_fib_count"`
+	MultipathRoutes uint64            `json:"multipath_route_count"`
+	FIBMismatch     bool              `json:"fib_mismatch"`
 	ObservedAt      string            `json:"observed_at,omitempty"`
 	Peers           []PeerObservation `json:"peers"`
+}
+
+type RouterMachine struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Lifecycle   string `json:"lifecycle"`
+	FaultDomain string `json:"fault_domain"`
+	Routing     bool   `json:"routing_enabled"`
+}
+
+func (s *Service) ListRouterMachines(ctx context.Context, actor string) ([]RouterMachine, error) {
+	if !validID(actor) {
+		return nil, ErrInvalid
+	}
+	tx, err := s.begin(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err = authorizeNetwork(ctx, tx, actor); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(m.id)),m.name,m.lifecycle,m.fault_domain,
+ EXISTS(SELECT 1 FROM assignments a WHERE a.machine_id=m.id AND a.module=2 AND a.retired_at IS NULL)
+ FROM machines m ORDER BY m.name,m.id LIMIT 5000`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]RouterMachine, 0)
+	for rows.Next() {
+		var item RouterMachine
+		if err = rows.Scan(&item.ID, &item.Name, &item.Lifecycle, &item.FaultDomain, &item.Routing); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
 }
 
 func (s *Service) ListPeers(ctx context.Context, actor string) ([]PeerView, error) {
@@ -211,7 +254,8 @@ func (s *Service) Health(ctx context.Context, actor string) ([]MachineHealth, er
  AND w.active_revision=a.active_rev AND w.active_digest=a.active_digest,0),
  COALESCE(w.reason_code,''),COALESCE(DATE_FORMAT(w.updated_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
  COALESCE(LOWER(HEX(p.id)),''),p.peer_ip,COALESCE(o.state,'unknown'),COALESCE(o.accepted_count,0),
- COALESCE(o.exported_count,0),COALESCE(o.fib_count,0),COALESCE(DATE_FORMAT(COALESCE(o.sampled_at,
+ COALESCE(o.exported_count,0),COALESCE(o.fib_count,0),COALESCE(fo.bird_count,0),COALESCE(fo.kernel_count,0),
+ COALESCE(fo.multipath_count,0),COALESCE(DATE_FORMAT(COALESCE(o.sampled_at,
  (SELECT MAX(x.sampled_at) FROM route_observations x WHERE x.peer_id=p.id)),'%Y-%m-%dT%H:%i:%s.%fZ'),'')
  FROM machines m JOIN assignments a ON a.machine_id=m.id AND a.module=2 AND a.retired_at IS NULL
  LEFT JOIN machine_sessions ms ON ms.machine_id=m.id AND ms.epoch=m.session_epoch AND m.lifecycle='online'
@@ -224,6 +268,9 @@ func (s *Service) Health(ctx context.Context, actor string) ([]MachineHealth, er
  LEFT JOIN bgp_peers p ON p.plan_id=r.id AND p.enabled=1
  LEFT JOIN route_observations o ON o.peer_id=p.id
  AND o.sampled_at=TIMESTAMPADD(MICROSECOND,w.last_probe_unix_ms*1000,'1970-01-01 00:00:00')
+ LEFT JOIN routing_fib_observations fo ON fo.machine_id=m.id AND fo.assignment_id=a.id
+ AND fo.revision=a.active_rev
+ AND fo.sampled_at=TIMESTAMPADD(MICROSECOND,w.last_probe_unix_ms*1000,'1970-01-01 00:00:00')
  ORDER BY m.id,p.peer_ip`)
 	if err != nil {
 		return nil, err
@@ -234,12 +281,21 @@ func (s *Service) Health(ctx context.Context, actor string) ([]MachineHealth, er
 		var item MachineHealth
 		var obs PeerObservation
 		var peerRaw []byte
+		var birdFIB, kernelFIB, multipath uint64
 		if err := rows.Scan(&item.MachineID, &item.Lifecycle, &item.ReleaseState, &item.ReleaseRevision, &item.Verified,
 			&item.WorkerReachable, &item.WorkerReady, &item.ReasonCode, &item.ObservedAt,
-			&obs.PeerID, &peerRaw, &obs.State, &obs.AcceptedCount, &obs.ExportedCount, &obs.FIBCount, &obs.SampledAt); err != nil {
+			&obs.PeerID, &peerRaw, &obs.State, &obs.AcceptedCount, &obs.ExportedCount, &obs.FIBCount,
+			&birdFIB, &kernelFIB, &multipath, &obs.SampledAt); err != nil {
 			return nil, err
 		}
+		item.FIBCount = birdFIB
+		item.KernelFIBCount, item.MultipathRoutes = kernelFIB, multipath
+		item.FIBMismatch = birdFIB != kernelFIB
 		item.WorkerReady = item.WorkerReachable && item.WorkerReady
+		if !item.WorkerReady && item.ReasonCode != "kernel_fib_mismatch" {
+			item.FIBCount, item.KernelFIBCount, item.MultipathRoutes = 0, 0, 0
+			item.FIBMismatch = false
+		}
 		if len(out) == 0 || out[len(out)-1].MachineID != item.MachineID {
 			item.Peers = []PeerObservation{}
 			out = append(out, item)
@@ -254,9 +310,9 @@ func (s *Service) Health(ctx context.Context, actor string) ([]MachineHealth, er
 				obs.State = "unknown"
 				obs.AcceptedCount, obs.ExportedCount, obs.FIBCount = 0, 0, 0
 			}
+			obs.KernelFIBCount, obs.MultipathRouteCount = kernelFIB, multipath
 			h := &out[len(out)-1]
 			h.Peers = append(h.Peers, obs)
-			h.FIBCount = max(h.FIBCount, obs.FIBCount)
 		}
 	}
 	return out, rows.Err()
@@ -303,5 +359,7 @@ func (s *Service) PreviewChange(ctx context.Context, actor, changeID, baseRevisi
 		fmt.Sprintf("BGP neighbors: %d", len(plan.Peers)),
 		fmt.Sprintf("Origin prefixes: %d", len(plan.OriginPrefixes)),
 		fmt.Sprintf("Kernel WireGuard links: %d", len(plan.Links)),
+		fmt.Sprintf("ECMP: %t (%d paths)", plan.Ecmp, plan.EcmpMaxPaths),
+		fmt.Sprintf("RPKI servers: %d", len(plan.RpkiServers)),
 	}}, nil
 }

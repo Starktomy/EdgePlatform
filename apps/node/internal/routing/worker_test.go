@@ -22,6 +22,13 @@ func (k *fakeKernel) Apply(link WireGuardLink) error {
 }
 func (k *fakeKernel) Remove(name string) error { k.links = nil; return nil }
 
+type fibKernel struct {
+	fakeKernel
+	observation FIBObservation
+}
+
+func (k *fibKernel) ObserveFIB() (FIBObservation, error) { return k.observation, nil }
+
 func TestWorkerAppliesValidatedRouterPlan(t *testing.T) {
 	dir, config := t.TempDir(), filepath.Join(t.TempDir(), "bird.conf")
 	if err := os.Chmod(dir, 0700); err != nil {
@@ -75,6 +82,58 @@ func TestWorkerAppliesValidatedRouterPlan(t *testing.T) {
 	status := restarted.Status(context.Background())
 	if !status.Ready || status.Active.Revision != 1 || len(restartedKernel.links) != 0 {
 		t.Fatalf("restored health = %+v, kernel = %+v", status, restartedKernel)
+	}
+}
+
+func TestWorkerReconcilesKernelFIBAndMultipathRoutes(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	kernel := &fibKernel{observation: FIBObservation{KernelRoutes: 7, MultipathRoutes: 2}}
+	speaker := BIRDSpeaker{Binary: "bird", Client: "birdc", ConfigPath: filepath.Join(dir, "bird.conf"), Socket: dir + "/bird.ctl",
+		Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name == "birdc" && len(args) > 0 && args[len(args)-1] == "show protocols all" {
+				return []byte("edge_kernel4   Kernel\n  Routes: 0 imported, 7 exported, 0 preferred,\nedge_kernel6   Kernel\n  Routes: 0 imported, 0 exported, 0 preferred,\n"), nil
+			}
+			return []byte("Daemon is up and running\nReconfigured"), nil
+		}}
+	worker, err := Open(dir, speaker, kernel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := randomBytes(16)
+	intent := &control.RoutingIntent{Enabled: true, Engine: control.RoutingIntent_BIRD, BgpEnabled: true}
+	plan := &artifact.RouterPlan{Intent: intent, LocalAsn: 64512, RouterIdV4: []byte{192, 0, 2, 1}, FibMode: "full", Ecmp: true, EcmpMaxPaths: 8}
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	desired := &control.Version{Target: &control.Target{Module: control.Module_ROUTING, ResourceId: machine, AssignmentId: machine}, Revision: 1, ContentSha256: sum[:]}
+	manifest, err := proto.MarshalOptions{Deterministic: true}.Marshal(&artifact.Manifest{MachineId: machine, Desired: desired,
+		SchemaVersion: 1, ExpiresAtMs: 4_000_000_000_000, Payload: &artifact.Manifest_Routing{Routing: plan}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestSum := sha256.Sum256(manifest)
+	if err = os.WriteFile(filepath.Join(dir, "artifacts", hex.EncodeToString(manifestSum[:])), manifest, 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := worker.Execute(t.Context(), &local.ExecuteRequest{SchemaVersion: 1, SessionEpoch: 1, LocalHandle: manifestSum[:],
+		Instruction: &control.Instruction{Desired: desired, FullSnapshot: true, Routing: intent, ArtifactSha256: manifestSum[:],
+			ExecuteBeforeUnix: 4_000_000_000, OperationId: randomBytes(16)}})
+	if err != nil || result.State != control.ResultState_VERIFIED {
+		t.Fatalf("execute = %+v, %v", result, err)
+	}
+	health := worker.Status(t.Context())
+	if !health.Ready || health.KernelFibCount != 7 || health.MultipathRouteCount != 2 {
+		t.Fatalf("health = %+v", health)
+	}
+	kernel.observation.KernelRoutes = 6
+	health = worker.Status(t.Context())
+	if health.Ready || health.ReasonCode != "kernel_fib_mismatch" || health.KernelFibCount != 6 {
+		t.Fatalf("mismatch health = %+v", health)
 	}
 }
 

@@ -134,9 +134,9 @@ func TestRoutingReleaseSealsDispatchesAndCommits(t *testing.T) {
 	must(t, f.db.QueryRowContext(f.ctx, `SELECT state FROM change_sets WHERE id=UNHEX(?)`, change.ID).Scan(&state))
 	sample := telemetrySample(c.wire, random(16), 1)
 	sample.Health = append(sample.Health, &pb.Health{Module: pb.Module_ROUTING, Reachable: true, Ready: true, BuildId: "router", Active: instruction.Desired,
-		LastProbeUnixMs: sample.SampledAtUnixMs, RoutingPeers: []*pb.RoutingPeerSample{
+		LastProbeUnixMs: sample.SampledAtUnixMs, BirdFibCount: 51, KernelFibCount: 51, MultipathRouteCount: 2, RoutingPeers: []*pb.RoutingPeerSample{
 			{PeerId: manifest.GetRouting().Peers[0].Id, State: "established", AcceptedCount: 120, ExportedCount: 1, KernelExportedCount: 51},
-			{PeerId: random(16), State: "active"},
+			{PeerId: random(16), State: "active", KernelExportedCount: 51},
 		}})
 	_, err = stream.ReportTelemetry(f.ctx, f.machine, f.cert, sample)
 	must(t, err)

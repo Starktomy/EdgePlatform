@@ -57,6 +57,25 @@ func (s *Service) CreateChange(ctx context.Context, actor, key, machineID string
 	if !validID(actor) || !validKey(key) || !validID(machineID) || ttl < time.Minute || ttl > 7*24*time.Hour {
 		return Change{}, ErrInvalid
 	}
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return Change{}, err
+	}
+	defer tx.Rollback()
+	change, err := s.createChangeTx(ctx, tx, actor, key, machineID, config, ttl)
+	if err != nil {
+		return Change{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return Change{}, err
+	}
+	return change, nil
+}
+
+func (s *Service) createChangeTx(ctx context.Context, tx *sql.Tx, actor, key, machineID string, config Config, ttl time.Duration) (Change, error) {
+	if !validID(actor) || !validKey(key) || !validID(machineID) || ttl < time.Minute || ttl > 7*24*time.Hour {
+		return Change{}, ErrInvalid
+	}
 	config, summary, configDigest, err := normalizeConfig(config)
 	if err != nil {
 		return Change{}, err
@@ -66,11 +85,6 @@ func (s *Service) CreateChange(ctx context.Context, actor, key, machineID string
 		return Change{}, ErrInvalid
 	}
 	requestDigest := sha256.Sum256(append(append([]byte("routing.change.create\x00"), machine...), configDigest[:]...))
-	tx, err := s.begin(ctx, false)
-	if err != nil {
-		return Change{}, err
-	}
-	defer tx.Rollback()
 	if err = authorizeNetwork(ctx, tx, actor); err != nil {
 		return Change{}, err
 	}
@@ -83,9 +97,6 @@ func (s *Service) CreateChange(ctx context.Context, actor, key, machineID string
 			return Change{}, ErrConflict
 		}
 		change, loadErr := loadChangeTx(ctx, tx, hex.EncodeToString(resultRef))
-		if loadErr == nil {
-			_ = tx.Commit()
-		}
 		return change, loadErr
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -260,10 +271,7 @@ func (s *Service) CreateChange(ctx context.Context, actor, key, machineID string
 	if err != nil {
 		return Change{}, err
 	}
-	if err = tx.Commit(); err != nil {
-		return Change{}, err
-	}
-	return s.GetChange(ctx, actor, changeIDHex)
+	return loadChangeTx(ctx, tx, changeIDHex)
 }
 
 func requireOriginAuthorization(ctx context.Context, tx *sql.Tx, config Config) error {
