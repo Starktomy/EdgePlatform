@@ -19,7 +19,7 @@ func TestRoutingCommandRequiresMatchingIntentAndManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := sha256.Sum256(planRaw)
-	desired := &control.Version{Target: &control.Target{Module: control.Module_ROUTING, ResourceId: machine, AssignmentId: machine}, Revision: 1, ContentSha256: content[:]}
+	desired := &control.Version{Target: &control.Target{Module: control.Module_ROUTING, ResourceId: machine, AssignmentId: random(16)}, Revision: 1, ContentSha256: content[:]}
 	instruction := &control.Instruction{
 		JobId: random(16), OperationId: random(16), ArtifactId: random(16),
 		CoordinatorEpoch: 1, Phase: control.Phase_APPLY, Desired: desired, FullSnapshot: true,

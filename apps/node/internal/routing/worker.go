@@ -126,7 +126,7 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	}
 	now := time.Now()
 	if i.GetDesired().GetTarget().GetModule() != control.Module_ROUTING || !i.FullSnapshot ||
-		!bytes.Equal(i.Desired.Target.ResourceId, i.Desired.Target.AssignmentId) || i.Routing == nil ||
+		len(i.Desired.Target.AssignmentId) != 16 || i.Routing == nil ||
 		i.ExecuteBeforeUnix <= now.Unix() || len(i.ArtifactSha256) != sha256.Size {
 		result.ErrorCode = "invalid_instruction"
 		return result, nil

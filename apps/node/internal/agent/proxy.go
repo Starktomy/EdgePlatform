@@ -44,7 +44,7 @@ func validCommand(i *pb.Instruction, machine []byte) bool {
 	v := i.GetDesired()
 	t := v.GetTarget()
 	proxy := t.GetModule() == pb.Module_PROXY && bytes.Equal(t.ResourceId, machine) && bytes.Equal(t.AssignmentId, machine)
-	routing := t.GetModule() == pb.Module_ROUTING && bytes.Equal(t.ResourceId, machine) && bytes.Equal(t.AssignmentId, machine) && i.Routing != nil
+	routing := t.GetModule() == pb.Module_ROUTING && bytes.Equal(t.ResourceId, machine) && len(t.AssignmentId) == 16 && i.Routing != nil
 	return len(machine) == 16 && (proxy || routing || policy.CDNTarget(t)) &&
 		i.Phase == pb.Phase_APPLY && (routing || i.Routing == nil) && i.FullSnapshot && i.BaseRevision == 0 &&
 		i.CoordinatorEpoch != 0 && v.Revision != 0 && len(v.ContentSha256) == sha256.Size &&
