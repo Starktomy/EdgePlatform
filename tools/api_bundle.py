@@ -14,7 +14,7 @@ def install_mode(info):
     # A restrictive build umask must not break read access for the service UID.
     info.uid = info.gid = 0
     info.uname = info.gname = 'root'
-    info.mode = 0o755 if info.isdir() or Path(info.name).name in {'edge-api', 'keys.sh'} else 0o644
+    info.mode = 0o755 if info.isdir() or Path(info.name).name in {'edge-api', 'keys.sh', 'install.sh', 'upgrade.sh', 'rotate-keys.sh'} else 0o644
     return info
 
 
@@ -41,7 +41,8 @@ def build():
             shutil.copytree(static, output / site)
         shutil.copyfile(ROOT / 'db/schema.sql', output / 'schema.sql')
         for filename in ('README.md', 'edge-api.example.json', 'migrate.example.json',
-                         'edge-api.service', 'keys.sh', 'haproxy.cfg'):
+                         'edge-api.service', 'keys.sh', 'haproxy.cfg', 'install.sh',
+                         'upgrade.sh', 'rotate-keys.sh'):
             shutil.copy(ROOT / 'deploy' / filename, output / filename)
         files = sorted(f for f in output.rglob('*') if f.is_file())
         with (output / 'SHA256SUMS').open('w') as sums:

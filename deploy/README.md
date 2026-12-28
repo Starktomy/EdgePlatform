@@ -46,7 +46,7 @@ ln -s "$RELEASE" "/opt/edge-api/.next-$VERSION"
 mv -Tf "/opt/edge-api/.next-$VERSION" /opt/edge-api/current
 ~~~
 
-首次部署为服务建立独立的无登录账号。安装目录由 root 管理，服务仅有读取和执行权限。以下命令在每台全新主机上以 root 执行。
+首次部署为服务建立独立的无登录账号。安装目录由 root 管理，服务仅有读取和执行权限。发布包内的 `install.sh` 可在本地校验清单后统一创建版本目录、原子切换 `current`、安装对应 systemd 单元并启动服务。以下命令在每台全新主机上以 root 执行。
 
 ~~~bash
 useradd --system --user-group --no-create-home --shell /usr/sbin/nologin edge-api
@@ -151,6 +151,20 @@ systemd-analyze verify /etc/systemd/system/edge-api.service
 systemctl daemon-reload
 systemctl enable --now edge-api.service
 systemctl status edge-api.service
+~~~
+
+滚动升级使用包内 `upgrade.sh`。它会把新版本解压到独立目录，验证包内清单，原子切换符号链接，重启服务，并可用 `/readyz` 验证。验证失败时恢复升级前的目录。升级前仍需按下方步骤摘除入口、确认另一副本可用，并核对数据库迁移兼容性。
+
+~~~bash
+/opt/edge-api/current/upgrade.sh api /secure/releases/edge-api-linux-amd64.tar.gz 2026.12.29-1 \
+  /opt/edge-api https://portal.example.net/readyz
+~~~
+
+密钥轮换必须由所有对等副本共同执行。`rotate-keys.sh` 只生成权限为 `0400` 的 staged 文件，不会覆盖活动密钥。入口摘除、停止全部副本、分发同一 staged 文件、完成数据库和凭据备份后，才可以原子替换并逐台启动。当前控制密钥和 Web 密钥参与集群摘要及派生凭据，轮换会使旧会话和由旧密钥派生的未重新发布凭据失效，必须安排维护窗口并完成客户重新登录和订阅重发。
+
+~~~bash
+/opt/edge-api/current/rotate-keys.sh /etc/edge-api/cluster web
+/opt/edge-api/current/rotate-keys.sh /etc/edge-api/cluster control
 ~~~
 
 ## 接入负载均衡和节点

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def install_mode(info):
     info.uid = info.gid = 0
     info.uname = info.gname = "root"
-    info.mode = 0o755 if info.isdir() or Path(info.name).name == "edge-node" else 0o644
+    info.mode = 0o755 if info.isdir() or Path(info.name).name in {"edge-node", "install.sh", "upgrade.sh", "rotate-keys.sh"} else 0o644
     return info
 
 
@@ -31,7 +31,7 @@ def build():
             env=env,
             check=True,
         )
-        for filename in ("edge-node.service", "edge-node.README.md"):
+        for filename in ("edge-node.service", "edge-node.README.md", "install.sh", "upgrade.sh", "rotate-keys.sh"):
             (output / filename).write_bytes((ROOT / "deploy" / filename).read_bytes())
         files = sorted(f for f in output.rglob("*") if f.is_file())
         with (output / "SHA256SUMS").open("w") as sums:

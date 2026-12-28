@@ -16,8 +16,10 @@ install -d -o edge-node -g edge-node -m 0700 /var/lib/edge-node
 install -m 0644 edge-node.service /etc/systemd/system/edge-node.service
 ~~~
 
-Extract the archive into a versioned directory and switch `current`
-atomically. Verify the included `SHA256SUMS` before starting the unit.
+The package includes `install.sh` and `upgrade.sh`. They extract into a
+versioned directory, verify the included `SHA256SUMS`, switch `current`
+atomically and restart the service. A failed readiness check restores the
+previous directory.
 
 ~~~bash
 VERSION=replace-with-release-id

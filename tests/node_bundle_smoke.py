@@ -33,6 +33,8 @@ def exercise():
             assert hashlib.sha256((release / relative).read_bytes()).hexdigest() == digest
         assert (release / "edge-node").stat().st_mode & 0o777 == 0o755
         assert (release / "edge-node.service").stat().st_mode & 0o777 == 0o644
+        for script in ("install.sh", "upgrade.sh", "rotate-keys.sh"):
+            assert (release / script).stat().st_mode & 0o777 == 0o755
         unit = work / "edge-node.service"
         unit.write_text((release / "edge-node.service").read_text().replace(
             "/opt/edge-node/current/edge-node", str(release / "edge-node")))
