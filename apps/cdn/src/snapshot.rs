@@ -176,6 +176,13 @@ pub struct Binding {
     pub entitlement: Id,
 }
 #[derive(Clone)]
+pub struct PurgeRule {
+    pub generation: u64,
+    pub path: String,
+    pub prefix: bool,
+}
+
+#[derive(Clone)]
 pub struct OriginRoute {
     pub address: SocketAddr,
     pub host: String,
@@ -231,6 +238,7 @@ pub struct Route {
     pub content_identity: [u8; 32],
     pub namespace: [u8; 32],
     pub denied: Vec<String>,
+    pub purges: Vec<PurgeRule>,
     pub fingerprint: Vec<u8>,
     pub expires: i64,
 }
@@ -255,6 +263,34 @@ impl Route {
         if let Some(health) = self.origin_health.get(index) {
             health.mark_success();
         }
+    }
+
+    pub fn namespace_for_path(&self, path: &str) -> [u8; 32] {
+        purge_namespace(self.namespace, &self.purges, path)
+    }
+}
+
+fn purge_namespace(namespace: [u8; 32], rules: &[PurgeRule], path: &str) -> [u8; 32] {
+    let generation = rules
+        .iter()
+        .filter(|rule| {
+            if rule.prefix {
+                path.starts_with(&rule.path)
+            } else {
+                path == rule.path
+            }
+        })
+        .map(|rule| rule.generation)
+        .max();
+    match generation {
+        Some(generation) => {
+            let mut hash = Sha256::new();
+            hash.update(b"edge-cdn-purge-v1");
+            hash.update(namespace);
+            hash.update(generation.to_be_bytes());
+            hash.finalize().into()
+        }
+        None => namespace,
     }
 }
 
@@ -534,6 +570,23 @@ fn load_route(
                 .all(|p| p.len() <= 1024 && valid_path(p)),
         "invalid policy"
     );
+    let mut purges = Vec::with_capacity(s.purges.len());
+    ensure!(s.purges.len() <= 256, "too many purge rules");
+    for rule in &s.purges {
+        ensure!(
+            rule.generation > 0
+                && rule.path.starts_with('/')
+                && rule.path.len() <= 1024
+                && !rule.path.contains('*')
+                && valid_path(&rule.path),
+            "invalid purge rule"
+        );
+        purges.push(PurgeRule {
+            generation: rule.generation,
+            path: rule.path.clone(),
+            prefix: rule.prefix,
+        });
+    }
     let raw_origins: Vec<&artifact::CdnOrigin> = if s.origins.is_empty() {
         match s.backend.as_ref() {
             Some(Backend::HttpOrigin(origin)) => vec![origin],
@@ -625,6 +678,12 @@ fn load_route(
         hash.update((path.len() as u64).to_be_bytes());
         hash.update(path);
     }
+    for rule in &purges {
+        hash.update(rule.generation.to_be_bytes());
+        hash.update([u8::from(rule.prefix)]);
+        hash.update((rule.path.len() as u64).to_be_bytes());
+        hash.update(rule.path.as_bytes());
+    }
     for host in &s.verified_hosts {
         hash.update((host.len() as u64).to_be_bytes());
         hash.update(host);
@@ -659,6 +718,7 @@ fn load_route(
         content_identity,
         namespace,
         denied: s.denied_paths.clone(),
+        purges,
         fingerprint: s.certificate_sha256.clone(),
         expires,
     })
@@ -1169,6 +1229,37 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &path).unwrap();
         let linked = Runtime::open(config(&state)).unwrap();
         assert_ne!(namespace(&linked), committed);
+    }
+
+    #[test]
+    fn purge_generation_invalidates_only_the_selected_cache_identity() {
+        let namespace = [0x7a; 32];
+        let rules = vec![
+            PurgeRule {
+                generation: 1,
+                path: "/assets/".into(),
+                prefix: true,
+            },
+            PurgeRule {
+                generation: 2,
+                path: "/index.html".into(),
+                prefix: false,
+            },
+        ];
+        let asset = purge_namespace(namespace, &rules, "/assets/app.js");
+        let index = purge_namespace(namespace, &rules, "/index.html");
+        assert_ne!(asset, namespace);
+        assert_ne!(index, namespace);
+        assert_ne!(asset, index);
+        assert_eq!(
+            purge_namespace(namespace, &rules, "/unrelated.txt"),
+            namespace
+        );
+        assert_eq!(
+            purge_namespace(namespace, &rules, "/assets/app.js?fresh=1"),
+            asset
+        );
+        assert_eq!(purge_namespace(namespace, &rules, "/assets"), namespace);
     }
 
     #[test]

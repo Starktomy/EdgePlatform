@@ -725,9 +725,10 @@ type Site struct {
 	Backend isSite_Backend `protobuf_oneof:"backend"`
 	Origins []*CDNOrigin   `protobuf:"bytes,16,rep,name=origins,proto3" json:"origins,omitempty"`
 	// SHA-256 of the leaf DER in the local private certificate store.
-	CertificateSha256     []byte   `protobuf:"bytes,12,opt,name=certificate_sha256,json=certificateSha256,proto3" json:"certificate_sha256,omitempty"`
-	PublicCacheTtlSeconds uint32   `protobuf:"varint,13,opt,name=public_cache_ttl_seconds,json=publicCacheTtlSeconds,proto3" json:"public_cache_ttl_seconds,omitempty"`
-	DeniedPaths           []string `protobuf:"bytes,14,rep,name=denied_paths,json=deniedPaths,proto3" json:"denied_paths,omitempty"`
+	CertificateSha256     []byte       `protobuf:"bytes,12,opt,name=certificate_sha256,json=certificateSha256,proto3" json:"certificate_sha256,omitempty"`
+	PublicCacheTtlSeconds uint32       `protobuf:"varint,13,opt,name=public_cache_ttl_seconds,json=publicCacheTtlSeconds,proto3" json:"public_cache_ttl_seconds,omitempty"`
+	DeniedPaths           []string     `protobuf:"bytes,14,rep,name=denied_paths,json=deniedPaths,proto3" json:"denied_paths,omitempty"`
+	Purges                []*PurgeRule `protobuf:"bytes,19,rep,name=purges,proto3" json:"purges,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -876,6 +877,13 @@ func (x *Site) GetDeniedPaths() []string {
 	return nil
 }
 
+func (x *Site) GetPurges() []*PurgeRule {
+	if x != nil {
+		return x.Purges
+	}
+	return nil
+}
+
 type isSite_Backend interface {
 	isSite_Backend()
 }
@@ -885,6 +893,66 @@ type Site_HttpOrigin struct {
 }
 
 func (*Site_HttpOrigin) isSite_Backend() {}
+
+type PurgeRule struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Generation    uint64                 `protobuf:"varint,1,opt,name=generation,proto3" json:"generation,omitempty"`
+	Path          string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
+	Prefix        bool                   `protobuf:"varint,3,opt,name=prefix,proto3" json:"prefix,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PurgeRule) Reset() {
+	*x = PurgeRule{}
+	mi := &file_artifact_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PurgeRule) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PurgeRule) ProtoMessage() {}
+
+func (x *PurgeRule) ProtoReflect() protoreflect.Message {
+	mi := &file_artifact_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PurgeRule.ProtoReflect.Descriptor instead.
+func (*PurgeRule) Descriptor() ([]byte, []int) {
+	return file_artifact_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *PurgeRule) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *PurgeRule) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *PurgeRule) GetPrefix() bool {
+	if x != nil {
+		return x.Prefix
+	}
+	return false
+}
 
 type CDNOrigin struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -900,7 +968,7 @@ type CDNOrigin struct {
 
 func (x *CDNOrigin) Reset() {
 	*x = CDNOrigin{}
-	mi := &file_artifact_proto_msgTypes[7]
+	mi := &file_artifact_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -912,7 +980,7 @@ func (x *CDNOrigin) String() string {
 func (*CDNOrigin) ProtoMessage() {}
 
 func (x *CDNOrigin) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[7]
+	mi := &file_artifact_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -925,7 +993,7 @@ func (x *CDNOrigin) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CDNOrigin.ProtoReflect.Descriptor instead.
 func (*CDNOrigin) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{7}
+	return file_artifact_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *CDNOrigin) GetAddress() []byte {
@@ -974,7 +1042,7 @@ type ProxyPlan struct {
 
 func (x *ProxyPlan) Reset() {
 	*x = ProxyPlan{}
-	mi := &file_artifact_proto_msgTypes[8]
+	mi := &file_artifact_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -986,7 +1054,7 @@ func (x *ProxyPlan) String() string {
 func (*ProxyPlan) ProtoMessage() {}
 
 func (x *ProxyPlan) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[8]
+	mi := &file_artifact_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -999,7 +1067,7 @@ func (x *ProxyPlan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProxyPlan.ProtoReflect.Descriptor instead.
 func (*ProxyPlan) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{8}
+	return file_artifact_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ProxyPlan) GetInbounds() []*Inbound {
@@ -1046,7 +1114,7 @@ type Inbound struct {
 
 func (x *Inbound) Reset() {
 	*x = Inbound{}
-	mi := &file_artifact_proto_msgTypes[9]
+	mi := &file_artifact_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1058,7 +1126,7 @@ func (x *Inbound) String() string {
 func (*Inbound) ProtoMessage() {}
 
 func (x *Inbound) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[9]
+	mi := &file_artifact_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1071,7 +1139,7 @@ func (x *Inbound) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Inbound.ProtoReflect.Descriptor instead.
 func (*Inbound) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{9}
+	return file_artifact_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Inbound) GetEndpointId() []byte {
@@ -1187,7 +1255,7 @@ type SingBoxOptions struct {
 
 func (x *SingBoxOptions) Reset() {
 	*x = SingBoxOptions{}
-	mi := &file_artifact_proto_msgTypes[10]
+	mi := &file_artifact_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1199,7 +1267,7 @@ func (x *SingBoxOptions) String() string {
 func (*SingBoxOptions) ProtoMessage() {}
 
 func (x *SingBoxOptions) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[10]
+	mi := &file_artifact_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1212,7 +1280,7 @@ func (x *SingBoxOptions) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SingBoxOptions.ProtoReflect.Descriptor instead.
 func (*SingBoxOptions) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{10}
+	return file_artifact_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *SingBoxOptions) GetMethod() string {
@@ -1432,7 +1500,7 @@ const file_artifact_proto_rawDesc = "" +
 	"\tlisteners\x18\x01 \x03(\v2\x1a.edge.artifact.v1.ListenerR\tlisteners\x12,\n" +
 	"\x05sites\x18\x02 \x03(\v2\x16.edge.artifact.v1.SiteR\x05sites\x12(\n" +
 	"\x10removed_site_ids\x18\x03 \x03(\fR\x0eremovedSiteIds\x122\n" +
-	"\x15platform_baseline_ref\x18\x04 \x01(\fR\x13platformBaselineRef\"\xe2\x04\n" +
+	"\x15platform_baseline_ref\x18\x04 \x01(\fR\x13platformBaselineRef\"\x97\x05\n" +
 	"\x04Site\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\fR\x02id\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x04R\brevision\x12%\n" +
@@ -1452,8 +1520,15 @@ const file_artifact_proto_rawDesc = "" +
 	"\aorigins\x18\x10 \x03(\v2\x1b.edge.artifact.v1.CDNOriginR\aorigins\x12-\n" +
 	"\x12certificate_sha256\x18\f \x01(\fR\x11certificateSha256\x127\n" +
 	"\x18public_cache_ttl_seconds\x18\r \x01(\rR\x15publicCacheTtlSeconds\x12!\n" +
-	"\fdenied_paths\x18\x0e \x03(\tR\vdeniedPathsB\t\n" +
-	"\abackend\"\x80\x01\n" +
+	"\fdenied_paths\x18\x0e \x03(\tR\vdeniedPaths\x123\n" +
+	"\x06purges\x18\x13 \x03(\v2\x1b.edge.artifact.v1.PurgeRuleR\x06purgesB\t\n" +
+	"\abackend\"W\n" +
+	"\tPurgeRule\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x01 \x01(\x04R\n" +
+	"generation\x12\x12\n" +
+	"\x04path\x18\x02 \x01(\tR\x04path\x12\x16\n" +
+	"\x06prefix\x18\x03 \x01(\bR\x06prefix\"\x80\x01\n" +
 	"\tCDNOrigin\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\fR\aaddress\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\rR\x04port\x12\x12\n" +
@@ -1516,7 +1591,7 @@ func file_artifact_proto_rawDescGZIP() []byte {
 }
 
 var file_artifact_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_artifact_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_artifact_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_artifact_proto_goTypes = []any{
 	(Listener_Transport)(0),  // 0: edge.artifact.v1.Listener.Transport
 	(*Manifest)(nil),         // 1: edge.artifact.v1.Manifest
@@ -1526,38 +1601,40 @@ var file_artifact_proto_goTypes = []any{
 	(*Link)(nil),             // 5: edge.artifact.v1.Link
 	(*CDNPlan)(nil),          // 6: edge.artifact.v1.CDNPlan
 	(*Site)(nil),             // 7: edge.artifact.v1.Site
-	(*CDNOrigin)(nil),        // 8: edge.artifact.v1.CDNOrigin
-	(*ProxyPlan)(nil),        // 9: edge.artifact.v1.ProxyPlan
-	(*Inbound)(nil),          // 10: edge.artifact.v1.Inbound
-	(*SingBoxOptions)(nil),   // 11: edge.artifact.v1.SingBoxOptions
-	(*v1.Version)(nil),       // 12: edge.control.v1.Version
-	(*v1.RoutingIntent)(nil), // 13: edge.control.v1.RoutingIntent
-	(*v1.BackboneLink)(nil),  // 14: edge.control.v1.BackboneLink
-	(*v11.AccessBundle)(nil), // 15: edge.access.v1.AccessBundle
+	(*PurgeRule)(nil),        // 8: edge.artifact.v1.PurgeRule
+	(*CDNOrigin)(nil),        // 9: edge.artifact.v1.CDNOrigin
+	(*ProxyPlan)(nil),        // 10: edge.artifact.v1.ProxyPlan
+	(*Inbound)(nil),          // 11: edge.artifact.v1.Inbound
+	(*SingBoxOptions)(nil),   // 12: edge.artifact.v1.SingBoxOptions
+	(*v1.Version)(nil),       // 13: edge.control.v1.Version
+	(*v1.RoutingIntent)(nil), // 14: edge.control.v1.RoutingIntent
+	(*v1.BackboneLink)(nil),  // 15: edge.control.v1.BackboneLink
+	(*v11.AccessBundle)(nil), // 16: edge.access.v1.AccessBundle
 }
 var file_artifact_proto_depIdxs = []int32{
-	12, // 0: edge.artifact.v1.Manifest.desired:type_name -> edge.control.v1.Version
+	13, // 0: edge.artifact.v1.Manifest.desired:type_name -> edge.control.v1.Version
 	3,  // 1: edge.artifact.v1.Manifest.routing:type_name -> edge.artifact.v1.RouterPlan
 	6,  // 2: edge.artifact.v1.Manifest.cdn:type_name -> edge.artifact.v1.CDNPlan
-	9,  // 3: edge.artifact.v1.Manifest.proxy:type_name -> edge.artifact.v1.ProxyPlan
+	10, // 3: edge.artifact.v1.Manifest.proxy:type_name -> edge.artifact.v1.ProxyPlan
 	0,  // 4: edge.artifact.v1.Listener.transport:type_name -> edge.artifact.v1.Listener.Transport
-	13, // 5: edge.artifact.v1.RouterPlan.intent:type_name -> edge.control.v1.RoutingIntent
+	14, // 5: edge.artifact.v1.RouterPlan.intent:type_name -> edge.control.v1.RoutingIntent
 	4,  // 6: edge.artifact.v1.RouterPlan.peers:type_name -> edge.artifact.v1.Peer
 	5,  // 7: edge.artifact.v1.RouterPlan.links:type_name -> edge.artifact.v1.Link
-	14, // 8: edge.artifact.v1.Link.intent:type_name -> edge.control.v1.BackboneLink
+	15, // 8: edge.artifact.v1.Link.intent:type_name -> edge.control.v1.BackboneLink
 	2,  // 9: edge.artifact.v1.CDNPlan.listeners:type_name -> edge.artifact.v1.Listener
 	7,  // 10: edge.artifact.v1.CDNPlan.sites:type_name -> edge.artifact.v1.Site
-	8,  // 11: edge.artifact.v1.Site.http_origin:type_name -> edge.artifact.v1.CDNOrigin
-	8,  // 12: edge.artifact.v1.Site.origins:type_name -> edge.artifact.v1.CDNOrigin
-	10, // 13: edge.artifact.v1.ProxyPlan.inbounds:type_name -> edge.artifact.v1.Inbound
-	15, // 14: edge.artifact.v1.ProxyPlan.access:type_name -> edge.access.v1.AccessBundle
-	2,  // 15: edge.artifact.v1.Inbound.listener:type_name -> edge.artifact.v1.Listener
-	11, // 16: edge.artifact.v1.Inbound.singbox:type_name -> edge.artifact.v1.SingBoxOptions
-	17, // [17:17] is the sub-list for method output_type
-	17, // [17:17] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	9,  // 11: edge.artifact.v1.Site.http_origin:type_name -> edge.artifact.v1.CDNOrigin
+	9,  // 12: edge.artifact.v1.Site.origins:type_name -> edge.artifact.v1.CDNOrigin
+	8,  // 13: edge.artifact.v1.Site.purges:type_name -> edge.artifact.v1.PurgeRule
+	11, // 14: edge.artifact.v1.ProxyPlan.inbounds:type_name -> edge.artifact.v1.Inbound
+	16, // 15: edge.artifact.v1.ProxyPlan.access:type_name -> edge.access.v1.AccessBundle
+	2,  // 16: edge.artifact.v1.Inbound.listener:type_name -> edge.artifact.v1.Listener
+	12, // 17: edge.artifact.v1.Inbound.singbox:type_name -> edge.artifact.v1.SingBoxOptions
+	18, // [18:18] is the sub-list for method output_type
+	18, // [18:18] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_artifact_proto_init() }
@@ -1579,7 +1656,7 @@ func file_artifact_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_artifact_proto_rawDesc), len(file_artifact_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   11,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

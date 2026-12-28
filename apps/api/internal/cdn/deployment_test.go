@@ -444,3 +444,47 @@ func TestPublishRejectsOriginShapesAndConcurrentReleases(t *testing.T) {
 	f.count(1, "SELECT COUNT(*) FROM assignments WHERE machine_id=UNHEX(?) AND module=3", machine)
 	f.count(1, "SELECT COUNT(*) FROM cdn_releases a JOIN cdn_releases b ON a.machine_id=b.machine_id AND a.revision<b.revision WHERE a.machine_id=UNHEX(?)", machine)
 }
+
+func TestPurgeRepublishesTargetedRulesForPlacedMachines(t *testing.T) {
+	f := newFixture(t)
+	certificate := f.certificate("purge-certificate")
+	machine := f.machine("cdn-purge", "enrolled", `["cdn_https_v1"]`)
+	site := f.verifiedSite("purge-site", "purge.example", origin(18092))
+	f.place("purge-place", site.Site.ID, machine, certificate.SHA256, "0")
+	if _, err := f.svc.PublishRelease(WithRequestID(f.ctx, mustID(t)), f.staff, machine, "purge-initial", ReleaseInput{
+		Listen: "127.0.0.1:443", ExpiresInSeconds: 300,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := f.svc.Purge(WithRequestID(f.ctx, mustID(t)), f.actor, f.project, site.Site.ID, "purge-key",
+		[]string{"/assets/*", "/index.html", "/assets/*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.ID == "" || job.State != "running" || job.Generation != "1" || len(job.Paths) != 2 || job.Paths[0] != "/assets/*" {
+		t.Fatalf("purge job = %+v", job)
+	}
+	f.count(2, "SELECT COUNT(*) FROM cdn_releases WHERE machine_id=UNHEX(?)", machine)
+	var manifest []byte
+	if err = f.db.QueryRowContext(f.ctx, `SELECT cdn_manifest FROM cdn_releases WHERE machine_id=UNHEX(?)
+ ORDER BY revision DESC LIMIT 1`, machine).Scan(&manifest); err != nil {
+		t.Fatal(err)
+	}
+	var deployed artifact.Manifest
+	if err = proto.Unmarshal(manifest, &deployed); err != nil {
+		t.Fatal(err)
+	}
+	plan := deployed.GetCdn()
+	if plan == nil {
+		t.Fatal("missing CDN plan")
+	}
+	if len(plan.Sites) != 1 || len(plan.Sites[0].Purges) != 2 || plan.Sites[0].Purges[0].Generation != 1 ||
+		!plan.Sites[0].Purges[0].Prefix || plan.Sites[0].Purges[0].Path != "/assets/" || plan.Sites[0].Purges[1].Prefix {
+		t.Fatalf("purge rules = %+v", plan.Sites[0].Purges)
+	}
+	replay, err := f.svc.Purge(f.ctx, f.actor, f.project, site.Site.ID, "purge-key", []string{"/assets/*", "/index.html"})
+	if err != nil || replay.ID != job.ID {
+		t.Fatalf("purge replay = %+v, %v", replay, err)
+	}
+	f.count(2, "SELECT COUNT(*) FROM cdn_releases WHERE machine_id=UNHEX(?)", machine)
+}

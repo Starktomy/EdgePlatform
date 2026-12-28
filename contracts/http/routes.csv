@@ -101,7 +101,7 @@
 客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/previews,cdn.manage,正式设计
 客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/releases,cdn.manage,正式设计
 客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/rollbacks,cdn.manage,正式设计
-客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/purges,cdn.cache,正式设计
+客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/purges,cdn.cache,本地已实现
 客户,自助 CDN,POST,/api/v1/projects/{project}/cdn/sites/{site}/prefetches,cdn.cache,正式设计
 客户,项目助手,POST,/api/v1/projects/{project}/assistant/runs,assistant.project,预留，需开启并逐工具授权
 客户,项目助手,GET,/api/v1/projects/{project}/assistant/runs/{id},assistant.project,预留，需开启并逐工具授权

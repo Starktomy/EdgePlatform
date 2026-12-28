@@ -195,6 +195,7 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "PUT /api/v1/projects/{project}/cdn/sites/{site}/origins", true, s.cdnPutOrigins)
 			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites/{site}/versions", true, s.cdnVersions)
 			s.route(routes, "GET /api/v1/projects/{project}/cdn/sites/{site}/deployment", true, s.cdnSiteDeployment)
+			s.route(routes, "POST /api/v1/projects/{project}/cdn/sites/{site}/purges", true, s.cdnPurge)
 		}
 		if cfg.SandboxCheckout {
 			s.route(routes, "GET /api/v1/organizations/{org}/payment-methods", true, s.paymentMethods)

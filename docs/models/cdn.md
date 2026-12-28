@@ -277,6 +277,7 @@ FOREIGN KEY(certificate_sha256) REFERENCES certificates(fingerprint)
 | `job_id` | 任务 | `BINARY(16) NOT NULL` | `[]byte` |
 | `action_key` | 动作代码 | `VARCHAR(96) NOT NULL` | `string` |
 | `paths` | 缓存操作路径 | `JSON NOT NULL` | `json.RawMessage` |
+| `generation` | 凭据版本 | `BIGINT UNSIGNED NOT NULL DEFAULT 1` | `uint64` |
 | `deadline` | 操作截止 | `DATETIME(6) NOT NULL` | `time.Time` |
 
 ```sql

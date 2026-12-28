@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"time"
 
 	"edge.local/platform/apps/api/internal/machinestream"
@@ -185,7 +187,7 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, machine string, l
 			return nil, err
 		}
 		if placement.MachineID != machine {
-			return nil, ErrConflict
+			return nil, ruleError("placement_machine_conflict", "站点放置节点与当前发布节点不一致", ErrConflict)
 		}
 		namespace, err := hex.DecodeString(placement.CacheNamespace)
 		if err != nil || len(namespace) != 16 {
@@ -220,6 +222,33 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, machine string, l
 			ProjectId: mustBytes16(site.ProjectID), EntitlementId: mustBytes16(site.EntitlementID),
 			CacheNamespace: namespace, CertificateSha256: certificate, DeniedPaths: paths,
 			PublicCacheTtlSeconds: placement.PublicCacheTTLSeconds,
+		}
+		purgeRows, err := tx.QueryContext(ctx, `SELECT generation,paths FROM cache_jobs
+ WHERE site_id=UNHEX(?) AND action_key='purge' ORDER BY generation DESC LIMIT 256`, site.ID)
+		if err != nil {
+			return nil, err
+		}
+		for purgeRows.Next() {
+			var generation uint64
+			var rawPaths []byte
+			if err := purgeRows.Scan(&generation, &rawPaths); err != nil {
+				purgeRows.Close()
+				return nil, err
+			}
+			var policies []string
+			if json.Unmarshal(rawPaths, &policies) != nil {
+				purgeRows.Close()
+				return nil, ErrInvalid
+			}
+			for _, policy := range policies {
+				prefix := strings.HasSuffix(policy, "*")
+				artifactSite.Purges = append(artifactSite.Purges, &artifact.PurgeRule{
+					Generation: generation, Path: strings.TrimSuffix(policy, "*"), Prefix: prefix,
+				})
+			}
+		}
+		if err := purgeRows.Close(); err != nil {
+			return nil, err
 		}
 		origins := make([]*artifact.CDNOrigin, 0, len(site.Origins))
 		for _, origin := range site.Origins {

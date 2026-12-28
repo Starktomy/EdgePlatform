@@ -179,12 +179,13 @@ func (CDNPlacement) TableName() string { return "cdn_placements" }
 
 // CacheJob stores cache_jobs. 清理或预热范围
 type CacheJob struct {
-	ID        []byte          `db:"id" json:"-"`         // 主键
-	SiteID    []byte          `db:"site_id" json:"-"`    // 站点
-	JobID     []byte          `db:"job_id" json:"-"`     // 任务
-	ActionKey string          `db:"action_key" json:"-"` // 动作代码
-	Paths     json.RawMessage `db:"paths" json:"-"`      // 缓存操作路径
-	Deadline  time.Time       `db:"deadline" json:"-"`   // 操作截止
+	ID         []byte          `db:"id" json:"-"`         // 主键
+	SiteID     []byte          `db:"site_id" json:"-"`    // 站点
+	JobID      []byte          `db:"job_id" json:"-"`     // 任务
+	ActionKey  string          `db:"action_key" json:"-"` // 动作代码
+	Paths      json.RawMessage `db:"paths" json:"-"`      // 缓存操作路径
+	Generation uint64          `db:"generation" json:"-"` // 凭据版本
+	Deadline   time.Time       `db:"deadline" json:"-"`   // 操作截止
 }
 
 func (CacheJob) TableName() string { return "cache_jobs" }

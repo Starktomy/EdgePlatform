@@ -2045,6 +2045,7 @@ CREATE TABLE cache_jobs (
   job_id BINARY(16) NOT NULL,
   action_key VARCHAR(96) NOT NULL,
   paths JSON NOT NULL,
+  generation BIGINT UNSIGNED NOT NULL DEFAULT 1,
   deadline DATETIME(6) NOT NULL,
   UNIQUE(job_id),
   CHECK(action_key IN ('purge','prefetch')),

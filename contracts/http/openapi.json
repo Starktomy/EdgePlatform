@@ -7457,7 +7457,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/projects/{project}/cdn/sites/{site}/prefetches": {

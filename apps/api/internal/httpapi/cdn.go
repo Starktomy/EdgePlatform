@@ -172,3 +172,14 @@ func (s *server) cdnCreatePool(r *request) (any, error) {
 	return s.CDN.CreatePool(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
 		r.Header.Get("Idempotency-Key"), body.Name, body.Region)
 }
+
+func (s *server) cdnPurge(r *request) (any, error) {
+	var body struct {
+		Paths []string `json:"paths"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	return s.CDN.Purge(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.Paths)
+}

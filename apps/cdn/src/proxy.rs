@@ -198,12 +198,13 @@ impl ProxyHttp for Cdn {
         if route.denied.iter().any(|prefix| path.starts_with(prefix)) {
             return reject(s, 403).await;
         }
+        let cache_namespace = route.namespace_for_path(path);
         self.state.inflight.fetch_add(1, Ordering::Relaxed);
         c.counted = Some(self.state.clone());
         s.set_read_timeout(Some(Duration::from_secs(30)));
         s.set_write_timeout(Some(Duration::from_secs(30)));
         if route.ttl > 0 && s.is_body_empty() {
-            c.key = cache::key(s.req_header(), route.namespace, &name);
+            c.key = cache::key(s.req_header(), cache_namespace, &name);
         }
         c.route = Some(route);
         let hit = match c.key {

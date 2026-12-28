@@ -89,6 +89,12 @@ message Site {
   bytes certificate_sha256 = 12;
   uint32 public_cache_ttl_seconds = 13;
   repeated string denied_paths = 14;
+  repeated PurgeRule purges = 19;
+}
+message PurgeRule {
+  uint64 generation = 1;
+  string path = 2;
+  bool prefix = 3;
 }
 message CDNOrigin {
   bytes address = 1;
