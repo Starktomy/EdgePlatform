@@ -130,6 +130,10 @@ func (s *Service) CreateCDNOperator(ctx context.Context, email, password string)
 	return s.createStaff(ctx, email, password, "cdn")
 }
 
+func (s *Service) CreateProxyOperator(ctx context.Context, email, password string) error {
+	return s.createStaff(ctx, email, password, "proxy")
+}
+
 func (s *Service) createStaff(ctx context.Context, email, password, role string) error {
 	normalized, err := normalizeEmail(email)
 	if err != nil || !validPassword(password) {

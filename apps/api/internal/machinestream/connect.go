@@ -169,6 +169,7 @@ func (s *Service) handshake(ctx context.Context, p *transport, machineID, certDi
 		c.recovering = len(h.PendingReceipts) > 0
 		c.cdn = slices.Contains(h.Capabilities, policy.CDNCapability)
 		c.forwardProxy = slices.Contains(h.Capabilities, "proxy_forward_v1")
+		c.singbox = slices.Contains(h.Capabilities, "singbox_v1")
 		return c, nil
 	}
 }
@@ -218,6 +219,15 @@ func (s *Service) nextTask(ctx context.Context, c *session) (*pb.ControlFrame, e
 	}
 	if c.forwardProxy {
 		instruction, err := s.nextProxyRelease(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		if instruction != nil {
+			return &pb.ControlFrame{Body: &pb.ControlFrame_Instruction{Instruction: instruction}}, nil
+		}
+	}
+	if c.singbox {
+		instruction, err := s.nextSingboxRelease(ctx, c)
 		if err != nil {
 			return nil, err
 		}

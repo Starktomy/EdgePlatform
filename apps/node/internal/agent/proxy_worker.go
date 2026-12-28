@@ -24,9 +24,10 @@ import (
 )
 
 const (
-	maxManifest     = 4 << 20
-	maxEnvelope     = maxManifest + 64<<10
-	proxyCapability = "proxy_forward_v1"
+	maxManifest       = 4 << 20
+	maxEnvelope       = maxManifest + 64<<10
+	proxyCapability   = "proxy_forward_v1"
+	singboxCapability = "singbox_v1"
 )
 
 var (

@@ -237,7 +237,7 @@ func (s *Service) ProxyArtifact(ctx context.Context, machine, cert []byte, req *
  AND s.lease_until>UTC_TIMESTAMP(6) AND k.revoked_at IS NULL AND k.expires_at>UTC_TIMESTAMP(6)`,
 		req.ArtifactId, machine, cert, w.SessionId, w.Epoch, s.owner).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, status.Error(codes.NotFound, "proxy artifact unavailable")
+		return s.singboxArtifact(ctx, machine, cert, req)
 	}
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, "proxy artifact unavailable")
@@ -251,8 +251,19 @@ func (s *Service) proxyReceipt(ctx context.Context, c *session, r *pb.Result) (*
 	}
 	ack := &pb.ReceiptAck{ReceiptId: r.ReceiptId, Disposition: pb.Disposition_QUARANTINE}
 	err := s.active(ctx, c, false, func(tx *sql.Tx) error {
+		singboxRelease := false
+		if c.singbox && len(r.OperationId) == 16 {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM singbox_releases
+ WHERE operation_id=? AND machine_id=?)`, r.OperationId, c.machine).Scan(&singboxRelease); err != nil {
+				return err
+			}
+		}
 		var err error
-		ack.Disposition, err = recordProxyReceipt(ctx, tx, c, r)
+		if singboxRelease {
+			ack.Disposition, err = recordSingboxReceipt(ctx, tx, c, r)
+		} else {
+			ack.Disposition, err = recordProxyReceipt(ctx, tx, c, r)
+		}
 		return err
 	})
 	if err != nil {

@@ -42,6 +42,10 @@ func TestDeterministicMaterialMatrix(t *testing.T) {
 	if len(key) != 32 || base64.StdEncoding.EncodeToString(key) != mustShadowsocks(t, secret, principal, "2022-blake3-aes-256-gcm") {
 		t.Fatalf("shadowsocks key mismatch")
 	}
+	classicKey, err := ShadowsocksKey(secret, principal, principal, 1, "aes-128-gcm")
+	if err != nil || len(classicKey) != 16 {
+		t.Fatalf("classic shadowsocks key = %d %v", len(classicKey), err)
+	}
 	serviceID := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	serverKey, err := ShadowsocksServerPassword(secret, serviceID, "2022-blake3-aes-256-gcm")
 	if err != nil || len(serverKey) != 44 {

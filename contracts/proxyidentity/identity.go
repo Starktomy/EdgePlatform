@@ -19,7 +19,7 @@ var ErrUnsupported = errors.New("unsupported proxy identity")
 var shadowsocksLengths = map[string]int{
 	"2022-blake3-aes-128-gcm": 16,
 	"2022-blake3-aes-256-gcm": 32,
-	"aes-128-gcm":             32,
+	"aes-128-gcm":             16,
 	"aes-256-gcm":             32,
 	"chacha20-ietf-poly1305":  32,
 }

@@ -363,9 +363,11 @@ func TestConcurrentCreateAndSecretDerivation(t *testing.T) {
 	}
 	wg.Wait()
 	success := 0
+	var winner Issued
 	for i := range count {
 		if errs[i] == nil {
 			success++
+			winner = issued[i]
 			if issued[i].Value == "" {
 				t.Fatal("successful create returned no token")
 			}
@@ -377,9 +379,9 @@ func TestConcurrentCreateAndSecretDerivation(t *testing.T) {
 		t.Fatalf("successful concurrent creates = %d, want 1", success)
 	}
 	f.count(1, "SELECT COUNT(*) FROM subscription_tokens WHERE principal_id=(SELECT id FROM proxy_principals WHERE entitlement_id=UNHEX(?))", f.ent)
-	first := uuidIdentity(f.svc.secret, "vless", issued[0].ID, 1)
-	second := uuidIdentity(f.svc.secret, "vless", issued[0].ID, 2)
-	other := uuidIdentity(append([]byte(nil), f.svc.secret...), "vless", issued[0].ID, 1)
+	first := uuidIdentity(f.svc.secret, "vless", winner.ID, 1)
+	second := uuidIdentity(f.svc.secret, "vless", winner.ID, 2)
+	other := uuidIdentity(append([]byte(nil), f.svc.secret...), "vless", winner.ID, 1)
 	if first != other || first == second || len(mustHex(first)) != 16 {
 		t.Fatal("identity derivation is not stable or generation-isolated")
 	}

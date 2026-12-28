@@ -23,10 +23,18 @@ type Service struct {
 	owner            []byte
 	endpoints        []string
 	heartbeat, lease time.Duration
+	secret           []byte
 }
 
 func New(db *sql.DB, owner []byte, endpoints []string, heartbeat, lease time.Duration) *Service {
-	return &Service{db: db, owner: bytes.Clone(owner), endpoints: slices.Clone(endpoints), heartbeat: heartbeat, lease: lease}
+	return NewWithSecret(db, owner, endpoints, heartbeat, lease, nil)
+}
+
+// NewWithSecret additionally enables subscription sing-box release compilation.
+// Existing forward-proxy and CDN callers continue to use New without a secret.
+func NewWithSecret(db *sql.DB, owner []byte, endpoints []string, heartbeat, lease time.Duration, secret []byte) *Service {
+	return &Service{db: db, owner: bytes.Clone(owner), endpoints: slices.Clone(endpoints),
+		heartbeat: heartbeat, lease: lease, secret: bytes.Clone(secret)}
 }
 
 type session struct {
@@ -37,6 +45,7 @@ type session struct {
 	inFlight           []byte
 	recovering         bool
 	forwardProxy       bool
+	singbox            bool
 	proxyRevision      uint64
 	proxyPending       *pb.Instruction
 	cdn                bool

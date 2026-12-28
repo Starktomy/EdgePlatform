@@ -28,6 +28,7 @@ import (
 	"edge.local/platform/apps/api/internal/commerce"
 	"edge.local/platform/apps/api/internal/fleet"
 	"edge.local/platform/apps/api/internal/identity"
+	"edge.local/platform/apps/api/internal/provision"
 	"edge.local/platform/apps/api/internal/subscription"
 )
 
@@ -45,6 +46,7 @@ type Config struct {
 	Commerce         *commerce.Service
 	CDN              *cdn.Service
 	Subscription     *subscription.Service
+	Provision        *provision.Service
 	Key              []byte
 	SandboxCheckout  bool
 }
@@ -105,6 +107,17 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "POST /api/v1/admin/machines/{id}/revocations", true, machineOnly(s.revokeMachine))
 			s.route(routes, "POST /api/v1/admin/machines/{id}/probes", true, machineOnly(s.startProbe))
 			s.route(routes, "GET /api/v1/admin/machines/{id}/probes/{job}", true, machineOnly(s.probeStatus))
+		}
+		if s.Provision != nil {
+			s.route(routes, "GET /api/v1/admin/proxy/services", true, proxyStaff(s.proxyServices))
+			s.route(routes, "POST /api/v1/admin/proxy/services", true, proxyStaff(s.proxyCreateService))
+			s.route(routes, "GET /api/v1/admin/proxy/endpoints", true, proxyStaff(s.proxyEndpoints))
+			s.route(routes, "POST /api/v1/admin/proxy/endpoints", true, proxyStaff(s.proxyCreateEndpoint))
+			s.route(routes, "GET /api/v1/admin/proxy/groups", true, proxyStaff(s.proxyGroups))
+			s.route(routes, "POST /api/v1/admin/proxy/groups", true, proxyStaff(s.proxyCreateGroup))
+			s.route(routes, "POST /api/v1/admin/proxy/entitlements/{entitlement}/rights", true, proxyStaff(s.proxyGrantRight))
+			s.route(routes, "POST /api/v1/admin/proxy/machines/{machine}/releases", true, proxyStaff(s.proxyCreateRelease))
+			s.route(routes, "GET /api/v1/admin/proxy/machines/{machine}/releases", true, proxyStaff(s.proxyLatestRelease))
 		}
 		if s.CDN != nil {
 			s.route(routes, "GET /api/v1/admin/cdn/certificates", true, cdnStaff(s.cdnCertificates))
@@ -233,21 +246,23 @@ func classify(err error) problem {
 		return invalid
 	case errors.Is(err, cdn.ErrInvalid):
 		return invalid
-	case errors.Is(err, subscription.ErrInvalid):
+	case errors.Is(err, subscription.ErrInvalid), errors.Is(err, provision.ErrInvalid):
 		return invalid
 	case errors.Is(err, commerce.ErrDenied), errors.Is(err, fleet.ErrDenied), errors.Is(err, cdn.ErrDenied):
 		return forbidden
-	case errors.Is(err, subscription.ErrDenied):
+	case errors.Is(err, subscription.ErrDenied), errors.Is(err, provision.ErrDenied):
 		return forbidden
 	case errors.Is(err, commerce.ErrNotFound), errors.Is(err, fleet.ErrNotFound), errors.Is(err, cdn.ErrNotFound):
 		return problem{404, "not_found", "资源不存在"}
 	case errors.Is(err, subscription.ErrNotFound):
 		return problem{404, "subscription_unavailable", "订阅不存在或链接已失效"}
+	case errors.Is(err, provision.ErrNotFound):
+		return problem{404, "not_found", "资源不存在"}
 	case errors.Is(err, cdn.ErrPrecondition):
 		return problem{412, "precondition_failed", "站点版本条件不匹配"}
 	case errors.Is(err, cdn.ErrConflict):
 		return problem{409, "conflict", "记录已存在或请求冲突"}
-	case errors.Is(err, subscription.ErrConflict):
+	case errors.Is(err, subscription.ErrConflict), errors.Is(err, provision.ErrConflict):
 		return problem{409, "conflict", "记录已存在或请求冲突"}
 	case errors.Is(err, subscription.ErrExpired):
 		return problem{410, "subscription_expired", "订阅已过期"}
@@ -255,6 +270,8 @@ func classify(err error) problem {
 		return problem{409, "subscription_unavailable", "订阅当前不可用"}
 	case errors.Is(err, subscription.ErrNoReadyEndpoints):
 		return problem{409, "no_ready_endpoints", "当前没有可用的订阅线路"}
+	case errors.Is(err, provision.ErrPrecondition):
+		return problem{412, "precondition_failed", "代理配置版本条件不匹配"}
 	case errors.Is(err, commerce.ErrExpired):
 		return problem{409, "quote_expired", "报价已过期，请重新报价"}
 	case errors.Is(err, identity.ErrConflict), errors.Is(err, commerce.ErrConflict), errors.Is(err, fleet.ErrConflict):

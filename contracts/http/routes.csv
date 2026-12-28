@@ -145,8 +145,15 @@
 员工,运营,GET,/api/v1/admin/knowledge,staff.support,正式设计
 员工,运营,POST,/api/v1/admin/knowledge,staff.support,正式设计
 员工,运营,POST,/api/v1/admin/notifications,staff.support,正式设计
-员工,站点和代理,GET,/api/v1/admin/proxy/services,staff.proxy,正式设计
-员工,站点和代理,POST,/api/v1/admin/proxy/services,staff.proxy,正式设计
+员工,站点和代理,GET,/api/v1/admin/proxy/services,staff.proxy,本地已实现
+员工,站点和代理,POST,/api/v1/admin/proxy/services,staff.proxy,本地已实现
+员工,站点和代理,GET,/api/v1/admin/proxy/endpoints,staff.proxy,本地已实现
+员工,站点和代理,POST,/api/v1/admin/proxy/endpoints,staff.proxy,本地已实现
+员工,站点和代理,GET,/api/v1/admin/proxy/groups,staff.proxy,本地已实现
+员工,站点和代理,POST,/api/v1/admin/proxy/groups,staff.proxy,本地已实现
+员工,站点和代理,POST,/api/v1/admin/proxy/entitlements/{entitlement}/rights,staff.proxy,本地已实现
+员工,站点和代理,POST,/api/v1/admin/proxy/machines/{machine}/releases,staff.proxy,本地已实现
+员工,站点和代理,GET,/api/v1/admin/proxy/machines/{machine}/releases,staff.proxy,本地已实现
 员工,站点和代理,PATCH,/api/v1/admin/proxy/services/{id},staff.proxy,正式设计
 员工,站点和代理,POST,/api/v1/admin/proxy/endpoint-pools,staff.proxy,正式设计
 员工,站点和代理,POST,/api/v1/admin/proxy/egress-pools,staff.proxy,正式设计

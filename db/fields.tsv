@@ -195,6 +195,8 @@ limits_json	风险和频率限制
 line_no	明细序号
 link_id	骨干链路
 link_transport	线路传输方式
+listen_ip	环回监听地址
+listen_port	环回监听端口
 live_slot	在用占位
 local_asn	本地自治系统号
 local_ip	本地地址
@@ -229,6 +231,8 @@ next_try	下次投递
 nexthops	下一跳集合
 nonce	探测请求随机值
 not_after	证书失效时间
+tls_certificate_sha256	TLS证书指纹
+ttl_seconds	发布租约秒数
 updated_at	最近更新时间
 cache_namespace	站点缓存命名空间
 certificate_sha256	站点证书指纹

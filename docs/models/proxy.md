@@ -297,6 +297,32 @@ FOREIGN KEY (endpoint_id) REFERENCES proxy_endpoints(id)
 FOREIGN KEY (assignment_id) REFERENCES assignments(id)
 ```
 
+## ProxyEndpointPlacement · 入口在节点上的环回监听与证书放置
+
+表 `proxy_endpoint_placements`
+
+| 字段 | 含义 | SQL 定义 | Go 类型 |
+| --- | --- | --- | --- |
+| `endpoint_id` | 入口 | `BINARY(16) NOT NULL` | `[]byte` |
+| `machine_id` | 物理或虚拟设备 | `BINARY(16) NOT NULL` | `[]byte` |
+| `listen_ip` | 环回监听地址 | `VARBINARY(16) NOT NULL` | `[]byte` |
+| `listen_port` | 环回监听端口 | `SMALLINT UNSIGNED NOT NULL` | `uint16` |
+| `tls_certificate_sha256` | TLS证书指纹 | `BINARY(32)` | `[]byte` |
+| `weight` | 权重 | `INT UNSIGNED NOT NULL DEFAULT 1` | `uint32` |
+| `enabled` | 运行开关 | `BOOLEAN NOT NULL DEFAULT TRUE` | `bool` |
+| `created_at` | 创建时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+| `updated_at` | 最近更新时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+
+```sql
+PRIMARY KEY(endpoint_id,machine_id)
+UNIQUE(machine_id,listen_port)
+CHECK(OCTET_LENGTH(listen_ip)=4)
+CHECK(listen_port BETWEEN 1024 AND 65535)
+CHECK(weight BETWEEN 1 AND 1000)
+FOREIGN KEY(endpoint_id) REFERENCES proxy_endpoints(id)
+FOREIGN KEY(machine_id) REFERENCES machines(id)
+```
+
 ## EgressAddress · 机器可用的出口地址
 
 表 `egress_addresses`
@@ -412,6 +438,55 @@ FOREIGN KEY(machine_id) REFERENCES machines(id)
 | `receipt_id` | 回执 | `BINARY(16) UNIQUE` | `[]byte` |
 | `result_digest` | 执行回执摘要 | `BINARY(32)` | `[]byte` |
 | `verified` | 执行并通过验证 | `BOOLEAN` | `*bool` |
+| `executed_under_epoch` | 执行会话代次 | `BIGINT UNSIGNED` | `*uint64` |
+| `received_at` | 接收时间 | `DATETIME(6)` | `*time.Time` |
+
+```sql
+UNIQUE(machine_id,revision)
+CHECK(first_epoch<=last_dispatch_epoch)
+FOREIGN KEY(machine_id) REFERENCES machines(id)
+```
+
+## SingboxControl · 节点订阅数据面发布队列与生效状态
+
+表 `singbox_controls`
+
+| 字段 | 含义 | SQL 定义 | Go 类型 |
+| --- | --- | --- | --- |
+| `machine_id` | 物理或虚拟设备 | `BINARY(16) PRIMARY KEY` | `[]byte` |
+| `revision` | 版本 | `BIGINT UNSIGNED NOT NULL DEFAULT 0` | `uint64` |
+| `active_revision` | 已确认的生效版本 | `BIGINT UNSIGNED NOT NULL DEFAULT 0` | `uint64` |
+| `ttl_seconds` | 发布租约秒数 | `INT UNSIGNED NOT NULL` | `uint32` |
+| `ready_until` | 健康有效期 | `DATETIME(6)` | `*time.Time` |
+| `created_at` | 创建时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+| `updated_at` | 最近更新时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+
+```sql
+CHECK(revision>=active_revision)
+CHECK(ttl_seconds BETWEEN 15 AND 86400)
+FOREIGN KEY(machine_id) REFERENCES machines(id)
+```
+
+## SingboxRelease · 绑定设备证书的订阅代理加密快照及执行结果
+
+表 `singbox_releases`
+
+| 字段 | 含义 | SQL 定义 | Go 类型 |
+| --- | --- | --- | --- |
+| `operation_id` | 部署操作 | `BINARY(16) PRIMARY KEY` | `[]byte` |
+| `machine_id` | 物理或虚拟设备 | `BINARY(16) NOT NULL` | `[]byte` |
+| `revision` | 版本 | `BIGINT UNSIGNED NOT NULL` | `uint64` |
+| `cert_digest` | 设备证书摘要 | `BINARY(32) NOT NULL` | `[]byte` |
+| `artifact_id` | 制品 | `BINARY(16) NOT NULL UNIQUE` | `[]byte` |
+| `instruction` | 序列化的版本指令 | `VARBINARY(1024) NOT NULL` | `[]byte` |
+| `sealed_artifact` | 仅目标机器可解密的配置制品 | `MEDIUMBLOB` | `[]byte` |
+| `expires_at` | 到期时间 | `DATETIME(6) NOT NULL` | `time.Time` |
+| `first_epoch` | 首次下发时的设备会话代次 | `BIGINT UNSIGNED NOT NULL DEFAULT 0` | `uint64` |
+| `last_dispatch_epoch` | 最近下发时的设备会话代次 | `BIGINT UNSIGNED NOT NULL DEFAULT 0` | `uint64` |
+| `receipt_id` | 回执 | `BINARY(16) UNIQUE` | `[]byte` |
+| `result_digest` | 执行回执摘要 | `BINARY(32)` | `[]byte` |
+| `verified` | 执行并通过验证 | `BOOLEAN` | `*bool` |
+| `error_code` | 错误代码 | `VARCHAR(64)` | `*string` |
 | `executed_under_epoch` | 执行会话代次 | `BIGINT UNSIGNED` | `*uint64` |
 | `received_at` | 接收时间 | `DATETIME(6)` | `*time.Time` |
 

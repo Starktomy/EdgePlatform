@@ -17,6 +17,7 @@ from forward_smoke import exercise_forward
 from cdn_service_smoke import exercise_cdn
 from cdn_delivery_smoke import exercise_cdn_delivery
 from subscription_smoke import exercise_subscriptions
+from proxy_smoke import exercise_proxy
 
 if not __debug__:
     raise SystemExit("Run this test with assertions enabled")
@@ -43,6 +44,8 @@ def verify_contract(method, path, reply, status):
         route = route.replace('/probes/{id}', '/probes/{job}')
         route = route.replace('/cdn/sites/{id}', '/cdn/sites/{site}')
         route = route.replace('/cdn/machines/{id}/releases', '/cdn/machines/{machine}/releases')
+        route = route.replace('/proxy/machines/{id}/releases', '/proxy/machines/{machine}/releases')
+        route = route.replace('/proxy/entitlements/{id}/rights', '/proxy/entitlements/{entitlement}/rights')
         key = (method.lower(), '/api/v1' + route)
     op = operations[key]
     response = op['responses']['200' if status == 200 else 'default']
@@ -326,7 +329,15 @@ assert cdn_staff.profile()['roles'] == ['cdn']
 exercise_cdn(a, b, grants, cdn_staff, staff, machine)
 exercise_cdn_delivery(directory, a, grants, cdn_staff, machine)
 exercise_subscriptions(portal, a, b, grants, public_get)
-for browser in (a, b, staff, machine, cdn_staff):
+proxy_staff = Browser(console)
+proxy_email = 'proxy@example.test'
+proxy_login = proxy_staff.request('/admin/auth/sessions', {
+    'email': proxy_email, 'password': (directory / 'staff-password').read_text().strip()})
+proxy_staff.request('/admin/auth/mfa', {
+    'challenge_id': proxy_login['challenge_id'], 'code': code(proxy_email, 'staff_mfa')})
+assert proxy_staff.profile()['roles'] == ['proxy']
+exercise_proxy(directory, a, grants, proxy_staff, machine, public_get)
+for browser in (a, b, staff, machine, cdn_staff, proxy_staff):
     browser.logout()
 assert visited == set(operations), set(operations) - visited
 print(f"OK  Staff MFA, session isolation, logout, contract responses for {len(visited)} operations")

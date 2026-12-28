@@ -110,6 +110,9 @@ func (s *Service) CreateSubscription(ctx context.Context, actor, project, key st
 		}
 		return Issued{}, err
 	}
+	if err := invalidateSingboxEntitlement(ctx, tx, input.EntitlementID); err != nil {
+		return Issued{}, err
+	}
 	if err := saveIdempotency(ctx, tx, actor, project, "subscription.create", key, digest, encodeID(principal)); err != nil {
 		return Issued{}, err
 	}
@@ -334,6 +337,11 @@ func (s *Service) RotateSubscription(ctx context.Context, actor, project, key, i
 		digestToken[:], id, project, entitlement, time.UnixMilli(tokenExpiryMs).UTC()); err != nil {
 		return Issued{}, err
 	}
+	if rotateIdentity {
+		if err := invalidateSingboxEntitlement(ctx, tx, entitlement); err != nil {
+			return Issued{}, err
+		}
+	}
 	if err := saveIdempotency(ctx, tx, actor, project, "subscription.rotate", key, digest, encodeID(id)); err != nil {
 		return Issued{}, err
 	}
@@ -411,6 +419,9 @@ func (s *Service) RevokeSubscription(ctx context.Context, actor, project, key, i
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE subscription_tokens SET revoked_at=UTC_TIMESTAMP(6)
  WHERE principal_id=UNHEX(?) AND revoked_at IS NULL`, id); err != nil {
+		return err
+	}
+	if err := invalidateSingboxEntitlement(ctx, tx, entitlement); err != nil {
 		return err
 	}
 	if err := saveIdempotency(ctx, tx, actor, project, "subscription.revoke", key, digest, encodeID(id)); err != nil {

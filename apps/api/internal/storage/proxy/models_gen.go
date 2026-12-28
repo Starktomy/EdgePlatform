@@ -192,6 +192,21 @@ type ProxyEndpointTarget struct {
 
 func (ProxyEndpointTarget) TableName() string { return "proxy_endpoint_targets" }
 
+// ProxyEndpointPlacement stores proxy_endpoint_placements. 入口在节点上的环回监听与证书放置
+type ProxyEndpointPlacement struct {
+	EndpointID           []byte    `db:"endpoint_id" json:"-"`            // 入口
+	MachineID            []byte    `db:"machine_id" json:"-"`             // 物理或虚拟设备
+	ListenIP             []byte    `db:"listen_ip" json:"-"`              // 环回监听地址
+	ListenPort           uint16    `db:"listen_port" json:"-"`            // 环回监听端口
+	TLSCertificateSha256 []byte    `db:"tls_certificate_sha256" json:"-"` // TLS证书指纹
+	Weight               uint32    `db:"weight" json:"-"`                 // 权重
+	Enabled              bool      `db:"enabled" json:"-"`                // 运行开关
+	CreatedAt            time.Time `db:"created_at" json:"-"`             // 创建时间
+	UpdatedAt            time.Time `db:"updated_at" json:"-"`             // 最近更新时间
+}
+
+func (ProxyEndpointPlacement) TableName() string { return "proxy_endpoint_placements" }
+
 // EgressAddress stores egress_addresses. 机器可用的出口地址
 type EgressAddress struct {
 	ID        []byte `db:"id" json:"-"`         // 主键
@@ -273,3 +288,38 @@ type ForwardRelease struct {
 }
 
 func (ForwardRelease) TableName() string { return "forward_releases" }
+
+// SingboxControl stores singbox_controls. 节点订阅数据面发布队列与生效状态
+type SingboxControl struct {
+	MachineID      []byte     `db:"machine_id" json:"-"`      // 物理或虚拟设备
+	Revision       uint64     `db:"revision" json:"-"`        // 版本
+	ActiveRevision uint64     `db:"active_revision" json:"-"` // 已确认的生效版本
+	TtlSeconds     uint32     `db:"ttl_seconds" json:"-"`     // 发布租约秒数
+	ReadyUntil     *time.Time `db:"ready_until" json:"-"`     // 健康有效期
+	CreatedAt      time.Time  `db:"created_at" json:"-"`      // 创建时间
+	UpdatedAt      time.Time  `db:"updated_at" json:"-"`      // 最近更新时间
+}
+
+func (SingboxControl) TableName() string { return "singbox_controls" }
+
+// SingboxRelease stores singbox_releases. 绑定设备证书的订阅代理加密快照及执行结果
+type SingboxRelease struct {
+	OperationID        []byte     `db:"operation_id" json:"-"`         // 部署操作
+	MachineID          []byte     `db:"machine_id" json:"-"`           // 物理或虚拟设备
+	Revision           uint64     `db:"revision" json:"-"`             // 版本
+	CertDigest         []byte     `db:"cert_digest" json:"-"`          // 设备证书摘要
+	ArtifactID         []byte     `db:"artifact_id" json:"-"`          // 制品
+	Instruction        []byte     `db:"instruction" json:"-"`          // 序列化的版本指令
+	SealedArtifact     []byte     `db:"sealed_artifact" json:"-"`      // 仅目标机器可解密的配置制品
+	ExpiresAt          time.Time  `db:"expires_at" json:"-"`           // 到期时间
+	FirstEpoch         uint64     `db:"first_epoch" json:"-"`          // 首次下发时的设备会话代次
+	LastDispatchEpoch  uint64     `db:"last_dispatch_epoch" json:"-"`  // 最近下发时的设备会话代次
+	ReceiptID          []byte     `db:"receipt_id" json:"-"`           // 回执
+	ResultDigest       []byte     `db:"result_digest" json:"-"`        // 执行回执摘要
+	Verified           *bool      `db:"verified" json:"-"`             // 执行并通过验证
+	ErrorCode          *string    `db:"error_code" json:"-"`           // 错误代码
+	ExecutedUnderEpoch *uint64    `db:"executed_under_epoch" json:"-"` // 执行会话代次
+	ReceivedAt         *time.Time `db:"received_at" json:"-"`          // 接收时间
+}
+
+func (SingboxRelease) TableName() string { return "singbox_releases" }

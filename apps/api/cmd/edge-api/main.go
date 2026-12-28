@@ -26,6 +26,7 @@ import (
 	"edge.local/platform/apps/api/internal/fleet"
 	"edge.local/platform/apps/api/internal/httpapi"
 	"edge.local/platform/apps/api/internal/identity"
+	"edge.local/platform/apps/api/internal/provision"
 	"edge.local/platform/apps/api/internal/subscription"
 	"github.com/go-sql-driver/mysql"
 )
@@ -133,6 +134,10 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("create subscription service: %w", err)
 	}
+	provisionService, err := provision.New(db, secret)
+	if err != nil {
+		return fmt.Errorf("create proxy provisioning service: %w", err)
+	}
 	password, err := os.ReadFile(filepath.Join(dir, "staff-password"))
 	if err != nil {
 		return err
@@ -149,6 +154,9 @@ func run() error {
 	}
 	if err := staff.CreateCDNOperator(ctx, "cdn@example.test", strings.TrimSpace(string(password))); err != nil {
 		return fmt.Errorf("create CDN operator: %w", err)
+	}
+	if err := staff.CreateProxyOperator(ctx, "proxy@example.test", strings.TrimSpace(string(password))); err != nil {
+		return fmt.Errorf("create proxy operator: %w", err)
 	}
 	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"))
 	if err != nil {
@@ -185,8 +193,8 @@ func run() error {
 		h, err := httpapi.New(httpapi.Config{
 			Audience: ep.audience, Origin: origin, Static: os.DirFS(ep.dist),
 			Identity: ep.identity, Commerce: shop, Key: randomKey(),
-			SandboxCheckout: ep.audience == httpapi.Customer, Fleet: inventory, CDN: cdnSites, Subscription: subscriptionService,
-			ControlEndpoints: endpointsRPC,
+			SandboxCheckout: ep.audience == httpapi.Customer, Fleet: inventory, CDN: cdnSites,
+			Subscription: subscriptionService, Provision: provisionService, ControlEndpoints: endpointsRPC,
 		})
 		if err != nil {
 			return err

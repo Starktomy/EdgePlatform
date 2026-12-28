@@ -52,7 +52,7 @@ type clientOptions struct {
 var shadowsocksMethods = map[string]int{
 	"2022-blake3-aes-128-gcm": 16,
 	"2022-blake3-aes-256-gcm": 32,
-	"aes-128-gcm":             32,
+	"aes-128-gcm":             16,
 	"aes-256-gcm":             32,
 	"chacha20-ietf-poly1305":  32,
 }
@@ -182,6 +182,16 @@ func allowedOptions(protocol string) map[string]bool {
 	default:
 		return nil
 	}
+}
+
+// ValidateClientOptions checks public client options with the exact rules used
+// when subscription configs are rendered. Callers persist only canonical JSON.
+func ValidateClientOptions(protocol string, raw []byte) error {
+	_, ok := parseClientOptions(protocol, string(raw))
+	if !ok {
+		return ErrInvalid
+	}
+	return nil
 }
 
 func parseClientOptions(protocol, raw string) (clientOptions, bool) {

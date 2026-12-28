@@ -31,8 +31,8 @@ const (
 // authenticated agent. It is diagnostic metadata, not authorization to deploy
 // a module; every release remains independently authorized.
 func (s *Service) saveCapabilities(ctx context.Context, machine []byte, reported []string) error {
-	known := make([]string, 0, 4)
-	for _, capability := range []string{policy.CDNCapability, "proxy_forward_v1", "link_probe", telemetryCapability} {
+	known := make([]string, 0, 5)
+	for _, capability := range []string{policy.CDNCapability, "proxy_forward_v1", "singbox_v1", "link_probe", telemetryCapability} {
 		if slices.Contains(reported, capability) {
 			known = append(known, capability)
 		}

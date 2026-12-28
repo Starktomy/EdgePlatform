@@ -73,6 +73,10 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
 created=yes
 "${client[@]}" "$EDGE_DEV_DB" < db/schema.sql
 "${client[@]}" "$EDGE_DEV_DB" -e "INSERT INTO forward_control(id,http_port,socks_port) VALUES (1,$forward_http,$forward_socks)"
+if [[ -z "${EDGE_SUBSCRIPTION_SECRET:-}" ]]; then
+    EDGE_SUBSCRIPTION_SECRET="$(openssl rand -base64 48 | tr '+/' '-_' | tr -d '\n')"
+    export EDGE_SUBSCRIPTION_SECRET
+fi
 for n in 1 2; do
     "$dir/edge-api" control-dev "$n" > "$dir/control-$n.log" 2>&1 &
     controls+=("$!")

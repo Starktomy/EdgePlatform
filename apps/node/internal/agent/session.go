@@ -166,7 +166,7 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 	hello.Capabilities = append(hello.Capabilities, telemetryCapability)
 	var replay []*pb.Result
 	if s.proxyDir != "" {
-		hello.Capabilities = append(hello.Capabilities, proxyCapability)
+		hello.Capabilities = append(hello.Capabilities, proxyCapability, singboxCapability)
 	}
 	if s.cdnDir != "" {
 		hello.Capabilities = append(hello.Capabilities, policy.CDNCapability)

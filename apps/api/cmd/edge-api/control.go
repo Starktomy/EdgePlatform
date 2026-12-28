@@ -224,11 +224,15 @@ func runControl(ctx context.Context, db *sql.DB, dir, index string) error {
 		return err
 	}
 	owner := randomKey()[:16]
+	secret, err := subscriptionSecret()
+	if err != nil {
+		return err
+	}
 	rpc := grpc.NewServer(grpc.Creds(credentials.NewTLS(cfg)), grpc.MaxRecvMsgSize(256<<10), grpc.MaxSendMsgSize(256<<10),
 		grpc.MaxConcurrentStreams(64), grpc.ConnectionTimeout(5*time.Second))
 	api := &controlAPI{
 		auth:    machineauth.New(db, ca, signer, endpoints),
-		streams: machinestream.New(db, owner, endpoints, 2*time.Second, 8*time.Second),
+		streams: machinestream.NewWithSecret(db, owner, endpoints, 2*time.Second, 8*time.Second, secret),
 	}
 	pb.RegisterMachineControlServer(rpc, api)
 	done := make(chan error, 1)

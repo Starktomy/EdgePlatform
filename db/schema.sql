@@ -1979,6 +1979,26 @@ CREATE TABLE proxy_endpoint_targets (
   FOREIGN KEY (assignment_id) REFERENCES assignments(id)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
+-- @model proxy ProxyEndpointPlacement 入口在节点上的环回监听与证书放置
+CREATE TABLE proxy_endpoint_placements (
+  endpoint_id BINARY(16) NOT NULL,
+  machine_id BINARY(16) NOT NULL,
+  listen_ip VARBINARY(16) NOT NULL,
+  listen_port SMALLINT UNSIGNED NOT NULL,
+  tls_certificate_sha256 BINARY(32),
+  weight INT UNSIGNED NOT NULL DEFAULT 1,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at DATETIME(6) NOT NULL,
+  updated_at DATETIME(6) NOT NULL,
+  PRIMARY KEY(endpoint_id,machine_id),
+  UNIQUE(machine_id,listen_port),
+  CHECK(OCTET_LENGTH(listen_ip)=4),
+  CHECK(listen_port BETWEEN 1024 AND 65535),
+  CHECK(weight BETWEEN 1 AND 1000),
+  FOREIGN KEY(endpoint_id) REFERENCES proxy_endpoints(id),
+  FOREIGN KEY(machine_id) REFERENCES machines(id)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
 -- @model proxy EgressAddress 机器可用的出口地址
 CREATE TABLE egress_addresses (
   id BINARY(16) PRIMARY KEY,
@@ -2236,6 +2256,43 @@ CREATE TABLE forward_releases (
   receipt_id BINARY(16) UNIQUE,
   result_digest BINARY(32),
   verified BOOLEAN,
+  executed_under_epoch BIGINT UNSIGNED,
+  received_at DATETIME(6),
+  UNIQUE(machine_id,revision),
+  CHECK(first_epoch<=last_dispatch_epoch),
+  FOREIGN KEY(machine_id) REFERENCES machines(id)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- @model proxy SingboxControl 节点订阅数据面发布队列与生效状态
+CREATE TABLE singbox_controls (
+  machine_id BINARY(16) PRIMARY KEY,
+  revision BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  active_revision BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  ttl_seconds INT UNSIGNED NOT NULL,
+  ready_until DATETIME(6),
+  created_at DATETIME(6) NOT NULL,
+  updated_at DATETIME(6) NOT NULL,
+  CHECK(revision>=active_revision),
+  CHECK(ttl_seconds BETWEEN 15 AND 86400),
+  FOREIGN KEY(machine_id) REFERENCES machines(id)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- @model proxy SingboxRelease 绑定设备证书的订阅代理加密快照及执行结果
+CREATE TABLE singbox_releases (
+  operation_id BINARY(16) PRIMARY KEY,
+  machine_id BINARY(16) NOT NULL,
+  revision BIGINT UNSIGNED NOT NULL,
+  cert_digest BINARY(32) NOT NULL,
+  artifact_id BINARY(16) NOT NULL UNIQUE,
+  instruction VARBINARY(1024) NOT NULL,
+  sealed_artifact MEDIUMBLOB,
+  expires_at DATETIME(6) NOT NULL,
+  first_epoch BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  last_dispatch_epoch BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  receipt_id BINARY(16) UNIQUE,
+  result_digest BINARY(32),
+  verified BOOLEAN,
+  error_code VARCHAR(64),
   executed_under_epoch BIGINT UNSIGNED,
   received_at DATETIME(6),
   UNIQUE(machine_id,revision),

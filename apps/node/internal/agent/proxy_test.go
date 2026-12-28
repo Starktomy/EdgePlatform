@@ -163,7 +163,7 @@ func TestProxyControlAndWorker(t *testing.T) {
 		epoch++
 		f, err := conn.Recv()
 		h := f.GetHello()
-		if err != nil || !slices.Contains(h.GetCapabilities(), proxyCapability) || !slices.Contains(h.Capabilities, "link_probe") {
+		if err != nil || !slices.Contains(h.GetCapabilities(), proxyCapability) || !slices.Contains(h.Capabilities, singboxCapability) || !slices.Contains(h.Capabilities, "link_probe") {
 			return fail("missing capability")
 		}
 		p, _ := peer.FromContext(conn.Context())
