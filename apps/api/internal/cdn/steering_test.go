@@ -8,6 +8,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	artifact "edge.local/platform/contracts/gen/artifact/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 type steeringProvider struct {
@@ -114,7 +117,16 @@ func liveSteeringMachine(t *testing.T, f *fixture, site, name, listen string, ce
  WHERE machine_id=UNHEX(?) AND module=3 AND retired_at IS NULL`, machine).Scan(&assignment, &resource); err != nil {
 		t.Fatal(err)
 	}
-	digest := sha256.Sum256([]byte("steering-digest-" + machine))
+	var raw []byte
+	var manifest artifact.Manifest
+	if err := f.db.QueryRowContext(f.ctx, "SELECT cdn_manifest FROM cdn_releases WHERE machine_id=UNHEX(?) AND revision=?", machine, revision).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := proto.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	digest := manifest.GetDesired().GetContentSha256()
+	f.exec("UPDATE assignments SET active_digest=? WHERE id=UNHEX(?)", digest, assignment)
 	f.exec(`INSERT INTO machine_worker_health
  (machine_id,module,reachable,ready,build_id,features,active_resource_id,active_assignment_id,active_revision,active_digest,reason_code,last_probe_unix_ms,updated_at)
  VALUES(UNHEX(?),3,1,1,'steering-test','[]',UNHEX(?),UNHEX(?),?,?, '', ?,UTC_TIMESTAMP(6))
@@ -307,5 +319,54 @@ func TestSteeringWithdrawsWhenCDNWorkerStopsReportingReady(t *testing.T) {
 	records, _ := provider.snapshot()
 	if len(records["A"]) != 0 || len(records["AAAA"]) != 0 {
 		t.Fatalf("unready worker remained in DNS: %v", records)
+	}
+}
+
+func TestSteeringRequiresPublishedHostAndCurrentEntitlement(t *testing.T) {
+	f, provider, site, connection := steeringFixture(t)
+	machine := liveSteeringMachine(t, f, site.Site.ID, "host-check", "192.0.2.60:443", f.certificate("host-cert"))
+	other, err := f.svc.AddDomain(f.ctx, f.actor, f.project, site.Site.ID, "new-host", "extra.steer.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.resolver.set("_edge-challenge.extra.steer.example", other.Value)
+	if verified, err := f.svc.VerifyDomain(f.ctx, f.actor, f.project, site.Site.ID, other.ClaimID); err != nil || !verified.Verified {
+		t.Fatalf("verify=%+v err=%v", verified, err)
+	}
+	configure := func(claim string) {
+		t.Helper()
+		if _, err := f.svc.ConfigureSteering(f.ctx, f.actor, f.project, site.Site.ID, claim, "configure-"+claim, SteeringConfig{ConnectionID: connection.ID, TTLSeconds: 60}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configure(other.ClaimID)
+	configure(site.Challenge.ClaimID)
+	view, err := f.svc.Steering(f.ctx, f.actor, f.project, site.Site.ID)
+	if err != nil || len(view.Claims) != 2 {
+		t.Fatalf("steering view: %+v err=%v", view, err)
+	}
+	for _, c := range view.Claims {
+		if c.Connection != connection.ID || (len(c.Desired) > 0) != (c.ClaimID == site.Challenge.ClaimID) {
+			t.Fatalf("incorrect claim: %+v", c)
+		}
+	}
+	check := func(id, state string) {
+		t.Helper()
+		c, err := f.svc.ReconcileSteering(f.ctx, f.actor, f.project, site.Site.ID, id)
+		if err != nil || c.State != state {
+			t.Fatalf("claim=%+v err=%v", c, err)
+		}
+	}
+	check(other.ClaimID, "degraded")
+	check(site.Challenge.ClaimID, "active")
+	f.exec("UPDATE machine_worker_health SET active_digest=RANDOM_BYTES(32) WHERE machine_id=UNHEX(?)", machine)
+	check(site.Challenge.ClaimID, "degraded")
+	f.exec("UPDATE machine_worker_health w JOIN assignments a ON a.id=w.active_assignment_id SET w.active_digest=a.active_digest")
+	check(site.Challenge.ClaimID, "active")
+	f.exec("UPDATE entitlements SET state='revoked' WHERE id=UNHEX(?)", f.cdnRight)
+	check(site.Challenge.ClaimID, "degraded")
+	records, _ := provider.snapshot()
+	if len(records["A"])+len(records["AAAA"]) != 0 {
+		t.Fatalf("revoked site retained DNS: %v", records)
 	}
 }

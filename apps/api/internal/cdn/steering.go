@@ -52,6 +52,7 @@ type SteeringView struct {
 type steeringEndpoints struct {
 	addresses []string
 	regions   []string
+	byHost    map[string][]string
 }
 
 type steeringPolicy struct {
@@ -387,6 +388,7 @@ func (s *Service) reconcileSteeringConn(ctx context.Context, conn *sql.Conn, cla
 	if err != nil {
 		return "", s.failSteering(ctx, conn, claim, "health_unavailable")
 	}
+	endpoints.addresses = endpoints.byHost[policy.domain]
 	digest, err := steeringDigest(policy, endpoints)
 	if err != nil {
 		return "", s.failSteering(ctx, conn, claim, "invalid_plan")
@@ -403,6 +405,13 @@ func (s *Service) reconcileSteeringConn(ctx context.Context, conn *sql.Conn, cla
 	provider, err := s.steeringProvider(policy)
 	if err != nil {
 		return "", s.failSteering(ctx, conn, claim, "provider_unavailable")
+	}
+	// The two address families are independent provider calls. If the process
+	// exits between them, even a return to the previous desired state needs
+	// both sets rewritten on the next pass.
+	if _, err = conn.ExecContext(ctx, `UPDATE cdn_steering_policies
+ SET desired_digest=NULL,state='pending',updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?)`, claim); err != nil {
+		return "", err
 	}
 	records := steeringRecords(endpoints.addresses)
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -492,12 +501,15 @@ func loadSteeringPolicy(ctx context.Context, db steeringQueryer, claim string) (
 }
 
 func readySteeringEndpoints(ctx context.Context, db steeringQueryer, site string) (steeringEndpoints, error) {
-	rows, err := db.QueryContext(ctx, `SELECT m.fault_domain,r.cdn_manifest
+	rows, err := db.QueryContext(ctx, `SELECT m.fault_domain,r.cdn_manifest,a.active_digest
  FROM cdn_placements p JOIN machines m ON m.id=p.machine_id
- JOIN assignments a ON a.machine_id=p.machine_id AND a.module=3 AND a.retired_at IS NULL AND a.active_rev>0
+ JOIN assignments a ON a.machine_id=p.machine_id AND a.module=3 AND a.retired_at IS NULL AND a.state='active' AND a.active_rev>0
  JOIN cdn_releases r ON r.assignment_id=a.id AND r.revision=a.active_rev AND r.verified=1 AND r.expires_at>UTC_TIMESTAMP(6)
  JOIN cdn_release_sites rs ON rs.operation_id=r.operation_id AND rs.site_id=p.site_id
- JOIN machine_worker_health w ON w.machine_id=m.id AND w.module=3
+ JOIN cdn_sites site ON site.id=rs.site_id AND site.project_id=rs.project_id AND site.entitlement_id=rs.entitlement_id
+ JOIN entitlements e ON e.id=rs.entitlement_id AND e.project_id=rs.project_id AND e.state='active'
+ JOIN contracts ct ON ct.id=e.contract_id AND ct.state='active' AND (ct.valid_until IS NULL OR ct.valid_until>UTC_TIMESTAMP(6))
+ JOIN machine_worker_health w ON w.machine_id=m.id AND w.module=3 AND w.active_digest=a.active_digest
  JOIN machine_sessions ms ON ms.machine_id=m.id AND ms.epoch=m.session_epoch AND ms.lease_until>UTC_TIMESTAMP(6)
  JOIN machine_credentials mc ON mc.machine_id=m.id AND mc.cert_digest=ms.cert_digest AND mc.auth_epoch=m.auth_epoch
  WHERE p.site_id=UNHEX(?) AND m.lifecycle='online' AND mc.revoked_at IS NULL AND mc.expires_at>UTC_TIMESTAMP(6)
@@ -511,16 +523,16 @@ func readySteeringEndpoints(ctx context.Context, db steeringQueryer, site string
 		return steeringEndpoints{}, err
 	}
 	defer rows.Close()
-	var all []string
+	byHost := make(map[string][]string)
 	regions := make(map[string]bool)
 	for rows.Next() {
 		var region string
-		var raw []byte
-		if err = rows.Scan(&region, &raw); err != nil {
+		var raw, activeDigest []byte
+		if err = rows.Scan(&region, &raw, &activeDigest); err != nil {
 			return steeringEndpoints{}, err
 		}
 		var manifest artifact.Manifest
-		if proto.Unmarshal(raw, &manifest) != nil || manifest.GetCdn() == nil {
+		if proto.Unmarshal(raw, &manifest) != nil || manifest.GetCdn() == nil || !bytes.Equal(manifest.GetDesired().GetContentSha256(), activeDigest) {
 			continue
 		}
 		for _, configured := range manifest.GetCdn().Sites {
@@ -533,7 +545,9 @@ func readySteeringEndpoints(ctx context.Context, db steeringQueryer, site string
 				}
 				address, ok := addressFromBytes(listener.Address)
 				if ok && publicDNSAddress(address) {
-					all = append(all, address.String())
+					for _, host := range configured.VerifiedHosts {
+						byHost[host] = append(byHost[host], address.String())
+					}
 					if strings.TrimSpace(region) != "" {
 						regions[strings.TrimSpace(region)] = true
 					}
@@ -544,14 +558,16 @@ func readySteeringEndpoints(ctx context.Context, db steeringQueryer, site string
 	if err = rows.Err(); err != nil {
 		return steeringEndpoints{}, err
 	}
-	sort.Strings(all)
-	uniqueAddresses := uniqueSorted(all)
+	for host, addresses := range byHost {
+		sort.Strings(addresses)
+		byHost[host] = uniqueSorted(addresses)
+	}
 	ready := make([]string, 0, len(regions))
 	for region := range regions {
 		ready = append(ready, region)
 	}
 	sort.Strings(ready)
-	return steeringEndpoints{addresses: uniqueAddresses, regions: ready}, nil
+	return steeringEndpoints{byHost: byHost, regions: ready}, nil
 }
 
 func addressFromBytes(raw []byte) (netip.Addr, bool) {
@@ -611,7 +627,7 @@ func steeringView(ctx context.Context, db steeringQueryer, site string) (Steerin
 		return SteeringView{}, err
 	}
 	rows, err := db.QueryContext(ctx, `SELECT LOWER(HEX(d.id)),CAST(d.canonical_name AS CHAR),
- COALESCE(LOWER(HEX(c.claim_id)),''),COALESCE(c.ttl_seconds,0),
+ COALESCE(LOWER(HEX(c.connection_id)),''),COALESCE(c.ttl_seconds,0),
  CASE WHEN COALESCE(c.deleting,FALSE) THEN 'disabling' ELSE COALESCE(c.state,'unconfigured') END,
  COALESCE(c.error_code,''),COALESCE(DATE_FORMAT(c.checked_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
  COALESCE(DATE_FORMAT(c.applied_at,'%Y-%m-%dT%H:%i:%s.%fZ'),'')
@@ -622,13 +638,13 @@ func steeringView(ctx context.Context, db steeringQueryer, site string) (Steerin
 	}
 	defer rows.Close()
 	view := SteeringView{SiteID: site, ReadyRegions: endpoints.regions, GeneratedAt: time.Now().UTC().Format(time.RFC3339), Claims: []SteeringClaim{}}
-	desired := steeringRecords(endpoints.addresses)
 	for rows.Next() {
 		var claim SteeringClaim
 		if err = rows.Scan(&claim.ClaimID, &claim.Domain, &claim.Connection, &claim.TTLSeconds, &claim.State,
 			&claim.ErrorCode, &claim.CheckedAt, &claim.AppliedAt); err != nil {
 			return SteeringView{}, err
 		}
+		desired := steeringRecords(endpoints.byHost[claim.Domain])
 		claim.Desired = make([]SteeringRecord, 0, len(desired))
 		for _, record := range desired {
 			if len(record.Values) > 0 {
@@ -656,7 +672,7 @@ func (s *Service) steeringClaim(ctx context.Context, db steeringQueryer, claimID
 	claim := SteeringClaim{ClaimID: loaded.claim, Domain: loaded.domain, Connection: loaded.connection,
 		TTLSeconds: loaded.ttl, State: state, ErrorCode: loaded.errorCode,
 		CheckedAt: loaded.checkedAt, AppliedAt: loaded.appliedAt, Desired: []SteeringRecord{}}
-	for _, record := range steeringRecords(endpoints.addresses) {
+	for _, record := range steeringRecords(endpoints.byHost[loaded.domain]) {
 		if len(record.Values) > 0 {
 			claim.Desired = append(claim.Desired, record)
 		}
