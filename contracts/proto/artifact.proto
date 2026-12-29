@@ -148,7 +148,16 @@ message WAFRule {
 message ProxyPlan {
   repeated Inbound inbounds = 1;
   edge.access.v1.AccessBundle access = 2;
+  // A managed member always carries a nonempty reference, so a legacy
+  // worker without a host mapping rejects it instead of using its default.
   bytes egress_policy_ref = 3;
+  ProxyEgress egress = 4;
+}
+message ProxyEgress {
+  // Numeric source addresses in network byte order. An omitted family is
+  // disabled for this member. Hosts must independently allow each address.
+  bytes ipv4 = 1;
+  bytes ipv6 = 2;
 }
 message Inbound {
   bytes endpoint_id = 1;

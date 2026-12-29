@@ -1395,10 +1395,13 @@ func (x *WAFRule) GetExpression() string {
 }
 
 type ProxyPlan struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	Inbounds        []*Inbound             `protobuf:"bytes,1,rep,name=inbounds,proto3" json:"inbounds,omitempty"`
-	Access          *v11.AccessBundle      `protobuf:"bytes,2,opt,name=access,proto3" json:"access,omitempty"`
-	EgressPolicyRef []byte                 `protobuf:"bytes,3,opt,name=egress_policy_ref,json=egressPolicyRef,proto3" json:"egress_policy_ref,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Inbounds []*Inbound             `protobuf:"bytes,1,rep,name=inbounds,proto3" json:"inbounds,omitempty"`
+	Access   *v11.AccessBundle      `protobuf:"bytes,2,opt,name=access,proto3" json:"access,omitempty"`
+	// A managed member always carries a nonempty reference, so a legacy
+	// worker without a host mapping rejects it instead of using its default.
+	EgressPolicyRef []byte       `protobuf:"bytes,3,opt,name=egress_policy_ref,json=egressPolicyRef,proto3" json:"egress_policy_ref,omitempty"`
+	Egress          *ProxyEgress `protobuf:"bytes,4,opt,name=egress,proto3" json:"egress,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -1454,6 +1457,67 @@ func (x *ProxyPlan) GetEgressPolicyRef() []byte {
 	return nil
 }
 
+func (x *ProxyPlan) GetEgress() *ProxyEgress {
+	if x != nil {
+		return x.Egress
+	}
+	return nil
+}
+
+type ProxyEgress struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Numeric source addresses in network byte order. An omitted family is
+	// disabled for this member. Hosts must independently allow each address.
+	Ipv4          []byte `protobuf:"bytes,1,opt,name=ipv4,proto3" json:"ipv4,omitempty"`
+	Ipv6          []byte `protobuf:"bytes,2,opt,name=ipv6,proto3" json:"ipv6,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProxyEgress) Reset() {
+	*x = ProxyEgress{}
+	mi := &file_artifact_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProxyEgress) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProxyEgress) ProtoMessage() {}
+
+func (x *ProxyEgress) ProtoReflect() protoreflect.Message {
+	mi := &file_artifact_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProxyEgress.ProtoReflect.Descriptor instead.
+func (*ProxyEgress) Descriptor() ([]byte, []int) {
+	return file_artifact_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *ProxyEgress) GetIpv4() []byte {
+	if x != nil {
+		return x.Ipv4
+	}
+	return nil
+}
+
+func (x *ProxyEgress) GetIpv6() []byte {
+	if x != nil {
+		return x.Ipv6
+	}
+	return nil
+}
+
 type Inbound struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	EndpointId []byte                 `protobuf:"bytes,1,opt,name=endpoint_id,json=endpointId,proto3" json:"endpoint_id,omitempty"`
@@ -1477,7 +1541,7 @@ type Inbound struct {
 
 func (x *Inbound) Reset() {
 	*x = Inbound{}
-	mi := &file_artifact_proto_msgTypes[13]
+	mi := &file_artifact_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1489,7 +1553,7 @@ func (x *Inbound) String() string {
 func (*Inbound) ProtoMessage() {}
 
 func (x *Inbound) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[13]
+	mi := &file_artifact_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1502,7 +1566,7 @@ func (x *Inbound) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Inbound.ProtoReflect.Descriptor instead.
 func (*Inbound) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{13}
+	return file_artifact_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *Inbound) GetEndpointId() []byte {
@@ -1618,7 +1682,7 @@ type SingBoxOptions struct {
 
 func (x *SingBoxOptions) Reset() {
 	*x = SingBoxOptions{}
-	mi := &file_artifact_proto_msgTypes[14]
+	mi := &file_artifact_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1630,7 +1694,7 @@ func (x *SingBoxOptions) String() string {
 func (*SingBoxOptions) ProtoMessage() {}
 
 func (x *SingBoxOptions) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[14]
+	mi := &file_artifact_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1643,7 +1707,7 @@ func (x *SingBoxOptions) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SingBoxOptions.ProtoReflect.Descriptor instead.
 func (*SingBoxOptions) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{14}
+	return file_artifact_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *SingBoxOptions) GetMethod() string {
@@ -1938,11 +2002,15 @@ const file_artifact_proto_rawDesc = "" +
 	"\x06Action\x12\x16\n" +
 	"\x12ACTION_UNSPECIFIED\x10\x00\x12\t\n" +
 	"\x05BLOCK\x10\x01\x12\a\n" +
-	"\x03LOG\x10\x02\"\xa4\x01\n" +
+	"\x03LOG\x10\x02\"\xdb\x01\n" +
 	"\tProxyPlan\x125\n" +
 	"\binbounds\x18\x01 \x03(\v2\x19.edge.artifact.v1.InboundR\binbounds\x124\n" +
 	"\x06access\x18\x02 \x01(\v2\x1c.edge.access.v1.AccessBundleR\x06access\x12*\n" +
-	"\x11egress_policy_ref\x18\x03 \x01(\fR\x0fegressPolicyRef\"\xe2\x03\n" +
+	"\x11egress_policy_ref\x18\x03 \x01(\fR\x0fegressPolicyRef\x125\n" +
+	"\x06egress\x18\x04 \x01(\v2\x1d.edge.artifact.v1.ProxyEgressR\x06egress\"5\n" +
+	"\vProxyEgress\x12\x12\n" +
+	"\x04ipv4\x18\x01 \x01(\fR\x04ipv4\x12\x12\n" +
+	"\x04ipv6\x18\x02 \x01(\fR\x04ipv6\"\xe2\x03\n" +
 	"\aInbound\x12\x1f\n" +
 	"\vendpoint_id\x18\x01 \x01(\fR\n" +
 	"endpointId\x12\x19\n" +
@@ -1995,7 +2063,7 @@ func file_artifact_proto_rawDescGZIP() []byte {
 }
 
 var file_artifact_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_artifact_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_artifact_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_artifact_proto_goTypes = []any{
 	(Listener_Transport)(0),  // 0: edge.artifact.v1.Listener.Transport
 	(WAFRule_Kind)(0),        // 1: edge.artifact.v1.WAFRule.Kind
@@ -2013,23 +2081,24 @@ var file_artifact_proto_goTypes = []any{
 	(*WAFPolicy)(nil),        // 13: edge.artifact.v1.WAFPolicy
 	(*WAFRule)(nil),          // 14: edge.artifact.v1.WAFRule
 	(*ProxyPlan)(nil),        // 15: edge.artifact.v1.ProxyPlan
-	(*Inbound)(nil),          // 16: edge.artifact.v1.Inbound
-	(*SingBoxOptions)(nil),   // 17: edge.artifact.v1.SingBoxOptions
-	(*v1.Version)(nil),       // 18: edge.control.v1.Version
-	(*v1.RoutingIntent)(nil), // 19: edge.control.v1.RoutingIntent
-	(*v1.BackboneLink)(nil),  // 20: edge.control.v1.BackboneLink
-	(*v11.AccessBundle)(nil), // 21: edge.access.v1.AccessBundle
+	(*ProxyEgress)(nil),      // 16: edge.artifact.v1.ProxyEgress
+	(*Inbound)(nil),          // 17: edge.artifact.v1.Inbound
+	(*SingBoxOptions)(nil),   // 18: edge.artifact.v1.SingBoxOptions
+	(*v1.Version)(nil),       // 19: edge.control.v1.Version
+	(*v1.RoutingIntent)(nil), // 20: edge.control.v1.RoutingIntent
+	(*v1.BackboneLink)(nil),  // 21: edge.control.v1.BackboneLink
+	(*v11.AccessBundle)(nil), // 22: edge.access.v1.AccessBundle
 }
 var file_artifact_proto_depIdxs = []int32{
-	18, // 0: edge.artifact.v1.Manifest.desired:type_name -> edge.control.v1.Version
+	19, // 0: edge.artifact.v1.Manifest.desired:type_name -> edge.control.v1.Version
 	5,  // 1: edge.artifact.v1.Manifest.routing:type_name -> edge.artifact.v1.RouterPlan
 	8,  // 2: edge.artifact.v1.Manifest.cdn:type_name -> edge.artifact.v1.CDNPlan
 	15, // 3: edge.artifact.v1.Manifest.proxy:type_name -> edge.artifact.v1.ProxyPlan
 	0,  // 4: edge.artifact.v1.Listener.transport:type_name -> edge.artifact.v1.Listener.Transport
-	19, // 5: edge.artifact.v1.RouterPlan.intent:type_name -> edge.control.v1.RoutingIntent
+	20, // 5: edge.artifact.v1.RouterPlan.intent:type_name -> edge.control.v1.RoutingIntent
 	6,  // 6: edge.artifact.v1.RouterPlan.peers:type_name -> edge.artifact.v1.Peer
 	7,  // 7: edge.artifact.v1.RouterPlan.links:type_name -> edge.artifact.v1.Link
-	20, // 8: edge.artifact.v1.Link.intent:type_name -> edge.control.v1.BackboneLink
+	21, // 8: edge.artifact.v1.Link.intent:type_name -> edge.control.v1.BackboneLink
 	4,  // 9: edge.artifact.v1.CDNPlan.listeners:type_name -> edge.artifact.v1.Listener
 	9,  // 10: edge.artifact.v1.CDNPlan.sites:type_name -> edge.artifact.v1.Site
 	12, // 11: edge.artifact.v1.Site.http_origin:type_name -> edge.artifact.v1.CDNOrigin
@@ -2039,15 +2108,16 @@ var file_artifact_proto_depIdxs = []int32{
 	14, // 15: edge.artifact.v1.WAFPolicy.rules:type_name -> edge.artifact.v1.WAFRule
 	1,  // 16: edge.artifact.v1.WAFRule.kind:type_name -> edge.artifact.v1.WAFRule.Kind
 	2,  // 17: edge.artifact.v1.WAFRule.action:type_name -> edge.artifact.v1.WAFRule.Action
-	16, // 18: edge.artifact.v1.ProxyPlan.inbounds:type_name -> edge.artifact.v1.Inbound
-	21, // 19: edge.artifact.v1.ProxyPlan.access:type_name -> edge.access.v1.AccessBundle
-	4,  // 20: edge.artifact.v1.Inbound.listener:type_name -> edge.artifact.v1.Listener
-	17, // 21: edge.artifact.v1.Inbound.singbox:type_name -> edge.artifact.v1.SingBoxOptions
-	22, // [22:22] is the sub-list for method output_type
-	22, // [22:22] is the sub-list for method input_type
-	22, // [22:22] is the sub-list for extension type_name
-	22, // [22:22] is the sub-list for extension extendee
-	0,  // [0:22] is the sub-list for field type_name
+	17, // 18: edge.artifact.v1.ProxyPlan.inbounds:type_name -> edge.artifact.v1.Inbound
+	22, // 19: edge.artifact.v1.ProxyPlan.access:type_name -> edge.access.v1.AccessBundle
+	16, // 20: edge.artifact.v1.ProxyPlan.egress:type_name -> edge.artifact.v1.ProxyEgress
+	4,  // 21: edge.artifact.v1.Inbound.listener:type_name -> edge.artifact.v1.Listener
+	18, // 22: edge.artifact.v1.Inbound.singbox:type_name -> edge.artifact.v1.SingBoxOptions
+	23, // [23:23] is the sub-list for method output_type
+	23, // [23:23] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_artifact_proto_init() }
@@ -2069,7 +2139,7 @@ func file_artifact_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_artifact_proto_rawDesc), len(file_artifact_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   15,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
