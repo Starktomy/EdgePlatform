@@ -28,6 +28,20 @@ def isolated_origin():
 class Origin(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def do_POST(self):
+        # Echo the exact wire body so pre-proxy consumption, alteration and
+        # truncation cannot be mistaken for a successful inspection.
+        self.connection.settimeout(3)
+        if self.headers.get("Host") != "origin.test" or "__Host-EdgeClearance" in self.headers.get("Cookie", ""):
+            self.send_error(400)
+            return
+        size = int(self.headers["Content-Length"])
+        data = self.rfile.read(size)
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
         # A direct origin probe has no downstream request. Return a
         # bodyless response after verifying the host and probe path.

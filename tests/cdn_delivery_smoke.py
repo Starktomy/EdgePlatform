@@ -112,28 +112,81 @@ class _RustWorker:
         self.start()
 
 
-def _curl(cert, domain, port, *, path="/", expect_ok=True, anonymous=False):
+def _curl(cert, domain, port, *, path="/", expect_ok=True, anonymous=False,
+          data=None, headers=(), http2=False):
     command = [
-        "curl", "--noproxy", "*", "--http1.1", "--silent", "--show-error", "--include",
+        "curl", "--noproxy", "*", "--http2" if http2 else "--http1.1", "--silent", "--show-error", "--include",
         "--max-time", "5", "--cacert", str(cert),
         "--resolve", f"{domain}:{port}:127.0.0.1", f"https://{domain}:{port}{path}",
     ]
     if anonymous:
         # Match the anonymous Accept: */* variant warmed by the node.
         command.extend(["--header", "User-Agent:"])
-    result = subprocess.run(command, capture_output=True, timeout=10)
+    if data is not None:
+        command.extend(["--data-binary", "@-"])
+    for header in headers:
+        command.extend(["--header", header])
+    result = subprocess.run(command, input=data, capture_output=True, timeout=10)
     if not expect_ok:
         assert result.returncode != 0, "disabled site still accepted TLS"
         return result
     assert result.returncode == 0, (result.returncode, result.stderr)
     head, body = result.stdout.split(b"\r\n\r\n", 1)
     lines = head.split(b"\r\n")
+    if http2:
+        assert lines[0].startswith(b"HTTP/2 "), lines[0]
     status = int(lines[0].split()[1])
     cache = None
     for line in lines[1:]:
         if line.lower().startswith(b"x-edge-cache:"):
             cache = line.split(b":", 1)[1].strip().lower()
     return status, body, cache
+
+
+def _exercise_waf(cert, domain, port, customer, site, staff, admin, policy):
+    def call(path, **kwargs):
+        return _curl(cert, domain, port, path=path, **kwargs)
+
+    assert call("/limited")[0] == 200
+    assert call("/limited", headers=["X-Forwarded-For: 192.0.2.99"])[0] == 429
+    assert call("/puzzle", anonymous=True)[0] == 200
+    status, page, _ = call("/puzzle")
+    verify = "/.well-known/edge-waf/verify"
+    assert status == 403 and b"<svg" in page and verify.encode() in page
+    assert call(verify, data=b"0" * 48 + b"=99999")[0] == 403
+    assert call("/puzzle", data=b"write")[0] == 403
+    assert call("/search?q=union+select")[0] == 403
+    assert call("/search?q=%3Cscript%3E")[0] == 403
+
+    headers = ["Content-Type: application/json", "Cookie: keep=yes; __Host-EdgeClearance=invalid"]
+    body = b' { "user": {"id": 41}, "note": "sensitive-test-marker" }\n'
+    for http2 in (False, True):
+        def post(data, extra=()):
+            return call("/echo", data=data, headers=headers + list(extra), http2=http2)
+        assert post(body)[:2] == (200, body)
+        maximum = body.ljust(65536)
+        assert post(maximum)[:2] == (200, maximum)
+        assert post(b'{"user":{"id":42}}')[0] == 403
+        assert post(b'{"note":"blocked-marker"}')[0] == 403
+        assert post(br'{"note":"\u003cscript\u003e"}')[0] == 403
+        assert post(b'{"user":{"id":42,"id":41}}')[0] == 400
+        assert post(body, ["Content-Encoding: gzip"])[0] == 415
+        assert post(maximum + b" ")[0] == 413
+    print("OK  Pingora HTTP/1.1 and HTTP/2 preserve inspected bodies through 64 KiB and enforce JSON, rules and limits")
+
+    events = _wait_for("WAF events", lambda: customer.request(site + "/waf-events?limit=100")["items"],
+                       lambda rows: sum(x["decision"] == "reject_body" for x in rows) == 6)
+    assert all(row["policy_id"] == policy and "?" not in row["path"] for row in events)
+    assert "sensitive-test-marker" not in str(events)
+    assert events == staff.request(admin + "/waf-events?limit=100")["items"]
+    stats = customer.request(site + "/waf-stats?limit=100")["items"]
+    assert stats == staff.request(admin + "/waf-stats?limit=100")["items"]
+    counts = {(row["priority"], row["decision"]): int(row["hits"]) for row in stats}
+    for k, count in {(2, "rate_limit"): 1, (3, "challenge"): 2, (4, "observe"): 4,
+                     (4, "uninspected"): 6, (5, "block"): 4, (5, "reject_body"): 6,
+                     (6, "block"): 1, (7, "block"): 3}.items():
+        assert counts.get(k) == count, counts
+    print("OK  Site WAF events and 24h rule statistics agree across customer and staff APIs")
 
 
 def _create_site(customer, grants, origin_port, suffix):
@@ -267,7 +320,22 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         admin_site = "/admin/cdn/sites/" + site
         policy = cdn_staff.request("/admin/cdn/waf-templates", {
             "name": "delivery-" + suffix, "mode": "enforce",
-            "rules": [{"priority": 1, "kind": "path_prefix", "expression": "/private", "action": "block"}],
+            "rules": [
+                {"priority": 1, "kind": "path_prefix", "expression": "/private", "action": "block"},
+                {"priority": 2, "kind": "path_prefix", "expression": "/limited", "action": "block",
+                 "rate_limit": {"requests": 1, "window_seconds": 60}},
+                {"priority": 3, "kind": "all", "action": "challenge", "conditions": [
+                    {"kind": "bot", "expression": "automated"},
+                    {"kind": "path_prefix", "expression": "/puzzle"}]},
+                {"priority": 4, "kind": "all", "action": "log", "conditions": [
+                    {"kind": "method", "expression": "POST"},
+                    {"kind": "body_contains", "expression": "sensitive-test-marker"}]},
+                {"priority": 5, "kind": "any", "action": "block", "conditions": [
+                    {"kind": "json_pair", "expression": "/user/id=42"},
+                    {"kind": "body_contains", "expression": "blocked-marker"}]},
+                {"priority": 6, "kind": "managed", "expression": "sqli-v1", "action": "block"},
+                {"priority": 7, "kind": "managed", "expression": "xss-v1", "action": "block"},
+            ],
         }, key=f"cdn-waf-policy-{suffix}")
         binding = customer.request(site_path + "/waf", {
             "policy_id": policy["id"], "mode": "enforce",
@@ -350,6 +418,7 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         assert len(warm) == 1 and warm[0]["cache"] == "HIT" and warm[0]["status"] == 200, warm
         assert warm[0] in cdn_staff.request(admin_site + "/access-logs")["items"]
         print("OK  Customer prefetch warms the first hit and both sites report only the external request")
+        _exercise_waf(cert, domain, listen_port, customer, site_path, cdn_staff, admin_site, policy["id"])
         changed_origin = {
             "scheme": "http", "host": ORIGIN_IP, "host_header": "origin.test",
             "port": beta.server_port, "weight": 1,
