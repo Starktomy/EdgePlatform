@@ -79,6 +79,16 @@ func (s *Service) Quote(ctx context.Context, userID, orgID, key string, in Quote
 	if e != nil {
 		return Quote{}, e
 	}
+	defer tx.Rollback()
+	var present int
+	e = tx.QueryRowContext(ctx, `SELECT 1 FROM projects WHERE org_id=UNHEX(?) AND id=UNHEX(?) LOCK IN SHARE MODE`, orgID, in.ProjectID).Scan(&present)
+	if errors.Is(e, sql.ErrNoRows) {
+		return Quote{}, ErrNotFound
+	}
+	if e != nil {
+		return Quote{}, e
+	}
+
 	renewalPlan := ""
 	if in.Items[0].ContractID != "" {
 		var state string
@@ -96,16 +106,6 @@ func (s *Service) Quote(ctx context.Context, userID, orgID, key string, in Quote
 			return Quote{}, ErrConflict
 		}
 	}
-	defer tx.Rollback()
-	var present int
-	e = tx.QueryRowContext(ctx, `SELECT 1 FROM projects WHERE org_id=UNHEX(?) AND id=UNHEX(?) LOCK IN SHARE MODE`, orgID, in.ProjectID).Scan(&present)
-	if errors.Is(e, sql.ErrNoRows) {
-		return Quote{}, ErrNotFound
-	}
-	if e != nil {
-		return Quote{}, e
-	}
-
 	request, e := json.Marshal(in)
 	if e != nil {
 		return Quote{}, e

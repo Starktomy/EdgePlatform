@@ -74,6 +74,21 @@ func (s *Service) ConfigureRenewalMandate(ctx context.Context, userID, orgID, co
 		return RenewalMandate{}, err
 	}
 	defer tx.Rollback()
+	var project, plan, state string
+	var seconds int64
+	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(c.project_id)),LOWER(HEX(c.plan_version)),c.state,
+ COALESCE(TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(6),c.valid_until),-1)
+ FROM contracts c JOIN projects p ON p.id=c.project_id AND p.org_id=UNHEX(?)
+ WHERE c.id=UNHEX(?) FOR UPDATE`, orgID, contractID).Scan(&project, &plan, &state, &seconds)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RenewalMandate{}, ErrNotFound
+	}
+	if err != nil {
+		return RenewalMandate{}, err
+	}
+	if state != "active" || seconds <= 0 {
+		return RenewalMandate{}, ErrConflict
+	}
 	scope := mustHexStrict(contractID)
 	digest := sha256.Sum256([]byte("renewal.configure\x00" + channelID + "\x00" + paymentMethod + "\x00" +
 		priceID + "\x00" + strconv.FormatInt(maxMinor, 10)))
@@ -89,21 +104,6 @@ func (s *Service) ConfigureRenewalMandate(ctx context.Context, userID, orgID, co
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return RenewalMandate{}, err
-	}
-	var project, plan, state string
-	var seconds int64
-	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(c.project_id)),LOWER(HEX(c.plan_version)),c.state,
- COALESCE(TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(6),c.valid_until),-1)
- FROM contracts c JOIN projects p ON p.id=c.project_id AND p.org_id=UNHEX(?)
- WHERE c.id=UNHEX(?) FOR UPDATE`, orgID, contractID).Scan(&project, &plan, &state, &seconds)
-	if errors.Is(err, sql.ErrNoRows) {
-		return RenewalMandate{}, ErrNotFound
-	}
-	if err != nil {
-		return RenewalMandate{}, err
-	}
-	if state != "active" || seconds <= 0 {
-		return RenewalMandate{}, ErrConflict
 	}
 	var priceAmount uint64
 	var planMatch, period, currency string
@@ -209,6 +209,21 @@ func (s *Service) SetAutoRenew(ctx context.Context, userID, orgID, contractID st
 	if err != nil {
 		return AutoRenewState{}, err
 	}
+	digest := sha256.Sum256([]byte("renewal.set\x00" + contractID + "\x00" + strconv.FormatBool(autoRenew) + "\x00" + mandateID))
+	var prior, stored []byte
+	err = tx.QueryRowContext(ctx, `SELECT request_digest,result_ref FROM idempotency_keys
+ WHERE actor_id=UNHEX(?) AND scope_id=UNHEX(?) AND action_key='renewal.set' AND client_key=? FOR UPDATE`,
+		userID, contractID, key).Scan(&prior, &stored)
+	if err == nil {
+		var result AutoRenewState
+		if !bytes.Equal(prior, digest[:]) || json.Unmarshal(stored, &result) != nil || result.ContractID != contractID {
+			return AutoRenewState{}, ErrConflict
+		}
+		return result, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return AutoRenewState{}, err
+	}
 	if autoRenew {
 		query := `SELECT LOWER(HEX(id)) FROM renewal_mandates WHERE contract_id=UNHEX(?) AND revoked_at IS NULL`
 		args := []any{contractID}
@@ -230,7 +245,17 @@ func (s *Service) SetAutoRenew(ctx context.Context, userID, orgID, contractID st
 		}
 		mandateID = ""
 	}
-	digest := sha256.Sum256([]byte("renewal.set\x00" + contractID + "\x00" + strconv.FormatBool(autoRenew) + "\x00" + mandateID))
+	result := AutoRenewState{ContractID: contractID, AutoRenew: autoRenew, MandateID: mandateID}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return AutoRenewState{}, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO idempotency_keys
+ (id,actor_id,scope_id,action_key,client_key,request_digest,result_ref,expires_at)
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),'renewal.set',?,?,?,UTC_TIMESTAMP(6)+INTERVAL 30 DAY)`,
+		newID(), userID, contractID, key, digest[:], raw); err != nil {
+		return AutoRenewState{}, err
+	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO platform_audit
  (id,org_id,principal,action,resource_id,request_id,after_digest,recorded_at)
  VALUES(UNHEX(?),UNHEX(?),?,'renewal.set',UNHEX(?),UNHEX(?),?,UTC_TIMESTAMP(6))`,
@@ -240,7 +265,7 @@ func (s *Service) SetAutoRenew(ctx context.Context, userID, orgID, contractID st
 	if err = tx.Commit(); err != nil {
 		return AutoRenewState{}, err
 	}
-	return AutoRenewState{ContractID: contractID, AutoRenew: autoRenew, MandateID: mandateID}, nil
+	return result, nil
 }
 
 type dueRenewal struct {

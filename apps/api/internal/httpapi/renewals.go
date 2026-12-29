@@ -1,5 +1,7 @@
 package httpapi
 
+import "edge.local/platform/apps/api/internal/commerce"
+
 func (s *server) configureRenewalMandate(r *request) (any, error) {
 	var body struct {
 		ChannelID        string `json:"channel_id"`
@@ -20,12 +22,15 @@ func (s *server) configureRenewalMandate(r *request) (any, error) {
 
 func (s *server) setContractAutoRenew(r *request) (any, error) {
 	var body struct {
-		AutoRenew bool   `json:"auto_renew"`
+		AutoRenew *bool  `json:"auto_renew"`
 		MandateID string `json:"mandate_id"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
+	if body.AutoRenew == nil {
+		return nil, commerce.ErrInvalid
+	}
 	return s.Commerce.SetAutoRenew(r.Context(), r.principal.ID, r.PathValue("org"), r.PathValue("id"),
-		body.AutoRenew, body.MandateID, r.Header.Get("Idempotency-Key"))
+		*body.AutoRenew, body.MandateID, r.Header.Get("Idempotency-Key"))
 }

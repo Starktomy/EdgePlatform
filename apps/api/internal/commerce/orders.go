@@ -98,7 +98,17 @@ func (s *Service) Place(ctx context.Context, userID, orgID, key, quoteID string)
 		action := "new"
 		if l.ContractID != "" {
 			action = "renew"
+			// Serialize competing quotes on an existing row even under READ COMMITTED.
 			var existing int
+			e = tx.QueryRowContext(ctx, `SELECT 1 FROM contracts
+ WHERE id=UNHEX(?) AND project_id=UNHEX(?) AND plan_version=UNHEX(?)
+ AND state='active' AND valid_until>UTC_TIMESTAMP(6) FOR UPDATE`, l.ContractID, snap.ProjectID, l.PlanVersion).Scan(&existing)
+			if errors.Is(e, sql.ErrNoRows) {
+				return "", ErrConflict
+			}
+			if e != nil {
+				return "", e
+			}
 			e = tx.QueryRowContext(ctx, `SELECT 1 FROM contract_changes cc JOIN order_items i ON i.id=cc.item_id
  JOIN orders o ON o.id=i.order_id WHERE cc.contract_id=UNHEX(?) AND o.state IN ('pending','paid','fulfilling') LIMIT 1 FOR UPDATE`,
 				l.ContractID).Scan(&existing)
