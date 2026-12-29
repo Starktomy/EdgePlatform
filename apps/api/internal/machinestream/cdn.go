@@ -39,6 +39,28 @@ func PublishCDNPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, base uint
 	if len(machine) != 16 || plan == nil || !expires.After(time.Now()) || base == ^uint64(0) {
 		return PublishedCDN{}, ErrCDNInvalid
 	}
+	// The Go encoder emits oneof fields last, while prost emits them by
+	// tag number. Never send the redundant legacy origin (tag 20) along
+	// with prefetch jobs (tag 21). Both runtimes must hash identical bytes.
+	jobs := 0
+	for _, site := range plan.Sites {
+		if site == nil {
+			return PublishedCDN{}, ErrCDNInvalid
+		}
+		if len(site.Prefetches) == 0 {
+			continue
+		}
+		jobs += len(site.Prefetches)
+		if jobs > 16 { // per-machine receipt limit
+			return PublishedCDN{}, ErrCDNConflict
+		}
+		if origin := site.GetHttpOrigin(); origin != nil {
+			if len(site.Origins) == 0 {
+				site.Origins = []*artifact.CDNOrigin{origin}
+			}
+			site.Backend = nil
+		}
+	}
 	var org []byte
 	if err := tx.QueryRowContext(ctx, "SELECT org_id FROM machines WHERE id=? AND lifecycle IN ('enrolled','online','unknown') FOR UPDATE", machine).Scan(&org); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -240,7 +262,7 @@ func (s *Service) cdnReceipt(ctx context.Context, c *session, r *pb.Result) (*pb
 		if err = proto.Unmarshal(raw, &i); err != nil {
 			return err
 		}
-		if !policy.ValidCDNReceipt(r, &i) || !validPrefetchReceipt(r, manifestRaw) ||
+		if !policy.ValidCDNReceipt(r, &i) ||
 			r.ExecutedUnderEpoch < first || r.ExecutedUnderEpoch > last || last > c.wire.Epoch {
 			return nil
 		}
@@ -255,7 +277,11 @@ func (s *Service) cdnReceipt(ctx context.Context, c *session, r *pb.Result) (*pb
 			}
 			return nil
 		}
-		if seen == r.ExecutedUnderEpoch {
+		if len(manifestRaw) == 0 {
+			ack.Disposition = pb.Disposition_SUPERSEDED
+			return nil
+		}
+		if !validPrefetchReceipt(r, manifestRaw) || seen == r.ExecutedUnderEpoch {
 			return nil
 		}
 		if seen > r.ExecutedUnderEpoch || expired {
@@ -424,6 +450,15 @@ func validPrefetchReceipt(r *pb.Result, manifestRaw []byte) bool {
 // missing origin path fails its cache job without discarding a valid snapshot.
 func settlePrefetchJobs(ctx context.Context, tx *sql.Tx, assignment []byte, results []*pb.PrefetchResult) error {
 	for _, result := range results {
+		// Reconnecting a worker can produce a new receipt for the same
+		// snapshot under a later epoch. Never reopen a terminal target.
+		var jobState string
+		if err := tx.QueryRowContext(ctx, "SELECT state FROM jobs WHERE id=? FOR UPDATE", result.JobId).Scan(&jobState); err != nil {
+			return err
+		}
+		if jobState != "running" {
+			continue
+		}
 		state := "failed"
 		if result.Completed {
 			state = "completed"
@@ -435,8 +470,11 @@ func settlePrefetchJobs(ctx context.Context, tx *sql.Tx, assignment []byte, resu
 			return err
 		}
 		affected, err := update.RowsAffected()
-		if err != nil || affected != 1 {
-			return ErrCDNInvalid
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			continue
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE jobs SET state=CASE
  WHEN deadline<=UTC_TIMESTAMP(6) OR EXISTS(SELECT 1 FROM cache_job_targets WHERE job_id=? AND state='failed') THEN 'failed'

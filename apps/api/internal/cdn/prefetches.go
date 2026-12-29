@@ -45,12 +45,15 @@ func checkPrefetchCapacityTx(ctx context.Context, tx *sql.Tx, siteID string, add
 
 // compilePrefetchesTx binds the still-running jobs to the immutable snapshot.
 // A worker executes these requests before it can acknowledge the revision.
-func compilePrefetchesTx(ctx context.Context, tx *sql.Tx, site *artifact.Site) error {
+func compilePrefetchesTx(ctx context.Context, tx *sql.Tx, machine []byte, site *artifact.Site) error {
 	rows, err := tx.QueryContext(ctx, `SELECT c.job_id,c.generation,c.paths,
- CAST(UNIX_TIMESTAMP(c.deadline)*1000 AS SIGNED)
+ TIMESTAMPDIFF(MICROSECOND,'1970-01-01',c.deadline) DIV 1000
  FROM cache_jobs c JOIN jobs j ON j.id=c.job_id
  WHERE c.site_id=? AND c.action_key='prefetch' AND j.state IN ('queued','running')
- AND c.deadline>UTC_TIMESTAMP(6) ORDER BY c.generation`, site.Id)
+ AND (j.state='queued' OR EXISTS(SELECT 1 FROM cache_job_targets t
+ JOIN assignments a ON a.id=t.assignment_id WHERE t.job_id=c.job_id AND t.state='running'
+ AND a.machine_id=? AND a.retired_at IS NULL))
+ AND c.deadline>UTC_TIMESTAMP(6) ORDER BY c.generation`, site.Id, machine)
 	if err != nil {
 		return err
 	}

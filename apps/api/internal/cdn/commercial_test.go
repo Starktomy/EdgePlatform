@@ -266,9 +266,22 @@ func TestPrefetchCreatesReceiptTargetedCacheJob(t *testing.T) {
 	for _, machine := range []string{primary, secondary} {
 		plan := f.releaseManifest(machine, f.latestReleaseRevision(machine))
 		published := planSite(plan, site.Site.ID)
-		if published == nil || len(published.Prefetches) != 1 || published.Prefetches[0].Generation != 1 ||
+		if published == nil || published.Backend != nil || len(published.Origins) == 0 || len(published.Prefetches) != 1 || published.Prefetches[0].Generation != 1 ||
 			strings.Join(published.Prefetches[0].Paths, ",") != "/assets/app.js,/index.html" {
 			t.Fatalf("prefetch snapshot = %+v", published)
+		}
+	}
+	f.exec(`UPDATE cache_job_targets t JOIN assignments a ON a.id=t.assignment_id SET t.state='completed'
+ WHERE t.job_id=UNHEX(?) AND a.machine_id=UNHEX(?)`, job.ID, primary)
+	for _, machine := range []string{primary, secondary} {
+		if _, err := f.svc.PublishRelease(WithRequestID(f.ctx, mustID(t)), f.staff, machine, "repeat-"+machine, ReleaseInput{
+			Listen: "127.0.0.1:443", ExpiresInSeconds: 300,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		sitePlan := planSite(f.releaseManifest(machine, f.latestReleaseRevision(machine)), site.Site.ID)
+		if sitePlan == nil || (machine == primary && len(sitePlan.Prefetches) != 0) || (machine == secondary && len(sitePlan.Prefetches) != 1) {
+			t.Fatal("snapshot replayed a completed target or dropped a pending one")
 		}
 	}
 	replay, err := f.svc.Prefetch(f.ctx, f.actor, f.project, site.Site.ID, "prefetch-job",

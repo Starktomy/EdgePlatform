@@ -209,8 +209,10 @@ func (s *Service) amendPublishedSiteTx(ctx context.Context, tx *sql.Tx, machine 
 		if hex.EncodeToString(site.Id) != siteID {
 			continue
 		}
-		if err = amend(site); err != nil {
-			return zero, err
+		if amend != nil {
+			if err = amend(site); err != nil {
+				return zero, err
+			}
 		}
 		plan := manifest.GetCdn()
 		if err = s.retainAuthorizedTx(ctx, tx, machine, plan, false); err != nil {

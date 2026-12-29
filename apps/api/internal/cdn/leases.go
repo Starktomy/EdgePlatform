@@ -153,6 +153,13 @@ func (s *Service) retainAuthorizedTx(ctx context.Context, tx *sql.Tx, machine []
 }
 
 func storeLeasedTx(ctx context.Context, tx *sql.Tx, machine []byte, base uint64, plan *artifact.CDNPlan, expires time.Time, seconds uint32) (machinestream.PublishedCDN, error) {
+	// Old snapshots can outlive their cache jobs. Rebuild only the
+	// outstanding work for this machine, including on automatic renewal.
+	for _, site := range plan.Sites {
+		if err := compilePrefetchesTx(ctx, tx, machine, site); err != nil {
+			return machinestream.PublishedCDN{}, err
+		}
+	}
 	result, err := machinestream.PublishCDNPlanTx(ctx, tx, machine, base, plan, expires)
 	if err != nil || seconds == 0 || len(plan.Sites) == 0 {
 		return result, err

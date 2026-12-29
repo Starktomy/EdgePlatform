@@ -743,7 +743,7 @@ func normalizePrefetchPaths(input []string) ([]string, error) {
 	out := make([]string, 0, len(input))
 	for _, raw := range input {
 		if raw == "" || len(raw) > maxCustomerPrefetchPath || !utf8.ValidString(raw) ||
-			strings.IndexFunc(raw, unicode.IsControl) >= 0 || strings.Contains(raw, "*") || !validPathPolicy(raw) {
+			strings.IndexFunc(raw, unicode.IsControl) >= 0 || strings.IndexFunc(raw, unicode.IsSpace) >= 0 || strings.Contains(raw, "*") || !validPathPolicy(raw) {
 			return nil, ErrInvalid
 		}
 		if !seen[raw] {
@@ -882,9 +882,7 @@ func (s *Service) Prefetch(ctx context.Context, actor, project, siteID, key stri
 		return ReleaseJob{}, ruleError("site_not_placed", "站点尚未放置到 CDN 节点", ErrConflict)
 	}
 	for _, machine := range machines {
-		published, err := s.amendPublishedSiteTx(ctx, tx, mustBytes16(machine), siteID, func(site *artifact.Site) error {
-			return compilePrefetchesTx(ctx, tx, site)
-		})
+		published, err := s.amendPublishedSiteTx(ctx, tx, mustBytes16(machine), siteID, nil)
 		if err != nil {
 			return ReleaseJob{}, err
 		}
