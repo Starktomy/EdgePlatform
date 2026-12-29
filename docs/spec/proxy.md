@@ -61,4 +61,4 @@ EdgeAPI → MachineControl.Connect / Fetch → edge-node
 
 协议材料由 `contracts/proxyidentity` 生成，worker 只接受契约允许的 UUID、密码、Shadowsocks key 和用户名/密码编码。每个入站使用本机私有证书目录或由设备加密制品携带的服务端参数；用户流量由自定义连接跟踪器统计，用户键包含主体与凭据代次。VLESS、Trojan、Shadowsocks、AnyTLS 和 Naive 使用原生用户列表热更新，并同步关闭被移除或换代用户的存量连接。VMess、Hysteria v1、Hysteria2、TUIC 和 Mieru 仍采用完整实例重建，原因是当前更新接口不能可靠收回已复用的认证会话。上游 AnyTLS 客户端存在已知的会话关闭竞态，因此真实 AnyTLS 客户端连通性用例不在 `-race` 模式执行，服务端与全部协议的非竞态真实连接用例必须通过。Reality 的参数构建和拒绝校验已实现，但尚未完成真实 Reality 客户端握手验收，暂不宣称生产就绪。
 
-当前 worker 只允许回源到启动时固定的 loopback `--allow-target`，sing-box 路由会阻断 UDP 目标并只放行该目标地址和端口；QUIC 协议自身可以传输已允许的 TCP 目标，但 UDP 负载转发和 UDP tracker 尚未开放。这是开发安全边界，不代表最终公网出口、设备/IP 白名单、速率限制或计量批处理能力。GPL 依赖和发行义务见 `apps/proxy/THIRD_PARTY_NOTICES.md`。
+当前 worker 只允许回源到启动时固定的 loopback `--allow-target`，sing-box 路由会阻断 UDP 目标并只放行该目标地址和端口；QUIC 协议自身可以传输已允许的 TCP 目标，但 UDP 负载转发和 UDP tracker 尚未开放。两种代理均已实现单节点来源网段、连接数、设备和速率限制，以及配额持久化和分批计量。策略定义随签名快照交付。已配置本机来源地址仍受目标限制，公网出口池和跨节点额度与设备租约尚待完成。GPL 依赖和发行义务见 `apps/proxy/THIRD_PARTY_NOTICES.md`。
