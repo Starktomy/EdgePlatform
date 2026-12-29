@@ -3,17 +3,11 @@ import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { localTime } from '../../../packages/ui/format'
 import { message, pages, request, RequestError } from '../../../packages/ui/http'
 import { collection } from '../../../packages/ui/pager'
+import type { WAFBinding, WAFPolicy } from '../../../packages/ui/waf'
+import WAFRuleList from '../../../packages/ui/WAFRuleList.vue'
+import WAFEvents from '../../../packages/ui/WAFEvents.vue'
 
 type Domain = { id: string; domain: string; verified: boolean; expires_at: string; verified_at?: string }
-type WAFPolicy = {
-  id: string
-  name: string
-  revision: string
-  mode: string
-  project_id?: string
-  rules: { priority: number; kind: string; expression: string; action: string }[]
-}
-type WAFBinding = { policy_id: string; mode: string; revision: string }
 type Certificate = {
   id: string
   sha256: string
@@ -59,7 +53,7 @@ let disposed = false
 const policies = ref<WAFPolicy[]>([])
 const binding = ref<WAFBinding>()
 const selectedPolicy = ref('')
-const wafMode = ref<'enforce' | 'observe'>('enforce')
+const wafMode = ref<'enforce' | 'observe'>('observe')
 const certificates = ref<Certificate[]>([])
 const connections = ref<DNSConnection[]>([])
 const selectedClaim = ref('')
@@ -160,7 +154,13 @@ async function loadWAF() {
     wafMode.value = current.mode === 'observe' ? 'observe' : 'enforce'
   } else if (!policyList.some(policy => policy.id === selectedPolicy.value)) {
     selectedPolicy.value = policyList[0]?.id ?? ''
+    wafMode.value = policyList[0]?.mode ?? 'observe'
   }
+}
+
+function choosePolicy(value: string) {
+  selectedPolicy.value = value
+  wafMode.value = binding.value?.policy_id === value ? binding.value.mode : selectedPolicyView.value?.mode ?? 'observe'
 }
 
 async function loadCertificates() {
@@ -421,12 +421,12 @@ onMounted(() => { void refresh() })
       <section class="operation-section">
         <div class="row between">
           <h4>WAF 防护</h4>
-          <span class="muted">{{ binding ? '当前策略 v' + binding.revision : '未绑定策略' }}</span>
+          <span class="muted">{{ binding ? '已绑定 · 站点版本 v' + binding.revision : '未绑定策略' }}</span>
         </div>
         <p v-if="!policies.length" class="muted">暂无可用 WAF 模板，请先由运营人员创建策略。</p>
         <form v-else class="form-grid" @submit.prevent="saveWAF">
           <label>策略模板
-            <select v-model="selectedPolicy" name="cdn_waf_policy" required :disabled="!!busy">
+            <select :value="selectedPolicy" @change="choosePolicy(($event.target as HTMLSelectElement).value)" name="cdn_waf_policy" required :disabled="!!busy">
               <option value="" disabled>选择 WAF 模板</option>
               <option v-for="policy in policies" :key="policy.id" :value="policy.id">
                 {{ policy.name }} · v{{ policy.revision }}
@@ -435,13 +435,15 @@ onMounted(() => { void refresh() })
           </label>
           <label>执行模式
             <select v-model="wafMode" name="cdn_waf_mode" :disabled="!!busy">
-              <option value="enforce">拦截</option>
+              <option value="enforce">执行规则动作</option>
               <option value="observe">仅记录</option>
             </select>
           </label>
           <button type="submit" :disabled="!!busy || !selectedPolicy">保存 WAF</button>
         </form>
-        <p v-if="selectedPolicyView" class="muted small">模板 {{ selectedPolicyView.name }} 包含 {{ selectedPolicyView.rules.length }} 条规则；保存后产生新站点版本。</p>
+        <p v-if="selectedPolicyView" class="muted small">模板 {{ selectedPolicyView.name }} 包含 {{ selectedPolicyView.rules.length }} 条规则。保存后产生新站点版本，发布后生效。</p>
+        <WAFRuleList v-if="selectedPolicyView" :rules="selectedPolicyView.rules" :mode="wafMode" />
+        <WAFEvents :site-base="siteBase" :policies="policies" @expired="emit('expired')" />
       </section>
 
       <section class="operation-section">

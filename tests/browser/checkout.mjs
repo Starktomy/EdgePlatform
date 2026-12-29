@@ -1,3 +1,4 @@
+import { exerciseWAF } from './waf.mjs'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -216,6 +217,7 @@ try {
   await click(employee, '退出登录')
   await employee.getByText('员工登录', { exact: true }).waitFor()
   await exerciseRouting({ employee, credentials, click, read, code, capture })
+  await exerciseWAF({ employee, credentials, click, read, code, capture })
   await exerciseCatalog({ employee, customer, credentials, click, read, code, capture })
   await buyForward(customer, click)
   await exerciseSubscriptions(customer, click, capture)

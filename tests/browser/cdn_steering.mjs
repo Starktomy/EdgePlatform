@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import { mkdir } from 'node:fs/promises'
 import { chromium } from 'playwright-core'
 
 const root = fileURLToPath(new URL('../../apps/portal/', import.meta.url))
@@ -38,6 +39,19 @@ try {
     const fill = (name, value) => page.locator('[name=' + name + ']').fill(value)
     const credentials = provider === 'dnspod' ? '42,fixture-token' : 'test-access-key'
     const writes = []
+    const policies = [
+      { id: 'first', revision: '2', name: '登录频率保护', mode: 'enforce', rules: [
+        { priority: 10, action: 'block', kind: 'path_prefix', expression: '/login',
+          rate_limit: { window_seconds: 60, requests: 20 } }
+      ] },
+      { id: 'second', revision: '3', name: '表单检测', mode: 'observe', rules: [
+        { priority: 20, action: 'block', kind: 'any', conditions: [
+          { kind: 'managed', expression: 'sqli-v1' }, { kind: 'managed', expression: 'xss-v1' }] }
+      ] }
+    ]
+    const event = { policy_id: 'first', priority: 10, decision: 'rate_limit', status: 429,
+      request_id: 'aa'.repeat(16), method: 'POST', path: '/login', sampled_at: '2026-12-29T07:02:03Z' }
+    let binding = provider === 'bunny' ? { policy_id: 'first', revision: '1', mode: 'observe' } : null
     const connections = [{ id: 'unrelated', provider, zone: 'elsewhere.example', state: 'valid' }]
     let current = { claim_id: 'claim', domain: 'www.example.com', state: 'unconfigured', desired: [] }
     await page.route('**/api/v1/**', async route => {
@@ -54,8 +68,18 @@ try {
         } else json.items = connections
       } else if (path.endsWith('/regions')) {
         json.items = [{ fault_domain: 'west', state: 'healthy', verified: true, revision: '1' }]
+      } else if (path.endsWith('/waf-policies')) {
+        json.items = policies
+      } else if (path.endsWith('/waf-events')) {
+        if (new URL(req.url()).searchParams.has('cursor')) {
+          json.items = [{ ...event, decision: 'challenge', status: 403, request_id: 'bb'.repeat(16) }]
+        } else json = { items: [event], next_cursor: 'page-2' }
+      } else if (path.endsWith('/waf-stats')) {
+        json.items = [{ policy_id: 'first', priority: 10, decision: 'rate_limit', hits: '1256' }]
       } else if (path.endsWith('/waf')) {
-        return route.fulfill({ status: 404, json: {} })
+        if (req.method() === 'PUT') binding = { ...req.postDataJSON(), revision: '2' }
+        if (!binding) return route.fulfill({ status: 404, json: {} })
+        json = binding
       } else if (path.endsWith('/steering')) {
         json = { site_id: 'site', ready_regions: ['west'], claims: [current] }
       } else if (path.endsWith('/steering/claim') && req.method() === 'PUT') {
@@ -101,6 +125,34 @@ try {
     await click('停用并清理记录')
     await page.getByRole('button', { name: '启用调度', exact: true }).waitFor()
     assert.equal(writes[2].method, 'DELETE')
+    const picker = page.locator('[name=cdn_waf_policy]')
+    const mode = page.locator('[name=cdn_waf_mode]')
+    assert.equal(await mode.inputValue(), provider === 'bunny' ? 'observe' : 'enforce')
+    await picker.selectOption('second')
+    assert.equal(await mode.inputValue(), 'observe')
+    await page.getByText(/SQL 注入 v1 或 托管检测 跨站脚本/).waitFor()
+    const stats = page.getByRole('region', { name: '近 24 小时规则统计' })
+    await stats.getByText('1,256').waitFor()
+    const events = page.getByRole('region', { name: 'WAF 安全事件' })
+    await events.getByText('超限拦截').waitFor()
+    await events.getByText('登录频率保护 v2 · #10').waitFor()
+    await events.getByRole('button', { name: '下一页' }).click()
+    await events.getByText('要求验证').waitFor()
+    await events.getByRole('button', { name: '上一页' }).click()
+    await events.getByText('超限拦截').waitFor()
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
+    if (provider === 'dnspod') {
+      await mkdir('dist/screenshots', { recursive: true })
+      const panel = page.locator('.operation-section').first()
+      await panel.screenshot({ path: 'dist/screenshots/EdgeWAFPortal-mobile.png' })
+      await page.setViewportSize({ width: 1080, height: 1040 })
+      await panel.screenshot({ path: 'dist/screenshots/EdgeWAFPortal.png' })
+    }
+    await click('保存 WAF')
+    await page.getByText(/WAF 配置已保存/).waitFor()
+    assert.deepEqual(writes[3].body, { policy_id: 'second', mode: 'observe' })
+    assert.equal(writes[3].headers['if-match'], '1')
+    console.log('OK  WAF template modes, historical rule versions, event paging and site binding')
     assert.ok(writes.every(w => w.headers['idempotency-key'] && w.headers['x-csrf-token'] === 'test-csrf'))
     assert.deepEqual(errors, [])
     await page.close()

@@ -3,15 +3,10 @@ import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import { localTime } from '../../../packages/ui/format'
 import { message, pages, request, RequestError } from '../../../packages/ui/http'
 import { collection } from '../../../packages/ui/pager'
+import type { WAFBinding, WAFPolicy } from '../../../packages/ui/waf'
+import WAFRuleList from '../../../packages/ui/WAFRuleList.vue'
+import WAFEvents from '../../../packages/ui/WAFEvents.vue'
 
-type WAFPolicy = {
-  id: string
-  name: string
-  revision: string
-  mode: string
-  rules: { priority: number; kind: string; expression: string; action: string }[]
-}
-type WAFBinding = { policy_id: string; mode: string; revision: string }
 type Usage = { metric: string; unit: string; raw: string; billed: string; sampled_at: string }
 type AccessLog = {
   request_id: string; status: number; method: string; path: string; delivered_bytes: string
@@ -25,6 +20,7 @@ const { signal } = controller
 const base = '/api/v1/admin/cdn/sites/' + encodeURIComponent(props.siteId)
 
 const policies = ref<WAFPolicy[]>([])
+const wafEvents = ref<InstanceType<typeof WAFEvents>>()
 const binding = ref<WAFBinding>()
 const loading = ref(true)
 const error = ref('')
@@ -87,10 +83,10 @@ async function loadWAF() {
 }
 
 async function refresh() {
-  await Promise.all([loadWAF(), usage.refresh(), logs.refresh()])
+  await Promise.all([loadWAF(), usage.refresh(), logs.refresh(), wafEvents.value?.refresh()])
 }
 
-onMounted(() => { void refresh() })
+onMounted(() => { void loadWAF() })
 </script>
 
 <template>
@@ -108,20 +104,11 @@ onMounted(() => { void refresh() })
       </div>
       <p v-if="!binding" class="muted">该站点当前版本没有绑定 WAF 模板。客户可在门户选择运营发布的模板。</p>
       <template v-else>
-        <p>策略模式 <b>{{ binding.mode === 'observe' ? '仅记录' : '拦截' }}</b><template v-if="matchedPolicy"> · {{ matchedPolicy.name }} v{{ matchedPolicy.revision }} · {{ matchedPolicy.rules.length }} 条规则</template></p>
+        <p>策略模式 <b>{{ binding.mode === 'observe' ? '仅记录' : '执行规则动作' }}</b><template v-if="matchedPolicy"> · {{ matchedPolicy.name }} v{{ matchedPolicy.revision }} · {{ matchedPolicy.rules.length }} 条规则</template></p>
         <p class="muted">策略标识 <code>{{ binding.policy_id }}</code></p>
-        <table v-if="matchedPolicy?.rules.length">
-          <thead><tr><th>优先级</th><th>类型</th><th>条件</th><th>动作</th></tr></thead>
-          <tbody>
-            <tr v-for="rule in matchedPolicy.rules" :key="rule.priority">
-              <td data-label="优先级">{{ rule.priority }}</td>
-              <td data-label="类型"><code>{{ rule.kind }}</code></td>
-              <td data-label="条件"><code>{{ rule.expression }}</code></td>
-              <td data-label="动作">{{ rule.action === 'block' ? '拦截' : '记录' }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <WAFRuleList v-if="matchedPolicy" :rules="matchedPolicy.rules" :mode="binding.mode" />
       </template>
+      <WAFEvents ref="wafEvents" :site-base="base" :policies="policies" @expired="emit('expired')" />
     </section>
 
     <section class="insight-section">

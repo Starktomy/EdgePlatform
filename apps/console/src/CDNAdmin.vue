@@ -4,6 +4,9 @@ import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
 import { localTime } from '../../../packages/ui/format'
 import { message, pages, request, RequestError } from '../../../packages/ui/http'
 import { collection } from '../../../packages/ui/pager'
+import WAFRuleEditor from './WAFRuleEditor.vue'
+import WAFRuleList from '../../../packages/ui/WAFRuleList.vue'
+import type { WAFRule, WAFPolicy } from '../../../packages/ui/waf'
 import CDNDeployment from './CDNDeployment.vue'
 import CDNInsights from './CDNInsights.vue'
 
@@ -14,9 +17,6 @@ type Site = {
   entitlement_id?: string; project_id?: string; enabled: boolean; domains?: Domain[]; origins?: Origin[]
 }
 type Pool = { id: string; name: string; region: string }
-type WAFRule = { priority: number; kind: string; expression: string; action: 'block' | 'log' }
-type WAFPolicy = { id: string; name: string; revision: string; mode: string; rules: WAFRule[] }
-
 const props = defineProps<{ csrf: string }>()
 const emit = defineEmits<{ expired: [] }>()
 const base = '/api/v1/admin/cdn'
@@ -29,7 +29,7 @@ const poolName = ref('')
 const poolRegion = ref('')
 const policies = ref<WAFPolicy[]>([])
 const wafName = ref('')
-const wafMode = ref<'enforce' | 'observe'>('enforce')
+const wafMode = ref<'enforce' | 'observe'>('observe')
 const wafRules = ref<WAFRule[]>([blankWAFRule()])
 const wafBusy = ref(false)
 const busy = ref(false)
@@ -38,25 +38,9 @@ const notice = ref('')
 const controller = new AbortController()
 const states: Record<string, string> = { pending_domain: '待验证域名', configured: '配置已保存', disabled: '已停用', draft: '草稿' }
 const scheme: Record<string, string> = { http: 'HTTP', https: 'HTTPS' }
-const ruleKinds: Record<string, string> = {
-  path_prefix: '路径前缀', query_pair: '查询参数', header_contains: '请求头包含',
-  client_cidr: '客户端 CIDR', body_size_gt: '正文大小大于'
-}
-const placeholders: Record<string, string> = {
-  path_prefix: '/private', query_pair: 'name=value', header_contains: 'x-header:value',
-  client_cidr: '203.0.113.0/24', body_size_gt: '1048576'
-}
-
 onScopeDispose(() => controller.abort())
 function blankWAFRule(): WAFRule {
   return { priority: 10, kind: 'path_prefix', expression: '', action: 'block' }
-}
-function addWAFRule() {
-  if (wafRules.value.length >= 128) return
-  wafRules.value.push({ priority: (wafRules.value.length + 1) * 10, kind: 'path_prefix', expression: '', action: 'block' })
-}
-function removeWAFRule(index: number) {
-  if (wafRules.value.length > 1) wafRules.value.splice(index, 1)
 }
 async function loadPolicies() {
   try {
@@ -69,11 +53,14 @@ async function loadPolicies() {
 async function createWAFPolicy() {
   if (wafBusy.value || !wafName.value.trim() || !wafRules.value.length) return
   const name = wafName.value.trim()
-  const rules = wafRules.value.map(rule => ({
-    priority: Number(rule.priority), kind: rule.kind, expression: rule.expression.trim(), action: rule.action
-  }))
-  if (rules.some(rule => !rule.expression)) {
-    error.value = '请为每条 WAF 规则填写匹配条件。'
+  const rules = wafRules.value
+  if (new Set(rules.map(rule => rule.priority)).size !== rules.length) {
+    error.value = '每条规则的优先级必须唯一。'
+    return
+  }
+  if (rules.some(rule => (rule.conditions ?? [rule]).some(c =>
+    !c.expression || new TextEncoder().encode(c.expression).length > 512))) {
+    error.value = '匹配值不能为空，最多 512 个 UTF-8 字节。'
     return
   }
   wafBusy.value = true
@@ -85,7 +72,7 @@ async function createWAFPolicy() {
     })
     notice.value = `已发布 WAF 模板 ${created.name} v${created.revision}。`
     wafName.value = ''
-    wafMode.value = 'enforce'
+    wafMode.value = 'observe'
     wafRules.value = [blankWAFRule()]
     await loadPolicies()
   } catch (err) {
@@ -187,32 +174,17 @@ async function createPool() {
       </div>
       <form class="waf-form" @submit.prevent="createWAFPolicy">
         <div class="form-grid">
-          <label>模板名称<input v-model.trim="wafName" name="waf_name" required maxlength="256" placeholder="例如 电商防护基线" :disabled="wafBusy"/></label>
+          <label>模板名称<input v-model.trim="wafName" name="waf_name" required maxlength="96" placeholder="例如 电商防护基线" :disabled="wafBusy"/></label>
           <label>默认模式
             <select v-model="wafMode" name="waf_mode" :disabled="wafBusy">
-              <option value="enforce">拦截</option>
+              <option value="enforce">执行规则动作</option>
               <option value="observe">仅记录</option>
             </select>
           </label>
         </div>
-        <div v-for="(rule, index) in wafRules" :key="index" class="waf-rule">
-          <label>优先级<input v-model.number="rule.priority" type="number" min="0" max="1000000" required :disabled="wafBusy"/></label>
-          <label>类型
-            <select v-model="rule.kind" :disabled="wafBusy">
-              <option v-for="(label, value) in ruleKinds" :key="value" :value="value">{{ label }}</option>
-            </select>
-          </label>
-          <label>条件<input v-model.trim="rule.expression" :placeholder="placeholders[rule.kind]" maxlength="512" required :disabled="wafBusy"/></label>
-          <label>动作
-            <select v-model="rule.action" :disabled="wafBusy">
-              <option value="block">拦截</option>
-              <option value="log">仅记录</option>
-            </select>
-          </label>
-          <button class="quiet danger" type="button" :disabled="wafBusy || wafRules.length === 1" @click="removeWAFRule(index)">移除</button>
-        </div>
+        <WAFRuleEditor v-model="wafRules" :busy="wafBusy" />
         <div class="row between">
-          <button class="quiet" type="button" :disabled="wafBusy || wafRules.length >= 128" @click="addWAFRule">添加规则</button>
+          <span class="muted">同名模板会发布新版本，现有绑定保持不变。</span>
           <button type="submit" :disabled="wafBusy || !wafName.trim()">{{ wafBusy ? '发布中…' : '发布 WAF 模板' }}</button>
         </div>
       </form>
@@ -221,9 +193,13 @@ async function createPool() {
         <thead><tr><th>名称</th><th>版本</th><th>模式</th><th>规则数</th><th>模板编号</th></tr></thead>
         <tbody>
           <tr v-for="policy in policies" :key="policy.id">
-            <td data-label="名称"><b>{{ policy.name }}</b></td>
+            <td data-label="名称">
+              <details><summary>{{ policy.name }}</summary>
+                <WAFRuleList :rules="policy.rules" :mode="policy.mode" />
+              </details>
+            </td>
             <td data-label="版本">v{{ policy.revision }}</td>
-            <td data-label="模式">{{ policy.mode === 'observe' ? '仅记录' : '拦截' }}</td>
+            <td data-label="模式">{{ policy.mode === 'observe' ? '仅记录' : '执行规则动作' }}</td>
             <td data-label="规则数">{{ policy.rules.length }}</td>
             <td data-label="模板编号"><code>{{ policy.id }}</code></td>
           </tr>
@@ -267,15 +243,10 @@ async function createPool() {
 .selected { background: var(--wash); }
 .verified { color: #016152; background: #e5f7f1; }
 .waf-form { margin-top: 16px; }
-.waf-rule { display: grid; grid-template-columns: 110px 170px minmax(220px, 1fr) 120px auto; gap: 10px; align-items: end; margin-top: 10px; }
-.waf-rule button { justify-self: start; }
-.danger { color: #a52938; }
 td, td div { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 td code { display: block; }
+summary { cursor: pointer; color: var(--accent); font-weight: 600; }
 @media (max-width: 560px) {
   .form-grid button { justify-self: stretch; width: 100%; }
-  .waf-rule { grid-template-columns: 1fr 1fr; }
-  .waf-rule label:nth-child(3), .waf-rule button { grid-column: 1 / -1; }
-  .waf-rule button { width: 100%; }
 }
 </style>
