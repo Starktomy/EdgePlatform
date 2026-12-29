@@ -17585,11 +17585,19 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 256
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "stripe",
+              "sandbox"
+            ]
           }
         },
         "required": [
           "id",
-          "name"
+          "name",
+          "provider"
         ]
       },
       "Commission": {

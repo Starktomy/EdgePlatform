@@ -115,7 +115,7 @@ func (s *Service) PaymentMethods(ctx context.Context, userID, orgID string) ([]M
 		if err := rows.Scan(&id, &provider, &accountKey, &signingRef); err != nil {
 			return nil, err
 		}
-		if provider == "sandbox" && (accountKey != "local" || signingRef != "sandbox:local") ||
+		if provider != "stripe" && provider != "sandbox" || provider == "sandbox" && (accountKey != "local" || signingRef != "sandbox:local") ||
 			provider == "stripe" && !strings.HasPrefix(signingRef, "file:/") {
 			continue
 		}
