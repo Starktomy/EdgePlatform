@@ -12,17 +12,20 @@ import (
 
 // Both catalog and checkout use the same publication window and sale rules.
 // A regional publication may overlap another, hence the explicit de-duplication.
-const published = ` FROM prices pr
+const pricedPlans = ` FROM prices pr
  JOIN plan_versions v ON v.id=pr.plan_version
  JOIN products p ON p.id=v.product_id
- JOIN catalog_publications pub ON pub.plan_version=v.id
- JOIN plan_items item ON item.plan_version=v.id
- WHERE p.state='published' AND pr.period_key='month' AND pr.amount_minor>0 AND pr.currency='CNY'
+ JOIN plan_items item ON item.plan_version=v.id `
+
+const monthlyPrice = `pr.period_key='month' AND pr.amount_minor>0 AND pr.currency='CNY'`
+
+const published = pricedPlans + `JOIN catalog_publications pub ON pub.plan_version=v.id
+ WHERE p.state='published' AND ` + monthlyPrice + `
  AND pub.starts_at<=UTC_TIMESTAMP(6) AND (pub.ends_at IS NULL OR pub.ends_at>UTC_TIMESTAMP(6))`
 
 func (s *Service) Catalog(ctx context.Context) ([]Plan, error) {
 	rows, e := s.db.QueryContext(ctx, `SELECT LOWER(HEX(v.id)),p.name,v.revision,
- GROUP_CONCAT(DISTINCT item.kind ORDER BY item.kind), LOWER(HEX(pr.id)),pr.period_key,pr.currency,pr.amount_minor`+
+ COALESCE(MAX(JSON_VALUE(v.terms,'$.summary')),''),GROUP_CONCAT(DISTINCT item.kind ORDER BY item.kind), LOWER(HEX(pr.id)),pr.period_key,pr.currency,pr.amount_minor`+
 		published+` GROUP BY p.sort_order,v.id,p.name,v.revision,pr.id,pr.period_key,pr.currency,pr.amount_minor
  ORDER BY p.sort_order,v.id,pr.amount_minor,pr.id`)
 	if e != nil {
@@ -34,7 +37,7 @@ func (s *Service) Catalog(ctx context.Context) ([]Plan, error) {
 		var plan Plan
 		var kinds string
 		var price Price
-		if e := rows.Scan(&plan.ID, &plan.Name, &plan.Revision, &kinds, &price.ID, &price.PeriodKey, &price.Currency, &price.AmountMinor); e != nil {
+		if e := rows.Scan(&plan.ID, &plan.Name, &plan.Revision, &plan.Summary, &kinds, &price.ID, &price.PeriodKey, &price.Currency, &price.AmountMinor); e != nil {
 			return nil, e
 		}
 		if len(plans) == 0 || plans[len(plans)-1].ID != plan.ID {
@@ -65,8 +68,15 @@ func fetchLines(ctx context.Context, tx *sql.Tx, items []QuoteItem) ([]line, err
 	for i, v := range items {
 		args[i] = v.PriceID
 	}
-	rows, e := tx.QueryContext(ctx, `SELECT LOWER(HEX(pr.id)),LOWER(HEX(v.id)),p.name,pr.period_key,pr.amount_minor`+published+
-		` AND pr.id IN (`+strings.TrimSuffix(strings.Repeat("UNHEX(?),", len(args)), ",")+`) ORDER BY pr.id LOCK IN SHARE MODE`, args...)
+	source := published
+	if len(items) == 1 && items[0].ContractID != "" {
+		// Renewals retain the contract's original version when new sales move
+		// to a later version. Quote checks the scoped active contract and
+		// Place locks it again before accepting the renewal.
+		source = pricedPlans + ` WHERE p.state IN ('published','hidden') AND ` + monthlyPrice
+	}
+	rows, e := tx.QueryContext(ctx, `SELECT LOWER(HEX(pr.id)),LOWER(HEX(v.id)),p.name,pr.period_key,pr.amount_minor`+source+
+		` AND pr.id IN (`+strings.TrimSuffix(strings.Repeat("UNHEX(?),", len(items)), ",")+`) ORDER BY pr.id LOCK IN SHARE MODE`, args...)
 	if e != nil {
 		return nil, e
 	}

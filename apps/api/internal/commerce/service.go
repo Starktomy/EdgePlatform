@@ -53,6 +53,7 @@ type Project struct {
 	OrganizationID string `json:"organization_id"`
 }
 type Plan struct {
+	Summary  string   `json:"summary,omitempty"`
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`
 	Revision string   `json:"revision"`

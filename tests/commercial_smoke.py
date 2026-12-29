@@ -220,3 +220,59 @@ def exercise_publications(support, finance, customer, other, guest):
     assert customer.request(notices)['items'] == replies
     assert guest.request('/public/knowledge')['items'] == []
     print('OK  Public knowledge revisions, private notifications, receipts, ticket preferences and withdrawal')
+
+
+def exercise_catalog(directory, console, browser, code, customer, finance):
+    clerk = browser(console)
+    email = 'catalog@example.test'
+    challenge = clerk.request('/admin/auth/sessions', {
+        'email': email, 'password': (directory / 'staff-password').read_text().strip()})
+    clerk.request('/admin/auth/mfa', dict(challenge_id=challenge['challenge_id'], code=code(email, 'staff_mfa')))
+    assert clerk.profile()['roles'] == ['catalog']
+    base = '/admin/products'
+    finance.request(base, want=403)
+    finance.request(base, dict(name='Denied'), want=403)
+    clerk.request('/admin/orders', want=403)
+    clerk.request('/admin/customers', want=403)
+    before = customer.request('/public/catalog')
+    draft = dict(name='Global bundle', sort_order=999)
+    product = clerk.request(base, draft, key='new')['resource_id']
+    assert clerk.request(base, draft, key='new')['resource_id'] == product
+    path = base + '/' + product
+    versions = path + '/versions'
+    publish = path + '/publications'
+
+    def current():
+        row = clerk.request(path)
+        assert row == next(x for x in clerk.request(base)['items'] if x['id'] == product)
+        return {'If-Match': '"' + row['revision'] + '"'}
+
+    data = dict(products=['cdn', 'forward'], amount_minor='1700', summary='Monthly bundle')
+    old = current()
+    clerk.request(versions, data, want=428)
+    clerk.request(versions, dict(data, products=['bgp']), headers=old, want=400)
+    version = clerk.request(versions, data, headers=old, key='v1')['resource_id']
+    assert clerk.request(versions, data, headers=old, key='v1')['resource_id'] == version
+    assert customer.request('/public/catalog') == before
+    first, = clerk.request(versions)['items']
+    assert first['id'] == version and not first['published']
+    sale = dict(version_id=version, action='publish')
+    clerk.request(publish, sale, headers=old, want=412)
+    clerk.request(publish, sale, headers=current())
+    entry = customer.request('/public/catalog')['items'][-1]
+    assert entry['summary'] == data['summary'] and entry['products'] == data['products']
+    line = dict(price_id=entry['prices'][0]['id'], quantity=1)
+    quote = customer.request(customer.org + '/quotes', dict(project_id=customer.project, items=[line],
+                                                            use_balance=False, currency='CNY'))
+    assert quote['amount_minor'] == '1700'
+    updated = clerk.request(versions, dict(data, amount_minor='2200'), headers=current())['resource_id']
+    clerk.request(publish, dict(version_id=updated, action='publish'), headers=current())
+    customer.request(customer.org + '/orders', dict(quote_id=quote['id']), want=409)
+    assert customer.request('/public/catalog')['items'][-1]['prices'][0]['amount_minor'] == '2200'
+    page = clerk.request(versions + '?limit=1')
+    assert page['items'][0]['published']
+    assert clerk.request(versions + '?cursor=' + page['next_cursor'])['items'][0]['id'] == version
+    clerk.request(publish, dict(version_id=updated, action='hide'), headers=current())
+    assert customer.request('/public/catalog') == before
+    clerk.logout()
+    print('OK  Catalog authorization, immutable bundles, price replacement, stale quote and withdrawal')

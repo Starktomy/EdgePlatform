@@ -83,7 +83,7 @@ flowchart TB
 
 在安装好前端依赖的 Linux 构建机上运行 `make api-bundle`。发布包为 `dist/edge-api-linux-<架构>.tar.gz`，包含 Go 二进制、两站静态文件、`schema.sql`、密钥脚本、配置样例、systemd 单元和 HAProxy 模板。节点单独运行 `make node-bundle`，生成 `dist/edge-node-linux-<架构>.tar.gz`，包含 EdgeNode、路由、代理、Pingora 和五个 systemd 单元。[节点安装脚本](deploy/edge-node.README.md)按主机选择工作进程，升级失败会还原程序和单元。
 
-1. 准备同一个 MariaDB 写入口，使用 `edge-api migrate` 初始化空库或应用编号迁移。当前数据库版本为 015，旧版本升级前先做备份并核对[升级注意事项](deploy/README.md#滚动更新与回退)。服务启动和恢复都会核对每条迁移的源摘要与实际结构摘要，拒绝结构漂移、未完成迁移和无迁移记录的非空库。
+1. 准备同一个 MariaDB 写入口，使用 `edge-api migrate` 初始化空库或应用编号迁移。当前数据库版本为 016，旧版本升级前先做备份并核对[升级注意事项](deploy/README.md#滚动更新与回退)。服务启动和恢复都会核对每条迁移的源摘要与实际结构摘要，拒绝结构漂移、未完成迁移和无迁移记录的非空库。
 2. 在不同主机上部署至少两个 `edge-api serve`。两台使用相同的应用主密钥、设备 CA 和网站域名，各自持有独立的设备服务证书。通过 `edge-api create-staff` 创建员工账号，配置 TLS 邮件中继投递验证码。
 3. 两个网站分别按 `/readyz` 分流，设备直连各副本公开的控制地址。为网站入口和数据库分别配置冗余，逐台演练故障与恢复。
 
@@ -132,6 +132,12 @@ flowchart TB
 计划可显式启用 ECMP、限制每条路由的等价下一跳数，并指定最多四个字面地址的 RPKI RTR 缓存。节点读取 Linux 实际安装的 BIRD FIB 数量与多路径路由数，和 BIRD 导出计数对账。不一致时报告未就绪。隔离测试已验证真实 RTR ROA 入表、无效 origin 拒绝、两个下一跳的 Linux ECMP 路由和实际内核 FIB。本轮向隔离 BIRD 注入 100 万条合成 IPv4 前缀，18.599 秒后 Linux FIB 达到 100 万条，接收端 BIRD RSS 为 104 MiB。这个结果只描述本机该次测试，真实上游的路径属性、双栈规模和更新压力需要单独测量。
 
 隔离双节点测试已从员工双人审批走到加密制品下发、两台 EdgeNode 交回真实执行结果、内核 WireGuard 上的 IPv4 iBGP、跨前缀 TCP、API 故障切换和 BFD 撤路。双栈 eBGP 在独立的协议测试中验证。普通 `make smoke` 的回滚用例仍使用模拟回执。真实上游的完整双栈全表和 ECMP 性能仍需单独验收。
+
+### 商品与定价
+
+正式环境通过 `edge-api create-staff --role catalog` 授予商品管理权限。商品管理员可以创建草稿、保存新的价格与权益组合、上架、下架和重新上架历史版本。支持人民币月价及订阅代理、HTTP / SOCKS5、CDN 三类权益，每个套餐最多各一项。定价按分入库。发布只面向全局新购，节点、线路和站点仍需单独配置。
+
+上架新版或下架会令未下单的旧版新购报价失效。已下单的订单仍按快照支付，存量有效合同按原版本续费。地区专价、其他周期和库存控制尚未接入。开发环境商品管理员为 `catalog@example.test`，使用 `staff-password` 和员工邮箱验证码。
 
 ### 支付与运营
 

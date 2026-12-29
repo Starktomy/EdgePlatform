@@ -108,7 +108,7 @@ func (s *server) profile(r *request) (any, error) {
 	if p.Roles == nil {
 		p.Roles = []string{}
 	}
-	r.w.Header().Set("ETag", profileTag(p.ProfileVersion))
+	r.w.Header().Set("ETag", revisionTag(p.ProfileVersion))
 	return map[string]any{"id": p.ID, "email_mfa": p.EmailMFA, "name": p.Name, "locale": p.Locale, "revision": strconv.FormatUint(p.ProfileVersion, 10), "email": p.Email, "roles": p.Roles, "session_id": p.SessionID, "csrf_token": p.CSRFToken}, nil
 }
 

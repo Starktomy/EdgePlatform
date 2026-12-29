@@ -12,7 +12,7 @@ from time import monotonic, sleep
 from urllib.parse import urlsplit
 
 from jsonschema import Draft4Validator
-from commercial_smoke import exercise_accounts, exercise_customer_ops, exercise_billing, exercise_site_controls
+from commercial_smoke import exercise_accounts, exercise_catalog, exercise_customer_ops, exercise_billing, exercise_site_controls
 from fleet_smoke import test_fleet
 from forward_smoke import exercise_forward
 from cdn_service_smoke import exercise_cdn
@@ -319,6 +319,7 @@ assert {v['order_id']: v['amount_minor'] for v in payments} == paid
 a.request('/me', headers={'Cookie': staff.cookie.replace(staff.name, a.name)}, want=401)
 staff.request('/admin/orders?cursor=' + cursor, want=400)
 before_failover = a.request(orders + '?cursor=' + cursor)
+exercise_catalog(directory, console, Browser, code, a, staff)
 exercise_customer_ops(directory, console, Browser, code, register, staff)
 test_fleet(directory, console, Browser, staff, code)
 # One entire API process is gone. Existing web sessions, cursors and

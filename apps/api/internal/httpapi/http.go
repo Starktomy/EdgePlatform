@@ -127,6 +127,12 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "POST /api/v1/admin/customers/{id}/suspensions", true, customerStaff(s.customerChange("suspend")))
 		s.route(routes, "POST /api/v1/admin/customers/{id}/resumptions", true, customerStaff(s.customerChange("resume")))
 		s.route(routes, "POST /api/v1/admin/customers/{id}/session-revocations", true, customerStaff(s.customerChange("revoke_sessions")))
+		s.route(routes, "GET /api/v1/admin/products", true, catalogStaff(s.products))
+		s.route(routes, "POST /api/v1/admin/products", true, catalogStaff(s.createProduct))
+		s.route(routes, "GET /api/v1/admin/products/{id}", true, catalogStaff(s.product))
+		s.route(routes, "GET /api/v1/admin/products/{id}/versions", true, catalogStaff(s.productVersions))
+		s.route(routes, "POST /api/v1/admin/products/{id}/versions", true, catalogStaff(s.createProductVersion))
+		s.route(routes, "POST /api/v1/admin/products/{id}/publications", true, catalogStaff(s.publishProduct))
 		s.route(routes, "GET /api/v1/admin/orders", true, s.adminOrders)
 		s.route(routes, "GET /api/v1/admin/payments", true, s.adminPayments)
 		s.route(routes, "GET /api/v1/admin/refunds", true, financeStaff(s.adminRefunds))
@@ -381,6 +387,8 @@ func classify(err error) problem {
 		return problem{503, "service_unavailable", "服务暂时不可用，请稍后重试"}
 	case errors.Is(err, identity.ErrThrottled):
 		return rateLimited
+	case errors.Is(err, commerce.ErrCatalogRevision):
+		return problem{412, "precondition_failed", "商品已更新，请刷新后重试"}
 	case errors.Is(err, identity.ErrStaleProfile):
 		return problem{412, "precondition_failed", "账户已更新，请刷新后重试"}
 	case errors.Is(err, identity.ErrCustomerMissing):
@@ -530,6 +538,22 @@ func (l *limiter) allow(ip string, now time.Time) bool {
 	}
 	l.counts[ip]++
 	return true
+}
+
+func revisionTag(version uint64) string {
+	return strconv.Quote(strconv.FormatUint(version, 10))
+}
+
+func requiredRevision(r *request, stale error) (uint64, error) {
+	tag := r.Header.Get("If-Match")
+	if tag == "" {
+		return 0, problem{428, "precondition_required", "缺少版本条件"}
+	}
+	version, err := strconv.ParseUint(strings.Trim(tag, "\""), 10, 64)
+	if len(r.Header.Values("If-Match")) != 1 || err != nil || version == 0 || revisionTag(version) != tag {
+		return 0, stale
+	}
+	return version, nil
 }
 
 func decode(r *request, out any) error {

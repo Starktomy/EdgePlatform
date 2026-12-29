@@ -133,6 +133,10 @@ func (s *Service) CreateCDNOperator(ctx context.Context, email, password string)
 	return s.createStaff(ctx, email, password, "cdn")
 }
 
+func (s *Service) CreateCatalogOperator(ctx context.Context, email, password string) error {
+	return s.createStaff(ctx, email, password, "catalog")
+}
+
 func (s *Service) CreateCustomerOperator(ctx context.Context, email, password string) error {
 	return s.createStaff(ctx, email, password, "customers")
 }

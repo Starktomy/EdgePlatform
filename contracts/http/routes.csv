@@ -139,10 +139,12 @@
 员工,运营,POST,/api/v1/admin/customers/{id}/suspensions,staff.customers,本地已实现
 员工,运营,POST,/api/v1/admin/customers/{id}/session-revocations,staff.customers,本地已实现
 员工,运营,POST,/api/v1/admin/customers/{id}/resumptions,staff.customers,本地已实现
-员工,运营,GET,/api/v1/admin/products,staff.catalog,正式设计
-员工,运营,POST,/api/v1/admin/products,staff.catalog,正式设计
-员工,运营,POST,/api/v1/admin/products/{id}/versions,staff.catalog,正式设计
-员工,运营,POST,/api/v1/admin/products/{id}/publications,staff.catalog,正式设计
+员工,运营,GET,/api/v1/admin/products,staff.catalog,本地已实现
+员工,运营,GET,/api/v1/admin/products/{id},staff.catalog,本地已实现
+员工,运营,GET,/api/v1/admin/products/{id}/versions,staff.catalog,本地已实现
+员工,运营,POST,/api/v1/admin/products,staff.catalog,本地已实现
+员工,运营,POST,/api/v1/admin/products/{id}/versions,staff.catalog,本地已实现
+员工,运营,POST,/api/v1/admin/products/{id}/publications,staff.catalog,本地已实现
 员工,运营,GET,/api/v1/admin/orders,staff.finance,本地已实现
 员工,运营,GET,/api/v1/admin/invoices,staff.finance,正式设计
 员工,运营,POST,/api/v1/admin/orders,staff.finance,正式设计

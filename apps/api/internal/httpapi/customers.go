@@ -2,8 +2,6 @@ package httpapi
 
 import (
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"edge.local/platform/apps/api/internal/identity"
@@ -30,13 +28,9 @@ func (s *server) adminCustomers(r *request) (any, error) {
 func (s *server) adminCustomer(r *request) (any, error) {
 	item, err := s.Identity.CustomerDetail(r.Context(), r.principal.ID, r.PathValue("id"))
 	if err == nil {
-		r.w.Header().Set("ETag", profileTag(item.Revision))
+		r.w.Header().Set("ETag", revisionTag(item.Revision))
 	}
 	return item, err
-}
-
-func profileTag(version uint64) string {
-	return strconv.Quote(strconv.FormatUint(version, 10))
 }
 
 func (s *server) customerChange(action string) operation {
@@ -45,13 +39,9 @@ func (s *server) customerChange(action string) operation {
 		if s.Audience == Customer {
 			target = r.principal.ID
 		}
-		tag := r.Header.Get("If-Match")
-		if tag == "" {
-			return nil, problem{428, "precondition_required", "缺少账户版本条件"}
-		}
-		version, err := strconv.ParseUint(strings.Trim(tag, "\""), 10, 64)
-		if len(r.Header.Values("If-Match")) != 1 || err != nil || version == 0 || profileTag(version) != tag {
-			return nil, identity.ErrStaleProfile
+		version, err := requiredRevision(r, identity.ErrStaleProfile)
+		if err != nil {
+			return nil, err
 		}
 		change := identity.AccountChange{Action: action, Revision: version}
 		if action == "profile" {
