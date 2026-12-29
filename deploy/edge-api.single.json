@@ -1,0 +1,42 @@
+{
+  "database": {
+    "name": "edge_platform",
+    "user": "edge_service",
+    "socket": "/run/mysqld/mysqld.sock",
+    "password_file": "/etc/edge-api/db-password"
+  },
+  "portal": {
+    "origin": "https://portal.example.net:8443",
+    "listen": "0.0.0.0:8443",
+    "cert_file": "/etc/edge-api/portal.pem",
+    "key_file": "/etc/edge-api/portal.key",
+    "static_dir": "/opt/edge-api/current/portal",
+    "trusted_proxy_ips": []
+  },
+  "console": {
+    "origin": "https://console.example.net:9443",
+    "listen": "0.0.0.0:9443",
+    "cert_file": "/etc/edge-api/console.pem",
+    "key_file": "/etc/edge-api/console.key",
+    "static_dir": "/opt/edge-api/current/console",
+    "trusted_proxy_ips": []
+  },
+  "control": {
+    "listen": "0.0.0.0:7443",
+    "endpoints": [
+      "control.example.net:7443"
+    ],
+    "cert_file": "/etc/edge-api/control/server.pem",
+    "key_file": "/etc/edge-api/control/server.key",
+    "ca_file": "/etc/edge-api/cluster/machine-ca.pem",
+    "ca_key_file": "/etc/edge-api/cluster/machine-ca.key"
+  },
+  "web_secret_file": "/etc/edge-api/cluster/web.key",
+  "control_secret_file": "/etc/edge-api/cluster/control.key",
+  "smtp": {
+    "address": "mail.example.net:465",
+    "from": "accounts@example.net",
+    "username": "accounts@example.net",
+    "password_file": "/etc/edge-api/smtp-password"
+  }
+}

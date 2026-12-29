@@ -1,6 +1,6 @@
 # EdgeAPI 对等副本部署与恢复
 
-**每个副本只运行一个 `edge-api serve` 进程。** 它提供客户站、员工站、设备控制、订单履约、ACME 和 CDN 配置续期。至少在两台独立机器上运行相同版本。任一副本退出后，其余副本可以处理两站请求，EdgeNode 可以连接其他地址。所有副本同时运行后台任务，通过数据库事务、任务认领和租约协调。
+**每个副本只运行一个 `edge-api serve` 进程。** 它提供客户站、员工站、设备控制、订单履约、ACME 和 CDN 配置续期。支持单机和多副本。需要故障接管时，在至少两台独立机器上运行相同版本。任一副本退出后，其余副本可以处理两站请求，EdgeNode 可以连接其他地址。所有副本同时运行后台任务，通过数据库事务、任务认领和租约协调。
 
 ~~~text
 浏览器 ── 两个域名 ── 冗余 HTTPS 入口 ──┬── EdgeAPI A ──┐
@@ -24,7 +24,72 @@ EdgeNode ── 主动建立 gRPC 连接 ─────────────
 
 同一个 Linux 发布包提供两种方式。使用 [Docker Compose](docker/edge-api/README.md) 时，每台主机运行一个非特权容器，按下文准备数据库、集群密钥和站点配置，使用容器手册里的启动命令。使用 systemd 时，按下文安装到 `/opt/edge-api`。两种方式共用相同的配置字段和数据库迁移流程。
 
+## systemd 一键安装
+
+适用于全新主机。每台主机准备一次输入目录，运行对应命令即可完成账号、密钥、配置、服务启用和启动检查。脚本随 amd64 和 arm64 的发布包交付。按仓库 README 的下载步骤验证来源、校验外层摘要、解包到 `package/`。设置 `ARCHIVE`、`VERSION` 和导出的 `EDGE_RELEASE_SHA256`。脚本再次验证实际安装的包、架构和内部清单。已有配置、已有服务或版本目录会阻止首次安装。已有部署按[滚动更新](#滚动更新与回退)操作。
+
+| 模式 | 适用主机 | 脚本操作 |
+| --- | --- | --- |
+| `single` | 一台 EdgeAPI，任意数量的 EdgeNode | 初始化设备 CA 和主密钥，签发本机控制证书，迁移空库，启动并验证两站 HTTPS |
+| `init` | 多副本中的第一台 | 初始化同一套集群材料，使用独立账号迁移共享的空 MariaDB，签发本机证书并启动 |
+| `join` | 其余每台 EdgeAPI | 使用同一集群材料签发独立的控制证书，先核对数据库结构、站点绑定与活动密钥，再启动。无需迁移账号 |
+| `node` | 每台独立的 EdgeNode | 注册机器身份，按需启用路由、代理和 CDN 服务。见[节点安装](edge-node.README.md) |
+
+**准备环境。** 使用 root 和 Linux systemd。需要 Python 3.11.4+（tarfile 支持 data 过滤器）、Bash、OpenSSL、GNU tar、coreutils、awk、diff、util-linux、useradd。脚本不会安装系统软件、更改 DNS、替换既有服务或自动开放端口。准备有效的两个网站域名、证书链与密钥、控制域名和隐式 TLS 的 SMTP 中继。网站证书链需在本机受信任。端口低于 1024 时使用独立入口转发到非特权的 HTTPS 监听。
+
+### 单机
+
+默认在本机使用已启动的 MariaDB 和 `mariadb` 客户端。root 需能通过指定 Unix socket 登录数据库。脚本新建数据库和仅有该库读写权限的服务账号，使用本地数据库 root 执行首次迁移。数据库名与运行账号必须尚未使用。单机也可按多副本的数据库设置连接现有 TLS 写入口上的空库。
+
+~~~bash
+INPUT=/root/edge-bootstrap
+install -d -m 0700 "$INPUT"
+install -m 0600 package/edge-api.single.json "$INPUT/server.json"
+~~~
+
+编辑 `server.json` 中的域名、端口、数据库和 SMTP 参数，保留包内文件路径。示例直接访问 `https://portal.example.net:8443` 和 `https://console.example.net:9443`。通过反向代理提供标准 443 时，两个 `origin` 用不带端口的实际 HTTPS 域名，`listen` 仍用内部地址和端口，`trusted_proxy_ips` 只填真实入口地址。员工站应限制来源。
+
+将以下文件放在输入目录，全部由 root 持有，使用 `0600` 或 `0400`。目录不允许其他账号读取。脚本不接受命令行密码。
+
+| 文件 | 内容 |
+| --- | --- |
+| `portal.pem`、`portal.key` | 客户站证书链和匹配的私钥 |
+| `console.pem`、`console.key` | 员工站证书链和匹配的私钥 |
+| `smtp-password` | SMTP 密码。中继无需认证时同时移除配置中的 `username` 和 `password_file` |
+| `admin-password` | 仅在指定 `--admin-email` 时需要。员工初始密码至少 12 个字符，最多 72 个 UTF-8 字节 |
+| `db-password` | 本机 socket 模式会生成该文件，输入目录中先不要创建。远程数据库使用实际运行账号密码 |
+
+~~~bash
+package/setup-systemd.py single "$ARCHIVE" "$VERSION" "$INPUT" --admin-email network-admin@example.net
+~~~
+
+可省略 `--admin-email`，稍后按[员工创建说明](#配置并启动副本)操作。指定时创建 `superadmin`，可管理网络审批并直接发布网络计划。请另建具备 `machine` 等职责的员工。核对登录 MFA 邮件和设备连接。单机模式没有副本接管能力。
+
+### 多副本
+
+每台使用相同域名、完整的 `control.endpoints` 列表（2 到 32 个不同的控制域名）、共享 TLS 数据库和集群密钥。每台主机设置自己的监听 IP。用 `edge-api.example.json` 作为 `server.json`，准备上表的网站、邮件和数据库文件。使用私有数据库 CA 时增加 `db-ca.pem`。使用系统信任库时删除配置中的 `ca_file`。预先按[数据库权限要求](#初始化-mariadb)创建远端空库和两个账号。首台另需 `migrator-password`，默认迁移用户名为 `edge_migrator`，可用 `--migrator` 指定。
+
+~~~bash
+# A 主机
+package/setup-systemd.py init "$ARCHIVE" "$VERSION" /root/edge-bootstrap \
+  --control-host control-a.example.net --admin-email network-admin@example.net
+~~~
+
+加密备份首台输入目录中生成的 `cluster/`。通过安全渠道将其完整分发到其余主机的输入目录，保持目录 `0700`、文件 `0600`。仅复制集群材料，各副本独立生成 `control/server.key`，迁移密码和首次员工密码留在首台。已有集群加入副本时必须使用当前有效的主密钥和设备 CA。先完成正在进行的密钥轮换。
+
+~~~bash
+# B 主机
+package/setup-systemd.py join "$ARCHIVE" "$VERSION" /root/edge-bootstrap \
+  --control-host control-b.example.net
+~~~
+
+两个站点的 `/readyz` 都返回 200 后再将该副本[接入负载均衡](#接入负载均衡和节点)。网站入口和数据库复制、故障切换仍需独立配置。每台副本均可处理请求和后台任务，`init` 与 `join` 只区别首次安装流程。多副本模式与单机模式都支持一台控制机连接多台 EdgeNode。
+
+**失败恢复。** 脚本保留输入目录中的集群密钥和数据库密码以供核对。安装器在服务启动或双站检查失败时回退程序与单元，保留数据库、已创建的账号和配置。若已有 `/etc/edge-api/server.json` 且尚无 `current`，修复问题后用 `EDGE_API_READY_CONFIG=/etc/edge-api/server.json package/install.sh api "$ARCHIVE" "$VERSION"` 重试启动。若在迁移期间停止，先检查迁移记录，保留原密钥，按手工流程完成或从备份恢复。不要重复初始化集群或盲目删除数据库。安装成功后将密钥和恢复资料加密备份，清理临时密码及分发副本。
+
 ## systemd 安装
+
+以下为自定义环境的手工安装流程，已运行一键脚本的主机跳过。
 
 在仓库根目录构建。需要 Linux、Go 1.27.5、Python 3.11+、Node.js 22.12+、npm 和 GNU Make。发布包包含 API、两个网站、建表文件、配置样例、密钥脚本、systemd 单元、HAProxy 配置和本手册。节点使用 `make node-bundle` 单独发布，包内包含管理进程、三个工作进程、五个 systemd 单元和[按模块安装说明](edge-node.README.md)。节点本版必须和 EdgeAPI 配套升级。
 
@@ -105,7 +170,7 @@ done
 先创建独立的空数据库。实测版本为 MariaDB 11.8.6。各副本连接同一个写入口。每个服务进程的运行连接池最多使用 24 个数据库连接，另为迁移、备份、维护及切换留出余量。
 
 - 运行账号 `edge_service` 只需该库的 `SELECT, INSERT, UPDATE, DELETE`。不要授予绕过只读的权限。远程连接须使用 TLS。
-- 迁移账号 `edge_migrator` 在目标库另需 `CREATE, REFERENCES`。使用单独凭据，平时不给 API 进程。迁移环境需能读取目标库元数据。
+- 迁移账号 `edge_migrator` 在目标库另需 `CREATE, ALTER, REFERENCES`。使用单独凭据，平时不给 API 进程。迁移环境需能读取目标库元数据。
 - TCP 使用 `address`、`password_file` 和可选 `ca_file`，校验证书和主机名。省略 CA 文件时使用系统信任库。使用本机 Unix socket 时改用绝对路径 `socket`，去掉 `address` 和 `ca_file`，可使用 socket 身份认证。
 
 从 `migrate.example.json` 创建 `/etc/edge-migrations/migrate.json`，只配置 `database`。本例由 root 在一台部署机上执行，使用专用数据库账号。密码文件 `/etc/edge-migrations/db-password` 必须归该命令的执行者所有。先核对目标库名和主机再执行。

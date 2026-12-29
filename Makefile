@@ -27,6 +27,9 @@ node-bundle:
 	python3 tools/node_bundle.py
 node-bundle-smoke: node-bundle
 	python3 -u tests/node_bundle_smoke.py
+.PHONY: systemd-setup-smoke
+systemd-setup-smoke: api-bundle node-bundle
+	python3 -u tests/systemd_setup_smoke.py
 release-scripts-smoke: api-bundle node-bundle
 	bash tests/release_scripts_smoke.sh
 backup-smoke:

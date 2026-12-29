@@ -34,7 +34,7 @@ def exercise():
             assert hashlib.sha256((release / relative).read_bytes()).hexdigest() == digest
         assert (release / "edge-node").stat().st_mode & 0o777 == 0o755
         assert (release / "edge-node.service").stat().st_mode & 0o777 == 0o644
-        for script in ("install.sh", "upgrade.sh", "auto-update.sh", "rotate-keys.sh"):
+        for script in ("install.sh", "upgrade.sh", "auto-update.sh", "rotate-keys.sh", "setup-systemd.py"):
             assert (release / script).stat().st_mode & 0o777 == 0o755
         units = []
         for role in ("node", "proxy", "cdn", "router", "bird"):

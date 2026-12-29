@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def install_mode(info):
     info.uid = info.gid = 0
     info.uname = info.gname = "root"
-    info.mode = 0o755 if info.isdir() or Path(info.name).name in {"edge-node", "edge-proxy", "edge-router", "edge-cdn", "install.sh", "upgrade.sh", "auto-update.sh", "rotate-keys.sh"} else 0o644
+    info.mode = 0o755 if info.isdir() or Path(info.name).name in {"edge-node", "edge-proxy", "edge-router", "edge-cdn", "install.sh", "upgrade.sh", "auto-update.sh", "rotate-keys.sh", "setup-systemd.py"} else 0o644
     return info
 
 
@@ -44,7 +44,7 @@ def build():
             raise ValueError("CDN executable does not match the target Linux architecture")
         shutil.copyfile(binary, output / "edge-cdn")
         for filename in ("edge-node.service", "edge-router.service", "edge-proxy.service", "edge-bird.service",
-                         "edge-cdn.service", "edge-node.README.md", "install.sh", "upgrade.sh", "auto-update.sh", "edge-update@.service", "edge-update@.timer", "updates.md", "rotate-keys.sh"):
+                         "edge-cdn.service", "edge-node.README.md", "install.sh", "upgrade.sh", "auto-update.sh", "edge-update@.service", "edge-update@.timer", "updates.md", "rotate-keys.sh", "setup-systemd.py"):
             (output / filename).write_bytes((ROOT / "deploy" / filename).read_bytes())
         files = sorted(f for f in output.rglob("*") if f.is_file())
         with (output / "SHA256SUMS").open("w") as sums:

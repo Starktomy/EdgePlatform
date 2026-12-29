@@ -2,6 +2,10 @@
 
 每台控制机运行一个对等副本。镜像从同版本的 Linux EdgeAPI 发布包提取服务端、两个站点和数据库基线。设备控制使用 mTLS gRPC。数据库、密钥和业务配置由部署方提供。
 
+**单机**可使用一个容器和一个设备控制地址。使用 `edge-api.single.json` 的站点与控制配置，按下方步骤把数据库改为容器可达的 TLS 地址并提供密码文件。直接访问映射端口时，两个站点的 `origin` 包含各自公开端口。使用 HTTPS 入口代理时填实际对外域名。
+
+**多副本**在不同主机分别执行 Compose，使用同一套集群密钥、数据库和所有控制地址，各自使用单独的控制证书。只在首台执行迁移和首次员工创建，其他副本可先运行 `docker compose run --rm --no-deps edge-api check-config --join --config /etc/edge-api/server.json`。单机和多副本都支持连接多台 EdgeNode。
+
 ## 准备文件
 
 从同版本 API 发布包取得 `keys.sh`、`edge-api.example.json`、`migrate.example.json` 和 `docker/edge-api/compose.yaml`。在管理机生成集群密钥和设备 CA，为各副本分别签发控制证书，准备运行账号与迁移账号。参见[部署与恢复手册](../../README.md)。

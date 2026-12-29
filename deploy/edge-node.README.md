@@ -5,6 +5,53 @@ Pingora workers, five systemd units and the release scripts. Select workers
 on each host. Routing uses the system BIRD 2 package and kernel WireGuard.
 An enrolled controller can also operate alone.
 
+## Automated systemd setup
+
+For a new host, use the executable `setup-systemd.py` in the verified node
+archive as root. This is an alternative to the manual installation below.
+It requires Linux systemd, Python with the tarfile data filter (3.11.4+),
+Bash, OpenSSL, GNU tar and coreutils, awk, diff, util-linux and useradd.
+Provide `ss` from iproute2 when enabling workers. Install system BIRD 2 for
+routers and check for conflicting services, interfaces and listeners first.
+The installer leaves existing units and installed controllers untouched.
+
+Set `ARCHIVE`, `VERSION` and the exported `EDGE_RELEASE_SHA256` from a trusted
+release. Use a root-owned input directory with mode 0700. Place the public
+`machine-ca.pem` and the machine's one-time `enrollment.token` there.
+Use regular files owned by root and mode 0600. Never copy the CA private key
+or API secrets to an EdgeNode. The following example assumes the unpacked
+package is in `package/`.
+
+~~~bash
+package/setup-systemd.py node "$ARCHIVE" "$VERSION" /root/edge-enroll \
+  --endpoints control.example.net:7443
+~~~
+
+To install a router with two API endpoints, run the following command
+instead. Set a unique IPv4 router ID. No WireGuard link is activated until
+a corresponding BGP-enabled plan is deployed.
+
+~~~bash
+package/setup-systemd.py node "$ARCHIVE" "$VERSION" /root/edge-enroll \
+  --endpoints control-a.example.net:7443,control-b.example.net:7443 \
+  --modules router --router-id 192.0.2.10
+~~~
+
+For proxy or CDN workers pass `--modules proxy`, `--modules cdn` or a
+comma-separated combination such as `router,proxy,cdn`. Place the matching
+`proxy.env`, `cdn.env` and optional `router.env` in the input directory
+using the settings table below. The installer replaces `@MACHINE_ID@`
+with the enrolled machine ID. Do not enable public egress by default.
+
+The script creates a dedicated account, registers as that account, preserves
+the machine state, removes the input token after enrollment and installs only
+the selected systemd services. Confirm that the machine is online in
+EdgeConsole and check a fresh probe receipt. If the enrollment response is
+lost, retry with the same input and state. If enrollment succeeded but
+service activation failed, keep the identity and environment files and retry
+only `install.sh` with the original module and router settings. A controller
+restart leaves the workers and BIRD running.
+
 ## Install
 
 Start with a verified package on a clean machine. Run as root. Use a digest

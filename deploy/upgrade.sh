@@ -242,6 +242,9 @@ healthy() {
             edge-router|edge-proxy|edge-cdn) listening "$state/${u#edge-}/worker.sock" || return 1 ;;
         esac
     done
+    if [[ $component == api && -n ${EDGE_API_READY_CONFIG:-} ]]; then
+        runuser -u edge-api -- "$prefix/current/edge-api" ready --config "$EDGE_API_READY_CONFIG" || return 1
+    fi
     if [[ -n $ready ]]; then
         code=$(curl -q --silent --max-time 2 --output /dev/null --write-out '%{http_code}' -- "$ready") || return 1
         [[ $code == 200 ]] || return 1
