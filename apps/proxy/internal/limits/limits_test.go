@@ -147,3 +147,21 @@ func TestRateLimiterCancellationAndConcurrentUse(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestRateLimiterWaitsForWholeDatagramAcrossBursts(t *testing.T) {
+	start := time.Unix(10, 0)
+	now := start
+	limiter := newRateLimiter(8000, func() time.Time { return now }, func(_ context.Context, delay time.Duration) error {
+		now = now.Add(delay)
+		if now.Sub(start) > 3*time.Second {
+			t.Fatal("waited forever for more than one bucket of credit")
+		}
+		return nil
+	})
+	if err := limiter.Wait(t.Context(), 2500); err != nil || now.Sub(start) != 1500*time.Millisecond {
+		t.Fatalf("datagram wait = %v, %v", now.Sub(start), err)
+	}
+	if err := limiter.Wait(t.Context(), 1); err != nil || now.Sub(start) != 1501*time.Millisecond {
+		t.Fatalf("subsequent byte = %v, %v", now.Sub(start), err)
+	}
+}

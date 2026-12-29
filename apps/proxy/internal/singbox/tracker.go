@@ -334,13 +334,20 @@ func (c *trackedTCP) Close() error {
 
 func (c *trackedUDP) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 	destination, err := c.PacketConn.ReadPacket(buffer)
+	if err != nil {
+		return destination, err
+	}
 	if n := buffer.Len(); n > 0 {
-		if limit := c.tra.limitFor(c.owner); limit != nil && !limit.take(n) {
+		limit := c.tra.limitFor(c.owner)
+		if limit != nil && !limit.take(n) {
 			_ = c.Close()
 			return M.Socksaddr{}, ErrQuotaExceeded
 		}
 		if c.rate != nil {
 			if err = c.rate.Wait(c.ctx, n); err != nil {
+				if limit != nil {
+					limit.refund(n)
+				}
 				_ = c.Close()
 				return M.Socksaddr{}, err
 			}

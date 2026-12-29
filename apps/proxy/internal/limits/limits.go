@@ -234,16 +234,21 @@ func (r *RateLimiter) Wait(ctx context.Context, n int) error {
 			r.tokens = math.Min(r.burst, r.tokens+elapsed.Seconds()*r.bytesPerSecond)
 			r.last = now
 		}
-		if r.tokens >= amount {
-			r.tokens -= amount
+		// A datagram must be sent atomically and can exceed the entire
+		// bucket. Collect credit over multiple refills without splitting it.
+		used := math.Min(r.tokens, amount)
+		r.tokens -= used
+		amount -= used
+		if amount <= 0 {
 			return nil
 		}
-		deficit := amount - r.tokens
+		deficit := math.Min(amount, r.burst)
 		delay := time.Duration(math.Ceil(deficit / r.bytesPerSecond * float64(time.Second)))
 		if delay < time.Nanosecond {
 			delay = time.Nanosecond
 		}
 		if err := r.wait(ctx, delay); err != nil {
+			r.tokens = math.Min(r.burst, r.tokens+float64(n)-amount)
 			return err
 		}
 	}
