@@ -12,7 +12,7 @@ export async function buyForward(customer, click) {
   await click(customer, '确认下单')
   const order = (await (await created).json()).resource_id
   const row = customer.getByRole('region', { name: '订单记录' }).locator('tbody tr').filter({ hasText: order })
-  await click(row, '模拟付款')
+  await click(row, '去支付')
   await customer.getByRole('dialog').getByText(order).waitFor()
   await click(customer, '确认模拟付款')
   await row.getByText('已完成', { exact: true }).waitFor()
