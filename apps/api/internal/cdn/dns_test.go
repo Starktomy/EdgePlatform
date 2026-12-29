@@ -42,6 +42,15 @@ func TestDNSCredentialSealingAndSafeRecordValidation(t *testing.T) {
 	if _, err = validateDNSCredentials("cloudflare", json.RawMessage(`{"token":"ok","unknown":true}`)); err != ErrInvalid {
 		t.Fatalf("unknown credential field accepted: %v", err)
 	}
+	if _, err = validateDNSCredentials("dnspod", json.RawMessage(`{"token":"123,secret"}`)); err != nil {
+		t.Fatalf("DNSPod token rejected: %v", err)
+	}
+	if _, err = validateDNSCredentials("dnspod", json.RawMessage(`{"token":"missing-comma"}`)); err != ErrInvalid {
+		t.Fatalf("malformed DNSPod token accepted: %v", err)
+	}
+	if _, err = validateDNSCredentials("bunny", json.RawMessage(`{"token":"access-key"}`)); err != nil {
+		t.Fatalf("Bunny token rejected: %v", err)
+	}
 	if _, err = normalizeManagedRecordName("evil.example", "site.example", "TXT", "example"); err != ErrConflict {
 		t.Fatalf("unmanaged name accepted: %v", err)
 	}

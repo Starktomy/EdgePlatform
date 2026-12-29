@@ -24601,6 +24601,8 @@
             "type": "string",
             "enum": [
               "cloudflare",
+              "dnspod",
+              "bunny",
               "rfc2136"
             ]
           },
@@ -24645,6 +24647,8 @@
             "type": "string",
             "enum": [
               "cloudflare",
+              "dnspod",
+              "bunny",
               "rfc2136"
             ]
           },

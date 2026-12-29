@@ -151,6 +151,18 @@ func validateDNSCredentials(provider string, input json.RawMessage) (dnsCredenti
 		if credentials.Token == "" || len(credentials.Token) > 512 || strings.ContainsAny(credentials.Token, "\r\n") {
 			return dnsCredentials{}, ErrInvalid
 		}
+	case "dnspod":
+		// DNSPod's current API uses a login token in the form
+		// "id,secret".  Do not accept the retired username/password
+		// fields or a value that could inject a form/header line.
+		if credentials.Token == "" || len(credentials.Token) > 1024 ||
+			strings.ContainsAny(credentials.Token, "\r\n") || strings.Count(credentials.Token, ",") != 1 {
+			return dnsCredentials{}, ErrInvalid
+		}
+	case "bunny":
+		if credentials.Token == "" || len(credentials.Token) > 512 || strings.ContainsAny(credentials.Token, "\r\n") {
+			return dnsCredentials{}, ErrInvalid
+		}
 	case "rfc2136":
 		if credentials.Server == "" || credentials.KeyName == "" || credentials.KeySecret == "" || len(credentials.KeySecret) > 512 {
 			return dnsCredentials{}, ErrInvalid
@@ -214,6 +226,10 @@ func makeDNSProvider(provider, zone string, credentials dnsCredentials) (dnsProv
 	switch provider {
 	case "cloudflare":
 		return &cloudflareZoneDNS{client: &cloudflareDNS{token: credentials.Token}, zone: zone}, nil
+	case "dnspod":
+		return &dnspodDNS{token: credentials.Token, zone: zone, baseURL: "https://api.dnspod.com", httpClient: secureDNSHTTPClient()}, nil
+	case "bunny":
+		return &bunnyDNS{token: credentials.Token, zone: zone, baseURL: "https://api.bunny.net", httpClient: secureDNSHTTPClient()}, nil
 	case "rfc2136":
 		return &rfc2136DNS{credentials: credentials, zone: zone}, nil
 	default:
