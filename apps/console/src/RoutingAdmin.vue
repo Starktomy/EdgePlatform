@@ -121,11 +121,13 @@ function machineName(id: string) {
 
 function linksForPlan(planID: string) { return topology.value.filter(link => link.left.plan_id === planID || link.right.plan_id === planID) }
 function peerLegs(change: Change) {
-  const seen = new Set<string>()
+  const seen = new Set([change.plan_id])
   const result: LinkLeg[] = []
-  for (const item of linksForPlan(change.plan_id)) {
-    const other = item.left.plan_id === change.plan_id ? item.right : item.left
-    if (!seen.has(other.change_id)) { seen.add(other.change_id); result.push(other) }
+  for (const plan of seen) {
+    for (const item of linksForPlan(plan)) {
+      const other = item.left.plan_id === plan ? item.right : item.left
+      if (!seen.has(other.plan_id)) { seen.add(other.plan_id); result.push(other) }
+    }
   }
   return result
 }
@@ -240,7 +242,12 @@ async function publish(change: Change) {
 async function openRollback(change: Change) {
   if (busy.value) return
   await loadAuxiliary()
-  const peer = peerLegs(change)[0]
+  const peers = peerLegs(change)
+  if (peers.length > 1) {
+    error.value = '此拓扑涉及多个对端。双端回滚会遗漏其他链路，请为全部节点创建新计划。'
+    return
+  }
+  const peer = peers[0]
   rollback.value = {
     primary: change, peer,
     primaryRevision: String(Math.max(1, Number(change.revision) - 1)),

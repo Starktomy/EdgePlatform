@@ -198,13 +198,19 @@ def publish(routers, cfgs, author, first, second):
         if i == 0:
             first.request(a, path + '/releases', request, want=409)
         requests.append((path + '/releases', request, {'Idempotency-Key': secrets.token_hex(16)}))
-    pending = [first.request(a, path, body, headers=key) for path, body, key in requests]
-    assert all(status['pending'] for status in pending)
-    print('OK  Paired BGP and WireGuard approval, half-reviewed release denied')
-    for i, (path, body, key) in enumerate(requests):
-        status = wait_for(lambda: first.request(b, path, body, headers=key), lambda r: not r['pending'])
+    path, body, key = requests[0]
+    first.request(a, path, body, headers=key, want=409)
+    body['peer_digests'] = {changes[1]['id']: requests[1][1]['digest']}
+    pending = first.request(a, path, body, headers=key)['members']
+    assert len(pending) == 2 and all(status['pending'] for status in pending)
+    print('OK  Atomic BGP and WireGuard release, half-reviewed and single-ended releases denied')
+    done = wait_for(lambda: first.request(b, path, body, headers=key)['members'],
+                    lambda members: len(members) == 2 and not any(m['pending'] for m in members))
+    for i, change in enumerate(changes):
+        status, = (member for member in done if member['change_id'] == change['id'])
+        previous, = (member for member in pending if member['change_id'] == change['id'])
         assert status['verified'], status.get('error_code')
-        assert status['operation_id'] == pending[i]['operation_id'] and status['received_at']
+        assert status['operation_id'] == previous['operation_id'] and status['received_at']
         assert status['change_id'] == changes[i]['id'] and status['machine_id'] == routers[i].id
         assert status['revision'] == changes[i]['revision'] == '1'
     blocked = first.request(b, BGP + '/changes/' + changes[0]['id'] + '/rollbacks',

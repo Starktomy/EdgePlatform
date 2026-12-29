@@ -54,7 +54,7 @@ func (s *Service) PublishRelease(ctx context.Context, actor, key, changeID strin
 		return ReleaseStatus{}, err
 	}
 	defer tx.Rollback()
-	status, err := s.publishReleaseTx(ctx, tx, actor, key, changeID, input)
+	status, err := s.publishReleaseTx(ctx, tx, actor, key, changeID, input, false)
 	if err != nil {
 		return ReleaseStatus{}, err
 	}
@@ -64,7 +64,7 @@ func (s *Service) PublishRelease(ctx context.Context, actor, key, changeID strin
 	return status, nil
 }
 
-func (s *Service) publishReleaseTx(ctx context.Context, tx *sql.Tx, actor, key, changeID string, input ReleaseInput) (ReleaseStatus, error) {
+func (s *Service) publishReleaseTx(ctx context.Context, tx *sql.Tx, actor, key, changeID string, input ReleaseInput, coordinated bool) (ReleaseStatus, error) {
 	if !validID(actor) || !validKey(key) || !validID(changeID) || !validDigest(input.Digest) {
 		return ReleaseStatus{}, ErrInvalid
 	}
@@ -141,6 +141,9 @@ func (s *Service) publishReleaseTx(ctx context.Context, tx *sql.Tx, actor, key, 
 	plan, err := s.buildPlanTx(ctx, tx, planID)
 	if err != nil {
 		return ReleaseStatus{}, err
+	}
+	if len(plan.Links) > 0 && !coordinated {
+		return ReleaseStatus{}, ErrConflict
 	}
 	// Avoid activating half of a link while its peer is still awaiting review.
 	var blocked int

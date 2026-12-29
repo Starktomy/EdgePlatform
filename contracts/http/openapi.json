@@ -22447,7 +22447,7 @@
           },
           "peer_digests": {
             "type": "object",
-            "description": "Digest for every directly linked peer change. Supplying this map performs one atomic multi-node release.",
+            "description": "Required for WireGuard. Supply a digest for every other change in the connected component to publish the entire group atomically.",
             "maxProperties": 64,
             "additionalProperties": {
               "type": "string",

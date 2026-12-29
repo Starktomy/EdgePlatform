@@ -193,6 +193,7 @@ func (s *Service) CreateLink(ctx context.Context, actor string, input LinkInput)
 		input.LeftTunnel, input.RightTunnel = input.RightTunnel, input.LeftTunnel
 		input.LeftAllowed, input.RightAllowed = input.RightAllowed, input.LeftAllowed
 		leftPlan, rightPlan = rightPlan, leftPlan
+		leftTunnel, rightTunnel = rightTunnel, leftTunnel
 	}
 	tx, err := s.begin(ctx, false)
 	if err != nil {
@@ -286,15 +287,18 @@ func (s *Service) CreateLink(ctx context.Context, actor string, input LinkInput)
 			return Link{}, err
 		}
 	}
+	// Read both refreshed approval digests before another request can mutate the plans.
+	links, err := topologyTx(ctx, tx, linkID)
+	if err != nil {
+		return Link{}, err
+	}
+	if len(links) != 1 {
+		return Link{}, ErrConflict
+	}
 	if err = tx.Commit(); err != nil {
 		return Link{}, err
 	}
-	return Link{ID: hex.EncodeToString(linkID), Generation: "1", MTU: input.MTU,
-		Left: LinkLeg{PlanID: input.LeftPlan, EndpointIP: input.LeftEndpointIP, EndpointPort: input.LeftPort,
-			TunnelAddress: input.LeftTunnel, AllowedPrefixes: input.LeftAllowed, PublicKey: hex.EncodeToString(leftPublic),
-		}, Right: LinkLeg{PlanID: input.RightPlan, EndpointIP: input.RightEndpointIP, EndpointPort: input.RightPort,
-			TunnelAddress: input.RightTunnel, AllowedPrefixes: input.RightAllowed, PublicKey: hex.EncodeToString(rightPublic),
-		}}, nil
+	return links[0], nil
 }
 
 func parseLinkAddr(raw string) (netip.Addr, error) {
@@ -338,7 +342,11 @@ func (s *Service) ListTopology(ctx context.Context, actor string) ([]Link, error
 	if err = authorizeNetwork(ctx, tx, actor); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(b.id)),b.key_generation,b.mtu,
+	return topologyTx(ctx, tx, nil)
+}
+
+func topologyTx(ctx context.Context, tx *sql.Tx, linkID []byte) ([]Link, error) {
+	query := `SELECT LOWER(HEX(b.id)),b.key_generation,b.mtu,
 	l.plan_id,lps.machine_id,lps.change_id,lc.state,lc.plan_digest,lr.revision,l.endpoint_ip,l.port,l.tunnel_ip,l.allowed_prefixes,l.public_key,
  r.plan_id,rps.machine_id,rps.change_id,rc.state,rc.plan_digest,rr.revision,r.endpoint_ip,r.port,r.tunnel_ip,r.allowed_prefixes,r.public_key
  FROM backbone_links b JOIN wireguard_ends l ON l.link_id=b.id AND l.plan_id=b.left_plan
@@ -346,7 +354,13 @@ func (s *Service) ListTopology(ctx context.Context, actor string) ([]Link, error
  JOIN routing_plan_specs lps ON lps.plan_id=l.plan_id JOIN change_sets lc ON lc.id=lps.change_id
  JOIN router_plans lr ON lr.id=lps.plan_id
  JOIN routing_plan_specs rps ON rps.plan_id=r.plan_id JOIN change_sets rc ON rc.id=rps.change_id
- JOIN router_plans rr ON rr.id=rps.plan_id ORDER BY b.id`)
+ JOIN router_plans rr ON rr.id=rps.plan_id`
+	var args []any
+	if linkID != nil {
+		query += " WHERE b.id=?"
+		args = append(args, linkID)
+	}
+	rows, err := tx.QueryContext(ctx, query+" ORDER BY b.id", args...)
 	if err != nil {
 		return nil, err
 	}

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -344,7 +345,7 @@ func TestRoutingWireGuardLinkCompilesIntoBothPlans(t *testing.T) {
 		t.Fatalf("duplicate link = %v", err)
 	}
 	list, err := f.svc.ListTopology(f.ctx, f.author)
-	if err != nil || len(list) != 1 || list[0].ID != link.ID || list[0].Left.PlanID != link.Left.PlanID || list[0].Right.PlanID != link.Right.PlanID || list[0].Left.TunnelAddress != link.Left.TunnelAddress {
+	if err != nil || len(list) != 1 || !reflect.DeepEqual(list[0], link) || link.Left.ChangeID == "" || link.Right.Digest == "" {
 		t.Fatalf("topology = %+v, %v", list, err)
 	}
 	for _, original := range []Change{left, right} {
@@ -365,7 +366,15 @@ func TestRoutingWireGuardLinkCompilesIntoBothPlans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.svc.PublishRelease(f.ctx, f.reviewer1, "linked-release", left.ID, ReleaseInput{Digest: current.Digest}); err != nil {
+	if _, err = f.svc.PublishRelease(f.ctx, f.reviewer1, "linked-release", left.ID, ReleaseInput{Digest: current.Digest}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("single endpoint publish allowed: %v", err)
+	}
+	peer, err := f.svc.GetChange(f.ctx, f.author, right.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.svc.PublishLinkedRelease(f.ctx, f.reviewer1, "linked-release", left.ID, current.Digest,
+		map[string]string{right.ID: peer.Digest}, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := f.svc.begin(f.ctx, true)
@@ -566,5 +575,55 @@ func TestDefaultImportRequiresExplicitFIBModeAndFamily(t *testing.T) {
 	cfg.OriginPrefixes = []string{"::/0"}
 	if _, _, _, err := normalizeConfig(cfg); err == nil {
 		t.Fatal("originated a default")
+	}
+}
+
+func TestLinkedReleaseFromLeafRequiresEntireComponent(t *testing.T) {
+	f := newRoutingFixture(t)
+	f.authorize("2001:db8:100::/48", 64512)
+	var changes []Change
+	for _, name := range []string{"leaf", "middle", "remote"} {
+		id := randomTestBytes(16)
+		if _, err := f.db.ExecContext(f.ctx, `INSERT INTO machines(id,org_id,name,fault_domain,lifecycle,auth_epoch,capabilities)
+ VALUES(?,?,?,'test','online',1,'[]')`, id, f.org, name); err != nil {
+			t.Fatal(err)
+		}
+		change, err := f.svc.CreateChange(f.ctx, f.author, "create-"+name, hex.EncodeToString(id), routingConfig(), time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes = append(changes, change)
+	}
+	for i, network := range []string{"10.20.0.", "10.21.0."} {
+		_, err := f.svc.CreateLink(f.ctx, f.author, LinkInput{LeftPlan: changes[i].PlanID, RightPlan: changes[i+1].PlanID,
+			LeftEndpointIP: "198.51.100.1", RightEndpointIP: "198.51.100.2", LeftPort: 51820, RightPort: 51821,
+			LeftTunnel: network + "1/32", RightTunnel: network + "2/32", LeftAllowed: []string{"2001:db8:200::/48"},
+			RightAllowed: []string{"2001:db8:100::/48"}, MTU: 1400})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, change := range changes {
+		refreshed, err := f.svc.GetChange(f.ctx, f.author, change.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, reviewer := range []string{f.reviewer1, f.reviewer2} {
+			if _, err = f.svc.ApproveChange(f.ctx, reviewer, change.ID, refreshed.Digest, "approve", "component"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		changes[i] = refreshed
+	}
+	publish := func(peers map[string]string) (LinkedRelease, error) {
+		return f.svc.PublishLinkedRelease(f.ctx, f.reviewer1, "from-leaf", changes[0].ID, changes[0].Digest, peers, time.Minute)
+	}
+	peers := map[string]string{changes[1].ID: changes[1].Digest}
+	if _, err := publish(peers); !errors.Is(err, ErrConflict) {
+		t.Fatalf("incomplete topology returned %v", err)
+	}
+	peers[changes[2].ID] = changes[2].Digest
+	if result, err := publish(peers); err != nil || len(result.Members) != 3 {
+		t.Fatalf("full topology returned %d members, %v", len(result.Members), err)
 	}
 }

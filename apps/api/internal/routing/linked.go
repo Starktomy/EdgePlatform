@@ -50,14 +50,18 @@ func (s *Service) PublishLinkedRelease(ctx context.Context, actor, key, changeID
 	if err = authorizeNetwork(ctx, tx, actor); err != nil {
 		return LinkedRelease{}, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT LOWER(HEX(other.change_id))
- FROM routing_plan_specs source
- JOIN router_plans source_plan ON source_plan.id=source.plan_id
- JOIN wireguard_ends source_end ON source_end.plan_id=source_plan.id
- JOIN backbone_links link ON link.id=source_end.link_id AND link.enabled=1 AND link.bgp_enabled=1
- JOIN wireguard_ends other_end ON other_end.link_id=link.id AND other_end.plan_id<>source_end.plan_id
- JOIN routing_plan_specs other ON other.plan_id=other_end.plan_id
- WHERE source.change_id=UNHEX(?)`, changeID)
+	// Traverse the entire connected component. Starting from a leaf must not
+	// allow the middle router to change a second link without its other peer.
+	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE connected(plan_id) AS (
+ SELECT plan_id FROM routing_plan_specs WHERE change_id=UNHEX(?)
+ UNION DISTINCT
+ SELECT other.plan_id FROM connected
+ JOIN wireguard_ends src ON src.plan_id=connected.plan_id
+ JOIN backbone_links link ON link.id=src.link_id AND link.enabled=1 AND link.bgp_enabled=1
+ JOIN wireguard_ends other ON other.link_id=link.id AND other.plan_id<>src.plan_id
+ )
+ SELECT LOWER(HEX(ps.change_id)) FROM connected JOIN routing_plan_specs ps ON ps.plan_id=connected.plan_id
+ WHERE ps.change_id<>UNHEX(?) LIMIT 65`, changeID, changeID)
 	if err != nil {
 		return LinkedRelease{}, err
 	}
@@ -71,6 +75,9 @@ func (s *Service) PublishLinkedRelease(ctx context.Context, actor, key, changeID
 		expected[peer] = true
 	}
 	if err = rows.Close(); err != nil {
+		return LinkedRelease{}, err
+	}
+	if err = rows.Err(); err != nil {
 		return LinkedRelease{}, err
 	}
 	if len(expected) == 0 || len(expected) != len(peerDigests) {
@@ -89,7 +96,7 @@ func (s *Service) PublishLinkedRelease(ctx context.Context, actor, key, changeID
 	members := make([]ReleaseStatus, 0, len(ids))
 	for _, id := range ids {
 		status, publishErr := s.publishReleaseTx(ctx, tx, actor, key, id,
-			ReleaseInput{Digest: digests[id], ExpiresInSeconds: uint32(ttl / time.Second)})
+			ReleaseInput{Digest: digests[id], ExpiresInSeconds: uint32(ttl / time.Second)}, true)
 		if publishErr != nil {
 			if errors.Is(publishErr, ErrConflict) && len(ids) > 1 {
 				return LinkedRelease{}, ErrConflict
@@ -165,6 +172,15 @@ func (s *Service) RollbackLinked(ctx context.Context, actor, key, changeID, targ
 	}
 	if bytes.Equal(leftTarget.machine, rightTarget.machine) {
 		return LinkedRollback{}, ErrConflict
+	}
+	// A pair-only rollback cannot safely reconstruct additional WireGuard legs.
+	var ends int
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM wireguard_ends
+ WHERE plan_id IN (?,?)`, leftTarget.plan, rightTarget.plan).Scan(&ends); err != nil {
+		return LinkedRollback{}, err
+	}
+	if ends != 2 {
+		return LinkedRollback{}, ErrLinkedRollback
 	}
 	type linkLeg struct {
 		endpoint, tunnel, allowed []byte
