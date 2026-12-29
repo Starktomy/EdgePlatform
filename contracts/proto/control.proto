@@ -210,7 +210,19 @@ message UsageBatch {
   bytes payload_sha256 = 8;
   uint64 policy_revision = 9;
 }
-message UsageLines { repeated UsageLine lines = 1; }
+message UsageLines {
+  repeated UsageLine lines = 1;
+  // An expiry report has no usage lines. It is queued after the last byte
+  // batch using the same durable assignment, meter epoch and sequence.
+  repeated GrantReturn grant_returns = 2;
+}
+message GrantReturn {
+  bytes grant_id = 1;
+  bytes period_id = 2;
+  bytes entitlement_id = 3;
+  int64 valid_until_ms = 4;
+  uint64 remaining_units = 5;
+}
 message UsageLine {
   bytes principal_id = 1;
   uint64 upload_bytes = 2;

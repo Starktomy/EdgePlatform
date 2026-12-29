@@ -314,7 +314,11 @@ fn build_batch(
         !lines.is_empty() && lines.len() <= 4096,
         "invalid CDN usage line count"
     );
-    let payload = pb::UsageLines { lines }.encode_to_vec();
+    let payload = pb::UsageLines {
+        lines,
+        ..Default::default()
+    }
+    .encode_to_vec();
     ensure!(
         !payload.is_empty() && payload.len() <= 4 << 20,
         "invalid CDN usage payload"
