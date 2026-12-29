@@ -76,7 +76,7 @@ func TestCDNReleaseFencingAndReplay(t *testing.T) {
 	acknowledge(receipt, pb.Disposition_STORED)
 	acknowledge(receipt, pb.Disposition_DUPLICATE)
 	f.count(1, "SELECT active_rev FROM assignments WHERE module=3")
-	replay, err := next.nextCDNRelease(f.ctx, session)
+	replay, err := nextInstruction(next, f, session)
 	must(t, err)
 	if !proto.Equal(first, replay) {
 		t.Fatal("reconnect mutated instruction")
@@ -89,7 +89,7 @@ func TestCDNReleaseFencingAndReplay(t *testing.T) {
 	}
 	acknowledge(receipt, pb.Disposition_DUPLICATE)
 	f.count(1, "SELECT active_rev FROM assignments WHERE module=3")
-	second, err := next.nextCDNRelease(f.ctx, session)
+	second, err := nextInstruction(next, f, session)
 	must(t, err)
 	if second == nil || second.Desired.Revision != 2 {
 		t.Fatal("missing next release")

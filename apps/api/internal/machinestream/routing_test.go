@@ -77,7 +77,7 @@ func TestRoutingReleaseSealsDispatchesAndCommits(t *testing.T) {
 	c, err := stream.acquire(f.ctx, f.machine, f.cert)
 	must(t, err)
 	c.routing = true
-	instruction, err := stream.nextRoutingRelease(f.ctx, c)
+	instruction, err := nextInstruction(stream, f, c)
 	must(t, err)
 	if instruction == nil || instruction.Desired.Target.Module != pb.Module_ROUTING || instruction.Desired.Revision != 1 ||
 		instruction.Routing == nil || len(instruction.ArtifactSha256) != 32 {
@@ -107,7 +107,7 @@ func TestRoutingReleaseSealsDispatchesAndCommits(t *testing.T) {
 	c, err = stream.acquire(f.ctx, f.machine, f.cert)
 	must(t, err)
 	c.routing = true
-	replayed, err := stream.nextRoutingRelease(f.ctx, c)
+	replayed, err := nextInstruction(stream, f, c)
 	must(t, err)
 	if !proto.Equal(replayed, instruction) {
 		t.Fatal("reconnect changed the immutable instruction")
@@ -159,7 +159,7 @@ func TestRoutingReleaseSealsDispatchesAndCommits(t *testing.T) {
 	c, err = stream.acquire(f.ctx, f.machine, f.cert)
 	must(t, err)
 	c.routing = true
-	if retry, err := stream.nextRoutingRelease(f.ctx, c); err != nil || retry != nil {
+	if retry, err := nextInstruction(stream, f, c); err != nil || retry != nil {
 		t.Fatalf("redispatched terminal revision: %v, %v", retry, err)
 	}
 	health, err = svc.Health(f.ctx, reviewer1)

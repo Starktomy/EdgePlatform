@@ -121,7 +121,7 @@ func TestSingboxPublishDispatchReceiptAndSubscriptionReadiness(t *testing.T) {
 	c, err := svc.acquire(f.ctx, f.machine, f.cert)
 	must(t, err)
 	c.singbox = true
-	first, err := svc.nextSingboxRelease(f.ctx, c)
+	first, err := nextInstruction(svc, f, c)
 	must(t, err)
 	if first == nil || first.Desired.Revision != 1 || first.CoordinatorEpoch != c.wire.Epoch ||
 		first.Desired.Target.Module != pb.Module_PROXY {
@@ -184,7 +184,7 @@ func TestSingboxPublishDispatchReceiptAndSubscriptionReadiness(t *testing.T) {
 	// A fresh minimum-TTL release must survive the immediate poll after
 	// acknowledgement. Its renewal window is five seconds.
 	for range 2 {
-		next, err := svc.nextSingboxRelease(f.ctx, c)
+		next, err := nextInstruction(svc, f, c)
 		must(t, err)
 		if next != nil {
 			t.Fatal("fresh 15-second lease renewed immediately")
@@ -198,7 +198,7 @@ func TestSingboxPublishDispatchReceiptAndSubscriptionReadiness(t *testing.T) {
 	if status.Revision != "2" {
 		t.Fatalf("second status = %+v", status)
 	}
-	second, err := svc.nextSingboxRelease(f.ctx, c)
+	second, err := nextInstruction(svc, f, c)
 	must(t, err)
 	if second == nil || second.Desired.Revision != 2 {
 		t.Fatalf("second instruction = %+v", second)
@@ -221,7 +221,7 @@ func TestSingboxPublishDispatchReceiptAndSubscriptionReadiness(t *testing.T) {
 
 	// Age the failed receipt so the dispatcher retries with revision 3.
 	f.exec("UPDATE singbox_releases SET received_at=UTC_TIMESTAMP(6)-INTERVAL 6 SECOND WHERE operation_id=?", second.OperationId)
-	third, err := svc.nextSingboxRelease(f.ctx, c)
+	third, err := nextInstruction(svc, f, c)
 	must(t, err)
 	if third == nil || third.Desired.Revision != 3 || third.CoordinatorEpoch != c.wire.Epoch {
 		t.Fatalf("retry instruction = %+v", third)
@@ -238,7 +238,7 @@ func TestSingboxPublishDispatchReceiptAndSubscriptionReadiness(t *testing.T) {
 
 	// Near-expiry releases advance automatically and keep the same snapshot shape.
 	f.exec("UPDATE singbox_releases SET expires_at=UTC_TIMESTAMP(6)+INTERVAL 10 SECOND WHERE machine_id=? AND revision=3", f.machine)
-	fourth, err := svc.nextSingboxRelease(f.ctx, c)
+	fourth, err := nextInstruction(svc, f, c)
 	must(t, err)
 	if fourth == nil || fourth.Desired.Revision != 4 || fourth.CoordinatorEpoch != c.wire.Epoch {
 		t.Fatalf("refresh instruction = %+v", fourth)
@@ -258,7 +258,7 @@ func TestSingboxPublishDispatchReceiptAndSubscriptionReadiness(t *testing.T) {
 	if _, err := subSvc.RenderToken(f.ctx, rotated.Value); err == nil {
 		t.Fatal("rotated subscription became ready before the new plan was verified")
 	}
-	fifth, err := svc.nextSingboxRelease(f.ctx, c)
+	fifth, err := nextInstruction(svc, f, c)
 	must(t, err)
 	if fifth == nil || fifth.Desired.Revision != 5 || fifth.CoordinatorEpoch != c.wire.Epoch {
 		t.Fatalf("rotation instruction = %+v", fifth)
@@ -289,7 +289,7 @@ func TestSingboxPublishDispatchReceiptAndSubscriptionReadiness(t *testing.T) {
 	// Revocation advances the release and sends a persistent deny watermark.
 	must(t, subSvc.RevokeSubscription(f.ctx, data.customer, data.project, "sub-revoke", issued.ID))
 	f.count(1, "SELECT COUNT(*) FROM singbox_controls WHERE machine_id=? AND revision=6 AND active_revision=5", f.machine)
-	sixth, err := svc.nextSingboxRelease(f.ctx, c)
+	sixth, err := nextInstruction(svc, f, c)
 	must(t, err)
 	if sixth == nil || sixth.Desired.Revision != 6 {
 		t.Fatalf("revocation instruction = %+v", sixth)
@@ -322,7 +322,7 @@ func TestSingboxPublishDispatchReceiptAndSubscriptionReadiness(t *testing.T) {
 	if _, err := subSvc.RenderToken(f.ctx, recreated.Value); err == nil {
 		t.Fatal("recreated subscription became ready before its plan was verified")
 	}
-	seventh, err := svc.nextSingboxRelease(f.ctx, c)
+	seventh, err := nextInstruction(svc, f, c)
 	must(t, err)
 	if seventh == nil || seventh.Desired.Revision != 7 {
 		t.Fatalf("recreated instruction = %+v", seventh)

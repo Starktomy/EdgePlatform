@@ -80,28 +80,8 @@ func (v *probe) expire(ctx context.Context, tx *sql.Tx) error {
 // Serialize probes per machine. A reconnect reissues the same challenge and
 // retains its first dispatch epoch so a durable older receipt can still arrive.
 func (s *Service) dispatch(ctx context.Context, c *session) (*pb.ControlFrame, error) {
-	// Idle streams need only one nonlocking read. This is a scheduling hint.
-	// Never issue a challenge until the locked transaction rechecks the lease.
-	const pending = `, EXISTS(SELECT 1 FROM machine_probes p JOIN jobs j ON j.id=p.job_id
- WHERE p.machine_id=m.id AND j.org_id=m.org_id AND p.received_at IS NULL
- AND j.state IN ('queued','running') AND j.decision IS NULL)`
-	var micros int64
-	var found bool
-	err := s.db.QueryRowContext(ctx, leaseQuery+pending+currentOwner, s.scope(c)...).Scan(&micros, &found)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errStale
-	}
-	if err != nil {
-		return nil, err
-	}
-	if micros <= 0 {
-		return nil, errExpired
-	}
-	if !found {
-		return nil, nil
-	}
 	var out *pb.ControlFrame
-	err = s.active(ctx, c, false, func(tx *sql.Tx) error {
+	err := s.active(ctx, c, false, func(tx *sql.Tx) error {
 		for range 8 {
 			v, err := loadProbe(ctx, tx, c, nil)
 			if errors.Is(err, sql.ErrNoRows) {

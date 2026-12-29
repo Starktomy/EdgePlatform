@@ -218,39 +218,29 @@ func (s *Service) step(ctx context.Context, p *transport, c *session, tick <-cha
 func (s *Service) nextTask(ctx context.Context, c *session) (*pb.ControlFrame, error) {
 	// Only one release per module can be outstanding. A slow CDN deployment
 	// must not delay proxy credential revocation on the same machine.
-	if c.cdnPending != nil && c.cdnPending.ExecuteBeforeUnix <= time.Now().Unix() ||
-		c.routingPending != nil && c.routingPending.ExecuteBeforeUnix <= time.Now().Unix() {
-		return nil, errExpired
-	}
-	if c.forwardProxy {
-		instruction, err := s.nextProxyRelease(ctx, c)
-		if err != nil {
-			return nil, err
-		}
-		if instruction != nil {
-			return &pb.ControlFrame{Body: &pb.ControlFrame_Instruction{Instruction: instruction}}, nil
+	now := time.Now().Unix()
+	for _, pending := range []*pb.Instruction{c.proxyPending, c.routingPending, c.cdnPending} {
+		if pending != nil && pending.ExecuteBeforeUnix <= now {
+			return nil, errExpired
 		}
 	}
-	if c.singbox {
-		instruction, err := s.nextSingboxRelease(ctx, c)
-		if err != nil {
-			return nil, err
-		}
-		if instruction != nil {
-			return &pb.ControlFrame{Body: &pb.ControlFrame_Instruction{Instruction: instruction}}, nil
-		}
+	work, err := s.pendingTasks(ctx, c)
+	if err != nil {
+		return nil, err
 	}
-	if c.routing && c.routingPending == nil {
-		i, err := s.nextRoutingRelease(ctx, c)
-		if err != nil {
-			return nil, err
+	for _, task := range []struct {
+		due  bool
+		next func(context.Context, *session) (*pb.Instruction, error)
+	}{
+		{work.forward, s.nextProxyRelease},
+		{work.singbox, s.nextSingboxRelease},
+		{work.routing, s.nextRoutingRelease},
+		{work.cdn, s.nextCDNRelease},
+	} {
+		if !task.due {
+			continue
 		}
-		if i != nil {
-			return &pb.ControlFrame{Body: &pb.ControlFrame_Instruction{Instruction: i}}, nil
-		}
-	}
-	if c.cdn && c.cdnPending == nil {
-		i, err := s.nextCDNRelease(ctx, c)
+		i, err := task.next(ctx, c)
 		if err != nil {
 			return nil, err
 		}
@@ -258,5 +248,8 @@ func (s *Service) nextTask(ctx context.Context, c *session) (*pb.ControlFrame, e
 			return &pb.ControlFrame{Body: &pb.ControlFrame_Instruction{Instruction: i}}, nil
 		}
 	}
-	return s.dispatch(ctx, c)
+	if work.probe {
+		return s.dispatch(ctx, c)
+	}
+	return nil, nil
 }

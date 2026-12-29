@@ -14,6 +14,12 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+const routingCandidate = ` FROM routing_releases rr
+ JOIN assignments a ON a.id=rr.assignment_id AND a.machine_id=rr.machine_id AND a.module=2
+  AND a.resource_id=rr.machine_id AND a.desired_rev=rr.revision AND a.retired_at IS NULL
+ WHERE rr.machine_id=? AND rr.revision>? AND rr.expires_at>UTC_TIMESTAMP(6)
+  AND rr.verified IS NULL`
+
 // nextRoutingRelease lazily seals the immutable BIRD/WireGuard plan for the
 // current device certificate. A renewed certificate must never receive an
 // envelope addressed to its retired key.
@@ -30,12 +36,7 @@ func (s *Service) nextRoutingRelease(ctx context.Context, c *session) (*pb.Instr
 	var instruction *pb.Instruction
 	err := s.active(ctx, c, false, func(tx *sql.Tx) error {
 		var revision uint64
-		err := tx.QueryRowContext(ctx, `SELECT rr.revision FROM routing_releases rr
- JOIN assignments a ON a.id=rr.assignment_id AND a.machine_id=rr.machine_id AND a.module=2
-  AND a.resource_id=rr.machine_id AND a.desired_rev=rr.revision AND a.retired_at IS NULL
- WHERE rr.machine_id=? AND rr.revision>? AND rr.expires_at>UTC_TIMESTAMP(6)
-  AND rr.verified IS NULL
- ORDER BY rr.revision DESC LIMIT 1 FOR UPDATE`, c.machine, c.routingRevision).Scan(&revision)
+		err := tx.QueryRowContext(ctx, `SELECT rr.revision`+routingCandidate+` ORDER BY rr.revision DESC LIMIT 1 FOR UPDATE`, c.machine, c.routingRevision).Scan(&revision)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

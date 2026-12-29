@@ -384,3 +384,48 @@ func TestLeaseExpiry(t *testing.T) {
 	}
 	f.count(0, "SELECT COUNT(*) FROM machine_sessions")
 }
+
+func nextInstruction(s *Service, f *fixture, c *session) (*pb.Instruction, error) {
+	frame, err := s.nextTask(f.ctx, c)
+	return frame.GetInstruction(), err
+}
+
+func TestIdleSessionPollsOnceAndFencesStaleOwners(t *testing.T) {
+	f := newFixture(t)
+	f.db.SetMaxOpenConns(1)
+	s := NewWithSecret(f.db, random(16), nil, time.Second, 20*time.Second, random(32))
+	c, err := s.acquire(f.ctx, f.machine, f.cert)
+	must(t, err)
+	c.cdn, c.routing, c.forwardProxy, c.singbox = true, true, true, true
+	questions := func() int {
+		var name string
+		var n int
+		must(t, f.db.QueryRowContext(f.ctx, "SHOW SESSION STATUS LIKE 'Questions'").Scan(&name, &n))
+		return n
+	}
+	before := questions()
+	frame, err := s.nextTask(f.ctx, c)
+	must(t, err)
+	// Count the second SHOW itself. No transaction or per-module read.
+	if got := questions() - before; frame != nil || got != 2 {
+		t.Fatalf("idle poll returned %v and ran %d statements", frame, got-1)
+	}
+	expired := f.queue()
+	f.exec("UPDATE jobs SET deadline=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE id=?", expired.JobId)
+	frame, err = s.nextTask(f.ctx, c)
+	must(t, err)
+	if frame != nil {
+		t.Fatal("expired probe dispatched")
+	}
+	f.count(1, "SELECT COUNT(*) FROM jobs WHERE id=? AND state='cancelled'", expired.JobId)
+	other, err := s.acquire(f.ctx, f.machine, f.cert)
+	must(t, err)
+	f.queue()
+	if frame, err := s.nextTask(f.ctx, c); frame != nil || !errors.Is(err, errStale) {
+		t.Fatalf("replaced session returned %v, %v", frame, err)
+	}
+	f.exec("UPDATE machine_sessions SET lease_until=UTC_TIMESTAMP(6) WHERE machine_id=?", f.machine)
+	if frame, err := s.nextTask(f.ctx, other); frame != nil || !errors.Is(err, errExpired) {
+		t.Fatalf("expired session returned %v, %v", frame, err)
+	}
+}

@@ -39,7 +39,7 @@ func TestProxyReleaseRecovery(t *testing.T) {
 	}
 	dispatch := func(s *Service, c *session) *pb.Instruction {
 		t.Helper()
-		i, err := s.nextProxyRelease(f.ctx, c)
+		i, err := nextInstruction(s, f, c)
 		must(t, err)
 		if i == nil {
 			t.Fatal("expected a forward release")

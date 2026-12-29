@@ -180,14 +180,16 @@ func PublishDevelopmentCDN(ctx context.Context, db *sql.DB, machine []byte, base
 	return published.Revision, err
 }
 
+const cdnCandidate = ` FROM cdn_releases r
+           JOIN assignments a ON a.id=r.assignment_id AND a.desired_rev=r.revision AND a.retired_at IS NULL
+           WHERE r.machine_id=? AND r.revision>? AND r.cdn_manifest IS NOT NULL AND r.expires_at>UTC_TIMESTAMP(6)
+           AND (r.verified IS NULL OR r.verified=1)`
+
 func (s *Service) nextCDNRelease(ctx context.Context, c *session) (*pb.Instruction, error) {
 	var i pb.Instruction
 	err := s.active(ctx, c, false, func(tx *sql.Tx) error {
 		var raw []byte
-		err := tx.QueryRowContext(ctx, `SELECT r.instruction FROM cdn_releases r
-           JOIN assignments a ON a.id=r.assignment_id AND a.desired_rev=r.revision AND a.retired_at IS NULL
-           WHERE r.machine_id=? AND r.revision>? AND r.cdn_manifest IS NOT NULL AND r.expires_at>UTC_TIMESTAMP(6)
-           AND (r.verified IS NULL OR r.verified=1) ORDER BY r.revision DESC LIMIT 1 FOR UPDATE`, c.machine, c.cdnRevision).Scan(&raw)
+		err := tx.QueryRowContext(ctx, `SELECT r.instruction`+cdnCandidate+` ORDER BY r.revision DESC LIMIT 1 FOR UPDATE`, c.machine, c.cdnRevision).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
