@@ -15,10 +15,20 @@ type paidEvent struct {
 	id, order, payment string
 }
 
+const pendingPayment = ` FROM event_outbox WHERE destination='fulfillment' AND event_type='order.paid' AND seq=1
+ AND delivered_at IS NULL AND due_at<=UTC_TIMESTAMP(6)
+ AND (claim_until IS NULL OR claim_until<=UTC_TIMESTAMP(6))`
+
 // FulfillNext processes at most one local order.paid event. The bool indicates
 // whether a row was claimed, even if processing failed. This simulation only
 // grants database entitlements. It neither schedules nor contacts any device.
 func (s *Service) FulfillNext(ctx context.Context) (bool, error) {
+	// Avoid opening and rolling back transactions four times per second on
+	// each idle replica. The claim below still rechecks eligibility under lock.
+	var due bool
+	if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1"+pendingPayment+")").Scan(&due); err != nil || !due {
+		return false, err
+	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return false, err
@@ -27,9 +37,7 @@ func (s *Service) FulfillNext(ctx context.Context) (bool, error) {
 
 	var ev paidEvent
 	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(event_id)), LOWER(HEX(aggregate_id)), payload_ref
- FROM event_outbox WHERE destination='fulfillment' AND event_type='order.paid' AND seq=1
- AND delivered_at IS NULL AND due_at<=UTC_TIMESTAMP(6)
- AND (claim_until IS NULL OR claim_until<=UTC_TIMESTAMP(6))
+`+pendingPayment+`
  ORDER BY due_at,event_id LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&ev.id, &ev.order, &ev.payment)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
