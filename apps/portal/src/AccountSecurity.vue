@@ -3,12 +3,13 @@ import { ref } from 'vue'
 import { request, RequestError, message } from '../../../packages/ui/http'
 import { collection } from '../../../packages/ui/pager'
 import { localTime } from '../../../packages/ui/format'
+import ProfileEditor from '../../../packages/ui/ProfileEditor.vue'
 import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
 import { passwordProblem } from './password'
 
 type Session = { id: string; last_seen_at: string; expires_at: string }
-const props = defineProps<{ csrf: string; current: string }>()
-const emit = defineEmits<{ expired: []; changed: [] }>()
+const props = defineProps<{ csrf: string; profile: { name: string; locale: string; revision: string; session_id: string } }>()
+const emit = defineEmits<{ expired: []; changed: []; refresh: [] }>()
 const sessions = collection<Session>(() => '/api/v1/me/sessions', () => emit('expired'))
 const currentPassword = ref('')
 const nextPassword = ref('')
@@ -16,6 +17,12 @@ const confirmation = ref('')
 const busy = ref(false)
 const error = ref('')
 const feedback = ref('')
+
+function saved() {
+  error.value = ''
+  feedback.value = '账户资料已保存。'
+  emit('refresh')
+}
 
 function failed(err: unknown) {
   if (err instanceof RequestError && err.status === 401 && err.code === 'unauthenticated') emit('expired')
@@ -45,7 +52,7 @@ async function change() {
 }
 
 async function revoke(id: string) {
-  if (busy.value || id === props.current) return
+  if (busy.value || id === props.profile.session_id) return
   busy.value = true
   error.value = feedback.value = ''
   try {
@@ -63,6 +70,11 @@ async function revoke(id: string) {
     <p class="muted">修改密码后，所有设备都需要重新登录。我们会向你的邮箱发送安全提醒。</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="feedback" class="notice" role="status">{{ feedback }}</p>
+    <section class="panel records">
+      <h2>账户资料</h2>
+      <ProfileEditor path="/api/v1/me" :profile="profile" :csrf="csrf" :disabled="busy"
+        @saved="saved" @refresh="emit('refresh')" @expired="emit('expired')"/>
+    </section>
     <form class="panel records" @submit.prevent="change">
       <h2>修改密码</h2>
       <label>当前密码<input type="password" v-model="currentPassword" autocomplete="current-password" required :disabled="busy"/></label>
@@ -79,7 +91,7 @@ async function revoke(id: string) {
             <td data-label="最近活跃">{{ localTime(row.last_seen_at) }}</td>
             <td data-label="到期时间">{{ localTime(row.expires_at) }}</td>
             <td data-label="操作">
-              <strong v-if="row.id === current" class="category">当前会话</strong>
+              <strong v-if="row.id === profile.session_id" class="category">当前会话</strong>
               <button v-else class="quiet" :disabled="busy" @click="revoke(row.id)">撤销会话</button>
             </td>
           </tr>
@@ -90,6 +102,6 @@ async function revoke(id: string) {
 </template>
 
 <style scoped>
-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); align-items: end; gap: 18px; }
+form.records { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); align-items: end; gap: 18px; }
 form h2 { grid-column: 1 / -1; }
 </style>

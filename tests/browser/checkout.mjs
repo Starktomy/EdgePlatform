@@ -6,7 +6,7 @@ import { chromium } from 'playwright-core'
 import { buyForward } from './forward.mjs'
 import { exerciseSubscriptions } from './subscription.mjs'
 import { exerciseMachines } from './machines.mjs'
-import { exerciseAccount } from './account.mjs'
+import { exerciseAccount, exerciseCustomers } from './account.mjs'
 
 const read = name => readFileSync(join(process.argv[2], name), 'utf8').trim()
 const [, portal, consoleURL] = read('api.log').match(
@@ -183,6 +183,7 @@ try {
   await click(customer, '退出登录')
   await customer.getByText('登录工作台', { exact: true }).waitFor()
   await exerciseAccount({ customer, browser, portal, user, credentials, click, code, capture })
+  await exerciseCustomers({ employee, user, credentials, click, read, code, capture })
   assert.deepEqual(errors, [])
   console.log('OK  Chromium sandbox payment, grants, contract, receipts, session restore, staff MFA, logout, desktop and mobile')
 } finally {

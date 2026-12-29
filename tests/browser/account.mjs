@@ -28,6 +28,9 @@ export async function exerciseAccount({ customer, browser, portal, user, credent
     await other.getByRole('button', { name: '账户安全' }).waitFor()
     await click(customer, '账户安全')
     await customer.getByText('当前会话').waitFor()
+    await customer.getByLabel('显示名称').fill('Test Customer')
+    await click(customer, '保存资料')
+    await customer.getByText('账户资料已保存。').waitFor()
     await capture(customer, 'EdgeAccount')
     await click(customer, '撤销会话')
     await customer.getByText('已撤销该会话。').waitFor()
@@ -50,4 +53,40 @@ export async function exerciseAccount({ customer, browser, portal, user, credent
   await click(customer, '退出登录')
   await customer.getByText('登录工作台', { exact: true }).waitFor()
   console.log('OK  Chromium recovery, session list, independent browser revocation and password change')
+}
+
+export async function exerciseCustomers({ employee, user, credentials, click, read, code, capture }) {
+  const operator = 'customers@example.test'
+  await credentials(employee, operator, read('staff-password'))
+  await click(employee, '登录')
+  const field = employee.locator('input[name=code]')
+  await field.waitFor()
+  await field.fill(code(operator, 'staff_mfa'))
+  await click(employee, '验证并登录')
+  await employee.getByLabel('查找客户').fill(user)
+  const result = employee.waitForResponse(res => res.url().includes('customers?search='))
+  await click(employee, '查找')
+  await result
+  await click(employee, '管理账户')
+  const panel = employee.getByRole('region', { name: '账户详情' })
+  await panel.getByLabel('显示名称').waitFor()
+  assert.equal(await panel.getByLabel('显示名称').inputValue(), 'Test Customer')
+  await panel.getByLabel('显示名称').fill('Customer Account')
+  await click(panel, '保存资料')
+  await panel.getByText('资料已更新。').waitFor()
+  for (const action of ['暂停登录', '恢复登录', '撤销所有会话']) {
+    await click(panel, action)
+    await panel.getByLabel('操作原因').fill('Account test')
+    await click(panel, '确认' + action)
+    await panel.getByText(action + '操作已完成。').waitFor()
+    if (action === '暂停登录') {
+      await panel.getByText('需手动恢复登录').waitFor()
+      await capture(employee, 'EdgeCustomers')
+    }
+  }
+  await panel.getByText('最近操作').click()
+  assert.equal(await panel.locator('details p').count(), 5)
+  await click(employee, '退出登录')
+  await employee.getByText('员工登录', { exact: true }).waitFor()
+  console.log('OK  Chromium customer directory, profile editing, login suspension, resume and audit history')
 }

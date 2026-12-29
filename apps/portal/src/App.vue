@@ -7,7 +7,7 @@ import AccountSecurity from './AccountSecurity.vue'
 import { passwordProblem } from './password'
 import Workspace from './Workspace.vue'
 
-type Profile = { email: string; csrf_token: string; session_id: string }
+type Profile = { name: string; locale: string; revision: string; email: string; csrf_token: string; session_id: string }
 const profile = ref<Profile>()
 const booting = ref(true)
 const mode = ref<'login' | 'register' | 'recover'>('login')
@@ -48,6 +48,15 @@ function expired() {
 
 async function me() {
   profile.value = await request<Profile>('/api/v1/me')
+}
+
+async function refreshProfile() {
+  error.value = ''
+  try { await me() }
+  catch (err) {
+    if (err instanceof RequestError && err.status === 401) expired()
+    else error.value = message(err)
+  }
 }
 
 onMounted(async () => {
@@ -167,7 +176,7 @@ async function logout() {
       </div>
     </div></header>
     <p v-if="error" class="error wrap" role="alert">{{ error }}</p>
-    <AccountSecurity v-if="security" :csrf="profile.csrf_token" :current="profile.session_id" @expired="expired" @changed="changed"/>
+    <AccountSecurity v-if="security" :csrf="profile.csrf_token" :profile="profile" @refresh="refreshProfile" @expired="expired" @changed="changed"/>
     <Workspace v-else :csrf="profile.csrf_token" @expired="expired"/>
   </template>
 </template>
