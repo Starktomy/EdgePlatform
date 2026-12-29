@@ -13,6 +13,7 @@ type Quota struct {
 	remaining uint64
 	until     int64
 	sealed    bool
+	inFlight  uint64
 }
 
 func NewQuota(units uint64) *Quota {
@@ -28,6 +29,10 @@ func (q *Quota) Remaining() uint64 {
 func (q *Quota) Take(n int) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	return q.takeLocked(n)
+}
+
+func (q *Quota) takeLocked(n int) bool {
 	if n < 0 || uint64(n) > q.remaining || q.sealed || q.until > 0 && time.Now().UnixMilli() >= q.until {
 		return false
 	}
@@ -41,6 +46,44 @@ func (q *Quota) Refund(n int) {
 	if !q.sealed && n > 0 && uint64(n) <= ^uint64(0)-q.remaining {
 		q.remaining += uint64(n)
 	}
+}
+
+// Transfer holds a debit open until its traffic counters have been updated.
+// Each reservation belongs to one I/O call. Do not copy it after creation.
+type Transfer struct {
+	quota    *Quota
+	reserved int
+}
+
+// Reserve also supports unmetered connections with a nil quota. The lock
+// protects the debit, never the rate limiter or network I/O.
+func (q *Quota) Reserve(n int) (Transfer, bool) {
+	if q == nil {
+		return Transfer{}, true
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.takeLocked(n) {
+		return Transfer{}, false
+	}
+	q.inFlight++
+	return Transfer{quota: q, reserved: n}, true
+}
+
+// Finish must follow the counter update. A seal waiting on this operation
+// can then observe both the bytes transferred and the unused reservation.
+func (t *Transfer) Finish(transferred int) {
+	q := t.quota
+	if q == nil {
+		return
+	}
+	t.quota = nil
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if transferred >= 0 && transferred < t.reserved {
+		q.remaining += uint64(t.reserved - transferred)
+	}
+	q.inFlight--
 }
 
 // Install never increases a local balance. A later signed extension can
@@ -64,5 +107,10 @@ func (q *Quota) Seal(until int64, now time.Time) (uint64, bool) {
 		return 0, false
 	}
 	q.sealed = true
+	// Fence new debits immediately. Retry next tick rather than holding
+	// the worker lock while a slow client finishes a write.
+	if q.inFlight != 0 {
+		return 0, false
+	}
 	return q.remaining, true
 }

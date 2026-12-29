@@ -2,7 +2,7 @@ package worker
 
 import (
 	"bytes"
-	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,7 +43,20 @@ func TestGrantReturnAfterFinalUsageAndRestart(t *testing.T) {
 				must(t, sbEchoRoundTrip(c, "echo"))
 				c.Close()
 			}
-			waitActive(t, w, hex.EncodeToString(f.principal), 0)
+			// The client can observe the echo before the server-side Write
+			// records its bytes. These fixtures have no connection limit,
+			// so the admission table does not track their active count.
+			limit := w.quotas[[16]byte(grant.Id)]
+			timeout := time.Now().Add(2 * time.Second)
+			for {
+				if _, ready := limit.Seal(grant.ValidUntilMs, deadline); ready {
+					break
+				}
+				if time.Now().After(timeout) {
+					t.Fatal("transfer did not settle")
+				}
+				time.Sleep(time.Millisecond)
+			}
 			w.mu.Lock()
 			err := w.captureUsageLocked(deadline.Add(200 * time.Millisecond))
 			w.mu.Unlock()
@@ -134,5 +147,64 @@ func TestGrantReturnRetriesDiskFailureAndSkipsUncertainBalances(t *testing.T) {
 	if reopened, err := Open(f.dir, f.target); err == nil {
 		reopened.Close()
 		t.Fatal("lost ledger replenished an existing snapshot")
+	}
+}
+
+type pausedUsageWriter struct {
+	started chan struct{}
+	proceed chan struct{}
+}
+
+func (p pausedUsageWriter) Write(data []byte) (int, error) {
+	close(p.started)
+	<-p.proceed
+	return len(data) / 2, io.ErrShortWrite
+}
+
+func TestGrantReturnWaitsForPartialWriteAccounting(t *testing.T) {
+	f := newFixture(t, "127.0.0.1:18093")
+	w := f.open()
+	plan := f.plan(1, 1, hash(t, "local-test"))
+	grant := plan.Access.Grants[0]
+	applySnapshot(t, w, f.request(plan), control.ResultState_VERIFIED)
+	account := w.config.users["test"]
+	paused := pausedUsageWriter{make(chan struct{}), make(chan struct{})}
+	writer := countingWriter{writer: paused, quota: account.quota, counter: w.usage.counter(usageKeyForAccount(account)), ctx: t.Context()}
+	done := make(chan error, 1)
+	go func() {
+		_, err := writer.Write([]byte("abcd"))
+		done <- err
+	}()
+	select {
+	case <-paused.started:
+	case <-time.After(2 * time.Second):
+		close(paused.proceed)
+		t.Fatal("write did not reserve quota")
+	}
+	deadline := time.UnixMilli(grant.ValidUntilMs)
+	w.mu.Lock()
+	err := w.captureUsageLocked(deadline)
+	w.mu.Unlock()
+	before, readErr := w.usage.pending()
+	close(paused.proceed)
+	must(t, err)
+	must(t, readErr)
+	if <-done != io.ErrShortWrite || len(before) != 0 {
+		t.Fatal("balance was finalized while a debit was outstanding")
+	}
+	w.mu.Lock()
+	err = w.captureUsageLocked(deadline.Add(time.Second))
+	w.mu.Unlock()
+	must(t, err)
+	items, err := w.usage.pending()
+	must(t, err)
+	if len(items) != 2 || items[0].Sequence >= items[1].Sequence {
+		t.Fatal("missing traffic before grant return")
+	}
+	var usage, proof control.UsageLines
+	must(t, proto.Unmarshal(items[0].Payload, &usage))
+	must(t, proto.Unmarshal(items[1].Payload, &proof))
+	if len(usage.Lines) != 1 || usage.Lines[0].DownloadBytes != 2 || len(proof.GrantReturns) != 1 || proof.GrantReturns[0].RemainingUnits != grant.ReservedUnits-2 {
+		t.Fatal("partial transfer billed or refunded incorrectly")
 	}
 }

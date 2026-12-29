@@ -479,27 +479,24 @@ func writeUDPToClient(relay *net.UDPConn, destination *net.UDPAddr, packet []byt
 	if c.ctx.Err() != nil {
 		return false
 	}
-	if quota != nil && !quota.Take(len(packet)) {
+	transfer, ok := quota.Reserve(len(packet))
+	if !ok {
 		return false
 	}
 	if c.rate != nil {
 		if err := c.rate.Wait(c.ctx, len(packet)); err != nil {
-			if quota != nil {
-				quota.Refund(len(packet))
-			}
+			transfer.Finish(0)
 			return false
 		}
 	}
 	n, err := relay.WriteToUDP(packet, destination)
-	if n < len(packet) && quota != nil {
-		quota.Refund(len(packet) - n)
-	}
 	if c.rate != nil && n < len(packet) {
 		c.rate.Refund(len(packet) - n)
 	}
-	if err == nil && c.meter != nil {
+	if c.meter != nil {
 		c.meter.addDownload(n)
 	}
+	transfer.Finish(n)
 	return err == nil && n == len(packet)
 }
 

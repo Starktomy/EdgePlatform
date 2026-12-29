@@ -159,20 +159,16 @@ func writeUDPDatagram(c *connection, quota *limits.Quota, remote io.Writer, payl
 	if err := c.ctx.Err(); err != nil {
 		return err
 	}
-	if quota != nil && !quota.Take(len(payload)) {
+	transfer, ok := quota.Reserve(len(payload))
+	if !ok {
 		return errQuotaExceeded
 	}
 	if err := c.rate.Wait(c.ctx, len(payload)); err != nil {
-		if quota != nil {
-			quota.Refund(len(payload))
-		}
+		transfer.Finish(0)
 		return err
 	}
 	n, err := remote.Write(payload)
 	if n < len(payload) {
-		if quota != nil {
-			quota.Refund(len(payload) - n)
-		}
 		c.rate.Refund(len(payload) - n)
 		if err == nil {
 			err = io.ErrShortWrite
@@ -181,5 +177,6 @@ func writeUDPDatagram(c *connection, quota *limits.Quota, remote io.Writer, payl
 	if c.meter != nil {
 		c.meter.addUpload(n)
 	}
+	transfer.Finish(n)
 	return err
 }

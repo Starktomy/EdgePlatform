@@ -256,29 +256,28 @@ func (c *trackedTCP) Read(p []byte) (int, error) {
 	}
 	n, err := c.Conn.Read(p)
 	if n > 0 {
-		limit := c.tra.limitFor(c.owner)
-		if limit != nil && !limit.Take(n) {
+		transfer, ok := c.tra.limitFor(c.owner).Reserve(n)
+		if !ok {
 			_ = c.Close()
 			return 0, ErrQuotaExceeded
 		}
 		if c.rate != nil {
 			if err = c.rate.Wait(c.ctx, n); err != nil {
-				if limit != nil {
-					limit.Refund(n)
-				}
+				transfer.Finish(0)
 				_ = c.Close()
 				return 0, err
 			}
 		}
 		c.stats.up.Add(uint64(n))
 		c.stats.deltaUp.Add(uint64(n))
+		transfer.Finish(n)
 	}
 	return n, err
 }
 
 func (c *trackedTCP) Write(p []byte) (int, error) {
-	limit := c.tra.limitFor(c.owner)
-	if limit != nil && !limit.Take(len(p)) {
+	transfer, ok := c.tra.limitFor(c.owner).Reserve(len(p))
+	if !ok {
 		_ = c.Close()
 		return 0, ErrQuotaExceeded
 	}
@@ -289,16 +288,11 @@ func (c *trackedTCP) Write(p []byte) (int, error) {
 	} else {
 		n, err = c.Conn.Write(p)
 	}
-	if limit != nil && n < len(p) {
-		limit.Refund(len(p) - n)
-	}
-	if c.rate != nil && n < len(p) {
-		c.rate.Refund(len(p) - n)
-	}
 	if n > 0 {
 		c.stats.down.Add(uint64(n))
 		c.stats.deltaDown.Add(uint64(n))
 	}
+	transfer.Finish(n)
 	return n, err
 }
 
@@ -331,54 +325,49 @@ func (c *trackedUDP) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 		return destination, err
 	}
 	if n := buffer.Len(); n > 0 {
-		limit := c.tra.limitFor(c.owner)
-		if limit != nil && !limit.Take(n) {
+		transfer, ok := c.tra.limitFor(c.owner).Reserve(n)
+		if !ok {
 			_ = c.Close()
 			return M.Socksaddr{}, ErrQuotaExceeded
 		}
 		if c.rate != nil {
 			if err = c.rate.Wait(c.ctx, n); err != nil {
-				if limit != nil {
-					limit.Refund(n)
-				}
+				transfer.Finish(0)
 				_ = c.Close()
 				return M.Socksaddr{}, err
 			}
 		}
 		c.stats.up.Add(uint64(n))
 		c.stats.deltaUp.Add(uint64(n))
+		transfer.Finish(n)
 	}
 	return destination, err
 }
 
 func (c *trackedUDP) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
 	n := buffer.Len()
-	limit := c.tra.limitFor(c.owner)
-	if limit != nil && !limit.Take(n) {
+	transfer, ok := c.tra.limitFor(c.owner).Reserve(n)
+	if !ok {
 		_ = c.Close()
 		return ErrQuotaExceeded
 	}
 	if c.rate != nil {
 		if err := c.rate.Wait(c.ctx, n); err != nil {
-			if limit != nil {
-				limit.Refund(n)
-			}
+			transfer.Finish(0)
 			_ = c.Close()
 			return err
 		}
 	}
 	err := c.PacketConn.WritePacket(buffer, destination)
-	if err != nil && limit != nil {
-		limit.Refund(n)
-	}
-	if err != nil && c.rate != nil {
+	if err != nil {
 		c.rate.Refund(n)
+		transfer.Finish(0)
+		return err
 	}
-	if n > 0 && err == nil {
-		c.stats.down.Add(uint64(n))
-		c.stats.deltaDown.Add(uint64(n))
-	}
-	return err
+	c.stats.down.Add(uint64(n))
+	c.stats.deltaDown.Add(uint64(n))
+	transfer.Finish(n)
+	return nil
 }
 
 func (c *trackedUDP) Close() error {

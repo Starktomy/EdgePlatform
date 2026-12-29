@@ -43,3 +43,32 @@ func TestQuotaSealRejectsRacingChargesAndStaleExtensions(t *testing.T) {
 		t.Fatal("expired grant admitted a transfer")
 	}
 }
+
+func TestQuotaSealWaitsForAllTransfers(t *testing.T) {
+	q := NewQuota(10)
+	until := time.Now().Add(time.Minute)
+	q.Install(10, until.UnixMilli())
+	first, ok := q.Reserve(4)
+	if !ok {
+		t.Fatal("first reservation")
+	}
+	second, ok := q.Reserve(6)
+	if !ok {
+		t.Fatal("second reservation")
+	}
+	if _, ready := q.Seal(until.UnixMilli(), until); ready {
+		t.Fatal("pending quota finalized")
+	}
+	first.Finish(2)
+	first.Finish(0)
+	if _, ok := q.Reserve(1); ok {
+		t.Fatal("admitted new bytes during seal")
+	}
+	if _, ready := q.Seal(until.UnixMilli(), until); ready {
+		t.Fatal("second reservation forgotten")
+	}
+	second.Finish(0)
+	if balance, ready := q.Seal(until.UnixMilli(), until); !ready || balance != 8 {
+		t.Fatalf("balance=%d ready=%v", balance, ready)
+	}
+}

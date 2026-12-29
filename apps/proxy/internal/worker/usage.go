@@ -472,7 +472,8 @@ type countingWriter struct {
 }
 
 func (w countingWriter) Write(p []byte) (int, error) {
-	if w.quota != nil && !w.quota.Take(len(p)) {
+	transfer, ok := w.quota.Reserve(len(p))
+	if !ok {
 		return 0, errQuotaExceeded
 	}
 	var n int
@@ -482,9 +483,6 @@ func (w countingWriter) Write(p []byte) (int, error) {
 	} else {
 		n, err = w.writer.Write(p)
 	}
-	if w.quota != nil && n < len(p) {
-		w.quota.Refund(len(p) - n)
-	}
 	if w.counter != nil {
 		if w.upload {
 			w.counter.addUpload(n)
@@ -492,5 +490,6 @@ func (w countingWriter) Write(p []byte) (int, error) {
 			w.counter.addDownload(n)
 		}
 	}
+	transfer.Finish(n)
 	return n, err
 }
