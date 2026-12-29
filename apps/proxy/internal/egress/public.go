@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"edge.local/platform/contracts/netpolicy"
 )
 
 var ErrDenied = errors.New("destination excluded by egress policy")
@@ -30,39 +32,6 @@ func (s Sources) ForTarget(ip netip.Addr) (netip.Addr, bool) {
 	return source, source.IsValid() && source.Is4() == ip.Is4()
 }
 
-// Conservatively exclude special-purpose space, including translation and
-// transition ranges, even when a more specific allocation is routable.
-// https://www.iana.org/assignments/iana-ipv4-special-registry/
-// https://www.iana.org/assignments/iana-ipv6-special-registry/
-var excluded = func() []netip.Prefix {
-	var result []netip.Prefix
-	for _, network := range []string{
-		"0.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "192.0.0.0/24",
-		"192.0.2.0/24", "192.31.196.0/24", "192.52.193.0/24", "192.88.99.0/24",
-		"192.175.48.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24",
-		"240.0.0.0/4", "168.63.129.16/32", "2001::/23", "2001:db8::/32",
-		"2002::/16", "2620:4f:8000::/48", "3fff::/20",
-	} {
-		result = append(result, netip.MustParsePrefix(network))
-	}
-	return result
-}()
-
-func publicIP(ip netip.Addr) bool {
-	if ip.Zone() != "" || ip.Is4In6() || !ip.IsGlobalUnicast() || ip.IsPrivate() {
-		return false
-	}
-	if ip.Is6() && ip.As16()[0]&0xe0 != 0x20 {
-		return false
-	}
-	for _, prefix := range excluded {
-		if prefix.Contains(ip) {
-			return false
-		}
-	}
-	return true
-}
-
 func localAddresses() (map[netip.Addr]bool, error) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
@@ -77,29 +46,6 @@ func localAddresses() (map[netip.Addr]bool, error) {
 		result[prefix.Addr().Unmap()] = true
 	}
 	return result, nil
-}
-
-func dnsName(host string) bool {
-	if len(host) > 253 || !strings.Contains(host, ".") {
-		return false
-	}
-	for _, suffix := range []string{".localhost", ".local", ".internal", ".home.arpa", ".onion", ".invalid"} {
-		if strings.HasSuffix(host, suffix) {
-			return false
-		}
-	}
-	for _, label := range strings.Split(host, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-		for _, ch := range label {
-			if !(ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '-') {
-				return false
-			}
-		}
-	}
-	last := host[strings.LastIndexByte(host, '.')+1:]
-	return strings.Trim(last, "0123456789") != ""
 }
 
 type lookupIP func(context.Context, string, string) ([]netip.Addr, error)
@@ -120,7 +66,7 @@ func (s Sources) resolve(ctx context.Context, address string, lookup lookupIP, l
 		ips = []netip.Addr{ip}
 	} else {
 		name := strings.TrimSuffix(strings.ToLower(host), ".")
-		if !dnsName(name) || strings.HasPrefix(address, "[") {
+		if !netpolicy.DNSName(name) || strings.HasPrefix(address, "[") {
 			return nil, ErrDenied
 		}
 		answers, err := lookup(ctx, "ip", name+".")
@@ -134,7 +80,7 @@ func (s Sources) resolve(ctx context.Context, address string, lookup lookupIP, l
 	}
 	var result []netip.AddrPort
 	for _, ip := range ips {
-		if !publicIP(ip) || local[ip] || ip == s.IPv4 || ip == s.IPv6 {
+		if !netpolicy.PublicIP(ip) || local[ip] || ip == s.IPv4 || ip == s.IPv6 {
 			return nil, ErrDenied
 		}
 		if _, ok := s.ForTarget(ip); ok {
