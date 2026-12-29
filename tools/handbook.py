@@ -10,7 +10,7 @@ pages = []
 links = {}
 def add(key, title, content, kind='设计', path=None):
     if path:
-        links[path] = key
+        links.setdefault(path, key)
     pages.append([key, title, content, kind, path])
 
 arch = (root/'docs/architecture.md').read_text()
@@ -42,6 +42,10 @@ for key,title,path in [
         ('review','2026-12-28 全流程审查','docs/review-2026-12-28.md'),
         ('development','本地运行与验收','docs/development.md'),
         ('deployment','EdgeAPI 对等副本部署','deploy/README.md'),
+        ('docker','EdgeAPI 容器部署','deploy/docker/edge-api/README.md'),
+        ('node-install','EdgeNode 安装与升级','deploy/edge-node.README.md'),
+        ('updates','签名自动更新','deploy/updates.md'),
+        ('live-routing','BuyVM 与 DartNode 联合验收','docs/live-routing-2026-12-29.md'),
         ('proxy','代理调用与性能','docs/spec/proxy.md'),
         ('cdn-dev','CDN 开发版运行手册','apps/cdn/README.md'),
         ('cdn-openflare','CDN 全链路与缺口','docs/spec/cdn-openflare.md'),
@@ -67,7 +71,10 @@ add('migrations', '数据库增量迁移', '\n'.join(migrations), '数据字典'
 for file in sorted((root/'contracts/proto').glob('*.proto')):
     add('proto-'+file.stem,file.name,'# '+file.name+'\n\n~~~proto\n'+file.read_text()+'\n~~~','设备协议',str(file.relative_to(root)))
 for file in ['apps/proxy/internal/engine/engine.go','contracts/policy/proxy.go','db/schema.sql','docs/reference/proxybench/results.csv','docs/reference/proxybench/run.sh']:
-    add(Path(file).stem,Path(file).name,'# '+Path(file).name+'\n\n~~~\n'+(root/file).read_text()+'\n~~~','附录',file)
+    key = 'proxy-policy' if file == 'contracts/policy/proxy.go' else Path(file).stem
+    add(key,Path(file).name,'# '+Path(file).name+'\n\n~~~\n'+(root/file).read_text()+'\n~~~','附录',file)
+if len({page[0] for page in pages}) != len(pages):
+    raise ValueError('duplicate handbook chapter ID')
 parts=[]
 nav=[]
 last=''
@@ -79,8 +86,13 @@ for key,title,content,kind,path in pages:
     rendered=markdown.markdown(content,extensions=['tables','fenced_code'])
     if path:
         def rewrite(m):
-            target=(root/path).parent/m[1]
-            return 'href="#'+links[str(target.resolve().relative_to(root))]+'"'
+            target = (root/path).parent / m[1].split('#', 1)[0]
+            relative = target.resolve(strict=True).relative_to(root).as_posix()
+            if relative in links:
+                return 'href="#' + links[relative] + '"'
+            # Source files and directories in the development index are
+            # available beside the generated handbook in the checkout.
+            return 'href="../' + html.escape(relative, quote=True) + '"'
         rendered=re.sub(r'href="((?!https?://|#)[^"]+)"',rewrite,rendered)
     rendered=rendered.replace('<table>','<div class="table"><table>').replace('</table>','</table></div>')
     if key=='http':
