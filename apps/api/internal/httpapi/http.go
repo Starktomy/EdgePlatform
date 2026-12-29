@@ -161,6 +161,15 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "GET /api/v1/admin/proxy/usage", true, proxyStaff(s.adminProxyUsage))
 		}
 		if s.Support != nil {
+			s.route(routes, "GET /api/v1/admin/notices", true, s.adminPublications(support.Notice))
+			s.route(routes, "POST /api/v1/admin/notices", true, s.publishArticle(support.Notice))
+			s.route(routes, "DELETE /api/v1/admin/notices/{id}", true, s.withdrawArticle(support.Notice))
+			s.route(routes, "GET /api/v1/admin/knowledge", true, s.adminPublications(support.Knowledge))
+			s.route(routes, "POST /api/v1/admin/knowledge", true, s.publishArticle(support.Knowledge))
+			s.route(routes, "DELETE /api/v1/admin/knowledge/{id}", true, s.withdrawArticle(support.Knowledge))
+			s.route(routes, "GET /api/v1/admin/notifications", true, s.adminPublications(support.Notification))
+			s.route(routes, "POST /api/v1/admin/notifications", true, s.publishArticle(support.Notification))
+			s.route(routes, "DELETE /api/v1/admin/notifications/{id}", true, s.withdrawArticle(support.Notification))
 			s.route(routes, "GET /api/v1/admin/tickets", true, supportStaff(s.adminTickets))
 			s.route(routes, "GET /api/v1/admin/tickets/{id}", true, supportStaff(s.adminTicket))
 			s.route(routes, "POST /api/v1/admin/tickets/{id}/messages", true, supportStaff(s.adminTicketMessage))
@@ -243,6 +252,11 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "GET /api/v1/projects/{project}/proxy/usage", true, s.projectProxyUsage)
 		}
 		if s.Support != nil {
+			s.route(routes, "GET /api/v1/public/knowledge", false, s.knowledge)
+			s.route(routes, "GET /api/v1/me/notices", true, s.inbox)
+			s.route(routes, "POST /api/v1/me/notices/{id}/reads", true, s.markRead)
+			s.route(routes, "GET /api/v1/me/notification-preferences", true, s.notificationPreferences)
+			s.route(routes, "POST /api/v1/me/notification-preferences", true, s.setNotificationPreferences)
 			s.route(routes, "GET /api/v1/projects/{project}/tickets", true, s.tickets)
 			s.route(routes, "POST /api/v1/projects/{project}/tickets", true, s.createTicket)
 			s.route(routes, "GET /api/v1/projects/{project}/tickets/{id}", true, s.ticket)

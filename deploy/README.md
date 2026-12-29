@@ -257,7 +257,9 @@ edge-node run --state /var/lib/edge-node
 
 ## 滚动更新与回退
 
-**当前数据库版本为 013。** 迁移 `013_customer_operations.sql` 为账户增加资料版本、暂停截止时间和变更记录。通过 `edge-api create-staff --role customers` 分配独立客户管理员，已有员工权限保持不变。各副本每 10 秒检查一次到期暂停，每次最多恢复 100 个账户。恢复后必须重新登录。
+**当前数据库版本为 014。** 迁移 `014_support_publications.sql` 保存公告、知识库和站内信正文、作者、撤回记录与客户已读回执。发布时间和截止时间按数据库 UTC 时间判断。为 `support` 角色分配权限时，请注意该角色可向所有客户发布公告和公开发布知识库。
+
+迁移 `013_customer_operations.sql` 为账户增加资料版本、暂停截止时间和变更记录。通过 `edge-api create-staff --role customers` 分配独立客户管理员，已有员工权限保持不变。各副本每 10 秒检查一次到期暂停，每次最多恢复 100 个账户。恢复后必须重新登录。
 
 迁移 `012_customer_security_mail.sql` 增加找回密码、改密提醒邮件队列和会话索引。各副本共用网站密钥，独立领取邮件并通过配置的 TLS 中继发送。找回码有效期 5 分钟，同一邮箱每个自然分钟最多申请一次，每个验证码最多试错 5 次。更换网站密钥会使旧验证码失效。队列只保存校验摘要，发送失败可由另一副本重试。中继接收后进程崩溃可能重复发信，验证码只能使用一次。可用 `SELECT purpose,state,COUNT(*) FROM customer_security_mail GROUP BY purpose,state` 监测积压和失败。
 

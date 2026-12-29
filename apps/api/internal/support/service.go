@@ -1,4 +1,4 @@
-// Package support implements project-scoped customer support tickets.
+// Package support manages project tickets, publications and customer inboxes.
 package support
 
 import (
@@ -106,13 +106,21 @@ func authorizeCustomerProject(ctx context.Context, tx *sql.Tx, userID, projectID
 }
 
 func authorizeStaff(ctx context.Context, tx *sql.Tx, actor string) error {
+	return checkStaff(ctx, tx, actor, false)
+}
+
+func checkStaff(ctx context.Context, tx *sql.Tx, actor string, lock bool) error {
 	if !validID(actor) {
 		return ErrDenied
 	}
 	var ok int
-	err := tx.QueryRowContext(ctx, `SELECT 1 FROM staff_roles r JOIN identities i ON i.id=r.identity_id AND i.audience=r.audience
+	query := `SELECT 1 FROM staff_roles r JOIN identities i ON i.id=r.identity_id AND i.audience=r.audience
  WHERE r.identity_id=UNHEX(?) AND r.audience='staff' AND r.role_key IN ('support','ops') AND r.scope_id=UNHEX(REPEAT('00',16))
- AND i.state='active' AND (r.valid_until IS NULL OR r.valid_until>UTC_TIMESTAMP(6))`, actor).Scan(&ok)
+ AND i.state='active' AND (r.valid_until IS NULL OR r.valid_until>UTC_TIMESTAMP(6)) LIMIT 1`
+	if lock {
+		query += " FOR UPDATE"
+	}
+	err := tx.QueryRowContext(ctx, query, actor).Scan(&ok)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrDenied
 	}
@@ -331,6 +339,11 @@ func addMessageTx(ctx context.Context, tx *sql.Tx, senderID, ticketID, audience,
 	if _, err := tx.ExecContext(ctx, `INSERT INTO ticket_messages(id,ticket_id,sender_id,audience,content_ref,sent_at)
  VALUES(UNHEX(?),UNHEX(?),UNHEX(?),?,?,UTC_TIMESTAMP(6))`, messageID, ticketID, senderID, audience, []byte(content)); err != nil {
 		return err
+	}
+	if audience == "staff" {
+		if err = notifyReply(ctx, tx, senderID, ticketID); err != nil {
+			return err
+		}
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,assigned_to=IF(?='staff',COALESCE(assigned_to,UNHEX(?)),assigned_to)
  WHERE id=UNHEX(?) AND state=?`, next, audience, senderID, ticketID, state)

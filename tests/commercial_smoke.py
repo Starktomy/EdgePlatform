@@ -43,6 +43,7 @@ def exercise_accounts(directory, console, browser, code, a, b, finance):
     assert a.request(path + '/closures', {})['state'] == 'closed'
     assert support.request(admin + '/closures', {})['state'] == 'closed'
     a.request(path + '/messages', dict(message='late'), want=409)
+    exercise_publications(support, finance, a, b, browser(a.origin))
     support.logout()
     print('OK  Organization owner protection, project access revocation, staff MFA and ticket replies')
 
@@ -158,3 +159,51 @@ def exercise_customer_ops(directory, console, browser, code, register, finance):
     customer.logout()
     operator.logout()
     print('OK  Customer directory isolation, profile versions, recovery, staff revocation and suspension')
+
+
+def exercise_publications(support, finance, customer, other, guest):
+    prefs = '/me/notification-preferences'
+    notices = '/me/notices'
+    replies = customer.request(notices)['items']
+    assert len(replies) == 1 and replies[0]['kind'] == 'ticket_reply'
+    assert 'Resolved' not in replies[0]['text']
+    assert customer.request(prefs) == {'ticket_reply': True}
+    customer.request(prefs, {'ticket_reply': False})
+    assert customer.request(prefs) == {'ticket_reply': False}
+    assert other.request(notices)['items'] == []
+    guest.request(notices, want=401)
+    guest.request('/public/knowledge')
+    paths = ('/admin/notices', '/admin/knowledge', '/admin/notifications')
+    for path in paths:
+        finance.request(path, want=403)
+        finance.request(path, {}, want=403)
+        assert support.request(path)['items'] == []
+    updates, guides, messages = paths
+    content = dict(title='Maintenance', text='Notice content', locale='en')
+    notice = support.request(updates, content, key='announcement')['resource_id']
+    assert support.request(updates, content, key='announcement')['resource_id'] == notice
+    support.request(updates, dict(content, title='Changed'), key='announcement', want=409)
+    guide = dict(content, title='Help', category='Billing')
+    old = support.request(guides, guide)['resource_id']
+    new = support.request(guides, dict(guide, title='Guide', replaces=old))['resource_id']
+    result, = guest.request('/public/knowledge?search=billing')['items']
+    assert result['id'] == new and result['revision'] == '2' and 'author_id' not in result
+    assert len(support.request(guides)['items']) == 2
+    private = support.request(messages, dict(content, customer_id=customer.profile()['id']))['resource_id']
+    assert support.request(messages)['items'][0]['customer_id'] == customer.profile()['id']
+    other.request(notices + '/' + private + '/reads', {}, want=404)
+    assert {x['id'] for x in other.request(notices)['items']} == {notice}
+    for _ in range(2):
+        customer.request(notices + '/' + notice + '/reads', {})
+    assert 'read_at' not in other.request(notices)['items'][0]
+    inbox = customer.request(notices + '?limit=1')
+    assert inbox['items'][0]['id'] == private and 'customer_id' not in inbox['items'][0]
+    entry = customer.request(notices + '?cursor=' + inbox['next_cursor'])['items'][0]
+    assert entry['id'] == notice and entry['read_at']
+    other.request(notices + '?cursor=' + inbox['next_cursor'], want=400)
+    for path, item in zip(paths, (notice, new, private)):
+        support.request(path + '/' + item, method='DELETE', want=428)
+        support.request(path + '/' + item, method='DELETE', headers={'If-Match': '*'})
+    assert customer.request(notices)['items'] == replies
+    assert guest.request('/public/knowledge')['items'] == []
+    print('OK  Public knowledge revisions, private notifications, receipts, ticket preferences and withdrawal')

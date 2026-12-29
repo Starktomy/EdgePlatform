@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,6 +101,25 @@ func TestTicketLifecycleAndAuthorization(t *testing.T) {
 	replied, err := service.AddStaffMessage(ctx, staff, created.ID, "reply", "We are checking")
 	if err != nil || replied.State != "waiting_customer" || replied.AssignedTo != staff || len(replied.Messages) != 3 {
 		t.Fatalf("staff reply = %+v, %v", replied, err)
+	}
+	if _, err = service.AddStaffMessage(ctx, staff, created.ID, "reply", "We are checking"); err != nil {
+		t.Fatal(err)
+	}
+	inbox, err := service.Inbox(ctx, customer, "", 10)
+	if err != nil || len(inbox) != 1 || inbox[0].Kind != ticketReply || strings.Contains(inbox[0].Text, "We are checking") {
+		t.Fatalf("incorrect inbox delivery after replay: %v", err)
+	}
+	if enabled, err := service.TicketNotifications(ctx, customer); err != nil || !enabled {
+		t.Fatal("missing default preference")
+	}
+	if err = service.SetTicketNotifications(ctx, customer, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = service.AddStaffMessage(ctx, staff, created.ID, "reply-2", "Another reply"); err != nil {
+		t.Fatal(err)
+	}
+	if inbox, err = service.Inbox(ctx, customer, "", 10); err != nil || len(inbox) != 1 {
+		t.Fatal("opted-out customer received a ticket reply alert")
 	}
 	if _, err = service.AdminDetail(ctx, outsider, created.ID); !errors.Is(err, ErrDenied) {
 		t.Fatalf("non-support admin detail = %v", err)
