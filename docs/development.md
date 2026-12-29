@@ -116,7 +116,7 @@ make check test
 make integration
 ~~~
 
-- `make check` 同时校验 Go 路由、OpenAPI 的 `x-implementation: local` 和权限清单中的“本地已实现”标记。当前共有 191 个本地已接入操作。HTTPS 验收也覆盖权限拒绝和无效输入分支。
+- `make check` 同时校验 Go 路由、OpenAPI 的 `x-implementation: local` 和权限清单中的“本地已实现”标记。当前共有 195 个本地已接入操作。HTTPS 验收也覆盖权限拒绝和无效输入分支。
 - `make smoke` 在临时端口启动两站，校验证书并对照 OpenAPI 检查响应，覆盖客户和多个员工角色、跨租户拒绝、6 个并发下单请求、6 个并发付款请求、组合订单履约、合同、权益、交易流水、分页、会话隔离及注销。设备测试启动实际的 EdgeNode，覆盖令牌重签、注册、换钥、离线探测、心跳、撤销和回执。脚本核对进程路径与参数后终止持有会话的完整 EdgeAPI 副本，验证另一副本继续处理原会话、分页、重复付款和新订单，节点重连并完成新探测。
 - 同一次验收通过真实的 HTTP 和 SOCKS5 连接检查正向代理。覆盖项目隔离、控制进程重启期间的 SOCKS5 租约、重连后 HTTP 接入、换密后切断旧连接和撤销后拒绝访问。公网出口集成测试额外覆盖 IPv4/IPv6 TCP、SOCKS5 UDP、VLESS TCP/UDP 和指定源地址。
 - `make integration` 包含建表与约束检查、`make smoke`、身份、订单、设备证书和控制会话的真实数据库竞态测试。测试通过 `TEST_DB_SOCKET` 连接隔离实例，使用可建库的本地 root。每组测试使用独立的随机库并清理。
@@ -182,7 +182,7 @@ CHROME_PATH=/path/to/chromium make browser
 | `make portal-steering-smoke` | 在浏览器中验证 DNSPod 和 Bunny 的凭据录入、区域规则、移动端布局及停用清理 | 使用本地模拟接口，依赖门户和浏览器测试包，通过 `CHROME_PATH` 指定 Chromium |
 | `make cdn-check` | Rust 格式、Clippy 和单元测试 | Rust / Cargo 1.93+ 及 [CDN 构建依赖](../apps/cdn/README.md) |
 | `bash tests/worker_isolation.sh` | 临时 systemd 服务验证四类工作进程只能访问各自的状态目录，BIRD 配置只读 | Linux、systemd、root、nobody 用户，自动清理独立测试目录 |
-| `make cdn-smoke` | 真实 Rust 进程、HTTPS 回源、缓存、WAF、清理、预热、用量和访问日志回传 | `smoke` 环境、CDN 构建依赖、支持 HTTP/2 的 curl、Python 3.12+、网络命名空间权限、iproute2 和 util-linux |
+| `make cdn-smoke` | 真实 Rust 进程、HTTPS 回源、缓存、HTTP/1.1 和 HTTP/2 正文重放、WAF 事件与规则计数、清理预热、用量和访问日志回传 | `smoke` 环境、CDN 构建依赖、支持 HTTP/2 的 curl、Python 3.12+、网络命名空间权限、iproute2 和 util-linux |
 | `make routing-delivery-smoke` | 双端审批和回执、WireGuard 上的 iBGP、停掉 EdgeNode 后的转发、API 接管和 BFD 撤路 | `replica-smoke` 环境和下方隔离网络条件 |
 | `make routing-integration` | BIRD 配置、双栈 eBGP、BFD 撤路和内核 WireGuard | 仅限隔离实验环境，需要网络命名空间权限、BIRD 2、birdc、iproute2 和 util-linux |
 
@@ -236,3 +236,9 @@ Release 摘要用于校验文件。自动更新使用单独的 Ed25519 签名、
 | 追溯 Xboard 需求 | [路由映射](reference/xboard-routes.csv) · [设置映射](reference/xboard-settings.csv) |
 
 数据库 v1 基线已锁定，后续结构变更需要新增版本化迁移并运行 `make generate`。修改 `contracts/proto` 后运行 `make proto`，再用 `make check` 校验。运行 `make docs` 可生成离线手册 `dist/edge-platform.html`。
+
+## WAF 验收补充
+
+- `make browser` 使用隔离的 API 和 MariaDB，验证员工创建模板及桌面、手机界面。`make portal-steering-smoke` 使用本地 HTTP 模拟数据，验证客户选择模板、查看历史事件、翻页和保存绑定。
+- `make cdn-check` 覆盖验证码的一次性提交、Cookie 范围、后续拦截、组合条件、JSON 重复键和限流窗口。`make cdn-smoke` 通过隔离源站核对允许请求按原字节到达、拒绝原因和两端统计。
+- 可选地准备 [MaxMind 测试数据](https://github.com/maxmind/MaxMind-DB/tree/main/test-data)中的 `GeoIP2-City-Test.mmdb`、`GeoIP2-Country-Test.mmdb` 和 `GeoLite2-ASN-Test.mmdb`。把 `EDGE_TEST_MMDB` 指向该目录，执行 `cargo test --locked --manifest-path apps/cdn/Cargo.toml -- --include-ignored`。测试数据只用于本地验证，禁止作为生产地址库。

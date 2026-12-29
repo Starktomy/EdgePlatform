@@ -92,6 +92,22 @@ device-only configuration. Existing BIRD configuration is checked in place.
 | `proxy` | `proxy.env` with `EDGE_PROXY_ARGS=--allow-target 127.0.0.1:18080` for an isolated origin. Use `EDGE_PROXY_ARGS=--public-egress` only on an approved outbound node |
 | `cdn` | `cdn.env` with `EDGE_CDN_ARGS=--machine MACHINE_HEX --listen 192.0.2.10:443 --allow-origin YOUR_PUBLIC_ORIGIN_IP:80`. Replace both addresses and the machine ID. Only use approved public origins on other hosts. Private, local, mapped and special-purpose addresses prevent worker startup |
 
+For country and subdivision rules append `--geo-mmdb /usr/share/GeoIP/GeoLite2-City.mmdb`
+to `EDGE_CDN_ARGS`. A Country database works for country rules alone.
+ASN rules require `--asn-mmdb /usr/share/GeoIP/GeoLite2-ASN.mmdb`.
+Supply and maintain these files on every selected CDN host. They are optional
+unless a published policy uses the corresponding matcher. The service user
+needs read access outside the masked `/etc/edge-node` directory. Restart
+`edge-cdn` after refreshing the files. A missing required database prevents
+activation of the new snapshot.
+
+Upgrade the API to migration 020, then the controller and CDN worker, before
+republishing sites to collect WAF events. Limits and browser clearance are
+local to the worker. Keep a browser on one worker while it completes a
+challenge. Review body rules in observe mode before enforcing them. Enforcing
+rules that require inspection reject compressed, unknown-length and oversized
+bodies. The inspection budget is 64 KiB.
+
 Set the initial comma-separated worker list, for example `router` or
 `proxy,cdn`. Omit it for a controller alone. The installer writes
 `node.env` once. An existing file takes precedence and must use the standard

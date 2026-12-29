@@ -124,7 +124,7 @@ EdgeAPI 把表单编译为有版本的条件和动作。精确匹配用索引，
 
 回源连接池按租户隔离范围、目标、协议、Host、TLS 名称和信任配置复用，限制活动连接和空闲数量。新连接与故障切换只拨已校验的地址，保留正确的 Host、SNI 和证书校验。默认禁止私网、管理地址、元数据地址以及回到平台自身的循环。探测和重定向执行相同限制，参见 [OWASP 回源地址防护建议](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)。仅对可安全重放的无正文读请求做有界重试，并核对 [Pingora 的重试回调](https://docs.rs/pingora-proxy/0.9.1/pingora_proxy/trait.ProxyHttp.html#method.fail_to_connect) 与业务预算共用一次计数。
 
-WAF 优先独立评估 [zentinel-modsec](https://github.com/zentinelproxy/zentinel-modsec/blob/5ff7540236bf1bac277062a058ba1c5af0a35fb6/README.md) 与 OWASP CRS，核对实际支持的指令、阶段和回归样例。用经授权脱敏的业务样本比较误报、CPU 与内存。平台按版本发布受管规则包。项目例外限定规则、路径、原因和期限。限制解压前后字节、处理时间及节点并发。明确区分节点本地速率与全局套餐配额。
+当前使用[内置 v1 特征与结构化规则](../../apps/cdn/README.md#waf-规则与生效顺序)，正文检查上限 64 KiB。扩展规则集时可独立评估 [zentinel-modsec](https://github.com/zentinelproxy/zentinel-modsec/blob/5ff7540236bf1bac277062a058ba1c5af0a35fb6/README.md) 与 OWASP CRS，核对实际支持的指令、阶段和回归样例。用经授权脱敏的业务样本比较误报、CPU 与内存。平台按版本发布受管规则包。项目例外限定规则、路径、原因和期限。限制解压前后字节、处理时间及节点并发。明确区分节点本地速率与全局套餐配额。
 
 ## 5. 缓存与清理
 
