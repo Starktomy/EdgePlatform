@@ -17563,6 +17563,11 @@
           "auto_renew": {
             "type": "boolean"
           },
+          "renewal_amount_minor": {
+            "type": "string",
+            "description": "Monthly CNY renewal price for this individual contract in minor units.",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
           "price_id": {
             "type": "string",
             "pattern": "^[a-f0-9]{32}$"
@@ -20153,7 +20158,8 @@
             "type": "string",
             "format": "password",
             "writeOnly": true,
-            "minLength": 1,
+            "pattern": "^pm_[a-zA-Z0-9_]+$",
+            "minLength": 4,
             "maxLength": 128
           },
           "price_id": {

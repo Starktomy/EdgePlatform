@@ -7,14 +7,15 @@ import (
 )
 
 type Contract struct {
-	ID          string `json:"id"`
-	ProjectID   string `json:"project_id"`
-	OrderID     string `json:"order_id"`
-	PlanVersion string `json:"plan_version"`
-	State       string `json:"state"`
-	ExpiresAt   string `json:"expires_at,omitempty"`
-	AutoRenew   bool   `json:"auto_renew"`
-	PriceID     string `json:"price_id,omitempty"`
+	ID                 string `json:"id"`
+	ProjectID          string `json:"project_id"`
+	OrderID            string `json:"order_id"`
+	PlanVersion        string `json:"plan_version"`
+	State              string `json:"state"`
+	ExpiresAt          string `json:"expires_at,omitempty"`
+	AutoRenew          bool   `json:"auto_renew"`
+	PriceID            string `json:"price_id,omitempty"`
+	RenewalAmountMinor string `json:"renewal_amount_minor,omitempty"`
 }
 
 type Right struct {
@@ -69,13 +70,13 @@ func (s *Service) ContractsPage(ctx context.Context, userID, orgID, after string
  CASE WHEN c.state='active' AND c.valid_until<=UTC_TIMESTAMP(6) THEN 'expired' ELSE c.state END,
  COALESCE(DATE_FORMAT(c.valid_until,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
  EXISTS(SELECT 1 FROM renewal_mandates rm WHERE rm.contract_id=c.id AND rm.revoked_at IS NULL),
- COALESCE((SELECT LOWER(HEX(pr.id)) FROM prices pr WHERE pr.plan_version=c.plan_version
- AND pr.period_key='month' AND pr.currency='CNY' ORDER BY pr.amount_minor,pr.id LIMIT 1),'')
+ COALESCE(LOWER(HEX(pr.id)),''),COALESCE(CAST(pr.amount_minor AS CHAR),'')
  FROM contracts c JOIN order_items i ON i.id=c.original_item AND i.project_id=c.project_id
  JOIN orders o ON o.id=i.order_id AND o.project_id=i.project_id
+ LEFT JOIN prices pr ON pr.plan_version=c.plan_version AND pr.period_key='month' AND pr.currency='CNY'
  WHERE o.org_id=UNHEX(?) AND (?='' OR c.id>UNHEX(?)) ORDER BY c.id LIMIT ?`, orgID, after, after, limit+1)
 	return collectRows(rows, err, func(c *Contract) []any {
-		return []any{&c.ID, &c.ProjectID, &c.OrderID, &c.PlanVersion, &c.State, &c.ExpiresAt, &c.AutoRenew, &c.PriceID}
+		return []any{&c.ID, &c.ProjectID, &c.OrderID, &c.PlanVersion, &c.State, &c.ExpiresAt, &c.AutoRenew, &c.PriceID, &c.RenewalAmountMinor}
 	})
 }
 

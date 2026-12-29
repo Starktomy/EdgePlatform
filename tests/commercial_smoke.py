@@ -51,7 +51,8 @@ def exercise_billing(a, finance, order_id):
     contract = next(item for item in a.request(a.org + '/contracts')['items'] if item['order_id'] == order_id)
     base = a.org + '/contracts/' + contract['id']
     quote = a.request(base + '/renewals', dict(price_id=contract['price_id']))
-    assert int(quote['amount_minor']) > 0
+    assert quote['amount_minor'] == contract['renewal_amount_minor']
+    assert 0 < int(quote['amount_minor']) < int(a.request(a.org + '/orders/' + order_id)['amount_minor'])
     a.request(base + '/renewal-mandates', {}, want=400)
     a.request(base, {}, method='PATCH', headers={'If-Match': '*'}, want=400)
     a.request(base, dict(auto_renew=False), method='PATCH', headers={'If-Match': '*'})

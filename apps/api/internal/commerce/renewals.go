@@ -63,7 +63,7 @@ type renewalPaymentRef struct {
 func (s *Service) ConfigureRenewalMandate(ctx context.Context, userID, orgID, contractID, key, channelID,
 	paymentMethod, priceID string, maxMinor int64) (RenewalMandate, error) {
 	if !validID(contractID) || !validKey(key) || !validID(channelID) || !validID(priceID) || maxMinor <= 0 ||
-		!validExternalRef(paymentMethod) {
+		!stripeResourceID(paymentMethod, "pm_") {
 		return RenewalMandate{}, ErrInvalid
 	}
 	tx, _, err := s.begin(ctx, userID, orgID, true, true)

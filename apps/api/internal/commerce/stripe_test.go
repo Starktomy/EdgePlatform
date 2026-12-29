@@ -438,6 +438,10 @@ func runAutoRenewal(t *testing.T, scenario string) {
 		t.Fatal(err)
 	}
 	amount, _ := strconv.ParseInt(quote.AmountMinor, 10, 64)
+	if _, err := svc.ConfigureRenewalMandate(ctx, user, org, contractID, "invalid-reference",
+		channel.ID, "unrelated-input", priceID, amount); !errors.Is(err, ErrInvalid) || customers.Load() != 0 {
+		t.Fatalf("invalid method reference reached provider: %v", err)
+	}
 	mandate, err := svc.ConfigureRenewalMandate(ctx, user, org, contractID, "renewal-mandate",
 		channel.ID, "pm_renew_test", priceID, amount)
 	if err != nil || !mandate.AutoRenew || customers.Load() != 1 {

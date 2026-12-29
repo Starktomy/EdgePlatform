@@ -106,6 +106,26 @@ try {
   assert.equal(await customer.getByRole('button', { name: '去支付' }).count(), 0)
   await capture(customer, 'EdgePortal')
 
+  // Simulate another order page and a test channel. The mandate must use
+  // the live contract price even when the original purchase is off-page.
+  await customer.route('**/organizations/*/orders', route => route.fulfill({ json: { items: [] } }), { times: 1 })
+  const stripe = { provider: 'stripe', name: 'Stripe Test', id: '7'.repeat(32) }
+  await customer.route('**/organizations/*/payment-methods', route => route.fulfill({ json: { items: [stripe] } }), { times: 1 })
+  await customer.route('**/contracts/*/renewal-mandates', route => route.fulfill({ json: {} }), { times: 1 })
+  await customer.reload()
+  await click(customer, '开启自动续费')
+  await customerOrders.getByText('暂无订单').waitFor()
+  const mandateDialog = customer.getByRole('dialog', { name: '开启自动续费' })
+  await mandateDialog.getByText(/29\.00/).waitFor()
+  await mandateDialog.getByLabel('Stripe 支付方式引用').fill('pm_local_fixture')
+  const mandate = customer.waitForRequest(req => req.url().endsWith('/renewal-mandates'))
+  await click(mandateDialog, '确认开启')
+  assert.equal((await mandate).postDataJSON().max_minor, '2900')
+  await mandateDialog.waitFor({ state: 'hidden' })
+  await customer.reload()
+  await customerOrders.getByText(order).waitFor()
+  console.log('OK  Chromium unresolved checkout and per-contract cap with simulated Stripe responses')
+
   const employee = await open(consoleURL)
   const staff = 'finance@example.test'
   await credentials(employee, staff, read('staff-password'))
