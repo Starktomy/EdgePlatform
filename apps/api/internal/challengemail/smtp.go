@@ -73,12 +73,20 @@ func newSender(c Config, roots *x509.CertPool) (func(context.Context, string, st
 		switch purpose {
 		case "register":
 			action = "客户注册"
+		case "recover":
+			action = "客户找回密码"
+		case "password_changed":
+			action = "账户密码已修改"
 		case "staff_mfa":
 			action = "员工登录"
 		default:
 			return errors.New("unknown verification purpose")
 		}
-		if !mailbox(to) || len(code) != 6 || strings.Trim(code, "0123456789") != "" {
+		validCode := len(code) == 6 && strings.Trim(code, "0123456789") == ""
+		if purpose == "password_changed" {
+			validCode = code == ""
+		}
+		if !mailbox(to) || !validCode {
 			return errors.New("invalid verification mail")
 		}
 
@@ -155,15 +163,25 @@ func deliver(conn net.Conn, host string, auth smtp.Auth, from, to, action, code 
 
 func writeMessage(w io.Writer, from, to, action, code string) error {
 	_, domain, _ := strings.Cut(from, "@")
+	subject := "EdgePlatform " + action
+	if code != "" {
+		subject += "验证码"
+	}
 	_, err := fmt.Fprintf(w, "Date: %s\r\nMessage-ID: <%s@%s>\r\nFrom: EdgePlatform <%s>\r\nTo: <%s>\r\n"+
 		"Subject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n"+
 		"Content-Transfer-Encoding: quoted-printable\r\n\r\n",
 		time.Now().UTC().Format(time.RFC1123Z), rand.Text(), domain, from, to,
-		mime.QEncoding.Encode("UTF-8", "EdgePlatform "+action+"验证码"))
+		mime.QEncoding.Encode("UTF-8", subject))
 	if err != nil {
 		return err
 	}
 	body := quotedprintable.NewWriter(w)
+	if code == "" {
+		if _, err = fmt.Fprint(body, "你的 EdgePlatform 账户密码已修改，所有已有登录会话均已退出。若非本人操作，请立即从客户工作台找回密码并联系支持人员。\r\n"); err != nil {
+			return err
+		}
+		return body.Close()
+	}
 	if _, err = fmt.Fprintf(body, "你的 EdgePlatform %s验证码为\r\n\r\n%s\r\n\r\n验证码在 5 分钟内有效，请勿转发。如非本人操作，请忽略此邮件。\r\n", action, code); err != nil {
 		return err
 	}

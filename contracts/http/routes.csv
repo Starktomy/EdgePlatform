@@ -6,14 +6,14 @@
 访客,认证和目录,POST,/api/v1/auth/registrations,anonymous.throttled,本地已实现
 访客,认证和目录,POST,/api/v1/auth/sessions,anonymous.throttled,本地已实现
 访客,认证和目录,POST,/api/v1/auth/email-challenges,anonymous.throttled,本地已实现
-访客,认证和目录,POST,/api/v1/auth/recoveries,anonymous.throttled,正式设计
+访客,认证和目录,POST,/api/v1/auth/recoveries,anonymous.throttled,本地已实现
 访客,认证和目录,POST,/api/v1/auth/magic-links,anonymous.throttled,正式设计
 访客,认证和目录,POST,/api/v1/auth/invite-visits,anonymous.throttled,正式设计
 客户,用户与组织,GET,/api/v1/me,customer.self,本地已实现
 客户,用户与组织,PATCH,/api/v1/me,customer.self,正式设计
-客户,用户与组织,GET,/api/v1/me/sessions,customer.self,正式设计
+客户,用户与组织,GET,/api/v1/me/sessions,customer.self,本地已实现
 客户,用户与组织,DELETE,/api/v1/me/sessions/{id},customer.self,本地已实现
-客户,用户与组织,POST,/api/v1/me/password-changes,customer.self,正式设计
+客户,用户与组织,POST,/api/v1/me/password-changes,customer.self,本地已实现
 客户,用户与组织,POST,/api/v1/me/mfa,customer.self,正式设计
 客户,用户与组织,POST,/api/v1/me/telegram-bindings,customer.self,正式设计
 客户,用户与组织,DELETE,/api/v1/me/telegram-bindings/{id},customer.self,正式设计

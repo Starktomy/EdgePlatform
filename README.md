@@ -83,7 +83,7 @@ flowchart TB
 
 在安装好前端依赖的 Linux 构建机上运行 `make api-bundle`。发布包为 `dist/edge-api-linux-<架构>.tar.gz`，包含 Go 二进制、两站静态文件、`schema.sql`、密钥脚本、配置样例、systemd 单元和 HAProxy 模板。节点单独运行 `make node-bundle`，生成 `dist/edge-node-linux-<架构>.tar.gz`，包含 EdgeNode、路由、代理、Pingora 和五个 systemd 单元。[节点安装脚本](deploy/edge-node.README.md)按主机选择工作进程，升级失败会还原程序和单元。
 
-1. 准备同一个 MariaDB 写入口，使用 `edge-api migrate` 初始化空库或应用编号迁移。当前数据库版本为 011，旧版本升级前先做备份并核对[升级注意事项](deploy/README.md#滚动更新与回退)。服务启动和恢复都会核对每条迁移的源摘要与实际结构摘要，拒绝结构漂移、未完成迁移和无迁移记录的非空库。
+1. 准备同一个 MariaDB 写入口，使用 `edge-api migrate` 初始化空库或应用编号迁移。当前数据库版本为 012，旧版本升级前先做备份并核对[升级注意事项](deploy/README.md#滚动更新与回退)。服务启动和恢复都会核对每条迁移的源摘要与实际结构摘要，拒绝结构漂移、未完成迁移和无迁移记录的非空库。
 2. 在不同主机上部署至少两个 `edge-api serve`。两台使用相同的应用主密钥、设备 CA 和网站域名，各自持有独立的设备服务证书。通过 `edge-api create-staff` 创建员工账号，配置 TLS 邮件中继投递验证码。
 3. 两个网站分别按 `/readyz` 分流，设备直连各副本公开的控制地址。为网站入口和数据库分别配置冗余，逐台演练故障与恢复。
 
@@ -156,7 +156,7 @@ make check
 | `make test` | Go 竞态检测 | CGO 和 C 编译器 |
 | `make schema` | 空库建表、唯一键、外键和检查约束 | 隔离 MariaDB 测试实例 |
 | `make integration` | `schema`、`smoke` 和 API 数据库竞态测试 | 快速启动环境、测试库 root 权限、CGO |
-| `make replica-smoke` | 两个持久副本、TLS 邮件、跨副本注册与 MFA、会话恢复、设备重连 | 两站依赖、OpenSSL、隔离 MariaDB 测试实例的 root 权限 |
+| `make replica-smoke` | 两个持久副本、TLS 邮件、跨副本注册与 MFA、并发找回、改密通知、会话撤销和恢复、设备重连 | 两站依赖、OpenSSL、隔离 MariaDB 测试实例的 root 权限 |
 | `make ingress-smoke` | 两站经真实 HAProxy 分流、后端接连退出、数据库中断与恢复 | 同上，另需 HAProxy |
 | `make database-restart-smoke` | 独立 TLS 数据库只读、停机与重启，两站和节点恢复 | 两站依赖、OpenSSL、完整 MariaDB 安装。自行创建临时实例 |
 | `make database-failover-smoke` | 两个 MariaDB 进程经 TLS 复制，旧库停写、追平、提升备库，API 和 EdgeNode 持续运行 | 同上，自建两套隔离实例 |

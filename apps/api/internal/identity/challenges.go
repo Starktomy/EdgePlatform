@@ -89,8 +89,13 @@ func (s *Service) consume(ctx context.Context, tx *sql.Tx, purpose, email, chall
 	if err != nil {
 		return verified{}, err
 	}
-	if purpose == staffMFA {
-		err = tx.QueryRowContext(ctx, `SELECT email_key,auth_epoch FROM identities WHERE id=? AND audience='staff' AND state='active' FOR UPDATE`, user.id).Scan(&email, &user.epoch)
+	if purpose == staffMFA || purpose == recovery {
+		audience := customer
+		if purpose == staffMFA {
+			audience = staff
+		}
+		err = tx.QueryRowContext(ctx, `SELECT email_key,auth_epoch FROM identities
+ WHERE id=? AND audience=? AND state='active' FOR UPDATE`, user.id, audience).Scan(&email, &user.epoch)
 		if errors.Is(err, sql.ErrNoRows) {
 			return verified{}, ErrDenied
 		}

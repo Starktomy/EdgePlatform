@@ -25,6 +25,10 @@ func (s *server) challenge(r *request) (any, error) {
 	if e := decode(r, &body); e != nil {
 		return nil, e
 	}
+	if body.Purpose == "recover" {
+		id, e := s.Identity.RecoveryChallenge(r.Context(), body.Email)
+		return receipt(r, id, "challenge_requested"), e
+	}
 	if body.Purpose != "register" {
 		return nil, invalid
 	}
@@ -102,8 +106,53 @@ func (s *server) profile(r *request) (any, error) {
 	return map[string]any{"id": p.ID, "name": p.Name, "email": p.Email, "roles": p.Roles, "session_id": p.SessionID, "csrf_token": p.CSRFToken}, nil
 }
 
+func (s *server) customerSessions(r *request) (any, error) {
+	return rowPage(s, r, func(cursor string, limit int) ([]identity.SessionInfo, error) {
+		return s.Identity.CustomerSessions(r.Context(), r.principal.ID, cursor, limit)
+	}, func(row identity.SessionInfo) string { return row.ID })
+}
+
+func (s *server) recoverPassword(r *request) (any, error) {
+	var body struct {
+		ChallengeID string `json:"challenge_id"`
+		Code        string `json:"code"`
+		Password    string `json:"new_password"`
+	}
+	if e := decode(r, &body); e != nil {
+		return nil, e
+	}
+	if e := s.Identity.RecoverPassword(r.Context(), body.ChallengeID, body.Code, body.Password); e != nil {
+		return nil, e
+	}
+	return receipt(r, "", "password_reset"), nil
+}
+
+func (s *server) changePassword(r *request) (any, error) {
+	var body struct {
+		Old string `json:"old_password"`
+		New string `json:"new_password"`
+	}
+	if e := decode(r, &body); e != nil {
+		return nil, e
+	}
+	if !s.throttle.allow("password:"+r.principal.ID, time.Now()) {
+		return nil, rateLimited
+	}
+	if e := s.Identity.ChangePassword(r.Context(), r.token, body.Old, body.New); e != nil {
+		return nil, e
+	}
+	s.clearSessionCookie(r)
+	return receipt(r, "", "password_changed"), nil
+}
+
+func (s *server) clearSessionCookie(r *request) {
+	c := s.cookieFor("", time.Unix(1, 0))
+	c.MaxAge = -1
+	http.SetCookie(r.w, c)
+}
+
 func (s *server) logout(r *request) (any, error) {
-	if r.PathValue("id") != r.principal.SessionID {
+	if s.Audience != Customer && r.PathValue("id") != r.principal.SessionID {
 		return nil, forbidden
 	}
 	switch r.Header.Get("If-Match") {
@@ -113,12 +162,16 @@ func (s *server) logout(r *request) (any, error) {
 	default:
 		return nil, problem{412, "precondition_failed", "会话条件不匹配"}
 	}
+	if r.PathValue("id") != r.principal.SessionID {
+		if e := s.Identity.RevokeCustomerSession(r.Context(), r.principal.ID, r.PathValue("id")); e != nil {
+			return nil, e
+		}
+		return receipt(r, r.PathValue("id"), "revoked"), nil
+	}
 	if e := s.Identity.Logout(r.Context(), s.Audience, r.token); e != nil {
 		return nil, e
 	}
-	c := s.cookieFor("", time.Unix(1, 0))
-	c.MaxAge = -1
-	http.SetCookie(r.w, c)
+	s.clearSessionCookie(r)
 	return receipt(r, r.principal.SessionID, "revoked"), nil
 }
 

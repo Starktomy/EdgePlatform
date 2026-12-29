@@ -166,6 +166,7 @@ func TestChallengeDelivery(t *testing.T) {
 		reject                          bool
 	}{
 		{"registration", "register", "客户注册", "", false},
+		{"recovery", "recover", "客户找回密码", "", false},
 		{"staff", "staff_mfa", "员工登录", " synthetic password ", false},
 		{"data rejection", "staff_mfa", "员工登录", "secret", true},
 	} {

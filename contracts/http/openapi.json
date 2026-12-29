@@ -415,7 +415,19 @@
               }
             }
           }
-        }
+        },
+        "x-implementation": "local",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
+          }
+        ]
       }
     },
     "/api/v1/auth/magic-links": {
@@ -673,7 +685,8 @@
               "default": 25
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/me/sessions/{id}": {
@@ -739,7 +752,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "开发环境仅支持注销当前会话，传 *。"
+            "description": "传 * 撤销当前客户本人的指定会话。"
           },
           {
             "name": "X-CSRF-Token",
@@ -814,18 +827,31 @@
             "in": "header",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[!-~]+$"
             }
           },
           {
             "name": "X-CSRF-Token",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/me/mfa": {
@@ -19535,9 +19561,11 @@
           },
           "purpose": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 256,
-            "description": "开发环境请传 register。"
+            "enum": [
+              "register",
+              "recover"
+            ],
+            "description": "注册或找回客户密码。找回请求对未知邮箱返回相同回执。"
           }
         },
         "required": [
@@ -19556,16 +19584,18 @@
           "code": {
             "type": "string",
             "format": "password",
-            "minLength": 1,
-            "maxLength": 256,
-            "writeOnly": true
+            "minLength": 6,
+            "maxLength": 6,
+            "writeOnly": true,
+            "pattern": "^[0-9]{6}$"
           },
           "new_password": {
             "type": "string",
             "format": "password",
-            "minLength": 1,
-            "maxLength": 256,
-            "writeOnly": true
+            "minLength": 12,
+            "maxLength": 72,
+            "writeOnly": true,
+            "description": "至少 12 个字符，UTF-8 编码后不超过 72 字节。"
           }
         },
         "required": [
@@ -19646,16 +19676,18 @@
           "old_password": {
             "type": "string",
             "format": "password",
-            "minLength": 1,
-            "maxLength": 256,
-            "writeOnly": true
+            "minLength": 12,
+            "maxLength": 72,
+            "writeOnly": true,
+            "description": "至少 12 个字符，UTF-8 编码后不超过 72 字节。"
           },
           "new_password": {
             "type": "string",
             "format": "password",
-            "minLength": 1,
-            "maxLength": 256,
-            "writeOnly": true
+            "minLength": 12,
+            "maxLength": 72,
+            "writeOnly": true,
+            "description": "至少 12 个字符，UTF-8 编码后不超过 72 字节。"
           }
         },
         "required": [

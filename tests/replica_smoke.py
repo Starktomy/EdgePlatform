@@ -1,4 +1,5 @@
 """Exercise independent edge-api serve replicas using a disposable Unix-socket MariaDB."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 from email import policy
@@ -89,7 +90,7 @@ def certificates(path, dns_names=()):
 
 @contextmanager
 def mailbox(cert):
-    """Collect only local registration and staff challenges, with no on-disk mail."""
+    """Collect local challenges and password change alerts, with no on-disk mail."""
     codes = Queue()
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert['cert_file'], cert['key_file'])
@@ -114,7 +115,12 @@ def mailbox(cert):
                         else:
                             return
                         msg = BytesParser(policy=policy.default).parsebytes(bytes(content))
-                        code, = re.findall(r'(?m)^(\d{6})\r?$', msg.get_content())
+                        matches = re.findall(r'(?m)^(\d{6})\r?$', msg.get_content())
+                        if '账户密码已修改' in str(msg['Subject']):
+                            assert not matches and '所有已有登录会话' in msg.get_content()
+                            code = ''
+                        else:
+                            code, = matches
                         codes.put((msg['To'].addresses[0].addr_spec, code))
                     else:
                         assert line.upper().startswith((b'EHLO ', b'MAIL FROM:', b'RCPT TO:'))
@@ -187,6 +193,9 @@ class Website:
             res = conn.getresponse()
             raw = res.read()
             assert res.getheader('X-Edge-Dev-Owner') is None
+            if isinstance(want, tuple):
+                assert res.status in want, (method, path.split('?')[0], res.status, want)
+                return res.status
             assert res.status == want, (method, path.split('?')[0], res.status, want)
             if want != 200 or not path.startswith('/api/'):
                 return raw
@@ -288,6 +297,51 @@ def login(a, b, portal, staff, operator, code):
     return path
 
 
+def account_security(a, b, cert, code):
+    clients = [Website('portal', cert) for _ in range(2)]
+    first, second = clients
+    email = 'security@example.test'
+    customer = dict(email=email, password=secrets.token_urlsafe(24))
+    auth = '/api/v1/auth/'
+    me = '/api/v1/me'
+    def challenge(address, purpose):
+        return first.request(a, auth + 'email-challenges', dict(email=address, purpose=purpose))
+
+    proof = challenge(email, 'register')
+    first.request(b, auth + 'registrations', dict(customer, challenge_id=proof['resource_id'], code=code(email)))
+    for site, cfg in zip(clients, (a, b)):
+        site.request(cfg, auth + 'sessions', customer)
+    sessions = me + '/sessions'
+    ids = {first.profile(b)['session_id'], second.profile(a)['session_id']}
+    assert len(ids) == 2 and {row['id'] for row in first.request(b, sessions)['items']} == ids
+    first.request(b, sessions + '/' + second.profile(a)['session_id'], method='DELETE', headers={'If-Match': '*'})
+    second.request(a, me, want=401)
+    second.request(b, auth + 'sessions', customer)
+    unknown = challenge('missing@example.test', 'recover')
+    reset = challenge(email, 'recover')
+    assert reset.keys() == unknown.keys() and reset['status'] == unknown['status'] == 'challenge_requested'
+    assert len(reset['resource_id']) == len(unknown['resource_id']) == 32
+    body = dict(challenge_id=reset['resource_id'], code=code(email), new_password=secrets.token_urlsafe(24))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(site.request, cfg, auth + 'recoveries', body, want=(200, 401))
+                   for site, cfg in zip(clients, (a, b))]
+        assert sorted(f.result() for f in results) == [200, 401]
+    assert code(email) == ''
+    for site, cfg in zip(clients, (b, a)):
+        site.request(cfg, me, want=401)
+        site.request(cfg, auth + 'sessions', customer, want=401)
+        site.request(cfg, auth + 'sessions', dict(customer, password=body['new_password']))
+    change = dict(old_password=body['new_password'], new_password=secrets.token_urlsafe(24))
+    first.request(b, me + '/password-changes', change, headers={'X-CSRF-Token': 'bad'}, want=403)
+    first.request(a, me + '/password-changes', change)
+    assert code(email) == ''
+    for site, cfg in zip(clients, (b, a)):
+        site.request(cfg, me, want=401)
+    second.request(b, auth + 'sessions', dict(customer, password=change['new_password']))
+    assert second.profile(a)['email'] == email
+    print('OK  Concurrent one-time recovery, TLS alerts, remote logout and password invalidation on both replicas')
+
+
 def wait_for(read, ready):
     deadline = monotonic() + 20
     while monotonic() < deadline:
@@ -359,6 +413,7 @@ def exercise(stack, directory):
     print('OK  Explicit migration and staff setup, restricted application account, cluster identity checks')
 
     org = login(a, b, portal, staff, operator, code)
+    account_security(a, b, cert, code)
     projects = portal.request(b, org + '/projects')
     customer = portal.profile(a)
     operator_profile = staff.profile(a)

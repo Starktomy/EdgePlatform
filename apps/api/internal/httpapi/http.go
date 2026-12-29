@@ -200,6 +200,9 @@ func New(cfg Config) (http.Handler, error) {
 		s.cookie = "__Host-portal"
 		s.route(routes, "POST /api/v1/auth/email-challenges", false, s.challenge)
 		s.route(routes, "POST /api/v1/auth/registrations", false, s.register)
+		s.route(routes, "POST /api/v1/auth/recoveries", false, s.recoverPassword)
+		s.route(routes, "POST /api/v1/me/password-changes", true, s.changePassword)
+		s.route(routes, "GET /api/v1/me/sessions", true, s.customerSessions)
 		s.route(routes, "POST /api/v1/auth/sessions", false, s.login)
 		s.route(routes, "GET /api/v1/me", true, s.profile)
 		s.route(routes, "DELETE /api/v1/me/sessions/{id}", true, s.logout)
@@ -352,6 +355,8 @@ func classify(err error) problem {
 		return p
 	case errors.Is(err, dbwriter.ErrUnavailable), errors.Is(err, driver.ErrBadConn):
 		return problem{503, "service_unavailable", "服务暂时不可用，请稍后重试"}
+	case errors.Is(err, identity.ErrThrottled):
+		return rateLimited
 	case errors.Is(err, identity.ErrDenied):
 		return problem{401, "invalid_credentials", "身份信息或验证码无效"}
 	case errors.Is(err, identity.ErrInvalid), errors.Is(err, commerce.ErrInvalid), errors.Is(err, fleet.ErrInvalid):
