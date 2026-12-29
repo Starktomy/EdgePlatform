@@ -67,7 +67,7 @@ tar --no-same-owner --strip-components=1 -xzf "$ARCHIVE" -C package
 ## 部署 EdgeAPI
 
 1. 准备两个网站域名、每个控制副本的独立设备域名、HTTPS 证书和 SMTP 中继。用 `keys.sh init` 创建一套集群主密钥和设备 CA，再用 `keys.sh issue` 为每个副本签发独立的设备服务证书。加密备份密钥和 CA。[密钥分发](deploy/README.md#生成与分发密钥)
-2. 创建 MariaDB 空库，分别配置迁移和运行账号。用同版本 `edge-api migrate` 在一台部署机上执行一次。现有库先备份并验证恢复。当前迁移版本为 `018`，服务启动会核对迁移和结构摘要。[数据库初始化](deploy/README.md#初始化-mariadb)
+2. 创建 MariaDB 空库，分别配置迁移和运行账号。用同版本 `edge-api migrate` 在一台部署机上执行一次。现有库先备份并验证恢复。当前迁移版本为 `019`，服务启动会核对迁移和结构摘要。[数据库初始化](deploy/README.md#初始化-mariadb)
 3. 按 `edge-api.example.json` 准备各副本的 `/etc/edge-api/server.json`，使用一致的站点域名、控制地址列表与集群密钥。通过 `create-staff` 创建具名员工，按职责分配角色。[副本配置](deploy/README.md#配置并启动副本)
 4. 选择下面一种方式逐台启动。两个网站的 `/readyz` 均返回 200 后，将该副本加入入口。再验证邮件送达、员工登录、设备注册和控制副本切换。[入口配置](deploy/README.md#接入负载均衡和节点)
 

@@ -27,6 +27,11 @@ func (s *Service) Login(ctx context.Context, audience, email, password string) (
 	if !validPassword(password) {
 		return LoginResult{}, ErrDenied
 	}
+	// Reserve before user lookup and bcrypt. Unknown and inactive accounts
+	// consume exactly the same budget as active ones.
+	if err := s.reserve(ctx, "login/"+audience, email, 10); err != nil {
+		return LoginResult{}, err
+	}
 	var user verified
 	var hash []byte
 	var mfa bool

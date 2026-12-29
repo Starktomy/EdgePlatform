@@ -38,6 +38,11 @@ func (s *Service) issue(ctx context.Context, purpose, email string, identityID [
 	if len(s.key) < 32 || s.send == nil {
 		return LoginResult{}, errConfig
 	}
+	// Session identifiers scope factor proofs, never the send budget.
+	mailPurpose, _, _ := strings.Cut(purpose, ":")
+	if err := s.reserve(ctx, "mail/"+mailPurpose, email, 4); err != nil {
+		return LoginResult{}, err
+	}
 	id := randomBytes(16)
 	idText := hex.EncodeToString(id)
 	num, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
@@ -53,7 +58,6 @@ func (s *Service) issue(ctx context.Context, purpose, email string, identityID [
 	}
 	// Factor changes are bound to the initiating session in the database.
 	// The transport only receives the public purpose, never a session ID.
-	mailPurpose, _, _ := strings.Cut(purpose, ":")
 	if err = s.send(ctx, email, mailPurpose, code); err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()

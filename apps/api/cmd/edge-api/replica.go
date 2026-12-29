@@ -347,6 +347,7 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 	failures := make(chan error, 3)
 	var workers sync.WaitGroup
 	workers.Go(func() { accounts.RunSecurityMail(ctx) })
+	workers.Go(func() { accounts.RunBudgetCleanup(ctx) })
 	workers.Go(func() { accounts.RunSuspensionExpiry(ctx) })
 	workers.Go(func() { runFulfillment(ctx, services.shop) })
 	workers.Go(func() { runRenewals(ctx, services.shop) })

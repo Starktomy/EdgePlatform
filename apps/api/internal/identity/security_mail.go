@@ -17,7 +17,7 @@ import (
 
 const recovery = "recover"
 
-var ErrThrottled = errors.New("too many recovery requests")
+var ErrThrottled = errors.New("too many authentication requests")
 
 // A random 128-bit challenge ID and the customer web key let another
 // replica deliver the same code on retry without storing the code in SQL.

@@ -42,6 +42,9 @@ func (s *Service) confirmSession(ctx context.Context, token, password string) (c
 	if err != nil {
 		return confirmedSession{}, err
 	}
+	if err := s.reserve(ctx, "password-confirm", result.email, 6); err != nil {
+		return confirmedSession{}, err
+	}
 	if bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil {
 		return confirmedSession{}, ErrDenied
 	}
