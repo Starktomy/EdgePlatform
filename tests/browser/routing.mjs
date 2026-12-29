@@ -33,7 +33,7 @@ export async function exerciseRouting({ employee, credentials, click, read, code
     '--socket=' + process.env.TEST_DB_SOCKET, '-u', process.env.EDGE_DEV_DB_USER || 'root', db, '-e', statement])
   const org = randomBytes(16).toString('hex')
   sql("INSERT INTO organizations(id,name) VALUES(UNHEX('" + org + "'),'backbone-fixture')")
-  for (const [i, name] of ['ams-a','ams-b','dal-a','web-a'].entries()) {
+  for (const [i, name] of ['ams-a','ams-b','dal-a','web-a','lax-a'].entries()) {
     sql("INSERT INTO machines(id,org_id,name,fault_domain,lifecycle,auth_epoch,capabilities) VALUES(" +
       "UNHEX('" + randomBytes(16).toString('hex') + "'),UNHEX('" + org + "'),'" + name + "','pop-" + i + "','enrolled',1,'[]')")
   }
@@ -61,6 +61,42 @@ export async function exerciseRouting({ employee, credentials, click, read, code
   }
   await planner.getByLabel('WireGuard 拓扑').selectOption('full')
   assert.equal(await planner.getByText(/网关顺序/).count(),0)
+  await planner.getByLabel('lax-a 的角色').selectOption('core')
+  await click(planner,'预览拓扑')
+  await planner.getByText(/6 条骨干链路.*5 组 iBGP 会话/).waitFor()
+  await planner.getByLabel('WireGuard 拓扑').selectOption('partial')
+  async function resetLinks() {
+    employee.once('dialog', d => d.accept())
+    await click(planner,'清空候选链路')
+  }
+  await resetLinks()
+  await click(planner,'按顺序成环')
+  await click(planner,'预览拓扑')
+  await planner.getByText(/4 条骨干链路.*5 组 iBGP 会话/).waitFor()
+  assert.equal(await planner.getByText(/分区的路由器/).count(),0)
+  await resetLinks()
+  await planner.getByLabel('第一中心').selectOption({label:'dal-a'})
+  await planner.getByLabel('第二中心').selectOption({label:'lax-a'})
+  await click(planner,'生成中心链路')
+  await click(planner,'预览拓扑')
+  await planner.getByText(/5 条骨干链路.*5 组 iBGP 会话/).waitFor()
+  await planner.getByText(/网关顺序.*ams-b → ams-a/).waitFor()
+  assert.equal(await planner.getByText(/分区的路由器/).count(),0)
+  assert.equal(await planner.getByText(/RR 为 (dal|lax)-a/).count(),0)
+  const diagram = planner.getByRole('group', {name:'传输与路由对照'})
+  const physical = diagram.getByRole('img', {name:'WireGuard 直连链路'})
+  const sessions = diagram.getByRole('img', {name:'iBGP 逻辑会话'})
+  assert.equal(await physical.locator('line').count(),5)
+  assert.equal(await sessions.locator('line').count(),5)
+  await click(diagram,'A · ams-a')
+  assert.equal(await physical.locator('line').count(),2)
+  assert.equal(await sessions.locator('line').count(),3)
+  await click(diagram,'全部路由器')
+  for (const width of [1390,390]) {
+    await employee.setViewportSize({width,height:900})
+    assert.equal(await employee.evaluate(() => document.documentElement.scrollWidth),width)
+    await planner.screenshot({path:'dist/screenshots/EdgeHubs-' + width + '.png'})
+  }
   const geo = employee.getByRole('region', {name:'区域 Anycast 与 GeoDNS'})
   await geo.locator('summary').click()
   const eu = geo.getByRole('group', {name:'区域 1', exact:true})

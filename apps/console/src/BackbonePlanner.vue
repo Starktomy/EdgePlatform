@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import BackboneDiagram from './BackboneDiagram.vue'
 import { useNetworkPreview, type Machine, type PreviewProps } from './networkPreview'
 
 type Edge = { left: string; right: string; cost: number }
@@ -18,6 +19,11 @@ const { candidates, pending, failure, result, clearPreview, simulate } =
 const routers = computed(() => candidates.value.filter(m => ['core','rr'].includes(roles[m.id])))
 const leaves = computed(() => candidates.value.filter(m => roles[m.id] === 'leaf'))
 const links = ref<Edge[]>([])
+const hub = ref('')
+const secondHub = ref('')
+const canBuild = computed(() => routers.value.length >= 2 && routers.value.length <= 64)
+const canConnect = computed(() => canBuild.value && routers.value.some(m => m.id === hub.value) &&
+  (!secondHub.value || (hub.value !== secondHub.value && routers.value.some(m => m.id === secondHub.value))))
 const asn = ref<number>()
 const transport = ref('full')
 const ibgp = ref('full')
@@ -31,13 +37,30 @@ function selectRole(m: Machine, role: string) {
   roles[m.id] = role
   if (role === 'leaf') gateways[m.id] = []
   if (role !== 'core' && role !== 'rr') {
+    if (hub.value === m.id) hub.value = ''
+    if (secondHub.value === m.id) secondHub.value = ''
     links.value = links.value.filter(e => e.left !== m.id && e.right !== m.id)
     for (const key of Object.keys(gateways)) gateways[key] = gateways[key].filter(g => g !== m.id)
   }
 }
 function addEdge() { links.value.push({left:'',right:'',cost:100}) }
-function autoChain() {
-  links.value = routers.value.slice(1).map((m,i) => ({left:routers.value[i].id,right:m.id,cost:100}))
+function generate(shape: 'chain' | 'ring' | 'hubs') {
+  if (!canBuild.value || links.value.length) return
+  const ids = routers.value.map(m => m.id)
+  const join = (left: string, right: string) => links.value.push({ left, right, cost:100 })
+  if (shape === 'hubs') {
+    if (!canConnect.value) return
+    for (const id of ids) {
+      if (id !== hub.value) join(hub.value,id)
+      if (secondHub.value && id !== hub.value && id !== secondHub.value) join(secondHub.value,id)
+    }
+    return
+  }
+  for (let i = 1; i < ids.length; i++) join(ids[i-1], ids[i])
+  if (shape === 'ring' && ids.length >= 3) join(ids[ids.length-1],ids[0])
+}
+function resetLinks() {
+  if (window.confirm('清空本次模拟的全部候选链路？所选机器、角色和业务网关会保留。')) links.value = []
 }
 watch(ibgp, mode => {
   if (mode === 'full') for (const m of routers.value) if (roles[m.id] === 'rr') roles[m.id] = 'core'
@@ -90,9 +113,23 @@ async function preview() {
       <p v-else class="muted">暂无可用机器，请先登记机器。</p>
       <div v-if="transport === 'partial'" class="block">
         <div class="row between wrap"><strong>路由器之间的链路</strong>
-          <div class="row wrap"><button type="button" class="quiet" :disabled="routers.length < 2 || links.length > 0" @click="autoChain">按顺序串联</button>
-            <button type="button" class="quiet" :disabled="routers.length < 2 || links.length >= 512" @click="addEdge">添加链路</button></div>
+          <div class="row wrap">
+            <button v-if="links.length" type="button" class="link" @click="resetLinks">清空候选链路</button>
+            <template v-else>
+              <button type="button" class="quiet" :disabled="!canBuild" @click="generate('chain')">按顺序串联</button>
+              <button type="button" class="quiet" :disabled="!canBuild || routers.length < 3" @click="generate('ring')">按顺序成环</button>
+            </template>
+            <button type="button" class="quiet" :disabled="!canBuild || links.length >= 512" @click="addEdge">添加链路</button>
+          </div>
         </div>
+        <template v-if="!links.length && canBuild">
+          <p class="muted">也可指定一到两个传输中心。每台其他路由器分别直连所选中心，双中心之间互联。中心的选择不改变 RR 角色。</p>
+          <div class="fields">
+            <label>第一中心<select v-model="hub"><option value="">请选择</option><option v-for="m in routers" :key="m.id" :disabled="m.id === secondHub" :value="m.id">{{ m.name }}</option></select></label>
+            <label>第二中心<select v-model="secondHub"><option value="">不启用</option><option v-for="m in routers" :key="m.id" :disabled="m.id === hub" :value="m.id">{{ m.name }}</option></select></label>
+            <button type="button" class="quiet" :disabled="!canConnect" @click="generate('hubs')">生成中心链路</button>
+          </div>
+        </template>
         <div v-for="(e,i) in links" :key="i" class="fields edge">
           <label>左端<select v-model="e.left" required><option disabled value="">请选择</option><option v-for="m in routers" :key="m.id" :value="m.id">{{ m.name }}</option></select></label>
           <label>右端<select v-model="e.right" required><option disabled value="">请选择</option><option v-for="m in routers" :key="m.id" :value="m.id">{{ m.name }}</option></select></label>
@@ -116,6 +153,7 @@ async function preview() {
     <p v-if="failure" role="alert" class="risk">{{ failure }}</p>
     <div v-if="result" aria-live="polite" class="block">
       <strong>AS{{ result.asn }} · {{ result.links.length }} 条骨干链路 · {{ result.sessions.length }} 组 iBGP 会话 · {{ result.attachments.reduce((n,a) => n + a.gateways.length,0) }} 条接入隧道</strong>
+      <BackboneDiagram v-if="routers.length >= 2 && routers.length <= 12" :routers="routers" :plan="result" />
       <p v-if="result.bridges.length" class="risk">断开任一条都会分区　{{ result.bridges.map(adjacent).join('、') }}</p>
       <p v-if="result.cut_routers.length" class="risk">失效会导致分区的路由器　{{ result.cut_routers.map(name).join('、') }}</p>
       <p v-for="w in result.warnings" :key="w.code + w.machine_id" class="risk">{{ w.machine_id ? name(w.machine_id) : '' }} {{ warnings[w.code] ?? w.code }}</p>
