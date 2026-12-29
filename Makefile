@@ -96,3 +96,15 @@ cdn-smoke: cdn web
 .PHONY: proxy-egress-integration
 proxy-egress-integration:
 	bash tests/proxy_egress_integration.sh
+
+.PHONY: xdp-check
+# Requires Linux BPF test-run permissions. No interface is modified.
+XDP_CLANG ?= clang
+XDP_LIBS ?= -lbpf
+xdp-check:
+	@set -eu; ulimit -c 0; dir="$$(mktemp -d)"; \
+	trap 'rm -f "$$dir/filter.o" "$$dir/test"; rmdir "$$dir"' EXIT; \
+	$(XDP_CLANG) -Wall -Wextra -Werror -O2 -g -target bpfel $(CPPFLAGS) \
+	  -I/usr/include/$$($(CC) -dumpmachine) -c apps/node/bpf/edge_filter.bpf.c -o "$$dir/filter.o"; \
+	$(CC) -Wall -Wextra -Werror -O2 $(CPPFLAGS) apps/node/bpf/edge_filter_test.c $(XDP_LIBS) -o "$$dir/test"; \
+	"$$dir/test" "$$dir/filter.o"
