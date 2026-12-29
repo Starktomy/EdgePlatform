@@ -7,6 +7,7 @@ import { buyForward } from './forward.mjs'
 import { exerciseSubscriptions } from './subscription.mjs'
 import { exerciseMachines } from './machines.mjs'
 import { exerciseAccount, exerciseCustomers } from './account.mjs'
+import { exercisePublications } from './publications.mjs'
 
 const read = name => readFileSync(join(process.argv[2], name), 'utf8').trim()
 const [, portal, consoleURL] = read('api.log').match(
@@ -180,6 +181,7 @@ try {
   await buyForward(customer, click)
   await exerciseSubscriptions(customer, click, capture)
   await exerciseMachines({ open, consoleURL, credentials, click, read, capture, code, customer })
+  await exercisePublications({ browser, employee, customer, portal, credentials, click, read, code, capture })
   await click(customer, '退出登录')
   await customer.getByText('登录工作台', { exact: true }).waitFor()
   await exerciseAccount({ customer, browser, portal, user, credentials, click, code, capture })

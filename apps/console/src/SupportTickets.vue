@@ -116,6 +116,7 @@ onScopeDispose(() => controller.abort())
           <div class="messages">
             <article v-for="item in selected.messages" :key="item.id" class="message" :class="item.audience">
               <strong>{{ item.audience === 'staff' ? '客服' : '客户' }}</strong>
+              <p class="muted" v-if="item.audience === 'customer'">客户编号 <code>{{ item.sender_id }}</code></p>
               <p>{{ item.content }}</p><small>{{ localTime(item.sent_at) }}</small>
             </article>
           </div>
