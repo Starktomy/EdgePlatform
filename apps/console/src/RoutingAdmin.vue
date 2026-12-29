@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, onMounted, reactive, ref } from 'vue'
+import BackbonePlanner from './BackbonePlanner.vue'
 import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
 import { localTime } from '../../../packages/ui/format'
 import { collection } from '../../../packages/ui/pager'
@@ -463,6 +464,8 @@ async function authorizePrefix() {
       </div>
       <div class="form-actions"><button type="button" :disabled="busy" @click="submitRollback">创建回滚草案</button></div>
     </section>
+
+    <BackbonePlanner :machines="machines.items" :csrf="props.csrf" @expired="expired" />
 
     <section class="panel form-panel" aria-label="创建 WireGuard 链路">
       <div class="row between wrap"><div><h2>创建 WireGuard 骨干链路</h2><p class="muted">选择两份尚未审批的计划。绑定后会同时更新两端的计划摘要。</p></div><span class="tag">{{ linkableChanges.length }} 份候选计划</span></div>
