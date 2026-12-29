@@ -152,6 +152,19 @@ func authorizeManage(ctx context.Context, tx *sql.Tx, actor, org string) error {
 	return err
 }
 
+// The caller has locked the organization and verified current management rights.
+// Only an existing owner can grant ownership or change another owner's access.
+func requireOwner(ctx context.Context, tx *sql.Tx, actor, org string) error {
+	var role string
+	if err := tx.QueryRowContext(ctx, "SELECT role_key FROM memberships WHERE org_id=UNHEX(?) AND user_id=UNHEX(?)", org, actor).Scan(&role); err != nil {
+		return err
+	}
+	if role != "owner" {
+		return ErrDenied
+	}
+	return nil
+}
+
 func authorizeProjectManage(ctx context.Context, tx *sql.Tx, actor, org, project string) error {
 	if !validID(project) {
 		return ErrInvalid
@@ -262,6 +275,11 @@ func (s *Service) AddMember(ctx context.Context, actor, org, key, email, role st
 	if err = authorizeManage(ctx, tx, actor, org); err != nil {
 		return "", err
 	}
+	if role == "owner" {
+		if err = requireOwner(ctx, tx, actor, org); err != nil {
+			return "", err
+		}
+	}
 	digest := changeDigest("member.add", normalized, role)
 	if result, replay, replayErr := replayTx(ctx, tx, actor, org, "tenancy.member.add", key, digest); replayErr != nil {
 		return "", replayErr
@@ -343,6 +361,11 @@ func (s *Service) SetMemberRole(ctx context.Context, actor, org, key, member, ro
 	if err != nil {
 		return "", err
 	}
+	if previous == "owner" || role == "owner" {
+		if err = requireOwner(ctx, tx, actor, org); err != nil {
+			return "", err
+		}
+	}
 	if previous == "owner" && role != "owner" {
 		count, countErr := ownerCountTx(ctx, tx, org)
 		if countErr != nil {
@@ -396,6 +419,9 @@ func (s *Service) RemoveMember(ctx context.Context, actor, org, key, member stri
 		return "", err
 	}
 	if role == "owner" {
+		if err = requireOwner(ctx, tx, actor, org); err != nil {
+			return "", err
+		}
 		count, countErr := ownerCountTx(ctx, tx, org)
 		if countErr != nil {
 			return "", countErr

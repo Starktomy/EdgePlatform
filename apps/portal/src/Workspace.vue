@@ -7,6 +7,7 @@ import { request, pages, message, RequestError } from '../../../packages/ui/http
 import { money } from '../../../packages/ui/format'
 
 type Scope = { id: string; name: string }
+type Organization = Scope & { role_key: string }
 type Price = { id: string; period_key: string; currency: string; amount_minor: string }
 type Plan = Scope & { products: string[]; prices: Price[] }
 type Quote = { id: string; currency: string; amount_minor: string; expires_at: string; breakdown: string[] }
@@ -14,7 +15,10 @@ const periods: Record<string, string> = { month: '月', quarter: '季度', year:
 const categories: Record<string, string> = { subscription: '订阅', forward: '正向代理', cdn: '内容分发' }
 const props = defineProps<{ csrf: string }>()
 const emit = defineEmits<{ expired: [] }>()
-const organizations = ref<Scope[]>([])
+const organizations = ref<Organization[]>([])
+const orgRole = computed(() => organizations.value.find(item => item.id === org.value)?.role_key)
+const canManage = computed(() => orgRole.value === 'owner' || orgRole.value === 'admin')
+const canBill = computed(() => canManage.value || orgRole.value === 'finance')
 const projects = ref<Scope[]>([])
 const projectNames = computed(() => Object.fromEntries(projects.value.map(p => [p.id, p.name])))
 const org = ref('')
@@ -48,7 +52,7 @@ async function init() {
   initError.value = ''
   try {
     const [orgs, plans] = await Promise.all([
-      pages<Scope>(base, signal), pages<Plan>('/api/v1/public/catalog', signal)
+      pages<Organization>(base, signal), pages<Plan>('/api/v1/public/catalog', signal)
     ])
     organizations.value = orgs
     planNames.value = Object.fromEntries(plans.map(p => [p.id, p.name]))
@@ -141,7 +145,8 @@ async function submit() {
     </div>
     <p v-else-if="!org" class="empty">当前没有可用组织。</p>
     <template v-else>
-      <OrganizationManagement :org :projects :csrf @expired="emit('expired')" @projects-changed="projectCreated"/>
+      <OrganizationManagement v-if="canManage" :key="org" :owner="orgRole === 'owner'" :org :projects :csrf @expired="emit('expired')" @projects-changed="projectCreated"/>
+      <template v-if="canBill">
       <p v-if="!offers.length" class="empty">暂无在售套餐。</p>
       <form v-else @submit.prevent="submit">
         <div class="offers" role="radiogroup" aria-label="服务套餐">
@@ -179,6 +184,7 @@ async function submit() {
       <p class="error" v-if="error" role="alert">{{ error }}</p>
       <OrganizationLedger ref="ledger" :key="org" :prefix :project :projectNames :planNames :csrf
         @expired="emit('expired')"/>
+      </template>
       <SupportTickets v-if="project" :key="project" :project :csrf @expired="emit('expired')"/>
     </template>
   </main>

@@ -42,8 +42,9 @@ func auditRequestID(ctx context.Context) string {
 }
 
 type Organization struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	RoleKey string `json:"role_key"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
 }
 type Project struct {
 	ID             string `json:"id"`
@@ -107,7 +108,7 @@ func (s *Service) Organizations(ctx context.Context, userID string) ([]Organizat
 	if !validID(userID) {
 		return nil, ErrInvalid
 	}
-	rows, e := s.db.QueryContext(ctx, `SELECT LOWER(HEX(o.id)), o.name
+	rows, e := s.db.QueryContext(ctx, `SELECT LOWER(HEX(o.id)), o.name, m.role_key
  FROM memberships m JOIN organizations o ON m.org_id=o.id
  JOIN identities i ON i.id=m.user_id AND i.audience=m.audience
  WHERE m.user_id=UNHEX(?) AND i.state='active' AND m.audience='customer'
@@ -119,7 +120,7 @@ func (s *Service) Organizations(ctx context.Context, userID string) ([]Organizat
 	orgs := make([]Organization, 0)
 	for rows.Next() {
 		var o Organization
-		if e := rows.Scan(&o.ID, &o.Name); e != nil {
+		if e := rows.Scan(&o.ID, &o.Name, &o.RoleKey); e != nil {
 			return nil, e
 		}
 		orgs = append(orgs, o)

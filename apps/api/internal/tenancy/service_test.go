@@ -137,7 +137,16 @@ func TestMemberLifecyclePermissionsAndIdempotency(t *testing.T) {
 	if _, err = service.SetMemberRole(f.ctx, f.owner, f.org, "demote-last", f.owner, "admin"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("last owner demoted: %v", err)
 	}
-	if _, err = service.SetMemberRole(f.ctx, f.admin, f.org, "promote-admin", f.admin, "owner"); err != nil {
+	if _, err = service.SetMemberRole(f.ctx, f.admin, f.org, "self-promote", f.admin, "owner"); !errors.Is(err, ErrDenied) {
+		t.Fatalf("admin granted itself ownership: %v", err)
+	}
+	if _, err = service.AddMember(f.ctx, f.admin, f.org, "invite-owner", "other@example.test", "owner"); !errors.Is(err, ErrDenied) {
+		t.Fatalf("admin granted a new owner: %v", err)
+	}
+	if _, err = service.RemoveMember(f.ctx, f.admin, f.org, "remove-original", f.owner); !errors.Is(err, ErrDenied) {
+		t.Fatalf("admin removed owner: %v", err)
+	}
+	if _, err = service.SetMemberRole(f.ctx, f.owner, f.org, "promote-admin", f.admin, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = service.SetMemberRole(f.ctx, f.owner, f.org, "demote-owner", f.owner, "admin"); err != nil {

@@ -17196,13 +17196,20 @@
             "minLength": 1,
             "maxLength": 256
           },
-          "provider": {
-            "type": "string"
+          "role_key": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "admin",
+              "finance",
+              "member"
+            ]
           }
         },
         "required": [
           "id",
-          "name"
+          "name",
+          "role_key"
         ]
       },
       "Member": {

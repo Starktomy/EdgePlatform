@@ -7,14 +7,14 @@ type Project = { id: string; name: string }
 type ProjectRole = { id: string; email: string; role_key: string }
 type Receipt = { resource_id: string }
 
-const props = defineProps<{ org: string; projects: Project[]; csrf: string }>()
+const props = defineProps<{ owner: boolean; org: string; projects: Project[]; csrf: string }>()
 const emit = defineEmits<{ expired: []; projectsChanged: [id: string] }>()
 const base = computed(() => '/api/v1/organizations/' + encodeURIComponent(props.org))
 const members = ref<Member[]>([])
 const roles = ref<ProjectRole[]>([])
 const selectedProject = ref('')
 const newEmail = ref('')
-const newRole = ref('owner')
+const newRole = ref('member')
 const newProject = ref('')
 const roleTarget = ref('')
 const roleValue = ref('reader')
@@ -25,9 +25,9 @@ const error = ref('')
 const notice = ref('')
 const controller = new AbortController()
 
-const orgRoles = [
+const orgRoles = computed(() => [
   ['owner', '所有者'], ['admin', '管理员'], ['finance', '财务'], ['member', '成员']
-] as const
+].filter(([key]) => props.owner || key !== 'owner'))
 const projectRoles = [
   ['owner', '项目所有者'], ['admin', '项目管理员'], ['developer', '开发者'], ['reader', '只读成员']
 ] as const
@@ -190,10 +190,11 @@ async function removeRole(role: ProjectRole) {
         <div v-else class="rows">
           <div v-for="member in members" :key="member.id" class="row-item">
             <span><strong>{{ member.email }}</strong><small class="muted">已注册客户账户</small></span>
-            <select :value="member.role_key" :disabled="busy" aria-label="组织角色" @change="changeMemberRole(member, ($event.target as HTMLSelectElement).value)">
+            <span v-if="!owner && member.role_key === 'owner'">所有者</span>
+            <select v-else :value="member.role_key" :disabled="busy" aria-label="组织角色" @change="changeMemberRole(member, ($event.target as HTMLSelectElement).value)">
               <option v-for="[key, label] in orgRoles" :key="key" :value="key">{{ label }}</option>
             </select>
-            <button class="quiet danger" type="button" :disabled="busy" @click="removeMember(member)">移除</button>
+            <button v-if="owner || member.role_key !== 'owner'" class="quiet danger" type="button" :disabled="busy" @click="removeMember(member)">移除</button>
           </div>
         </div>
         <form class="add-form" @submit.prevent="addMember">
