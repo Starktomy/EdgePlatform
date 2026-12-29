@@ -25,6 +25,7 @@ import (
 	"github.com/sagernet/sing-box/protocol/direct"
 	"github.com/sagernet/sing-box/protocol/socks"
 	"github.com/sagernet/sing-box/protocol/vless"
+	"github.com/sagernet/sing-box/protocol/vmess"
 	singjson "github.com/sagernet/sing/common/json"
 )
 
@@ -89,12 +90,18 @@ func testBoxContext(ctx context.Context, in *inbound.Registry, out *outbound.Reg
 
 func sbClient(t *testing.T, socksPort, serverPort uint16, uuid string) (*box.Box, func()) {
 	t.Helper()
-	raw := fmt.Sprintf(`{"log":{"disabled":true},"inbounds":[{"type":"socks","tag":"socks-in","listen":"127.0.0.1","listen_port":%d}],"outbounds":[{"type":"vless","tag":"vless-out","server":"127.0.0.1","server_port":%d,"uuid":%q}],"route":{"final":"vless-out"}}`, socksPort, serverPort, uuid)
+	return sbProtocolClient(t, socksPort, serverPort, "vless", uuid)
+}
+
+func sbProtocolClient(t *testing.T, socksPort, serverPort uint16, protocol, uuid string) (*box.Box, func()) {
+	t.Helper()
+	raw := fmt.Sprintf(`{"log":{"disabled":true},"inbounds":[{"type":"socks","tag":"socks-in","listen":"127.0.0.1","listen_port":%d}],"outbounds":[{"type":%q,"tag":"proxy-out","server":"127.0.0.1","server_port":%d,"uuid":%q}],"route":{"final":"proxy-out"}}`, socksPort, protocol, serverPort, uuid)
 	ctx, cancel := context.WithCancel(context.Background())
 	in := inbound.NewRegistry()
 	socks.RegisterInbound(in)
 	out := outbound.NewRegistry()
 	vless.RegisterOutbound(out)
+	vmess.RegisterOutbound(out)
 	direct.RegisterOutbound(out)
 	ctx = testBoxContext(ctx, in, out)
 	options, err := singjson.UnmarshalExtendedContext[option.Options](ctx, []byte(raw))
@@ -156,6 +163,32 @@ func sbEchoRoundTrip(conn net.Conn, value string) error {
 		return fmt.Errorf("echo = %q", buf)
 	}
 	return nil
+}
+
+func TestVMessTunnelSurvivesControlSessionReplay(t *testing.T) {
+	target, stopEcho := sbEcho(t)
+	defer stopEcho()
+	f := newFixture(t, target)
+	w := f.open()
+	serverPort, socksPort := sbFreePort(t), sbFreePort(t)
+	const uuid = "11111111-1111-4111-8111-111111111111"
+	plan := sbPlan(f, 1, 1, serverPort, uuid)
+	plan.Inbounds[0].Protocol = "vmess"
+	plan.Access.Upsert[0].GetProtocol().Protocol = "vmess"
+	command := f.request(plan)
+	applySnapshot(t, w, command, control.ResultState_VERIFIED)
+	_, stop := sbProtocolClient(t, socksPort, serverPort, "vmess", uuid)
+	defer stop()
+	tunnel, err := sbSocksDial(socksPort, mustPort(t, target))
+	must(t, err)
+	defer tunnel.Close()
+	must(t, sbEchoRoundTrip(tunnel, "before"))
+	command.SessionEpoch++
+	result := applySnapshot(t, w, command, control.ResultState_VERIFIED)
+	if result.ExecutedUnderEpoch != command.SessionEpoch || len(result.Access.Changed) != 0 {
+		t.Fatal("unexpected subscription changes during control reconnect")
+	}
+	must(t, sbEchoRoundTrip(tunnel, "after"))
 }
 
 func TestWorkerSingboxVLESSLifecycle(t *testing.T) {

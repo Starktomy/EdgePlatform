@@ -126,6 +126,10 @@ func (w *Worker) executeSingbox(ctx context.Context, req *local.ExecuteRequest, 
 		return result, nil
 	}
 	var changes []singbox.Change
+	// VMess and other inbounds without hot user updates would rebuild every
+	// listener on Apply, even for the same instruction under a new epoch.
+	replay := w.singbox != nil && w.singbox.Active(now) && w.config != nil &&
+		w.config.egress == cfg.egress && proto.Equal(w.request.GetInstruction(), i)
 	if w.singbox == nil {
 		var oldForward *configuration
 		if w.config != nil && w.config.singbox == nil {
@@ -156,7 +160,7 @@ func (w *Worker) executeSingbox(ctx context.Context, req *local.ExecuteRequest, 
 			return result, nil
 		}
 		w.singbox = runtime
-	} else {
+	} else if !replay {
 		var err error
 		target := w.target
 		if !target.IsValid() {
@@ -216,8 +220,10 @@ func (w *Worker) executeSingbox(ctx context.Context, req *local.ExecuteRequest, 
 		Request: rawReq, Result: rawResult, Generations: w.generations,
 		SingboxGenerations: generations, SingboxGrants: scopes, Revocations: revocations,
 	}) != nil {
-		w.singbox.Close()
-		w.singbox = nil
+		if !replay {
+			w.singbox.Close()
+			w.singbox = nil
+		}
 		result.ErrorCode = "persist_failed"
 		return result, nil
 	}
