@@ -98,7 +98,7 @@ func loadStripeProvider(signingRef string) (*stripeProvider, error) {
 	}
 	for _, rawURL := range []string{config.SuccessURL, config.CancelURL} {
 		parsed, parseErr := url.Parse(rawURL)
-		if parseErr != nil || parsed.Host == "" || !allowedPaymentURL(parsed) {
+		if parseErr != nil || !allowedPaymentURL(parsed) || (base.Scheme == "https" && parsed.Scheme != "https") {
 			return nil, ErrInvalid
 		}
 	}
@@ -113,7 +113,10 @@ func loadStripeProvider(signingRef string) (*stripeProvider, error) {
 	}
 	return &stripeProvider{baseURL: base, secretKey: secret, webhookSecret: webhook,
 		successURL: config.SuccessURL, cancelURL: config.CancelURL,
-		client: &http.Client{Timeout: 10 * time.Second}, now: time.Now}, nil
+		client: &http.Client{
+			Timeout:       10 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}, now: time.Now}, nil
 }
 
 func readSecretLine(path string, limit int) ([]byte, error) {
@@ -130,7 +133,7 @@ func readSecretLine(path string, limit int) ([]byte, error) {
 }
 
 func allowedPaymentURL(value *url.URL) bool {
-	if value == nil || value.Host == "" {
+	if value == nil || value.Hostname() == "" || value.User != nil {
 		return false
 	}
 	if value.Scheme == "https" {
@@ -181,7 +184,7 @@ func (p *stripeProvider) createCheckout(ctx context.Context, attempt Attempt) (s
 		return stripeCheckoutSession{}, ErrConflict
 	}
 	parsed, err := url.Parse(session.URL)
-	if err != nil || !allowedPaymentURL(parsed) {
+	if err != nil || !allowedPaymentURL(parsed) || (p.baseURL.Scheme == "https" && parsed.Scheme != "https") {
 		return stripeCheckoutSession{}, ErrConflict
 	}
 	return session, nil

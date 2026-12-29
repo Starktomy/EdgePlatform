@@ -548,3 +548,25 @@ func runAutoRenewal(t *testing.T, scenario string) {
 		t.Fatalf("renewal payment count = %d, %v", paymentCount, err)
 	}
 }
+
+func TestStripeDoesNotFollowCredentialedRedirects(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	path, _ := writeStripeConfig(t, server.URL)
+	provider, err := loadStripeProvider("file:" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = provider.createCheckout(t.Context(), Attempt{AmountMinor: "2900", Currency: "CNY"})
+	if !errors.Is(err, ErrConflict) || calls.Load() != 1 {
+		t.Fatalf("unexpected redirect handling: %v, requests=%d", err, calls.Load())
+	}
+	path, _ = writeStripeConfig(t, "https://payments.example")
+	if _, err = loadStripeProvider("file:" + path); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("accepted unencrypted checkout return URL with HTTPS provider: %v", err)
+	}
+}
