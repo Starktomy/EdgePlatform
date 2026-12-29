@@ -30,6 +30,7 @@ add('home', '架构总览', '''# EdgePlatform 技术手册
 - [看 OpenFlare 全链路对照](#cdn-openflare)，核对现有差距、站点发布、计量和故障恢复。
 - [构建和验证 CDN 开发版](#cdn-dev)，查看证书目录、命令和完整快照示例。
 - [阅读 CDN 引擎设计](#cdn)，查看 Rust / Pingora 请求处理、缓存清理和对照测试。
+- [规划骨干与区域入口](#fabric)，比较全互联、部分互联和双 RR，核对纯 Rust WAF 实测和 XDP 边界。
 - [评审统一安全中心设计](#security)，查看 EdgeNode 主机防护、名单范围、OWASP CRS 和本地 DDoS 缓解方案。
 - [查找基线模型](#models)和[后续增量迁移](#migrations)。选择业务域可查看字段类型、中文含义、约束和索引。
 - [查接口与权限](#http)。支持按受众、动作、路径或权限搜索，并可展开请求响应结构。
@@ -51,6 +52,7 @@ for key,title,path in [
         ('cdn-dev','CDN 开发版运行手册','apps/cdn/README.md'),
         ('cdn-openflare','CDN 全链路与缺口','docs/spec/cdn-openflare.md'),
         ('cdn','Rust CDN 引擎设计','docs/spec/cdn.md'),
+        ('fabric','边缘接入与区域 Anycast','docs/spec/fabric.md'),
         ('security','统一安全中心设计草案','docs/spec/security.md'),
         ('standards','工程与事务规范','docs/spec/standards.md'),
         ('build','实施与验收','docs/spec/implementation.md')]:

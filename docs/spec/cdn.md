@@ -89,7 +89,7 @@
 <div class="twocol"><b>直连源站</b><b>区域上级缓存 → 源站</b></div>
 </div>
 
-默认纯 CDN 节点常驻两个进程。在 `apps/cdn` 独立构建，生产部署计划由 systemd 独立保活，单独限制 CPU、内存、文件描述符和磁盘。EdgeNode 重启不连带重启 CDN。只启用 CDN 时不要求 BIRD 或 WireGuard。运营侧预先发布入口地址，站点变更没有路由写权限。CDN 和代理同时需要 TCP 443 时优先分配独立 IP。
+默认纯 CDN 节点常驻两个进程。在 `apps/cdn` 独立构建，生产部署计划由 systemd 独立保活，单独限制 CPU、内存、文件描述符和磁盘。EdgeNode 重启不连带重启 CDN。只启用 CDN 时不要求 BIRD 或 WireGuard。可选的[网关接入和区域 Anycast 方案](fabric.md)由运营网络单独授权。运营侧预先发布入口地址，站点变更没有路由写权限。CDN 和代理同时需要 TCP 443 时优先分配独立 IP。
 
 | OpenResty Edge 的公开做法 | EdgePlatform 设计 |
 | --- | --- |
@@ -124,7 +124,7 @@ EdgeAPI 把表单编译为有版本的条件和动作。精确匹配用索引，
 
 回源连接池按租户隔离范围、目标、协议、Host、TLS 名称和信任配置复用，限制活动连接和空闲数量。新连接与故障切换只拨已校验的地址，保留正确的 Host、SNI 和证书校验。默认禁止私网、管理地址、元数据地址以及回到平台自身的循环。探测和重定向执行相同限制，参见 [OWASP 回源地址防护建议](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)。仅对可安全重放的无正文读请求做有界重试，并核对 [Pingora 的重试回调](https://docs.rs/pingora-proxy/0.9.1/pingora_proxy/trait.ProxyHttp.html#method.fail_to_connect) 与业务预算共用一次计数。
 
-当前使用[内置 v1 特征与结构化规则](../../apps/cdn/README.md#waf-规则与生效顺序)，正文检查上限 64 KiB。[统一安全中心设计](security.md)计划在 Rust/Pingora 进程内通过 libcoraza 验证完整 OWASP CRS 4.x，覆盖请求、缓存命中和回源响应。按固定版本验证官方回归、实际阻断、误报与资源成本。规则包按版本签发，站点例外限定规则、路径、参数、原因和期限。限制解压前后字节、处理时间及节点并发。节点本地限流与全局套餐配额分别执行。
+当前使用[内置 v1 特征与结构化规则](../../apps/cdn/README.md#waf-规则与生效顺序)，正文检查上限 64 KiB。[统一安全中心设计](security.md)计划在 Rust/Pingora 进程内通过 Rust 引擎验证完整 OWASP CRS 4.x，覆盖请求、缓存命中和回源响应。按固定版本验证官方回归、实际阻断、误报与资源成本。规则包按版本签发，站点例外限定规则、路径、参数、原因和期限。限制解压前后字节、处理时间及节点并发。节点本地限流与全局套餐配额分别执行。
 
 ## 5. 缓存与清理
 
