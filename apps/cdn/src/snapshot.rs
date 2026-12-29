@@ -246,7 +246,7 @@ pub struct Route {
     pub namespace: [u8; 32],
     pub denied: Vec<String>,
     pub purges: Vec<PurgeRule>,
-	pub prefetches: Vec<PrefetchRule>,
+    pub prefetches: Vec<PrefetchRule>,
     pub waf: Option<crate::waf::Policy>,
     pub fingerprint: Vec<u8>,
     pub expires: i64,
@@ -834,7 +834,10 @@ impl Runtime {
     }
 
     pub fn matches_prefetch_token(&self, value: &str) -> bool {
-        let Some(candidate) = hex::decode(value).ok().filter(|v| v.len() == self.prefetch_token.len()) else {
+        let Some(candidate) = hex::decode(value)
+            .ok()
+            .filter(|v| v.len() == self.prefetch_token.len())
+        else {
             return false;
         };
         candidate
@@ -1465,5 +1468,4 @@ mod tests {
         site.prefetches[0].paths = vec!["/assets/*".into()];
         assert!(load_route(&cfg, site, None, None).is_err());
     }
-
 }

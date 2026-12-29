@@ -43,9 +43,7 @@ impl AccessContext {
     }
 
     fn valid(self) -> bool {
-        self.assignment != [0; 16]
-            && self.site != [0; 16]
-            && self.policy_revision != 0
+        self.assignment != [0; 16] && self.site != [0; 16] && self.policy_revision != 0
     }
 }
 
@@ -175,9 +173,7 @@ impl AccessLogger {
             state.pending_lines += 1;
             state.pending_lines >= FLUSH_LINES
         };
-        if flush_due
-            && let Err(error) = self.flush()
-        {
+        if flush_due && let Err(error) = self.flush() {
             eprintln!("CDN access log flush deferred: {error}");
         }
     }
@@ -413,14 +409,15 @@ fn valid_batch(batch: &pb::CdnAccessBatch) -> bool {
 
 fn valid_path(path: &str) -> bool {
     path.starts_with('/')
-        && !path.chars().any(|character| character < '\u{20}' || character == '\u{7f}')
+        && !path
+            .chars()
+            .any(|character| character < '\u{20}' || character == '\u{7f}')
         && path.len() <= MAX_PATH_BYTES
         && path.is_char_boundary(path.len())
 }
 
 fn valid_method_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric()
-        || b"!#$%&'*+-.^_`|~".contains(&byte)
+    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
 }
 
 fn batch_sequence_key(batch: &pb::CdnAccessBatch) -> Result<[u8; 32]> {
@@ -614,9 +611,7 @@ async fn submit(path: &Path, batch: pb::CdnAccessBatch) -> Result<pb::Dispositio
     let ack = grpc
         .unary(
             tonic::Request::new(batch),
-            http::uri::PathAndQuery::from_static(
-                "/edge.local.v1.AgentIngest/SubmitCDNAccess",
-            ),
+            http::uri::PathAndQuery::from_static("/edge.local.v1.AgentIngest/SubmitCDNAccess"),
             codec,
         )
         .await?
@@ -683,8 +678,12 @@ mod tests {
         logger.flush().unwrap();
         let batches = pending_batches(&logger.dir).unwrap();
         assert_eq!(batches.len(), 2);
-        assert!(batches.iter().all(|batch| valid_batch(batch)));
-        assert!(batches.iter().all(|batch| batch.sequence == 1 || batch.sequence == 2));
+        assert!(batches.iter().all(valid_batch));
+        assert!(
+            batches
+                .iter()
+                .all(|batch| batch.sequence == 1 || batch.sequence == 2)
+        );
         let lines: usize = batches
             .iter()
             .map(|batch| {
@@ -703,10 +702,7 @@ mod tests {
         let reopened = AccessLogger::open(&root).unwrap();
         reopened.record(context(8), observation("/after-restart", 10));
         reopened.flush().unwrap();
-        assert_eq!(
-            pending_batches(&reopened.dir).unwrap()[0].sequence,
-            3
-        );
+        assert_eq!(pending_batches(&reopened.dir).unwrap()[0].sequence, 3);
     }
 
     #[test]

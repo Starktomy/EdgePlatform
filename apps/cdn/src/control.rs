@@ -115,17 +115,25 @@ fn prefetch_response(state: &Runtime, route: &Route, host: &str, path: &str) -> 
         "missing response status"
     );
     let mut fields = status.split_ascii_whitespace();
-    ensure!(fields.next().is_some_and(|value| value.starts_with("HTTP/")), "invalid response status");
-    let code: u16 = fields
-        .next()
-        .context("missing response status")?
-        .parse()?;
-    ensure!((200..300).contains(&code), "prefetch received non-success status");
+    ensure!(
+        fields
+            .next()
+            .is_some_and(|value| value.starts_with("HTTP/")),
+        "invalid response status"
+    );
+    let code: u16 = fields.next().context("missing response status")?.parse()?;
+    ensure!(
+        (200..300).contains(&code),
+        "prefetch received non-success status"
+    );
     let mut headers = 0usize;
     let mut cache_hit = false;
     loop {
         let mut line = String::new();
-        ensure!(reader.read_line(&mut line)? > 0, "truncated response headers");
+        ensure!(
+            reader.read_line(&mut line)? > 0,
+            "truncated response headers"
+        );
         headers += line.len();
         ensure!(headers <= 64 << 10, "response headers too large");
         if line == "\r\n" || line == "\n" {
@@ -204,10 +212,7 @@ fn prefetch(state: &Runtime, snapshot: &Snapshot) -> Vec<pb::PrefetchResult> {
 }
 
 impl Runtime {
-    fn apply(
-        &self,
-        r: local::ExecuteRequest,
-    ) -> Result<Vec<pb::PrefetchResult>, &'static str> {
+    fn apply(&self, r: local::ExecuteRequest) -> Result<Vec<pb::PrefetchResult>, &'static str> {
         let mut guard = self.last.lock().map_err(|_| "state_unavailable")?;
         let i = r.instruction.as_ref().ok_or("missing_instruction")?;
         let v = i.desired.as_ref().ok_or("missing_version")?;
@@ -247,8 +252,7 @@ impl Runtime {
                 if now_ms() / 1000 >= i.execute_before_unix || !next.live() {
                     return Err("expired_snapshot");
                 }
-                self.persist(&r, &next)
-                    .map_err(|_| "checkpoint_failed")?;
+                self.persist(&r, &next).map_err(|_| "checkpoint_failed")?;
                 Ok(results)
             });
         if outcome.is_err() {
