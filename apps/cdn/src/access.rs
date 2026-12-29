@@ -101,12 +101,27 @@ impl AccessLogger {
         prepare_private_directory(&quarantine)?;
 
         let mut next_sequence = load_sequences(&dir)?;
-        let pending = pending_batches(&dir)?;
+        let pending = pending_paths(&dir)?;
         let spool_batches = pending.len();
-        for batch in pending {
+        let mut seen = HashSet::new();
+        let mut recovered = false;
+        for path in pending {
+            let batch = read_batch(&path)?;
             let key = batch_sequence_key(&batch)?;
+            ensure!(
+                seen.insert((key, batch.sequence)),
+                "duplicate access log sequence"
+            );
             let slot = next_sequence.entry(key).or_insert(0);
-            *slot = (*slot).max(batch.sequence);
+            if batch.sequence > *slot {
+                *slot = batch.sequence;
+                recovered = true;
+            }
+        }
+        // A crash can leave a durable batch without its checkpoint. The
+        // uploader must not remove that last copy before recovery is synced.
+        if recovered {
+            save_sequences(&dir, &next_sequence)?;
         }
         ensure!(
             next_sequence.len() <= MAX_CONTEXTS,
@@ -239,11 +254,14 @@ impl AccessLogger {
             // A flush holds this lock from the durable rename through its
             // sequence checkpoint. Scanning beneath it prevents an uploader
             // from removing a new batch before that checkpoint is durable.
-            let Ok(_state) = self.state.lock() else {
+            let Ok(state) = self.state.lock() else {
                 eprintln!("CDN access log state unavailable");
                 return;
             };
-            match pending_batches(&self.dir) {
+            if state.dirty {
+                return;
+            }
+            match pending_paths(&self.dir) {
                 Ok(batches) => batches,
                 Err(error) => {
                     eprintln!("CDN access log scan unavailable: {error}");
@@ -251,9 +269,21 @@ impl AccessLogger {
                 }
             }
         };
-        for batch in batches {
+        for path in batches {
+            let batch = match read_batch(&path) {
+                Ok(batch) => batch,
+                Err(error) => {
+                    eprintln!("CDN access log batch unavailable: {error}");
+                    continue;
+                }
+            };
             let socket = self.dir.parent().unwrap_or(&self.dir).join("ingest.sock");
-            match submit(&socket, batch.clone()).await {
+            let Ok(result) =
+                tokio::time::timeout(Duration::from_secs(5), submit(&socket, batch.clone())).await
+            else {
+                break;
+            };
+            match result {
                 Ok(pb::Disposition::Stored | pb::Disposition::Duplicate) => {
                     if let Err(error) = fs::remove_file(batch_path(&self.dir, &batch.batch_id))
                         && error.kind() != ErrorKind::NotFound
@@ -329,10 +359,10 @@ fn build_batch(
         !lines.is_empty() && lines.len() <= FLUSH_LINES,
         "invalid access log line count"
     );
-    let mut payload = pb::CdnAccessLines { lines }.encode_to_vec();
+    let response = pb::CdnAccessLines { lines };
+    let payload = response.encode_to_vec();
     let payload_len = payload.len();
     let payload_sha256: [u8; 32] = Sha256::digest(&payload).into();
-    let response = pb::CdnAccessLines::decode(payload.as_slice())?;
     let from = response
         .lines
         .iter()
@@ -346,7 +376,6 @@ fn build_batch(
         .max()
         .context("empty access log batch")?
         .max(from.saturating_add(1));
-    payload.shrink_to_fit();
     let mut batch_id = [0u8; 16];
     openssl::rand::rand_bytes(&mut batch_id)?;
     let batch = pb::CdnAccessBatch {
@@ -409,6 +438,7 @@ fn valid_batch(batch: &pb::CdnAccessBatch) -> bool {
 
 fn valid_path(path: &str) -> bool {
     path.starts_with('/')
+        && !path.contains(['?', '#'])
         && !path
             .chars()
             .any(|character| character < '\u{20}' || character == '\u{7f}')
@@ -544,46 +574,53 @@ fn persist_batch(dir: &Path, batch: &pb::CdnAccessBatch) -> Result<()> {
     Ok(())
 }
 
-fn pending_batches(dir: &Path) -> Result<Vec<pb::CdnAccessBatch>> {
-    let mut batches = Vec::new();
-    let mut sequences = HashMap::<[u8; 32], HashSet<u64>>::new();
+// Keep the directory snapshot small even when the node has been offline.
+// Payloads are read outside the request-path mutex, one file at a time.
+fn pending_paths(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if !entry.file_type()?.is_file() || !entry.file_name().to_string_lossy().ends_with(".batch")
         {
             continue;
         }
-        let metadata = entry.metadata()?;
+        paths.push(entry.path());
         ensure!(
-            metadata.permissions().mode() & 0o777 == 0o600
-                && metadata.len() > 0
-                && metadata.len() <= MAX_BATCH_BYTES as u64,
-            "unsafe access log batch"
-        );
-        let batch = pb::CdnAccessBatch::decode(fs::read(entry.path())?.as_slice())
-            .context("decode access log batch")?;
-        ensure!(
-            valid_batch(&batch)
-                && entry.file_name().to_string_lossy() == file_name(&batch.batch_id),
-            "invalid access log batch"
-        );
-        let key = batch_sequence_key(&batch)?;
-        ensure!(
-            sequences.entry(key).or_default().insert(batch.sequence),
-            "duplicate access log sequence"
-        );
-        batches.push(batch);
-        ensure!(
-            batches.len() <= MAX_PENDING_BATCHES,
+            paths.len() <= MAX_PENDING_BATCHES,
             "too many pending access log batches"
         );
     }
-    batches.sort_by(|left, right| {
-        left.sequence
-            .cmp(&right.sequence)
-            .then_with(|| left.batch_id.cmp(&right.batch_id))
-    });
-    Ok(batches)
+    paths.sort_unstable();
+    Ok(paths)
+}
+
+fn read_batch(path: &Path) -> Result<pb::CdnAccessBatch> {
+    let metadata = path.symlink_metadata()?;
+    ensure!(
+        metadata.is_file()
+            && metadata.permissions().mode() & 0o777 == 0o600
+            && metadata.uid() == rustix::process::geteuid().as_raw()
+            && metadata.len() > 0
+            && metadata.len() <= MAX_BATCH_BYTES as u64,
+        "unsafe access log batch"
+    );
+    let batch = pb::CdnAccessBatch::decode(fs::read(path)?.as_slice())
+        .context("decode access log batch")?;
+    ensure!(
+        valid_batch(&batch)
+            && path.file_name().and_then(|name| name.to_str())
+                == Some(file_name(&batch.batch_id).as_str()),
+        "invalid access log batch"
+    );
+    Ok(batch)
+}
+
+#[cfg(test)]
+fn pending_batches(dir: &Path) -> Result<Vec<pb::CdnAccessBatch>> {
+    pending_paths(dir)?
+        .iter()
+        .map(|path| read_batch(path))
+        .collect()
 }
 
 async fn submit(path: &Path, batch: pb::CdnAccessBatch) -> Result<pb::Disposition> {
@@ -741,6 +778,24 @@ mod tests {
             .map(|line| line.request_id.clone())
             .collect::<HashSet<_>>();
         assert_eq!(ids.len(), seen.len());
+    }
+
+    #[test]
+    fn recovered_checkpoint_survives_upload_and_a_second_restart() {
+        let root = private_root("checkpoint");
+        let logger = AccessLogger::open(&root).unwrap();
+        logger.record(context(1), observation("/asset", 1));
+        logger.flush().unwrap();
+        fs::remove_file(sequence_path(&logger.dir)).unwrap();
+        drop(logger);
+        let recovered = AccessLogger::open(&root).unwrap();
+        let path = pending_paths(&recovered.dir).unwrap().remove(0);
+        fs::remove_file(path).unwrap();
+        drop(recovered);
+        let reopened = AccessLogger::open(&root).unwrap();
+        reopened.record(context(2), observation("/asset", 2));
+        reopened.flush().unwrap();
+        assert_eq!(pending_batches(&reopened.dir).unwrap()[0].sequence, 2);
     }
 
     #[test]
