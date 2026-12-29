@@ -8,14 +8,14 @@
 | --- | --- | --- |
 | apps/api | 一个 edge-api 进程负责两站 HTTPS、设备 gRPC、账务和后台任务。各副本对等 | contracts、数据库、对象库、受控渠道 |
 | apps/node | Go edge-node。设备身份、版本交付、本机 UDS、路由和 WG | contracts、系统接口、BIRD 控制口 |
-| apps/cdn | Rust edge-cdn。TLS、请求、回源和内存缓存。完整防护和交付计量待补 | 共享 proto、Pingora、受控本机接口 |
+| apps/cdn | Rust edge-cdn。TLS、多源回源、内存与磁盘缓存、WAF、预热、访问日志和交付计量 | 共享 proto、Pingora、受控本机接口 |
 | apps/proxy | edge-proxy。订阅单核心、正向代理、计量与准入 | contracts、通过发行审查的 sing-box 适配器和 Go 库 |
 | contracts | HTTP 契约、proto、共享规则与将来的生成客户端 | 不导入 apps |
 | apps/portal | EdgePortal 独立入口、构建和发布，客户会话 | 客户端契约子集、packages/ui |
 | apps/console | EdgeConsole 独立入口、构建和发布，员工会话 | 管理契约子集、packages/ui |
 | db、tools、tests、deploy | 数据库基线、校验工具、集成测试和部署规范 | 只在构建、验证和运维环境运行 |
 
-[CDN 开发版](../../apps/cdn/README.md)已具备操作员发布、工作进程、共享入口、快照恢复和完整 EdgeAPI 副本切换测试。参见[多副本部署与恢复](../../deploy/README.md)。下表是完整业务目标。
+[CDN 开发版](../../apps/cdn/README.md)已具备客户与员工发布、工作进程、共享入口、快照恢复和完整 EdgeAPI 副本切换测试。实际验收边界见[全流程审查](../review-2026-12-29.md)。参见[多副本部署与恢复](../../deploy/README.md)。下表是完整业务目标。
 
 ## 编码依赖
 

@@ -18,19 +18,19 @@ add('home', '架构总览', '''# EdgePlatform 技术手册
 
 <div class="hero"><b>一个仓库，独立部署</b><p>一个客户项目可以同时使用订阅代理、账号密码代理和 CDN。BGP 仅限运营网络管理员。设备通过 EdgeNode 统一管理。AI 能力可选。</p></div>
 
-<div class="metrics"><a href="#models"><strong>{{NUM_TABLES}}</strong>数据模型</a><a href="#models"><strong>{{NUM_FIELDS}}</strong>字段</a><a href="#http"><strong>{{NUM_HTTP}}</strong>接口操作</a><a href="#states"><strong>{{NUM_STATES}}</strong>状态图</a></div>
+<div class="metrics"><a href="#models"><strong>{{NUM_TABLES}}</strong>基线模型</a><a href="#models"><strong>{{NUM_FIELDS}}</strong>基线字段</a><a href="#http"><strong>{{NUM_HTTP}}</strong>接口操作</a><a href="#states"><strong>{{NUM_STATES}}</strong>状态图</a></div>
 
 <div class="diagram"><div class="twocol"><b>EdgePortal · 客户域名</b><b>EdgeConsole · 员工域名</b></div><small>独立身份与会话 · HTTPS</small><b class="control">EdgeAPI 集群 · 业务与控制</b><small>设备主动建立双向 gRPC · mTLS</small><b class="agent">edge-node · 设备管理</b><div class="three"><b>BIRD + 内核 WG</b><b>edge-cdn · Rust</b><b>edge-proxy</b></div></div>
 
 ## 从哪里开始
 
 - [部署 EdgeAPI 对等副本](#deployment)，了解证书、迁移、入口切换、备份和恢复。
-- [查看 2026-12-28 全流程审查](#review)，了解审查当日的测试结果和剩余工作。
+- [查看 2026-12-29 全流程审查](#review-20261229)，了解已修复的问题、验收范围和下一步。
 - [查看代理调用与性能对照](#proxy)。订阅只使用 sing-box，HTTP 与 SOCKS5 使用 Go 正向代理处理器。
 - [看 OpenFlare 全链路对照](#cdn-openflare)，核对现有差距、站点发布、计量和故障恢复。
 - [构建和验证 CDN 开发版](#cdn-dev)，查看证书目录、命令和完整快照示例。
 - [阅读 CDN 引擎设计](#cdn)，查看 Rust / Pingora 请求处理、缓存清理和对照测试。
-- [查找全部数据模型](#models)。选择业务域可查看字段类型、中文含义、约束和索引。
+- [查找基线模型](#models)和[后续增量迁移](#migrations)。选择业务域可查看字段类型、中文含义、约束和索引。
 - [查接口与权限](#http)。支持按受众、动作、路径或权限搜索，并可展开请求响应结构。
 - [查看工程规范](#standards)和[实施顺序](#build)。
 - [启动本地开发版](#development)。已支持模拟付款、履约、财务查账、节点注册、完整 EdgeAPI 副本切换，以及 HTTP / SOCKS5 账号的本地发布和转发。''')
@@ -38,6 +38,7 @@ for section in re.split(r'(?m)^## (?=\d\d )', arch)[1:]:
     heading, content = section.split('\n', 1)
     add('ch'+heading[:2], heading, '# '+heading+'\n'+content, '业务与架构', 'docs/architecture.md')
 for key,title,path in [
+        ('review-20261229','2026-12-29 全流程审查','docs/review-2026-12-29.md'),
         ('review','2026-12-28 全流程审查','docs/review-2026-12-28.md'),
         ('development','本地运行与验收','docs/development.md'),
         ('deployment','EdgeAPI 对等副本部署','deploy/README.md'),
@@ -59,6 +60,10 @@ add('states','状态转换表','\n'.join(states),'开发规范')
 for p in [root/'docs/models/README.md',*sorted((root/'docs/models').glob('[a-z]*.md'))]:
     md=p.read_text()
     add('models' if p.stem=='README' else 'm-'+p.stem,md.splitlines()[0][2:],md,'数据字典',str(p.relative_to(root)))
+migrations = ['# 数据库增量迁移', '', '模型字典对应 v1 基线。以下 SQL 由配套版本的 `edge-api migrate` 执行。升级前请先查阅[部署手册](#deployment)。']
+for file in sorted((root/'apps/api/internal/migrations/sql').glob('*.sql')):
+    migrations.extend(['', '## ' + file.name, '', '~~~sql', file.read_text().rstrip(), '~~~'])
+add('migrations', '数据库增量迁移', '\n'.join(migrations), '数据字典')
 for file in sorted((root/'contracts/proto').glob('*.proto')):
     add('proto-'+file.stem,file.name,'# '+file.name+'\n\n~~~proto\n'+file.read_text()+'\n~~~','设备协议',str(file.relative_to(root)))
 for file in ['apps/proxy/internal/engine/engine.go','contracts/policy/proxy.go','db/schema.sql','docs/reference/proxybench/results.csv','docs/reference/proxybench/run.sh']:

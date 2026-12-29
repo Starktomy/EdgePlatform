@@ -69,14 +69,14 @@
 
 ## 3. 仓库里已有的基础和实际缺口
 
-现有 [CDN 数据字典](../models/cdn.md) 包含 18 个模型。30 个 CDN HTTP 操作已本地接入，客户占 16 个，员工占 14 个。显式发布、自动续期、证书、WAF、清理、区域放置和用量已接入。外部 DNS 与 CA 联调、全球调度、结算和客户自助发布仍待完成。验证记录见[全流程审查](../review-2026-12-28.md)。
+[CDN 数据字典](../models/cdn.md) 包含 18 个基线模型。迁移 006 和 007 追加访问批次、访问记录和 DNS 调度策略。路径含 `/cdn/` 的本地 HTTP 操作共 46 个，客户占 28 个，员工占 18 个。已接入客户发布、回滚、预热、日志、自动续期、证书、WAF、清理、区域放置、用量和健康地址调度。外部 DNS 与 CA 联调、GeoDNS、日志保留和商业结算仍待完成。验证记录见[全流程审查](../review-2026-12-29.md)。
 
 | 现有位置 | 还不能表达或执行的内容 | 建议改动 |
 | --- | --- | --- |
 | `contracts/http/openapi.json` | 站点与源站控制面已实现，`OriginInput.port` 已收紧到 1 至 65535；`RuleInput` 的表达式和动作仍是字符串，尚无更细的缓存条件、探测路径和预览语义 | 用有版本的类型化条件、动作和组合限制。明确健康路径、期望状态和超时。预览返回命中顺序和拒绝原因 |
 | [制品协议](../../contracts/proto/artifact.proto) | 开发版支持单站 1 至 8 个加权源站、一张证书、独立授权期限、精确主机名、路径清理和结构化 WAF | 补资源目录、多证书绑定、策略版本、权益期限、必要能力、撤权及清理基线。引用有类型、长度、摘要和授权范围 |
-| [机器控制协议](../../contracts/proto/control.proto) | `Result` 能描述实例状态，无法直接展示各站点、各域名的验证结果。`Telemetry` 可上报设备、模块和 BIRD 状态 | 增加有界站点证据摘要与分批获取能力、缓存命令与回执、独立访问事件批次。保留现有会话、制品、用量和健康通道 |
-| `apps/api/internal/machinestream` 与 `apps/node/internal/agent` | 已接入代理、路由和 CDN 工作进程，支持整机快照、区域发布、续期与机器回执 | 增加站点级证明、客户自助预览与发布、可恢复的跨区域切流 |
+| [机器控制协议](../../contracts/proto/control.proto) | `Result` 能描述实例状态，无法直接展示各站点、各域名的验证结果。`Telemetry` 可上报设备、模块和 BIRD 状态。预热任务有独立结果，访问日志有专门的批量上报流 | 增加有界站点证据摘要与分批获取能力，保留现有会话、制品、日志、用量和健康通道 |
+| `apps/api/internal/machinestream` 与 `apps/node/internal/agent` | 已接入代理、路由和 CDN 工作进程，支持整机快照、区域发布、续期与机器回执 | 增加站点级证明、客户自助预览和可恢复的跨区域切流 |
 | [本机协议](../../contracts/proto/local.proto) 与 `apps/node/internal/agent/proxy_worker.go` | 已定义 Workload 和 AgentIngest。当前代理和 CDN 路径基于同 UID、私有目录和 4 MiB 清单限制 | 生产环境计划让 CDN 以独立 UID 运行，双向校验对端凭据，分开控制和上报 socket。控制消息保持小，资源按摘要分块交付。不能简单放大代理限额或放宽代理权限 |
 | `apps/node/internal/policy/plan.go` | 非路由模块禁止带 Engine、BGP 和 WG 字段 | 不改变此约束。Rust 构建版本、功能和 schema 通过 Describe 与 Hello 协商，只向兼容机器发布 |
 | `db/schema.sql` 和 `apps/api/internal/lifecycle/states.json` | `assignments.org_id` 是机器归属，`site_versions` 只有站点状态，`operation_receipts` 记录单次操作。缺少将三者组合起来的时间历史 | 分开保存客户站点版本、实例清单、单站应用证据、实际服务归属和入口切流状态。不能把机器 ID 当成站点或权益 ID |

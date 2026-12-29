@@ -1,6 +1,6 @@
 # Edge CDN 引擎设计 · Rust 与 Pingora
 
-**Go EdgeNode 已接入独立的 Rust / Pingora 工作进程。** 开发版支持 TLS、HTTP/1.1 和 HTTP/2、内存和磁盘缓存、加权多源站、结构化 WAF、定向清理、用量上报与多区域配置发布。见[运行手册](../../apps/cdn/README.md)和[全流程审查](../review-2026-12-28.md)。下文也包含后续目标。
+**Go EdgeNode 已接入独立的 Rust / Pingora 工作进程。** 开发版支持 TLS、HTTP/1.1 和 HTTP/2、内存和磁盘缓存、加权多源站、结构化 WAF、定向清理、预热、用量和访问日志上报、多区域配置发布与健康地址调度。见[运行手册](../../apps/cdn/README.md)和[全流程审查](../review-2026-12-29.md)。下文也包含后续目标。
 
 ## 1. 选型依据
 
