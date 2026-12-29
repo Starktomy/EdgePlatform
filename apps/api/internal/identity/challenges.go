@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math/big"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -50,7 +51,10 @@ func (s *Service) issue(ctx context.Context, purpose, email string, identityID [
 	if err != nil {
 		return LoginResult{}, err
 	}
-	if err = s.send(ctx, email, purpose, code); err != nil {
+	// Factor changes are bound to the initiating session in the database.
+	// The transport only receives the public purpose, never a session ID.
+	mailPurpose, _, _ := strings.Cut(purpose, ":")
+	if err = s.send(ctx, email, mailPurpose, code); err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		_, _ = s.db.ExecContext(cleanup, `DELETE FROM auth_challenges WHERE id=?`, id)
@@ -67,7 +71,7 @@ type verified struct {
 
 // consume must be the first operation of a fresh transaction. A wrong answer
 // commits its attempt counter alone. A successful proof stays locked until the
-// caller commits registration or a new session.
+// caller commits the corresponding account or session change.
 func (s *Service) consume(ctx context.Context, tx *sql.Tx, purpose, email, challengeID, code string) (verified, error) {
 	if len(s.key) < 32 {
 		return verified{}, errConfig
@@ -89,7 +93,7 @@ func (s *Service) consume(ctx context.Context, tx *sql.Tx, purpose, email, chall
 	if err != nil {
 		return verified{}, err
 	}
-	if purpose == staffMFA || purpose == recovery {
+	if purpose != registration {
 		audience := customer
 		if purpose == staffMFA {
 			audience = staff

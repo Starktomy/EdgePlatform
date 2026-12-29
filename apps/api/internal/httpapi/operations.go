@@ -63,7 +63,7 @@ func (s *server) login(r *request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	if s.Audience == Staff {
+	if s.Audience == Staff || res.ChallengeID != "" {
 		if res.ChallengeID == "" || res.Token != "" {
 			return nil, forbidden
 		}
@@ -72,7 +72,7 @@ func (s *server) login(r *request) (any, error) {
 	return s.issue(r, res)
 }
 
-func (s *server) verifyStaff(r *request) (any, error) {
+func (s *server) verifyLogin(r *request) (any, error) {
 	var body struct {
 		ChallengeID string `json:"challenge_id"`
 		Code        string `json:"code"`
@@ -80,7 +80,11 @@ func (s *server) verifyStaff(r *request) (any, error) {
 	if e := decode(r, &body); e != nil {
 		return nil, e
 	}
-	res, e := s.Identity.VerifyStaff(r.Context(), body.ChallengeID, body.Code)
+	verify := s.Identity.VerifyCustomer
+	if s.Audience == Staff {
+		verify = s.Identity.VerifyStaff
+	}
+	res, e := verify(r.Context(), body.ChallengeID, body.Code)
 	if e != nil {
 		return nil, e
 	}
@@ -105,7 +109,7 @@ func (s *server) profile(r *request) (any, error) {
 		p.Roles = []string{}
 	}
 	r.w.Header().Set("ETag", profileTag(p.ProfileVersion))
-	return map[string]any{"id": p.ID, "name": p.Name, "locale": p.Locale, "revision": strconv.FormatUint(p.ProfileVersion, 10), "email": p.Email, "roles": p.Roles, "session_id": p.SessionID, "csrf_token": p.CSRFToken}, nil
+	return map[string]any{"id": p.ID, "email_mfa": p.EmailMFA, "name": p.Name, "locale": p.Locale, "revision": strconv.FormatUint(p.ProfileVersion, 10), "email": p.Email, "roles": p.Roles, "session_id": p.SessionID, "csrf_token": p.CSRFToken}, nil
 }
 
 func (s *server) customerSessions(r *request) (any, error) {
@@ -127,6 +131,37 @@ func (s *server) recoverPassword(r *request) (any, error) {
 		return nil, e
 	}
 	return receipt(r, "", "password_reset"), nil
+}
+
+func (s *server) beginMFA(r *request) (any, error) {
+	var body struct {
+		Action   string `json:"action"`
+		Password string `json:"password"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	if !s.throttle.allow("password:"+r.principal.ID, time.Now()) {
+		return nil, rateLimited
+	}
+	id, err := s.Identity.BeginCustomerMFA(r.Context(), r.token, body.Password, body.Action)
+	return receipt(r, id, "challenge_sent"), err
+}
+
+func (s *server) changeMFA(r *request) (any, error) {
+	var body struct {
+		Action      string `json:"action"`
+		ChallengeID string `json:"challenge_id"`
+		Code        string `json:"code"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	if err := s.Identity.SetCustomerMFA(r.Context(), r.token, r.principal.SessionID, body.Action, body.ChallengeID, body.Code); err != nil {
+		return nil, err
+	}
+	s.clearSessionCookie(r)
+	return receipt(r, r.principal.ID, "mfa_changed"), nil
 }
 
 func (s *server) changePassword(r *request) (any, error) {

@@ -29,8 +29,9 @@ func (s *Service) Login(ctx context.Context, audience, email, password string) (
 	}
 	var user verified
 	var hash []byte
-	err = s.db.QueryRowContext(ctx, `SELECT id,password_hash,auth_epoch FROM identities
- WHERE audience=? AND email_key=? AND state='active'`, audience, email).Scan(&user.id, &hash, &user.epoch)
+	var mfa bool
+	err = s.db.QueryRowContext(ctx, `SELECT i.id,i.password_hash,i.auth_epoch,`+hasEmailFactor+` FROM identities i
+ WHERE i.audience=? AND i.email_key=? AND i.state='active'`, audience, email).Scan(&user.id, &hash, &user.epoch, &mfa)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Also perform a password derivation when no active identity exists.
 		_, _ = bcrypt.GenerateFromPassword([]byte(password), passwordCost)
@@ -44,6 +45,9 @@ func (s *Service) Login(ctx context.Context, audience, email, password string) (
 	}
 	if audience == staff {
 		return s.issue(ctx, staffMFA, email, user.id, user.epoch)
+	}
+	if mfa {
+		return s.issue(ctx, customerMFA, email, user.id, user.epoch)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -92,10 +96,11 @@ func (s *Service) Authenticate(ctx context.Context, audience, token string) (Pri
 	var identityID, sessionID []byte
 	var email, name, locale string
 	var revision uint64
-	err := s.db.QueryRowContext(ctx, `SELECT i.id,i.email_key,s.id,COALESCE(i.display_name,''),i.locale,i.profile_version FROM login_sessions s
+	var mfa bool
+	err := s.db.QueryRowContext(ctx, `SELECT i.id,i.email_key,s.id,COALESCE(i.display_name,''),i.locale,i.profile_version,`+hasEmailFactor+` FROM login_sessions s
  JOIN identities i ON i.id=s.identity_id AND i.audience=s.audience AND i.auth_epoch=s.auth_epoch
  WHERE s.token_digest=? AND s.audience=? AND s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(6)
- AND i.state='active'`, digest[:], audience).Scan(&identityID, &email, &sessionID, &name, &locale, &revision)
+ AND i.state='active'`, digest[:], audience).Scan(&identityID, &email, &sessionID, &name, &locale, &revision, &mfa)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, ErrDenied
 	}
@@ -115,7 +120,7 @@ func (s *Service) Authenticate(ctx context.Context, audience, token string) (Pri
 		name, _, _ = strings.Cut(email, "@")
 	}
 	return Principal{ID: hex.EncodeToString(identityID), SessionID: hex.EncodeToString(sessionID),
-		Email: email, Name: name, Locale: locale, ProfileVersion: revision, CSRFToken: s.csrf(audience, token), Roles: roles}, nil
+		Email: email, Name: name, Locale: locale, ProfileVersion: revision, EmailMFA: audience == staff || mfa, CSRFToken: s.csrf(audience, token), Roles: roles}, nil
 }
 
 // Customer role labels are for the profile display only. Every resource query

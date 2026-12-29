@@ -155,7 +155,20 @@ def exercise_customer_ops(directory, console, browser, code, register, finance):
     operator.request(path + '/resumptions', dict(reason='Reviewed'), headers=current())
     assert len(operator.request(path)['recent_actions']) == 5
     customer.request('/auth/sessions', credentials)
-    customer.profile()
+    assert not customer.profile()['email_mfa']
+    for action in ('enable','disable'):
+        factor = customer.request('/me/mfa/challenges', dict(action=action, password=credentials['password']))
+        proof = dict(action=action, challenge_id=factor['resource_id'], code=code(email, 'customer_mfa_' + action))
+        customer.request('/me/mfa', proof)
+        customer.request('/me', want=401)
+        login = customer.request('/auth/sessions', credentials)
+        if action == 'enable':
+            assert login['status'] == 'mfa_required' and 'csrf_token' not in login
+            customer.request('/me', want=401)
+            verify = dict(challenge_id=login['challenge_id'], code=code(email, 'customer_mfa'))
+            customer.request('/auth/mfa', verify)
+            customer.request('/auth/mfa', verify, want=401)
+        assert customer.profile()['email_mfa'] == (action == 'enable')
     customer.logout()
     operator.logout()
     print('OK  Customer directory isolation, profile versions, recovery, staff revocation and suspension')

@@ -324,7 +324,8 @@
             },
             "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
           }
-        ]
+        ],
+        "description": "开启邮箱二次验证时，仅返回 mfa_required、challenge_id 和 expires_at。客户通过 /api/v1/auth/mfa 提交验证码后才获得会话。"
       }
     },
     "/api/v1/auth/email-challenges": {
@@ -929,18 +930,31 @@
             "in": "header",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[!-~]+$"
             }
           },
           {
             "name": "X-CSRF-Token",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/me/telegram-bindings": {
@@ -17787,6 +17801,141 @@
           }
         }
       }
+    },
+    "/api/v1/me/mfa/challenges": {
+      "post": {
+        "operationId": "post_api_v1_me_mfa_challenges",
+        "tags": [
+          "用户与组织"
+        ],
+        "security": [
+          {
+            "customer": []
+          }
+        ],
+        "x-audience": "客户",
+        "x-permission": "customer.self",
+        "x-reserved": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailFactorRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[!-~]+$"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
+          }
+        ],
+        "x-implementation": "local"
+      }
+    },
+    "/api/v1/auth/mfa": {
+      "post": {
+        "operationId": "post_api_v1_auth_mfa",
+        "tags": [
+          "认证和目录"
+        ],
+        "security": [],
+        "x-audience": "访客",
+        "x-permission": "anonymous.throttled",
+        "x-reserved": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomerLoginVerification"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Login"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-implementation": "local",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -17969,6 +18118,9 @@
           "revision": {
             "type": "string",
             "pattern": "^[1-9][0-9]*$"
+          },
+          "email_mfa": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -17979,7 +18131,8 @@
           "session_id",
           "csrf_token",
           "locale",
-          "revision"
+          "revision",
+          "email_mfa"
         ]
       },
       "Org": {
@@ -20396,14 +20549,6 @@
             "maxLength": 72,
             "writeOnly": true,
             "description": "至少 12 个 Unicode 字符，UTF-8 编码后最多 72 字节。"
-          },
-          "otp": {
-            "type": "string",
-            "format": "password",
-            "minLength": 1,
-            "maxLength": 256,
-            "writeOnly": true,
-            "description": "规划字段，当前开发环境请省略。"
           }
         },
         "required": [
@@ -20575,9 +20720,10 @@
           "code": {
             "type": "string",
             "format": "password",
-            "minLength": 1,
-            "maxLength": 256,
-            "writeOnly": true
+            "minLength": 6,
+            "maxLength": 6,
+            "writeOnly": true,
+            "pattern": "^[0-9]{6}$"
           }
         },
         "required": [
@@ -26361,6 +26507,53 @@
         },
         "required": [
           "ticket_reply"
+        ]
+      },
+      "EmailFactorRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "enable",
+              "disable"
+            ]
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "minLength": 12,
+            "maxLength": 72,
+            "writeOnly": true,
+            "description": "至少 12 个 Unicode 字符，UTF-8 编码后最多 72 字节。"
+          }
+        },
+        "required": [
+          "action",
+          "password"
+        ]
+      },
+      "CustomerLoginVerification": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "challenge_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "code": {
+            "type": "string",
+            "format": "password",
+            "minLength": 6,
+            "maxLength": 6,
+            "writeOnly": true,
+            "pattern": "^[0-9]{6}$"
+          }
+        },
+        "required": [
+          "challenge_id",
+          "code"
         ]
       }
     },

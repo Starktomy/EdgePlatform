@@ -118,7 +118,7 @@ func New(cfg Config) (http.Handler, error) {
 	case Staff:
 		s.cookie = "__Host-console"
 		s.route(routes, "POST /api/v1/admin/auth/sessions", false, s.login)
-		s.route(routes, "POST /api/v1/admin/auth/mfa", false, s.verifyStaff)
+		s.route(routes, "POST /api/v1/admin/auth/mfa", false, s.verifyLogin)
 		s.route(routes, "GET /api/v1/admin/me", true, s.profile)
 		s.route(routes, "DELETE /api/v1/admin/auth/sessions/{id}", true, s.logout)
 		s.route(routes, "GET /api/v1/admin/customers", true, customerStaff(s.adminCustomers))
@@ -219,6 +219,9 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "POST /api/v1/me/password-changes", true, s.changePassword)
 		s.route(routes, "GET /api/v1/me/sessions", true, s.customerSessions)
 		s.route(routes, "POST /api/v1/auth/sessions", false, s.login)
+		s.route(routes, "POST /api/v1/auth/mfa", false, s.verifyLogin)
+		s.route(routes, "POST /api/v1/me/mfa/challenges", true, s.beginMFA)
+		s.route(routes, "POST /api/v1/me/mfa", true, s.changeMFA)
 		s.route(routes, "GET /api/v1/me", true, s.profile)
 		s.route(routes, "PATCH /api/v1/me", true, s.customerChange("profile"))
 		s.route(routes, "DELETE /api/v1/me/sessions/{id}", true, s.logout)

@@ -50,6 +50,7 @@ type LoginResult struct {
 }
 
 type Principal struct {
+	EmailMFA                              bool
 	ID, Email, Name, SessionID, CSRFToken string
 	Locale                                string
 	ProfileVersion                        uint64

@@ -77,6 +77,12 @@ func newSender(c Config, roots *x509.CertPool) (func(context.Context, string, st
 			action = "客户找回密码"
 		case "password_changed":
 			action = "账户密码已修改"
+		case "customer_mfa":
+			action = "客户登录"
+		case "customer_mfa_enable":
+			action = "开启登录二次验证"
+		case "customer_mfa_disable":
+			action = "关闭登录二次验证"
 		case "staff_mfa":
 			action = "员工登录"
 		default:

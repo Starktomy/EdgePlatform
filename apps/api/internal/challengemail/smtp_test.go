@@ -167,6 +167,9 @@ func TestChallengeDelivery(t *testing.T) {
 	}{
 		{"registration", "register", "客户注册", "", false},
 		{"recovery", "recover", "客户找回密码", "", false},
+		{"customer login", "customer_mfa", "客户登录", "", false},
+		{"customer enable", "customer_mfa_enable", "开启登录二次验证", "", false},
+		{"customer disable", "customer_mfa_disable", "关闭登录二次验证", "", false},
 		{"staff", "staff_mfa", "员工登录", " synthetic password ", false},
 		{"data rejection", "staff_mfa", "员工登录", "secret", true},
 	} {

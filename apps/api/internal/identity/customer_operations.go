@@ -288,8 +288,7 @@ func (s *Service) UpdateCustomer(ctx context.Context, actor, target, key string,
 		_, err = tx.ExecContext(ctx, `UPDATE identities SET suspended_until=?,state=?,auth_epoch=auth_epoch+1,
  profile_version=profile_version+1 WHERE id=?`, until, next, account)
 		if err == nil {
-			_, err = tx.ExecContext(ctx, `UPDATE login_sessions SET revoked_at=UTC_TIMESTAMP(6)
- WHERE identity_id=? AND audience='customer' AND revoked_at IS NULL`, account)
+			err = revokeSessions(ctx, tx, account)
 		}
 	}
 	if err != nil {

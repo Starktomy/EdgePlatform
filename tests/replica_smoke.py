@@ -339,6 +339,17 @@ def account_security(a, b, cert, code):
         site.request(cfg, me, want=401)
     second.request(b, auth + 'sessions', dict(customer, password=change['new_password']))
     assert second.profile(a)['email'] == email
+    enroll = second.request(a, me + '/mfa/challenges', dict(action='enable', password=change['new_password']))
+    second.request(b, me + '/mfa', dict(action='enable', challenge_id=enroll['resource_id'], code=code(email)))
+    second.request(a, me, want=401)
+    login = first.request(b, auth + 'sessions', dict(customer, password=change['new_password']))
+    assert login['status'] == 'mfa_required' and 'csrf_token' not in login
+    first.request(a, me, want=401)
+    proof = dict(challenge_id=login['challenge_id'], code=code(email))
+    first.request(a, auth + 'mfa', proof)
+    second.request(b, auth + 'mfa', proof, want=401)
+    assert first.profile(b)['email_mfa']
+    print('OK  Cross-replica customer MFA enrollment, TLS challenge and one-time verification')
     print('OK  Concurrent one-time recovery, TLS alerts, remote logout and password invalidation on both replicas')
 
 

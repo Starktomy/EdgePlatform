@@ -108,7 +108,7 @@ class Browser:
                 assert 'Domain=' not in cookie
                 self.cookie = cookie.split(';', 1)[0]
                 self.csrf = data['csrf_token']
-            elif path == '/me/password-changes' and res.status == 200:
+            elif path in ('/me/password-changes','/me/mfa') and res.status == 200:
                 assert cookie.startswith(self.name + '=;') and 'Max-Age=0' in cookie
             elif (method == 'DELETE' and res.status == 200
                   and path.startswith(('/admin/auth/sessions/', '/me/sessions/'))):

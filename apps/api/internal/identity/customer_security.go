@@ -2,7 +2,6 @@ package identity
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -91,32 +90,16 @@ func (s *Service) ChangePassword(ctx context.Context, token, oldPassword, newPas
 	if !validPassword(newPassword) || newPassword == oldPassword {
 		return ErrInvalid
 	}
-	if !validPassword(oldPassword) || len(token) != 43 {
-		return ErrDenied
-	}
-	digest := sha256.Sum256([]byte(token))
-	var user verified
-	var hash []byte
-	const lookup = `SELECT i.id,i.auth_epoch,i.password_hash FROM identities i
- JOIN login_sessions l ON l.identity_id=i.id AND l.audience=i.audience AND l.auth_epoch=i.auth_epoch
- WHERE l.token_digest=? AND l.revoked_at IS NULL AND l.expires_at>UTC_TIMESTAMP(6)
- AND i.audience='customer' AND i.state='active'`
-	err := s.db.QueryRowContext(ctx, lookup, digest[:]).Scan(&user.id, &user.epoch, &hash)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrDenied
-	}
+	session, err := s.confirmSession(ctx, token, oldPassword)
 	if err != nil {
 		return err
-	}
-	if bcrypt.CompareHashAndPassword(hash, []byte(oldPassword)) != nil {
-		return ErrDenied
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	return s.replacePassword(ctx, tx, user, newPassword, digest[:])
+	return s.replacePassword(ctx, tx, session.verified, newPassword, session.digest)
 }
 
 // Bind password replacement, epoch invalidation, session revocation and
@@ -134,16 +117,8 @@ func (s *Service) replacePassword(ctx context.Context, tx *sql.Tx, user verified
 	if err != nil {
 		return err
 	}
-	// Take the account lock before the session lock in both password flows.
 	if session != nil {
-		var active int
-		err = tx.QueryRowContext(ctx, `SELECT 1 FROM login_sessions WHERE token_digest=? AND identity_id=?
- AND audience='customer' AND auth_epoch=? AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(6) FOR UPDATE`,
-			session, user.id, user.epoch).Scan(&active)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrDenied
-		}
-		if err != nil {
+		if _, err = lockSession(ctx, tx, user, session); err != nil {
 			return err
 		}
 	}
@@ -155,8 +130,7 @@ func (s *Service) replacePassword(ctx context.Context, tx *sql.Tx, user verified
  WHERE id=? AND audience='customer' AND auth_epoch=? AND state='active'`, hash, user.id, user.epoch); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE login_sessions SET revoked_at=UTC_TIMESTAMP(6)
- WHERE identity_id=? AND audience='customer' AND revoked_at IS NULL`, user.id); err != nil {
+	if err = revokeSessions(ctx, tx, user.id); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO customer_security_mail
