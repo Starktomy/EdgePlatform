@@ -293,18 +293,14 @@ func forwardPlan(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	principals := make([][]byte, 0, len(bundle.Upsert))
-	for _, binding := range bundle.Upsert {
-		principals = append(principals, binding.PrincipalId)
+	plan := &artifact.ProxyPlan{
+		Inbounds: []*artifact.Inbound{inbound(httpID, "http", httpPort), inbound(socksID, "socks5", socksPort)},
+		Access:   bundle,
 	}
-	egressRef, err := proxycontrol.SelectEgressRefTx(ctx, tx, machine, principals)
-	if err != nil {
+	if err := proxycontrol.ApplyEgressTx(ctx, tx, machine, plan); err != nil {
 		return nil, err
 	}
-	return &artifact.ProxyPlan{
-		Inbounds: []*artifact.Inbound{inbound(httpID, "http", httpPort), inbound(socksID, "socks5", socksPort)},
-		Access:   bundle, EgressPolicyRef: egressRef,
-	}, nil
+	return plan, nil
 }
 
 // ProxyArtifact is called only after mTLS and credential authorization. The

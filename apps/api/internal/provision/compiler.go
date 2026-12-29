@@ -536,22 +536,18 @@ func BuildPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 		}
 	}
 	filtered := bindings[:0]
-	principals := make([][]byte, 0, len(bindings))
 	for _, binding := range bindings {
 		if allowed[string(binding.EntitlementId)] {
 			filtered = append(filtered, binding)
-			principals = append(principals, binding.PrincipalId)
 		}
-	}
-	egressRef, err := proxycontrol.SelectEgressRefTx(ctx, tx, machine, principals)
-	if err != nil {
-		return nil, err
 	}
 	plan.Access = &access.AccessBundle{
 		AssignmentId: bytes.Clone(machine), BaseRevision: 0, Revision: revision, FullSnapshot: true,
 		ExpiresAtMs: expires.UnixMilli(), Upsert: filtered, Grants: grants, Revoke: revoke,
 	}
-	plan.EgressPolicyRef = egressRef
+	if err := proxycontrol.ApplyEgressTx(ctx, tx, machine, plan); err != nil {
+		return nil, err
+	}
 	if len(plan.Inbounds) == 0 || len(plan.Inbounds) > maxPlanInbounds {
 		return nil, ErrInvalid
 	}

@@ -79,6 +79,23 @@ control socket private. SOCKS5 UDP associations are tied to the authenticated
 TCP peer and close with it. A `proxy.json` egress map is host-owned and must
 contain only addresses assigned to this machine.
 
+Before selecting a managed egress pool, add the approved sources to
+`/var/lib/edge-node/proxy/proxy.json`. Use the `edge-node` owner and mode
+`0600`. Merge the field into any existing file so legacy mappings survive.
+The following addresses are documentation examples. Substitute addresses
+assigned to this host.
+
+~~~json
+{"version":1,"allowed_sources":["192.0.2.12","2001:db8::12"]}
+~~~
+
+Restart the proxy after changing the allowlist. Use EdgeConsole to register
+the same pair and select the member for this machine. Wait for the active
+and desired revisions to match and verify readiness. A selection does not
+create an initial subscription release. If the worker rejects an address,
+restore the previous selection before the old lease expires. Remove a
+source from the host only after a replacement has been verified.
+
 The script reads the worker list from `node.env`, checks package contents,
 replaces the selected units and switches the `current` link. BIRD stays up
 during a normal upgrade. The script checks service activity, worker socket

@@ -76,3 +76,28 @@ host-owned `proxy.json` can bind IPv4 and IPv6 source addresses for an
 egress-policy ID. It supports HTTP CONNECT, SOCKS5 TCP and authenticated
 SOCKS5 UDP association. UDP associations are tied to the authenticated TCP
 connection and reject packets from a different source address.
+
+## Managed shared egress
+
+The proxy operator creates a named pool with a region label. Each machine
+in that pool contributes one IPv4 source, one IPv6 source, or one of each.
+Adding a member has no effect on routing. A separate assignment request
+selects the immutable member ID for that machine under an `If-Match`
+precondition. An empty member ID explicitly restores the host default or
+legacy mapping. The active version advances only after a verified receipt.
+When no proxy snapshot exists yet, the first publication uses the selection.
+
+All accounts on the machine use the selected pair. There is no per-account
+exclusive allocation in this workflow. If a family is absent the worker
+rejects destinations of that family. Unapproved or unbindable pairs reject
+the candidate before listener changes. The previous snapshot can continue
+only until its own lease expires. A rejected revision is retried until a
+valid selection is deployed. Do not retire an address on the host until the
+replacement has been acknowledged.
+
+The host must allow both sources in its private settings. Operator actions
+cannot add interface addresses, open listeners or enable public forwarding.
+For local integration the worker accepts loopback sources only, and public
+mode refuses them. The two modes cannot be mixed in a member. Verify
+the actual peer with `make proxy-egress-integration` on Linux. This creates
+two private network namespaces joined by a veth pair with no default route.

@@ -153,6 +153,14 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "GET /api/v1/admin/machines/{id}/probes/{job}", true, machineOnly(s.probeStatus))
 		}
 		if s.Provision != nil {
+			s.route(routes, "GET /api/v1/admin/proxy/machines", true, proxyStaff(s.proxyMachines))
+			s.route(routes, "PUT /api/v1/admin/proxy/machines/{machine}/egress", true, proxyStaff(s.selectEgress))
+			s.route(routes, "GET /api/v1/admin/proxy/egress-pools", true, proxyStaff(s.egressPools))
+			s.route(routes, "POST /api/v1/admin/proxy/egress-pools", true, proxyStaff(s.createEgressPool))
+			s.route(routes, "DELETE /api/v1/admin/proxy/egress-pools/{pool}", true, proxyStaff(s.removeEgress))
+			s.route(routes, "GET /api/v1/admin/proxy/egress-pools/{pool}/members", true, proxyStaff(s.egressMembers))
+			s.route(routes, "POST /api/v1/admin/proxy/egress-pools/{pool}/members", true, proxyStaff(s.addEgressMember))
+			s.route(routes, "DELETE /api/v1/admin/proxy/egress-pools/{pool}/members/{id}", true, proxyStaff(s.removeEgress))
 			s.route(routes, "GET /api/v1/admin/proxy/services", true, proxyStaff(s.proxyServices))
 			s.route(routes, "POST /api/v1/admin/proxy/services", true, proxyStaff(s.proxyCreateService))
 			s.route(routes, "GET /api/v1/admin/proxy/endpoints", true, proxyStaff(s.proxyEndpoints))

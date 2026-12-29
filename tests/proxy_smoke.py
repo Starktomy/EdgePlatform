@@ -3,6 +3,7 @@ from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import json
 import secrets
 import socket
 import struct
@@ -20,6 +21,7 @@ class _VLESSEcho(BaseHTTPRequestHandler):
         body = ("vless-smoke:" + self.path).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Observed-Source", self.client_address[0])
         self.end_headers()
         self.wfile.write(body)
 
@@ -46,7 +48,7 @@ def _read_all(sock):
     return bytes(chunks)
 
 
-def _vless_tcp_probe(listen_port, user_uuid, target_port):
+def _vless_tcp_probe(listen_port, user_uuid, target_port, source="127.0.0.1"):
     """Open a raw VLESS TCP stream to the worker and fetch an HTTP response."""
     header = (
         b"\x00"
@@ -71,6 +73,7 @@ def _vless_tcp_probe(listen_port, user_uuid, target_port):
     response = raw[2:]
     if b" 200 " not in response.split(b"\r\n", 1)[0] or not response.endswith(b"vless-smoke:/proxied"):
         raise AssertionError("VLESS tunnel did not reach the allowed echo origin")
+    assert b"X-Observed-Source: " + source.encode() + b"\r\n" in response
     return response
 
 
@@ -115,6 +118,10 @@ def exercise_proxy(directory, customer, grants, proxy_staff, machine_operator, p
 
         proxy_state = work_path / "proxy-state"
         node_state = work_path / "node-state"
+        proxy_state.mkdir(mode=0o700)
+        settings = proxy_state / "proxy.json"
+        settings.write_text(json.dumps(dict(version=1, allowed_sources=["127.0.0.2", "::1"])))
+        settings.chmod(0o600)
         proxy = subprocess.Popen([str(directory / "edge-proxy"), "--state", str(proxy_state),
                                   "--allow-target", target], stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL)
@@ -178,6 +185,60 @@ def exercise_proxy(directory, customer, grants, proxy_staff, machine_operator, p
         assert vless["type"] == "vless" and vless["server_port"] == 443
 
         _vless_tcp_probe(listen_port, vless["uuid"], echo.server_port)
+
+        pools = '/admin/proxy/egress-pools'
+        machines = '/admin/proxy/machines'
+        machine_operator.request(pools, want=403)
+        machine_operator.request(machines, want=403)
+        spec = dict(name='Local sources', region='local', exclusive_ip=False)
+        proxy_staff.request(pools, dict(spec, exclusive_ip=True), want=400)
+        pool = proxy_staff.request(pools, spec, key='pool')['resource_id']
+        assert pool == proxy_staff.request(pools, spec, key='pool')['resource_id']
+        members = pools + '/' + pool + '/members'
+        pair = dict(machine_id=machine, ipv4='127.0.0.2', ipv6='::1')
+        member = proxy_staff.request(members, pair)['resource_id']
+        assert proxy_staff.request(members)['items'] == [dict(pair, id=member)]
+        assert any(row['id'] == pool and row['members'] == 1 for row in proxy_staff.request(pools)['items'])
+
+        def binding():
+            return next(row for row in proxy_staff.request(machines)['items'] if row['id'] == machine)
+
+        saved = binding()
+        assert not saved.get('pool_id') and saved['ready']
+        path = machines + '/' + machine + '/egress'
+        match = {'If-Match': '"' + saved['revision'] + '"'}
+        selection = dict(member_id=member)
+        proxy_staff.request(path, selection, method='PUT', want=428)
+        for _ in range(2):
+            proxy_staff.request(path, selection, method='PUT', headers=match, key='select')
+        proxy_staff.request(path, dict(member_id=''), method='PUT', headers=match, want=412)
+        remove = {'method': 'DELETE', 'headers': {'If-Match': '*'}}
+        proxy_staff.request(members + '/' + member, want=409, **remove)
+        applied = _wait(binding, lambda value: value['ready'] and value.get('pool_id') == pool,
+                        'applied source pair', timeout=25)
+        assert int(applied['active_revision']) > int(saved['active_revision'])
+        _vless_tcp_probe(listen_port, vless["uuid"], echo.server_port, '127.0.0.2')
+        # This source is absent from the host allowlist. Keep the prior
+        # verified runtime serving until an explicitly authorized rollback.
+        denied = proxy_staff.request(pools, dict(spec, name='Not allowed'))['resource_id']
+        denied_members = pools + '/' + denied + '/members'
+        denied_id = proxy_staff.request(denied_members, dict(machine_id=machine, ipv4='127.0.0.3'))['resource_id']
+        proxy_staff.request(path, dict(member_id=denied_id), method='PUT',
+                            headers={'If-Match': '"' + applied['revision'] + '"'})
+        rejected = _wait(binding, lambda value: value['rejected'], 'host approval rejection')
+        assert not rejected['ready'] and rejected['active_revision'] == applied['active_revision']
+        _vless_tcp_probe(listen_port, vless["uuid"], echo.server_port, '127.0.0.2')
+        proxy_staff.request(path, dict(member_id=''), method='PUT',
+                            headers={'If-Match': '"' + rejected['revision'] + '"'})
+        _wait(binding, lambda value: value['ready'] and not value.get('pool_id'), 'default egress')
+        _vless_tcp_probe(listen_port, vless["uuid"], echo.server_port)
+        proxy_staff.request(denied_members + '/' + denied_id, **remove)
+        proxy_staff.request(pools + '/' + denied, **remove)
+        proxy_staff.request(pools + '/' + pool, want=409, **remove)
+        proxy_staff.request(members + '/' + member, **remove)
+        proxy_staff.request(pools + '/' + pool, **remove)
+        assert all(row['id'] != pool for row in proxy_staff.request(pools)['items'])
+        print('OK  Managed proxy source pair, verified EdgeNode switch and observed origin address after rollback')
 
         def usage_total(path):
             page = customer.request(path) if path.startswith("/projects/") else proxy_staff.request(path)

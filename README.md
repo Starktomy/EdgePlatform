@@ -83,7 +83,7 @@ flowchart TB
 
 在安装好前端依赖的 Linux 构建机上运行 `make api-bundle`。发布包为 `dist/edge-api-linux-<架构>.tar.gz`，包含 Go 二进制、两站静态文件、`schema.sql`、密钥脚本、配置样例、systemd 单元和 HAProxy 模板。节点单独运行 `make node-bundle`，生成 `dist/edge-node-linux-<架构>.tar.gz`，包含 EdgeNode、路由、代理、Pingora 和五个 systemd 单元。[节点安装脚本](deploy/edge-node.README.md)按主机选择工作进程，升级失败会还原程序和单元。
 
-1. 准备同一个 MariaDB 写入口，使用 `edge-api migrate` 初始化空库或应用编号迁移。当前数据库版本为 016，旧版本升级前先做备份并核对[升级注意事项](deploy/README.md#滚动更新与回退)。服务启动和恢复都会核对每条迁移的源摘要与实际结构摘要，拒绝结构漂移、未完成迁移和无迁移记录的非空库。
+1. 准备同一个 MariaDB 写入口，使用 `edge-api migrate` 初始化空库或应用编号迁移。当前数据库版本为 017，旧版本升级前先做备份并核对[升级注意事项](deploy/README.md#滚动更新与回退)。服务启动和恢复都会核对每条迁移的源摘要与实际结构摘要，拒绝结构漂移、未完成迁移和无迁移记录的非空库。
 2. 在不同主机上部署至少两个 `edge-api serve`。两台使用相同的应用主密钥、设备 CA 和网站域名，各自持有独立的设备服务证书。通过 `edge-api create-staff` 创建员工账号，配置 TLS 邮件中继投递验证码。
 3. 两个网站分别按 `/readyz` 分流，设备直连各副本公开的控制地址。为网站入口和数据库分别配置冗余，逐台演练故障与恢复。
 
@@ -107,6 +107,8 @@ flowchart TB
 - **账号密码代理**支持 HTTP、CONNECT 和 SOCKS5 TCP，允许公网出口时也支持 SOCKS5 UDP。客户可以签发账号、换密和撤销。节点应用新配置后会断开失效凭据的旧连接。
 
 每次向节点分配代理服务时需选择一种模式。节点可绑定管理员批准的来源地址，并按账户执行连接数、来源网段、设备、方向和字节速率限制。额度余量按授权和计量代次持久落盘，重启或继续读取服务端分配量都不会重置已用流量。默认测试模式只允许连接启动时 `--allow-target` 指定的 `127.0.0.1:端口`。公网出口已提供显式 `--public-egress` 模式。它校验 IPv4、IPv6 和 DNS 目标，支持双栈源地址、TCP 及 SOCKS5 UDP 目标转发，并默认拒绝私网、链路本地、元数据和保留地址。EdgeNode 管理的代理使用 MariaDB 短租约跨节点统一限制连接数和来源设备数，租约通过本地 Unix socket 与当前 mTLS 控制会话申请、续期和释放。设置了连接或设备上限的账号必须通过 EdgeNode 获取租约，失联时拒绝新连接。续租被拒时立即断开，临时失联最多保留到当前租约到期。设备按活跃来源 IP 去重，共享 NAT 的客户端会被视作同一设备。指定访问策略 ID 的快照必须携带相应的策略定义。升级前需要重新发布只含策略 ID 的旧快照。同一 ID 下的策略变更也会断开受影响的旧连接。
+
+**共享出口池**由 `proxy` 角色管理。每台机器可在多个池中登记各自的 IPv4、IPv6 或双栈源地址，选择一个池应用到整机的代理配置。启用前按[节点部署手册](deploy/edge-node.README.md)在本机授权地址。变更会触发已有代理配置重新下发，首次订阅发布仍需单独操作。后台按节点回执显示实际状态。独占 IP、每用户选池和按线路负载自动切换仍待实现。
 
 **多节点额度**由 MariaDB 按项目和 UTC 月份预留。节点停止使用到期额度后，先保存末批用量，再经 EdgeNode 上报余量。只有数据库确认授权到期、批次连续且账面余量与节点一致后，才允许重新分配。未收到归还消息、计量有缺口或数值不符时继续保留原额度。进程重启后会重传已经落盘的批次。重启前未能封账的授权不自动归还，仍需对账。
 
@@ -177,6 +179,7 @@ make check
 | `make release-scripts-smoke` | 执行包内安装和升级脚本，模拟 systemd 和就绪响应，检查目录权限与失败回退 | 两站构建环境、Bash、GNU coreutils、flock |
 | `make backup-smoke` | 验证增量迁移、私有逻辑备份、SHA-256 清单和空库恢复 | 隔离 MariaDB、`TEST_DB_SOCKET`、mariadb 客户端 |
 | `make key-rotation-smoke` | 两个运行副本对 web、control 和重叠机器 CA 执行 stage、观察校验、commit、热切换和 retire | 隔离 MariaDB、`TEST_DB_SOCKET`、mariadb 客户端、OpenSSL |
+| `make proxy-egress-integration` | 在两套网络命名空间中验证 IPv4、IPv6 的指定源地址和 HTTP CONNECT、SOCKS5 UDP、VLESS TCP/UDP 的双向收发 | Linux、iproute2、unshare、Python 3 和创建网络命名空间的权限 |
 | `make routing-full-table` | 在隔离网络中以可配置条数测试 BIRD RIB、Linux FIB、收敛时间和进程 RSS | BIRD 2、`birdc`、iproute2、util-linux；默认 100 万条 |
 | `make browser` | 客户下单、员工二次验证、节点接入等浏览器操作 | 先执行 `npm --prefix tests/browser ci`，用 `CHROME_PATH` 指定 Chromium |
 | `make portal-steering-smoke` | 在浏览器中验证 DNSPod 和 Bunny 的凭据录入、区域规则、移动端布局及停用清理 | 使用本地模拟接口，依赖门户和浏览器测试包，通过 `CHROME_PATH` 指定 Chromium |

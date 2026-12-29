@@ -9,6 +9,8 @@ import (
 	"errors"
 	"net/netip"
 	"sort"
+
+	artifact "edge.local/platform/contracts/gen/artifact/v1"
 )
 
 var ErrInvalid = errors.New("invalid proxy control input")
@@ -20,11 +22,74 @@ type egressCandidate struct {
 	exclusive    bool
 }
 
-// SelectEgressRefTx returns one egress address id only when it is unambiguous
+// ApplyEgressTx embeds both source addresses for an explicitly selected
+// machine pool. Unselected managed addresses must never affect a snapshot.
+// Existing installations can continue using locally mapped legacy references.
+func ApplyEgressTx(ctx context.Context, tx *sql.Tx, machine []byte, plan *artifact.ProxyPlan) error {
+	if len(machine) != 16 || plan.GetAccess() == nil {
+		return ErrInvalid
+	}
+	var pool []byte
+	err := tx.QueryRowContext(ctx, "SELECT pool_id FROM proxy_egress_selections WHERE machine_id=?", machine).Scan(&pool)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if len(pool) == 0 {
+		principals := make([][]byte, 0, len(plan.Access.Upsert))
+		for _, b := range plan.Access.Upsert {
+			principals = append(principals, b.GetPrincipalId())
+		}
+		plan.Egress = nil
+		plan.EgressPolicyRef, err = selectLegacyEgress(ctx, tx, machine, principals)
+		return err
+	}
+	if len(pool) != 16 || [16]byte(pool) == ([16]byte{}) {
+		return ErrInvalid
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT a.ip,a.state,
+ EXISTS(SELECT 1 FROM dedicated_egress d WHERE d.address_id=a.id AND d.released_at IS NULL)
+ FROM egress_addresses a JOIN egress_pools p ON p.id=a.pool_id
+ WHERE a.machine_id=? AND a.pool_id=? AND p.managed=TRUE AND p.exclusive_ip=FALSE`, machine, pool)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	pair := new(artifact.ProxyEgress)
+	for rows.Next() {
+		var raw []byte
+		var state string
+		var reserved bool
+		if err = rows.Scan(&raw, &state, &reserved); err != nil {
+			return err
+		}
+		ip, ok := netip.AddrFromSlice(raw)
+		if !ok || ip.Is4In6() || (!ip.IsGlobalUnicast() && !ip.IsLoopback()) || state != "available" || reserved {
+			return ErrInvalid
+		}
+		if ip.Is4() && len(pair.Ipv4) == 0 {
+			pair.Ipv4 = raw
+		} else if ip.Is6() && len(pair.Ipv6) == 0 {
+			pair.Ipv6 = raw
+		} else {
+			return ErrInvalid
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	if len(pair.Ipv4)+len(pair.Ipv6) == 0 {
+		return ErrInvalid
+	}
+	plan.EgressPolicyRef = pool
+	plan.Egress = pair
+	return nil
+}
+
+// selectLegacyEgress returns one egress address id only when it is unambiguous
 // for every principal in the plan. ProxyPlan has one plan-wide egress
 // reference, so per-principal dedicated addresses are intentionally not
 // flattened into an unsafe global selection.
-func SelectEgressRefTx(ctx context.Context, tx *sql.Tx, machine []byte, principals [][]byte) ([]byte, error) {
+func selectLegacyEgress(ctx context.Context, tx *sql.Tx, machine []byte, principals [][]byte) ([]byte, error) {
 	if len(machine) != 16 {
 		return nil, ErrInvalid
 	}
@@ -44,7 +109,7 @@ func SelectEgressRefTx(ctx context.Context, tx *sql.Tx, machine []byte, principa
  FROM egress_addresses a
  JOIN egress_pools p ON p.id=a.pool_id
  LEFT JOIN dedicated_egress d ON d.address_id=a.id AND d.released_at IS NULL
- WHERE a.machine_id=? AND a.state IN ('available','reserved')
+ WHERE a.machine_id=? AND p.managed=FALSE AND a.state IN ('available','reserved')
  ORDER BY a.id`, machine)
 	if err != nil {
 		return nil, err

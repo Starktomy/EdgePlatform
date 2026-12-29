@@ -1025,26 +1025,33 @@ func invalidateGroupMachinesTx(ctx context.Context, tx *sql.Tx, groupID string) 
 		return err
 	}
 	for _, machine := range machines {
-		var revision uint64
-		if err := tx.QueryRowContext(ctx, `SELECT revision FROM singbox_controls
+		if err := invalidateSubscriptionMachine(ctx, tx, machine); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func invalidateSubscriptionMachine(ctx context.Context, tx *sql.Tx, machine []byte) error {
+	var revision uint64
+	if err := tx.QueryRowContext(ctx, `SELECT revision FROM singbox_controls
  WHERE machine_id=? FOR UPDATE`, machine).Scan(&revision); errors.Is(err, sql.ErrNoRows) {
-			continue
-		} else if err != nil {
-			return err
-		}
-		if revision == ^uint64(0) {
-			return ErrConflict
-		}
-		revision++
-		if _, err := tx.ExecContext(ctx, `UPDATE singbox_controls SET revision=?,updated_at=UTC_TIMESTAMP(6)
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if revision == ^uint64(0) {
+		return ErrConflict
+	}
+	revision++
+	if _, err := tx.ExecContext(ctx, `UPDATE singbox_controls SET revision=?,updated_at=UTC_TIMESTAMP(6)
  WHERE machine_id=?`, revision, machine); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE assignments
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE assignments
  SET desired_rev=?,state=IF(active_rev=0,'preparing',IF(state='failed','preparing','degraded'))
  WHERE id=? AND machine_id=? AND module=4 AND retired_at IS NULL`, revision, machine, machine); err != nil {
-			return err
-		}
+		return err
 	}
 	return nil
 }
