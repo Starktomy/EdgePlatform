@@ -6,13 +6,14 @@ import { chromium } from 'playwright-core'
 import { buyForward } from './forward.mjs'
 import { exerciseSubscriptions } from './subscription.mjs'
 import { exerciseMachines } from './machines.mjs'
+import { exerciseAccount } from './account.mjs'
 
 const read = name => readFileSync(join(process.argv[2], name), 'utf8').trim()
 const [, portal, consoleURL] = read('api.log').match(
   /Portal (https:\/\/localhost:\d+) +Console (https:\/\/127\.0\.0\.1:\d+)/)
 function code(email, purpose) {
   return read('mailbox.jsonl').split('\n').map(JSON.parse)
-    .findLast(x => x.email === email && x.purpose === purpose).code
+    .findLast(x => x.email === email && x.purpose === purpose)?.code
 }
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH })
@@ -181,6 +182,7 @@ try {
   await exerciseMachines({ open, consoleURL, credentials, click, read, capture, code, customer })
   await click(customer, '退出登录')
   await customer.getByText('登录工作台', { exact: true }).waitFor()
+  await exerciseAccount({ customer, browser, portal, user, credentials, click, code, capture })
   assert.deepEqual(errors, [])
   console.log('OK  Chromium sandbox payment, grants, contract, receipts, session restore, staff MFA, logout, desktop and mobile')
 } finally {

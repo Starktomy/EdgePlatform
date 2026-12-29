@@ -1,0 +1,95 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { request, RequestError, message } from '../../../packages/ui/http'
+import { collection } from '../../../packages/ui/pager'
+import { localTime } from '../../../packages/ui/format'
+import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
+import { passwordProblem } from './password'
+
+type Session = { id: string; last_seen_at: string; expires_at: string }
+const props = defineProps<{ csrf: string; current: string }>()
+const emit = defineEmits<{ expired: []; changed: [] }>()
+const sessions = collection<Session>(() => '/api/v1/me/sessions', () => emit('expired'))
+const currentPassword = ref('')
+const nextPassword = ref('')
+const confirmation = ref('')
+const busy = ref(false)
+const error = ref('')
+const feedback = ref('')
+
+function failed(err: unknown) {
+  if (err instanceof RequestError && err.status === 401 && err.code === 'unauthenticated') emit('expired')
+  else error.value = err instanceof RequestError && err.code === 'invalid_credentials'
+    ? '当前密码不正确，请重新输入。' : message(err)
+}
+
+async function change() {
+  if (busy.value) return
+  feedback.value = ''
+  error.value = passwordProblem(nextPassword.value)
+  if (error.value) return
+  if (nextPassword.value !== confirmation.value) { error.value = '两次输入的新密码不一致。'; return }
+  if (nextPassword.value === currentPassword.value) { error.value = '新密码应与当前密码不同。'; return }
+  busy.value = true
+  try {
+    await request('/api/v1/me/password-changes', {
+      method: 'POST', csrf: props.csrf,
+      body: { old_password: currentPassword.value, new_password: nextPassword.value }
+    })
+    emit('changed')
+  } catch (err) { failed(err) }
+  finally {
+    currentPassword.value = ''
+    busy.value = false
+  }
+}
+
+async function revoke(id: string) {
+  if (busy.value || id === props.current) return
+  busy.value = true
+  error.value = feedback.value = ''
+  try {
+    await request('/api/v1/me/sessions/' + id, { method: 'DELETE', csrf: props.csrf })
+    feedback.value = '已撤销该会话。'
+    await sessions.refresh()
+  } catch (err) { failed(err) }
+  finally { busy.value = false }
+}
+</script>
+
+<template>
+  <main class="wrap dashboard">
+    <h1>账户安全</h1>
+    <p class="muted">修改密码后，所有设备都需要重新登录。我们会向你的邮箱发送安全提醒。</p>
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <p v-if="feedback" class="notice" role="status">{{ feedback }}</p>
+    <form class="panel records" @submit.prevent="change">
+      <h2>修改密码</h2>
+      <label>当前密码<input type="password" v-model="currentPassword" autocomplete="current-password" required :disabled="busy"/></label>
+      <label>新密码<input type="password" v-model="nextPassword" autocomplete="new-password" placeholder="至少 12 个字符，最多 72 字节" required :disabled="busy"/></label>
+      <label>确认新密码<input type="password" v-model="confirmation" autocomplete="new-password" required :disabled="busy"/></label>
+      <button type="submit" :disabled="busy">修改密码并退出</button>
+    </form>
+    <RecordsPanel title="登录会话" name="会话" :list="sessions">
+      <table>
+        <thead><tr><th>会话标识</th><th>最近活跃</th><th>到期时间</th><th>操作</th></tr></thead>
+        <tbody>
+          <tr v-for="row in sessions.items" :key="row.id">
+            <td data-label="会话标识"><code>{{ row.id.slice(0, 10) }}</code></td>
+            <td data-label="最近活跃">{{ localTime(row.last_seen_at) }}</td>
+            <td data-label="到期时间">{{ localTime(row.expires_at) }}</td>
+            <td data-label="操作">
+              <strong v-if="row.id === current" class="category">当前会话</strong>
+              <button v-else class="quiet" :disabled="busy" @click="revoke(row.id)">撤销会话</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </RecordsPanel>
+  </main>
+</template>
+
+<style scoped>
+form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); align-items: end; gap: 18px; }
+form h2 { grid-column: 1 / -1; }
+</style>
