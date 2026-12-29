@@ -105,9 +105,11 @@ EdgeAPI 在数据库内保存每个版本的加密快照和操作编号。同一
 
 ## 可重复测试
 
-在当前 Python 3.11+ 虚拟环境安装 `tools/requirements.txt`。Go 竞态检测需要 CGO 和 C 编译器。
+使用 Python 3.11.4+ 创建虚拟环境，包验收脚本依赖 `tarfile` 的 `data` 提取过滤器。Go 竞态检测需要 CGO 和 C 编译器。
 
 ~~~bash
+python3 -m venv .venv
+source .venv/bin/activate
 python3 -m pip install -r tools/requirements.txt
 make check test
 make integration
@@ -115,11 +117,11 @@ make integration
 
 - `make check` 同时校验 Go 路由、OpenAPI 的 `x-implementation: local` 和权限清单中的“本地已实现”标记。当前共有 189 个本地已接入操作。HTTPS 验收也覆盖权限拒绝和无效输入分支。
 - `make smoke` 在临时端口启动两站，校验证书并对照 OpenAPI 检查响应，覆盖客户和多个员工角色、跨租户拒绝、6 个并发下单请求、6 个并发付款请求、组合订单履约、合同、权益、交易流水、分页、会话隔离及注销。设备测试启动实际的 EdgeNode，覆盖令牌重签、注册、换钥、离线探测、心跳、撤销和回执。脚本核对进程路径与参数后终止持有会话的完整 EdgeAPI 副本，验证另一副本继续处理原会话、分页、重复付款和新订单，节点重连并完成新探测。
-- 同一次验收通过真实的 HTTP 和 SOCKS5 连接检查正向代理。覆盖项目隔离、节点重连、换密后切断旧连接、撤销后拒绝访问。公网出口集成测试额外覆盖 IPv4/IPv6 TCP、SOCKS5 UDP、VLESS TCP/UDP 和指定源地址。
+- 同一次验收通过真实的 HTTP 和 SOCKS5 连接检查正向代理。覆盖项目隔离、控制进程重启期间的 SOCKS5 租约、重连后 HTTP 接入、换密后切断旧连接和撤销后拒绝访问。公网出口集成测试额外覆盖 IPv4/IPv6 TCP、SOCKS5 UDP、VLESS TCP/UDP 和指定源地址。
 - `make integration` 包含建表与约束检查、`make smoke`、身份、订单、设备证书和控制会话的真实数据库竞态测试。测试通过 `TEST_DB_SOCKET` 连接隔离实例，使用可建库的本地 root。每组测试使用独立的随机库并清理。
 - 持久部署测试包括 `make replica-smoke`、`make ingress-smoke`、`make database-restart-smoke`、`make database-failover-smoke`、`make node-restart-smoke`、`make restore-smoke` 和 `make api-bundle-smoke`。各自的环境要求与验证范围见[部署手册](../deploy/README.md)。
 - `make routing-integration` 需要 Linux 网络命名空间权限、内核 WireGuard、BIRD 2、birdc、iproute2 和 util-linux。仅在隔离的测试环境执行。测试先检查子进程位于独立且只有回环接口的网络，再验证内核握手、配置重载、双栈 eBGP、BFD 撤路、RPKI RTR 与 ECMP。`make routing-full-table` 单独注入 100 万条合成 IPv4 前缀，检查 BIRD 和 Linux FIB，运行前请预留足够内存。无需真实节点地址或上游口令。
-- `make routing-delivery-smoke` 使用相同的隔离网络条件，另需两站依赖、OpenSSL 和隔离的 `TEST_DB_SOCKET`。两个持久 EdgeAPI 副本处理设备注册、变更预览、独立审批和加密发布。两个 EdgeNode 通过各自的本机 socket 调用独立命名空间中的 edge-router 和 BIRD。测试核对真实回执、WireGuard 上的单跳 IPv4 iBGP、内核下一跳和跨前缀 TCP 收发。强停当前 API 后再次验证节点接管和转发，最后暂停远端 BIRD，检查本端在 10 秒内撤掉路由。没有向公网宣告前缀。
+- `make routing-delivery-smoke` 使用相同的隔离网络条件，另需两站依赖、OpenSSL 和隔离的 `TEST_DB_SOCKET`。两个持久 EdgeAPI 副本处理设备注册、变更预览、独立审批和加密发布。两个 EdgeNode 通过各自的本机 socket 调用独立命名空间中的 edge-router 和 BIRD。测试核对真实回执、WireGuard 上的单跳 IPv4 iBGP、内核下一跳和跨前缀 TCP 收发。逐台停止 EdgeNode，在停机期间通过已学习的前缀建立 TCP 连接，重连后核对 BGP、BFD 和内核路由。强停当前 API 后再次验证节点接管和转发，最后暂停远端 BIRD，检查本端在 10 秒内撤掉路由。没有向公网宣告前缀。
 - `make node-bundle-smoke` 构建独立 EdgeNode 包，校验清单、权限、摘要和 hardened systemd 单元。EdgeNode 包不包含任何 CA、令牌或节点状态。
 - `make backup-smoke` 在两个隔离数据库中运行生产 `backup` 和 `restore` 命令，验证编号迁移、私有输出、清单摘要和空库恢复。测试不会覆盖非空目标。
 - `make browser` 可选。使用本地 Chromium 运行客户注册、下单、取消与确认模拟付款、合同与权益展示、会话恢复、员工二次验证和退出。还会以设备管理员身份在页面下载令牌，用它启动实际节点，等待自动刷新后完成探测和撤销。截图写入 `dist/screenshots/`。只在本次回环测试中允许自签证书。
@@ -152,3 +154,82 @@ CHROME_PATH=/path/to/chromium make browser
 `make browser` 还验证首次退款响应丢失后的重试、财务审批列表中的金额和对账日期。自动续费弹窗用模拟渠道测试缺少原订单页的情况。MariaDB 集成测试使用本地 HTTP 替身验证 Stripe 下单、回调、自动续费和退款。外部商户环境仍需单独验收。
 
 订单“已完成”表示合同和权益已就绪。代理需要独立的配置发布和节点回执。开发模式仍只放行指定回环 TCP 目标，显式公网出口模式已覆盖双栈 TCP、SOCKS5 UDP 和 VLESS UDP 的隔离测试。CDN 支持站点、放置、发布、到期控制和用量回传。已可独立部署 EdgeAPI。真实域名与 CA 验证、商业结算和跨机房切换仍待完成。BGP 与 WireGuard 只对获授权的网络管理员开放。本轮测试边界见[2026-12-29 全流程审查](review-2026-12-29.md)。
+
+## 测试命令索引
+
+| 命令 | 验证内容 | 环境 |
+| --- | --- | --- |
+| `make check` | HTTP 路由与 OpenAPI、状态图、模型、Protobuf、Go vet 和单元测试 | Go 与上述 Python 环境 |
+| `make test` | Go 竞态检测 | CGO 和 C 编译器 |
+| `make schema` | 空库建表、唯一键、外键和检查约束 | 隔离 MariaDB 测试实例 |
+| `make integration` | `schema`、`smoke` 和 API 数据库竞态测试 | 快速启动环境、测试库 root 权限、CGO |
+| `make replica-smoke` | 两个持久副本、TLS 邮件、跨副本注册与 MFA、并发找回、改密通知、会话撤销和恢复、设备重连 | 两站依赖、OpenSSL、隔离 MariaDB 测试实例的 root 权限 |
+| `make ingress-smoke` | 两站经真实 HAProxy 分流、后端接连退出、数据库中断与恢复 | 同上，另需 HAProxy |
+| `make database-restart-smoke` | 独立 TLS 数据库只读、停机与重启，两站和节点恢复 | 两站依赖、OpenSSL、完整 MariaDB 安装。自行创建临时实例 |
+| `make database-failover-smoke` | 两个 MariaDB 进程经 TLS 复制，旧库停写、追平、提升备库，API 和 EdgeNode 持续运行 | 同上，自建两套隔离实例 |
+| `make node-restart-smoke` | 同时强停节点和 API，验证回执在入库前重发、入库后去重 | `replica-smoke` 环境 |
+| `make restore-smoke` | 跨库导入、吊销与注销保留、原设备完成排队任务 | `replica-smoke` 环境和 mariadb-dump |
+| `make api-bundle-smoke` | 构建、解压、校验清单和模板，启动包内两套服务 | `replica-smoke` 环境、Python 3.11.4+ 和 sha256sum |
+| `make node-bundle-smoke` | 构建独立 EdgeNode 包，校验清单、权限、安装升级脚本和 systemd 单元 | Go、Python 3.11.4+、systemd-analyze、CDN 构建依赖 |
+| `make release-scripts-smoke` | 执行包内安装和升级脚本，模拟 systemd 和就绪响应，检查目录权限与失败回退 | 两站构建环境、Bash、GNU coreutils、flock、iproute2 |
+| `make backup-smoke` | 验证增量迁移、私有逻辑备份、SHA-256 清单和空库恢复 | 隔离 MariaDB、`TEST_DB_SOCKET`、mariadb 客户端 |
+| `make key-rotation-smoke` | 两个运行副本对 web、control 和重叠机器 CA 执行 stage、观察校验、commit、热切换和 retire | 隔离 MariaDB、`TEST_DB_SOCKET`、mariadb 客户端、OpenSSL |
+| `make proxy-egress-integration` | 在两套网络命名空间中验证 IPv4、IPv6 的指定源地址和 HTTP CONNECT、SOCKS5 UDP、VLESS TCP/UDP 的双向收发 | Linux、iproute2、unshare、Python 3 和创建网络命名空间的权限 |
+| `make routing-full-table` | 在隔离网络中以可配置条数测试 BIRD RIB、Linux FIB、收敛时间和进程 RSS | BIRD 2、`birdc`、iproute2、util-linux；默认 100 万条 |
+| `make browser` | 客户下单、员工二次验证、节点接入等浏览器操作 | 先执行 `npm --prefix tests/browser ci`，用 `CHROME_PATH` 指定 Chromium |
+| `make portal-steering-smoke` | 在浏览器中验证 DNSPod 和 Bunny 的凭据录入、区域规则、移动端布局及停用清理 | 使用本地模拟接口，依赖门户和浏览器测试包，通过 `CHROME_PATH` 指定 Chromium |
+| `make cdn-check` | Rust 格式、Clippy 和单元测试 | Rust / Cargo 1.93+ 及 [CDN 构建依赖](../apps/cdn/README.md) |
+| `make cdn-smoke` | 真实 Rust 进程、HTTPS 回源、缓存、WAF、清理、预热、用量和访问日志回传 | `smoke` 环境、CDN 构建依赖、支持 HTTP/2 的 curl |
+| `make routing-delivery-smoke` | 双端审批和回执、WireGuard 上的 iBGP、停掉 EdgeNode 后的转发、API 接管和 BFD 撤路 | `replica-smoke` 环境和下方隔离网络条件 |
+| `make routing-integration` | BIRD 配置、双栈 eBGP、BFD 撤路和内核 WireGuard | 仅限隔离实验环境，需要网络命名空间权限、BIRD 2、birdc、iproute2 和 util-linux |
+
+## 构建 Linux 包和容器
+
+使用原生 Linux `amd64` 或 `arm64` 构建机。先完成两个网站的 `npm ci`。节点包还需要 Rust 1.93+、C 编译器、Perl、Make、CMake、pkg-config、OpenSSL 和 protoc。`make node-bundle` 会校验 `edge-cdn` 的 ELF 架构。构建镜像前先生成同架构的 API 包，镜像构建上下文只包含 API 归档。
+
+```bash
+make api-bundle node-bundle
+make api-bundle-smoke node-bundle-smoke release-scripts-smoke
+docker build -f deploy/docker/edge-api/Dockerfile -t ghcr.io/starktomy/edgeplatform/edge-api:local .
+EDGE_VERSION=local EDGE_WEB_BIND=127.0.0.1 docker compose -f deploy/docker/edge-api/compose.yaml config --quiet
+```
+
+本地包使用构建机的 glibc。GitHub Actions 在两种原生架构上使用 Debian 12 构建节点包，避免 CDN 引用目标主机缺少的新版 glibc 符号。仓库根目录的 `dist` 是本机输出目录。
+
+## GitHub Actions 与发版
+
+[CI 工作流](../.github/workflows/ci.yml)检查契约、Go、Rust 和两个网站，构建两种架构的包。在对应架构的 Ubuntu runner 上校验归档、systemd 单元、安装、回退和 EdgeAPI 镜像。主分支推送和拉取请求触发检查，主分支的纯文档及 Issue 模板变更按工作流里的路径规则跳过。
+
+[发布工作流](../.github/workflows/release.yml)在推送 `v` 开头的 Tag 后先验证版本，再复用同一套 CI。正式版本采用 `v1.2.3` 格式，预发布版本可用 `v1.2.3-rc.1`。先确认目标提交、两架构的 CI 结果和数据库迁移兼容性，选取未使用的版本号。以下命令将触发对外发布。
+
+```bash
+git tag -a "$VERSION" -m "Release $VERSION" "$COMMIT"
+git push origin "refs/tags/$VERSION"
+```
+
+只有发布任务获得仓库内容与 Packages 写权限。它会核对 Tag 指向、包摘要和镜像架构，暂存四个归档和 `SHA256SUMS`，验证 GHCR 的双架构清单后公开 Release。稳定版本成为 GitHub 最新发行版后更新 `latest`，预发布版使用独立版本标签。首次发布后核对 GHCR 包可见性和目标主机的拉取权限。
+
+```bash
+gh release view "$VERSION" --json isDraft,isPrerelease,assets
+docker buildx imagetools inspect "ghcr.io/starktomy/edgeplatform/edge-api:$VERSION"
+```
+
+Release 摘要用于校验文件。自动更新使用单独的 Ed25519 签名、递增序号和截止时间，见[签名更新通道](../deploy/updates.md)。
+
+## 代码与文档
+
+仓库通过 [Go workspace](../go.work) 管理 API、节点、代理和共享契约。CDN 使用 Cargo，两个网站分别使用 npm。生成的 Go 代码已随仓库提交，首次构建无需手动生成。
+
+| 任务 | 主要代码与资料 |
+| --- | --- |
+| 理解产品和部署边界 | [目标架构](architecture.md) · [部署与恢复](../deploy/README.md) · [实施顺序](spec/implementation.md) · [2026-12-29 审查记录](review-2026-12-29.md) · [2026-12-28 审查记录](review-2026-12-28.md) |
+| 修改客户站或员工站 | [EdgePortal](../apps/portal/README.md) · [EdgeConsole](../apps/console/README.md) · [共享组件](../packages/ui/README.md) |
+| 开发业务接口 | [EdgeAPI](../apps/api/internal) · [OpenAPI](../contracts/http/openapi.json) · [工程规范](spec/standards.md) |
+| 修改数据模型 | [模型字典](models/README.md) · [建表 SQL](../db/schema.sql) · [字段词典](../db/fields.tsv) · [状态转换](../apps/api/internal/lifecycle/states.json) |
+| 接入机器或工作进程 | [EdgeNode](../apps/node/internal/agent) · [控制流](../contracts/proto/control.proto) · [本机通信](../contracts/proto/local.proto) · [授权](../contracts/proto/access.proto) · [配置制品](../contracts/proto/artifact.proto) |
+| 维护代理 | [EdgeProxy](../apps/proxy) · [代理设计](spec/proxy.md) · [协议评估](reference/protocol-security-review.md) · [第三方声明](../apps/proxy/THIRD_PARTY_NOTICES.md) |
+| 维护 CDN | [运行手册](../apps/cdn/README.md) · [引擎设计](spec/cdn.md) · [OpenFlare 对照](spec/cdn-openflare.md) |
+| 维护运营网络 | [计划与审批](../apps/api/internal/routing) · [路由执行与隔离测试](../apps/node/internal/routing) |
+| 追溯 Xboard 需求 | [路由映射](reference/xboard-routes.csv) · [设置映射](reference/xboard-settings.csv) |
+
+数据库 v1 基线已锁定，后续结构变更需要新增版本化迁移并运行 `make generate`。修改 `contracts/proto` 后运行 `make proto`，再用 `make check` 校验。运行 `make docs` 可生成离线手册 `dist/edge-platform.html`。
