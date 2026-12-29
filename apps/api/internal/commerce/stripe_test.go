@@ -195,6 +195,10 @@ func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
 		t.Fatalf("hosted checkout = %+v, %v", attempt, err)
 	}
 	amount, _ := strconv.ParseInt(quote.AmountMinor, 10, 64)
+	exec("UPDATE payment_attempts SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR")
+	if _, err = svc.StartHostedCheckout(ctx, user, org, orderID, channelID, "replacement", false); !errors.Is(err, ErrExpired) || sessionRequests.Load() != 1 {
+		t.Fatalf("second hosted checkout for unresolved attempt: %v", err)
+	}
 	payload := stripeWebhookPayload("evt_db_paid_1", attempt.ID, orderID, amount)
 	now := time.Now()
 	if _, err = svc.HandlePaymentWebhook(ctx, channelID, payload, signStripePayload(t, []byte("wrong"), payload, now)); !errors.Is(err, ErrDenied) {
@@ -253,6 +257,9 @@ func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
 	}
 	if err = db.QueryRowContext(ctx, "SELECT state FROM payments WHERE id=UNHEX(?)", paymentID).Scan(&state); err != nil || state != "refunded" {
 		t.Fatalf("payment state after refund = %q, %v", state, err)
+	}
+	if id, err := svc.HandlePaymentWebhook(ctx, channelID, payload, signStripePayload(t, webhookSecret, payload, now)); err != nil || id != paymentID {
+		t.Fatalf("verified replay after refund: %s %v", id, err)
 	}
 }
 

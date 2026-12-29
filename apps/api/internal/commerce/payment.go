@@ -173,7 +173,7 @@ func (s *Service) StartCheckout(ctx context.Context, userID, orgID, orderID, met
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return Attempt{}, err
 	}
-	order, err := scanOrder(tx.QueryRowContext(ctx, selectOrders+" WHERE org_id=UNHEX(?) AND id=UNHEX(?) FOR UPDATE", orgID, orderID))
+	order, err := scanOrder(tx.QueryRowContext(ctx, selectOrders+" WHERE org_id=UNHEX(?) AND id=UNHEX(?) AND renewal_mandate_id IS NULL FOR UPDATE", orgID, orderID))
 	if err != nil {
 		return Attempt{}, err
 	}
@@ -242,16 +242,23 @@ func ensurePendingAttempt(ctx context.Context, tx *sql.Tx, a *Attempt) error {
 	if !lifecycle.Allowed("payment_attempts", "pending", "failed") {
 		return ErrConflict
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE payment_attempts SET state='failed' WHERE order_id=UNHEX(?)
- AND merchant_id=UNHEX(?) AND state='pending' AND expires_at<=UTC_TIMESTAMP(6)`, a.OrderID, a.MethodID)
-	if err != nil {
-		return err
+	// An external payment may still settle after the local checkout timeout.
+	// Only sandbox attempts can be expired without provider confirmation.
+	if a.Provider == "sandbox" {
+		if _, err := tx.ExecContext(ctx, `UPDATE payment_attempts SET state='failed' WHERE order_id=UNHEX(?)
+ AND merchant_id=UNHEX(?) AND state='pending' AND expires_at<=UTC_TIMESTAMP(6)`, a.OrderID, a.MethodID); err != nil {
+			return err
+		}
 	}
 	var methodID string
 	var key []byte
-	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(merchant_id)),state,request_key FROM payment_attempts
- WHERE order_id=UNHEX(?) AND state<>'failed' LIMIT 1 FOR UPDATE`, a.OrderID).Scan(&a.ID, &methodID, &a.State, &key)
+	var expired bool
+	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(merchant_id)),state,request_key,expires_at<=UTC_TIMESTAMP(6) FROM payment_attempts
+ WHERE order_id=UNHEX(?) AND state<>'failed' LIMIT 1 FOR UPDATE`, a.OrderID).Scan(&a.ID, &methodID, &a.State, &key, &expired)
 	if err == nil {
+		if expired && a.Provider == "stripe" {
+			return ErrExpired
+		}
 		if a.State != "pending" || a.MethodID != methodID || !bytes.Equal(key, a.merchantKey()) {
 			return ErrConflict
 		}

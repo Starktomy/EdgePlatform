@@ -99,11 +99,25 @@ func (s *Service) bookProviderPaymentOnce(ctx context.Context, event PaymentEven
 		return "", err
 	}
 	replay := a.State == "succeeded"
-	if !replay && expired {
+	if !replay && expired && a.Provider != "stripe" {
 		return "", ErrExpired
 	}
 	if !replay && (a.State != "pending" || orderState != "pending") {
 		return "", ErrConflict
+	}
+	if a.Provider == "stripe" {
+		var ref string
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(provider_ref,'') FROM payment_attempts WHERE id=UNHEX(?)", a.ID).Scan(&ref); err != nil {
+			return "", err
+		}
+		if ref != "" && ref != event.TransactionID {
+			return "", ErrConflict
+		}
+		if !replay && ref == "" {
+			if _, err := tx.ExecContext(ctx, "UPDATE payment_attempts SET provider_ref=? WHERE id=UNHEX(?)", event.TransactionID, a.ID); err != nil {
+				return "", err
+			}
+		}
 	}
 	raw, err := json.Marshal(event)
 	if err != nil {
@@ -180,7 +194,7 @@ func verifyTransaction(ctx context.Context, tx *sql.Tx, event PaymentEvent, repl
 		return "", ErrConflict
 	}
 	if replay {
-		if state != "booked" {
+		if state != "booked" && state != "partial_refund" && state != "refunded" {
 			return "", ErrConflict
 		}
 	} else if id != candidate || state != "verified" {
@@ -195,9 +209,9 @@ func settle(ctx context.Context, tx *sql.Tx, a Attempt, orgID, paymentID string,
 		!lifecycle.Allowed("payments", "verified", "booked") {
 		return ErrConflict
 	}
-	// Recheck expiry after waiting for any competing callback to finish.
+	// Sandbox attempts expire locally. A verified Stripe charge can arrive later.
 	result, err := tx.ExecContext(ctx, `UPDATE payment_attempts SET state='succeeded'
- WHERE id=UNHEX(?) AND state='pending' AND expires_at>UTC_TIMESTAMP(6)`, a.ID)
+ WHERE id=UNHEX(?) AND state='pending' AND (expires_at>UTC_TIMESTAMP(6) OR ?='stripe')`, a.ID, a.Provider)
 	if err != nil {
 		return err
 	}
