@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { promisify } from 'node:util'
 import { createServer } from 'node:net'
+import { exerciseEgress } from './proxy.mjs'
 import { exerciseForward } from './forward.mjs'
 
 export async function exerciseMachines({ open, consoleURL, credentials, click, read, capture, code, customer }) {
@@ -50,6 +51,10 @@ export async function exerciseMachines({ open, consoleURL, credentials, click, r
     target.listen(0, '127.0.0.1')
     await once(target, 'listening')
     const proxy = join(work, 'proxy')
+    await mkdir(proxy, { mode: 0o700 })
+    await writeFile(join(proxy, 'proxy.json'), JSON.stringify({
+      version: 1, allowed_sources: ['127.0.0.2', '::1']
+    }), { mode: 0o600 })
     worker = spawn(join(dir, 'edge-proxy'), [
       '--state', proxy, '--allow-target', '127.0.0.1:' + target.address().port
     ], { stdio: 'ignore' })
@@ -63,6 +68,7 @@ export async function exerciseMachines({ open, consoleURL, credentials, click, r
     await page.getByText('回执编号', { exact: false }).waitFor()
     await capture(page, 'EdgeMachines')
     await exerciseForward(customer, click, capture)
+    await exerciseEgress({ browser: page.context().browser(), consoleURL, credentials, click, read, capture, code })
     await page.bringToFront()
     await click(page, '撤销')
     await page.getByLabel('撤销原因').fill('结束本机测试')

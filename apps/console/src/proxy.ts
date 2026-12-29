@@ -1,0 +1,93 @@
+import { onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { message, pages, request, RequestError } from '../../../packages/ui/http'
+
+export const proxyBase = '/api/v1/admin/proxy'
+export type ProxyMachine = {
+  id: string; name: string; fault_domain: string; mode: 'forward' | 'subscription'
+  online: boolean; pool_id?: string; revision: string; desired_revision: string
+  active_revision: string; ready: boolean; rejected: boolean
+}
+
+export function releaseState(machine: ProxyMachine) {
+  if (machine.rejected) return '节点拒绝'
+  if (machine.desired_revision === '0') return '待首次发布'
+  if (machine.ready) return '已生效'
+  return machine.active_revision === machine.desired_revision ? '等待就绪' : '等待回执'
+}
+
+// Selectors must include matches beyond the first page. Publish a complete
+// result only if the operation still belongs to the current selection.
+export function proxyOptions<T>(path: () => string, expired: () => void, interval = 0) {
+  const items = shallowRef<T[]>([])
+  const error = ref('')
+  const loading = ref(false)
+  let current: AbortController | undefined
+
+  async function reload(background = false) {
+    const url = path()
+    if (background && (document.hidden || current)) return
+    current?.abort()
+    if (!url) { current = undefined; loading.value = false; return }
+    const controller = new AbortController()
+    current = controller
+    loading.value = !background
+    try {
+      const result = await pages<T>(proxyBase + url, controller.signal)
+      if (!controller.signal.aborted) {
+        items.value = result
+        error.value = ''
+      }
+    } catch (err) {
+      if (controller.signal.aborted) return
+      if (err instanceof RequestError && err.status === 401) expired()
+      else error.value = message(err)
+    } finally {
+      if (current === controller) {
+        current = undefined
+        loading.value = false
+      }
+    }
+  }
+
+  watch(path, () => {
+    items.value = []
+    error.value = ''
+    void reload()
+  }, { immediate: true })
+  const timer = interval ? window.setInterval(() => void reload(true), interval) : undefined
+  onScopeDispose(() => { current?.abort(); window.clearInterval(timer) })
+  return { items, loading, error, reload: () => reload() }
+}
+
+type Mutation = { method: 'POST' | 'DELETE' | 'PUT'; path: string; body?: object; revision?: string }
+export function proxyActions(csrf: string, expired: () => void) {
+  const busy = ref(false)
+  const error = ref('')
+  const notice = ref('')
+  const controller = new AbortController()
+  const retries = new Map<string, string>()
+  onScopeDispose(() => controller.abort())
+
+  async function mutate<T = { resource_id: string }>(change: Mutation, done: (result: T) => Promise<void>) {
+    if (busy.value) return
+    const signature = JSON.stringify(change)
+    const key = retries.get(signature) ?? crypto.randomUUID()
+    retries.set(signature, key)
+    busy.value = true
+    error.value = notice.value = ''
+    try {
+      const result = await request<T>(proxyBase + change.path, {
+        csrf, key, method: change.method, body: change.body, signal: controller.signal,
+        ifMatch: change.revision ? '"' + change.revision + '"' : undefined
+      })
+      retries.delete(signature)
+      if (!controller.signal.aborted) await done(result)
+    } catch (err) {
+      if (controller.signal.aborted) return
+      if (err instanceof RequestError && err.status === 401) expired()
+      else if (err instanceof RequestError && err.status === 412) error.value = '出口选择已被其他人更改，请取消并刷新后重新确认。'
+      else error.value = message(err)
+    } finally { busy.value = false }
+  }
+  return { busy, error, notice, mutate }
+}
