@@ -30,3 +30,4 @@ staff-password
 mailbox.jsonl
 
 /apps/cdn/target/
+/tools/crs/target/
