@@ -146,3 +146,38 @@ func (s *server) proxyLatestRelease(r *request) (any, error) {
 	status, err := s.Provision.LatestRelease(r.Context(), r.principal.ID, r.PathValue("machine"))
 	return status, proxyRuleProblem(err)
 }
+
+func proxyDeleteCondition(r *request) error {
+	if r.Header.Get("If-Match") == "" {
+		return problem{428, "precondition_required", "缺少删除条件"}
+	}
+	if len(r.Header.Values("If-Match")) != 1 || r.Header.Get("If-Match") != "*" {
+		return provision.ErrPrecondition
+	}
+	return nil
+}
+
+func (s *server) proxyEntitlements(r *request) (any, error) {
+	query := r.URL.Query()
+	if len(query["search"]) > 1 {
+		return nil, invalid
+	}
+	return rowPage(s, r, func(after string, limit int) ([]provision.SubscriptionGrant, error) {
+		return s.Provision.SubscriptionGrants(r.Context(), r.principal.ID, query.Get("search"), after, limit)
+	}, func(row provision.SubscriptionGrant) string { return row.ID })
+}
+
+func (s *server) proxyRights(r *request) (any, error) {
+	return rowPage(s, r, func(after string, limit int) ([]provision.GroupRightRecord, error) {
+		return s.Provision.GroupRights(r.Context(), r.principal.ID, r.PathValue("entitlement"), after, limit)
+	}, func(row provision.GroupRightRecord) string { return row.ID })
+}
+
+func (s *server) proxyRevokeRight(r *request) (any, error) {
+	if err := proxyDeleteCondition(r); err != nil {
+		return nil, err
+	}
+	id, err := s.Provision.RevokeRight(provision.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.Header.Get("Idempotency-Key"), r.PathValue("entitlement"), r.PathValue("id"))
+	return receipt(r, id, "revoked"), proxyRuleProblem(err)
+}

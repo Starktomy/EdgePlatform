@@ -260,3 +260,61 @@ func digestJSON(parts ...any) ([32]byte, error) {
 	}
 	return sha256.Sum256(raw), nil
 }
+
+func (s *Service) staffPage(ctx context.Context, actor, after string, limit int) (*sql.Tx, error) {
+	if limit < 1 || limit > 100 || after != "" && !validID(after) {
+		return nil, ErrInvalid
+	}
+	tx, err := begin(ctx, s.db, false)
+	if err != nil {
+		return nil, err
+	}
+	if err = authorizeStaff(ctx, tx, actor, false); err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
+func (s *Service) writeResource(ctx context.Context, actor, key, action string, input any, apply func(*sql.Tx) (string, error)) (string, error) {
+	if !validKey(key) {
+		return "", ErrInvalid
+	}
+	digest, err := digestJSON(action, input)
+	if err != nil {
+		return "", err
+	}
+	tx, err := begin(ctx, s.db, true)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if err = authorizeStaff(ctx, tx, actor, true); err != nil {
+		return "", err
+	}
+	found, prior, err := idempotency(ctx, tx, actor, action, key, digest)
+	if err != nil {
+		return "", err
+	}
+	if found {
+		if len(prior) != 16 {
+			return "", ErrConflict
+		}
+		return hex.EncodeToString(prior), nil
+	}
+	id, err := apply(tx)
+	if isDuplicate(err) {
+		return "", ErrConflict
+	}
+	if err != nil {
+		return "", err
+	}
+	raw := mustDecode(id)
+	if err = saveIdempotency(ctx, tx, actor, action, key, digest, raw); err != nil {
+		return "", err
+	}
+	if err = recordAudit(ctx, tx, actor, action, raw, digest); err != nil {
+		return "", err
+	}
+	return id, tx.Commit()
+}

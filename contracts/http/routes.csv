@@ -193,7 +193,10 @@
 员工,站点和代理,POST,/api/v1/admin/proxy/egress-pools,staff.proxy,本地已实现
 员工,站点和代理,PUT,/api/v1/admin/proxy/machines/{machine}/egress,staff.proxy,本地已实现
 员工,站点和代理,GET,/api/v1/admin/proxy/machines,staff.proxy,本地已实现
+员工,站点和代理,GET,/api/v1/admin/proxy/entitlements/{entitlement}/rights,staff.proxy,本地已实现
+员工,站点和代理,GET,/api/v1/admin/proxy/entitlements,staff.proxy,本地已实现
 员工,站点和代理,DELETE,/api/v1/admin/proxy/egress-pools/{pool}/members/{id},staff.proxy,本地已实现
+员工,站点和代理,DELETE,/api/v1/admin/proxy/entitlements/{entitlement}/rights/{id},staff.proxy,本地已实现
 员工,站点和代理,POST,/api/v1/admin/proxy/egress-pools/{pool}/members,staff.proxy,本地已实现
 员工,站点和代理,GET,/api/v1/admin/proxy/egress-pools/{pool}/members,staff.proxy,本地已实现
 员工,站点和代理,DELETE,/api/v1/admin/proxy/egress-pools/{pool},staff.proxy,本地已实现

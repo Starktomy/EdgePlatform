@@ -276,14 +276,15 @@ func buildInbound(item placedEndpoint, realm []byte, secret []byte) (*artifact.I
 }
 
 type accessAggregate struct {
-	principal   []byte
-	entitlement []byte
-	policyID    []byte
-	generation  uint64
-	protocol    string
-	validUntil  int64
-	method      string
-	endpoints   map[string][]byte
+	principal           []byte
+	entitlement         []byte
+	policyID            []byte
+	generation          uint64
+	entitlementRevision uint64
+	protocol            string
+	validUntil          int64
+	method              string
+	endpoints           map[string][]byte
 }
 
 type revocationAggregate struct {
@@ -326,7 +327,7 @@ func loadRevocationsTx(ctx context.Context, tx *sql.Tx) ([]revocationAggregate, 
 func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expires time.Time,
 	secret []byte, endpointProtocol map[string]string, endpointMethod map[string]string,
 	watermarks map[string]uint64) ([]*access.Binding, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT LOWER(HEX(p.id)),LOWER(HEX(p.entitlement_id)),v.generation,
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT LOWER(HEX(p.id)),LOWER(HEX(p.entitlement_id)),v.generation,e.revision,
  TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',v.valid_until) DIV 1000,
  TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',c.valid_until) DIV 1000,
  TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',gr.valid_until) DIV 1000,
@@ -359,10 +360,10 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
 	for rows.Next() {
 		var principal, entitlement, endpoint string
 		var policyID []byte
-		var generation uint64
+		var generation, entitlementRevision uint64
 		var credentialUntil, contractUntil, rightUntil int64
 		var protocol string
-		if err := rows.Scan(&principal, &entitlement, &generation, &credentialUntil, &contractUntil,
+		if err := rows.Scan(&principal, &entitlement, &generation, &entitlementRevision, &credentialUntil, &contractUntil,
 			&rightUntil, &endpoint, &protocol, &policyID); err != nil {
 			return nil, err
 		}
@@ -380,7 +381,7 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
 		group := groups[key]
 		if group == nil {
 			group = &accessAggregate{
-				principal: mustDecode(principal), entitlement: mustDecode(entitlement), generation: generation,
+				principal: mustDecode(principal), entitlement: mustDecode(entitlement), generation: generation, entitlementRevision: entitlementRevision,
 				policyID: bytes.Clone(policyID), protocol: protocol, validUntil: until, endpoints: make(map[string][]byte),
 			}
 			if endpointProtocol[endpoint] != protocol {
@@ -389,7 +390,7 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
 			group.method = endpointMethod[endpoint]
 			groups[key] = group
 		} else {
-			if generation != group.generation || entitlement != hex.EncodeToString(group.entitlement) ||
+			if generation != group.generation || entitlementRevision != group.entitlementRevision || entitlement != hex.EncodeToString(group.entitlement) ||
 				endpointProtocol[endpoint] != protocol || !bytes.Equal(policyID, group.policyID) {
 				return nil, ErrInvalid
 			}
@@ -464,9 +465,10 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
 		out = append(out, &access.Binding{
 			PrincipalId: bytes.Clone(group.principal), CredentialId: bytes.Clone(group.principal),
 			Generation: group.generation, EntitlementId: bytes.Clone(group.entitlement),
-			AccessPolicyId: bytes.Clone(group.policyID),
-			AccessPolicy:   embedded,
-			RealmId:        mustDecode(SubscriptionRealmID), EndpointIds: endpoints,
+			EntitlementRevision: group.entitlementRevision,
+			AccessPolicyId:      bytes.Clone(group.policyID),
+			AccessPolicy:        embedded,
+			RealmId:             mustDecode(SubscriptionRealmID), EndpointIds: endpoints,
 			ValidFromMs: now.Add(-5 * time.Second).UnixMilli(), ValidUntilMs: group.validUntil,
 			Identity: &access.Binding_Protocol{Protocol: &access.ProtocolIdentity{
 				Protocol: group.protocol, SealedMaterial: material,

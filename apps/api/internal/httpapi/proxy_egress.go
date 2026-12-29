@@ -66,11 +66,8 @@ func (s *server) selectEgress(r *request) (any, error) {
 }
 
 func (s *server) removeEgress(r *request) (any, error) {
-	if r.Header.Get("If-Match") == "" {
-		return nil, problem{428, "precondition_required", "缺少删除条件"}
-	}
-	if len(r.Header.Values("If-Match")) != 1 || r.Header.Get("If-Match") != "*" {
-		return nil, provision.ErrPrecondition
+	if err := proxyDeleteCondition(r); err != nil {
+		return nil, err
 	}
 	ctx := provision.WithRequestID(r.Context(), r.requestID)
 	pool, id := r.PathValue("pool"), r.PathValue("id")

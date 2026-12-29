@@ -179,6 +179,9 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 
 	byBindingProtocol := make(map[string]int)
 	for _, binding := range plan.Access.Upsert {
+		if binding.EntitlementRevision != 2 || binding.Generation != 1 {
+			t.Fatal("a group grant must advance only the entitlement revision")
+		}
 		identity := binding.GetProtocol()
 		byBindingProtocol[identity.Protocol] = len(identity.SealedMaterial)
 		if len(binding.EndpointIds) != 1 || binding.ValidUntilMs <= binding.ValidFromMs {

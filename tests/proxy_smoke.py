@@ -48,7 +48,7 @@ def _read_all(sock):
     return bytes(chunks)
 
 
-def _vless_tcp_probe(listen_port, user_uuid, target_port, source="127.0.0.1"):
+def _vless_tcp_probe(listen_port, user_uuid, target_port, source="127.0.0.1", *, denied=False):
     """Open a raw VLESS TCP stream to the worker and fetch an HTTP response."""
     header = (
         b"\x00"
@@ -66,8 +66,16 @@ def _vless_tcp_probe(listen_port, user_uuid, target_port, source="127.0.0.1"):
     )
     with socket.create_connection(("127.0.0.1", listen_port), timeout=5) as sock:
         sock.settimeout(5)
-        sock.sendall(header + request)
-        raw = _read_all(sock)
+        try:
+            sock.sendall(header + request)
+            raw = _read_all(sock)
+        except ConnectionResetError:
+            if denied:
+                return
+            raise
+    if denied:
+        assert not raw, "removed VLESS user still received a response"
+        return
     if len(raw) < 2 or raw[:2] != b"\x00\x00":
         raise AssertionError("VLESS worker did not return a success header")
     response = raw[2:]
@@ -161,10 +169,21 @@ def exercise_proxy(directory, customer, grants, proxy_staff, machine_operator, p
         groups = proxy_staff.request("/admin/proxy/groups")["items"]
         assert any(item["id"] == group and item["endpoint_ids"] == [endpoint] for item in groups)
 
-        right = proxy_staff.request(
-            f"/admin/proxy/entitlements/{grant['id']}/rights", {"group_id": group},
-            key=f"proxy-right-{suffix}")
+        directory_path = "/admin/proxy/entitlements"
+        machine_operator.request(directory_path, want=403)
+        proxy_staff.request(directory_path + "?search=invalid", want=400)
+        candidates = proxy_staff.request(directory_path + "?search=" + customer.project)["items"]
+        assert all(v["project_id"] == customer.project for v in candidates)
+        match = next(v for v in candidates if v["id"] == grant["id"])
+        assert set(match) == {"id", "project_id", "organization_id", "product", "valid_until"}
+        assert proxy_staff.request(directory_path + "?search=" + grant["id"])["items"] == [match]
+        rights = directory_path + "/" + grant["id"] + "/rights"
+        machine_operator.request(rights, want=403)
+        right = proxy_staff.request(rights, {"group_id": group}, key=f"proxy-right-{suffix}")
         assert right["status"] == "granted"
+        assigned = proxy_staff.request(rights)["items"]
+        assert len(assigned) == 1 and assigned[0]["group_id"] == group
+        assert assigned[0]["id"] == right["resource_id"]
 
         issued = customer.request(
             f"/projects/{customer.project}/proxy/subscriptions", {
@@ -250,6 +269,25 @@ def exercise_proxy(directory, customer, grants, proxy_staff, machine_operator, p
         assert proxy_usage > 0
         assert usage_total(f"/projects/{customer.project}/usage") > 0
         assert usage_total("/admin/proxy/usage") > 0
+        withdrawal = rights + "/" + right["resource_id"]
+        machine_operator.request(withdrawal, want=403, **remove)
+        proxy_staff.request(withdrawal, method="DELETE", want=428)
+        before = binding()
+        for _ in range(2):
+            proxy_staff.request(withdrawal, key="withdraw", **remove)
+        assert proxy_staff.request(rights)["items"] == []
+        public_get("/s/" + issued["value"], want=409)
+        _wait(binding, lambda row: row["ready"] and int(row["active_revision"]) > int(before["active_revision"]),
+              "revocation snapshot", timeout=25)
+        _vless_tcp_probe(listen_port, vless["uuid"], echo.server_port, denied=True)
+        again = proxy_staff.request(rights, {"group_id": group}, key="regrant")
+        assert again["resource_id"] != right["resource_id"]
+        proxy_staff.request(withdrawal, key="withdraw", **remove)
+        proxy_staff.request(withdrawal, key="withdraw-stale", want=404, **remove)
+        _wait(binding, lambda row: row["ready"], "new group authorization", timeout=25)
+        assert public_get("/s/" + issued["value"])["outbounds"][0]["type"] == "vless"
+        _vless_tcp_probe(listen_port, vless["uuid"], echo.server_port)
+        print("OK  Proxy entitlement lookup, withdrawal, verified node update and safe replacement")
         assert machine_operator.request(resource)["lifecycle"] == "online"
         machine_operator.request(resource + "/revocations", {"reason": "proxy smoke cleanup"},
                                  key=f"proxy-revoke-{suffix}")

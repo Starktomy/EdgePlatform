@@ -3,7 +3,6 @@ package provision
 import (
 	"context"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"net/netip"
 )
@@ -40,23 +39,8 @@ type ProxyMachine struct {
 	Rejected bool   `json:"rejected"`
 }
 
-func (s *Service) egressQuery(ctx context.Context, actor, after string, limit int) (*sql.Tx, error) {
-	if limit < 1 || limit > 100 || after != "" && !validID(after) {
-		return nil, ErrInvalid
-	}
-	tx, err := begin(ctx, s.db, false)
-	if err != nil {
-		return nil, err
-	}
-	if err = authorizeStaff(ctx, tx, actor, false); err != nil {
-		tx.Rollback()
-		return nil, err
-	}
-	return tx, nil
-}
-
 func (s *Service) EgressPools(ctx context.Context, actor, after string, limit int) ([]EgressPool, error) {
-	tx, err := s.egressQuery(ctx, actor, after, limit)
+	tx, err := s.staffPage(ctx, actor, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +67,7 @@ func (s *Service) EgressMembers(ctx context.Context, actor, pool, after string, 
 	if !validID(pool) {
 		return nil, ErrInvalid
 	}
-	tx, err := s.egressQuery(ctx, actor, after, limit)
+	tx, err := s.staffPage(ctx, actor, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +102,7 @@ const proxyMachineScope = `m.org_id=UNHEX(?) AND (EXISTS(SELECT 1 FROM forward_c
  OR EXISTS(SELECT 1 FROM proxy_egress_selections e WHERE e.machine_id=m.id))`
 
 func (s *Service) ProxyMachines(ctx context.Context, actor, after string, limit int) ([]ProxyMachine, error) {
-	tx, err := s.egressQuery(ctx, actor, after, limit)
+	tx, err := s.staffPage(ctx, actor, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -171,54 +155,11 @@ func checkPool(ctx context.Context, tx *sql.Tx, id string, lock bool) error {
 	return err
 }
 
-func (s *Service) egressWrite(ctx context.Context, actor, key, action string, input any, apply func(*sql.Tx) (string, error)) (string, error) {
-	if !validKey(key) {
-		return "", ErrInvalid
-	}
-	digest, err := digestJSON(action, input)
-	if err != nil {
-		return "", err
-	}
-	tx, err := begin(ctx, s.db, true)
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-	if err = authorizeStaff(ctx, tx, actor, true); err != nil {
-		return "", err
-	}
-	found, prior, err := idempotency(ctx, tx, actor, action, key, digest)
-	if err != nil {
-		return "", err
-	}
-	if found {
-		if len(prior) != 16 {
-			return "", ErrConflict
-		}
-		return hex.EncodeToString(prior), nil
-	}
-	id, err := apply(tx)
-	if isDuplicate(err) {
-		return "", ErrConflict
-	}
-	if err != nil {
-		return "", err
-	}
-	raw := mustDecode(id)
-	if err = saveIdempotency(ctx, tx, actor, action, key, digest, raw); err != nil {
-		return "", err
-	}
-	if err = recordAudit(ctx, tx, actor, action, raw, digest); err != nil {
-		return "", err
-	}
-	return id, tx.Commit()
-}
-
 func (s *Service) CreateEgressPool(ctx context.Context, actor, key, name, region string, exclusive bool) (string, error) {
 	if !validName(name, 96) || !validName(region, 96) || exclusive {
 		return "", ErrInvalid
 	}
-	return s.egressWrite(ctx, actor, key, "egress.pool.create", []string{name, region}, func(tx *sql.Tx) (string, error) {
+	return s.writeResource(ctx, actor, key, "egress.pool.create", []string{name, region}, func(tx *sql.Tx) (string, error) {
 		id := mustNewID()
 		_, err := tx.ExecContext(ctx, `INSERT INTO egress_pools(id,name,region,exclusive_ip,managed)
  VALUES(UNHEX(?),?,?,FALSE,TRUE)`, id, name, region)
@@ -265,7 +206,7 @@ func (s *Service) AddEgressMember(ctx context.Context, actor, key, pool string, 
 		v4.IsValid() && v6.IsValid() && v4.IsLoopback() != v6.IsLoopback() {
 		return "", ErrInvalid
 	}
-	return s.egressWrite(ctx, actor, key, "egress.member.create", []any{pool, in}, func(tx *sql.Tx) (string, error) {
+	return s.writeResource(ctx, actor, key, "egress.member.create", []any{pool, in}, func(tx *sql.Tx) (string, error) {
 		selected, _, err := lockProxyMachine(ctx, tx, in.MachineID)
 		if err != nil {
 			return "", err
@@ -310,7 +251,7 @@ func (s *Service) SelectEgressPool(ctx context.Context, actor, key, machine, mem
 	if !validID(machine) || member != "" && !validID(member) || version == 0 {
 		return "", ErrInvalid
 	}
-	return s.egressWrite(ctx, actor, key, "egress.select", []any{machine, member, version}, func(tx *sql.Tx) (string, error) {
+	return s.writeResource(ctx, actor, key, "egress.select", []any{machine, member, version}, func(tx *sql.Tx) (string, error) {
 		current, revision, err := lockProxyMachine(ctx, tx, machine)
 		if err != nil {
 			return "", err
@@ -369,7 +310,7 @@ func (s *Service) RemoveEgressMember(ctx context.Context, actor, key, pool, memb
 	if !validID(pool) || !validID(member) {
 		return "", ErrInvalid
 	}
-	return s.egressWrite(ctx, actor, key, "egress.member.remove", []string{pool, member}, func(tx *sql.Tx) (string, error) {
+	return s.writeResource(ctx, actor, key, "egress.member.remove", []string{pool, member}, func(tx *sql.Tx) (string, error) {
 		var machine string
 		err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(machine_id)) FROM egress_addresses WHERE id=UNHEX(?) AND pool_id=UNHEX(?)`, member, pool).Scan(&machine)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -415,7 +356,7 @@ func (s *Service) RemoveEgressPool(ctx context.Context, actor, key, pool string)
 	if !validID(pool) {
 		return "", ErrInvalid
 	}
-	return s.egressWrite(ctx, actor, key, "egress.pool.remove", pool, func(tx *sql.Tx) (string, error) {
+	return s.writeResource(ctx, actor, key, "egress.pool.remove", pool, func(tx *sql.Tx) (string, error) {
 		if err := lockPool(ctx, tx, pool); err != nil {
 			return "", err
 		}

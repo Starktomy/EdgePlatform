@@ -969,6 +969,12 @@ func (s *Service) GrantRight(ctx context.Context, actor, entitlementID, key stri
 		}
 		return loadGroupRightTx(ctx, tx, hex.EncodeToString(result))
 	}
+	// The entitlement lock serializes replacement with grants and revocations.
+	// An expired row must not block a fresh term for this group.
+	if _, err = tx.ExecContext(ctx, `DELETE FROM proxy_group_rights
+ WHERE entitlement_id=UNHEX(?) AND group_id=UNHEX(?) AND valid_until<=UTC_TIMESTAMP(6)`, entitlementID, input.GroupID); err != nil {
+		return GroupRightRecord{}, err
+	}
 	rightID, err := newID()
 	if err != nil {
 		return GroupRightRecord{}, err
@@ -981,7 +987,7 @@ func (s *Service) GrantRight(ctx context.Context, actor, entitlementID, key stri
 	if err != nil {
 		return GroupRightRecord{}, err
 	}
-	if err := invalidateGroupMachinesTx(ctx, tx, input.GroupID); err != nil {
+	if err := changeGroupAccess(ctx, tx, entitlementID, input.GroupID); err != nil {
 		return GroupRightRecord{}, err
 	}
 	if err := saveIdempotency(ctx, tx, actor, "proxy.entitlement.grant", key, digest, mustDecode(rightID)); err != nil {
