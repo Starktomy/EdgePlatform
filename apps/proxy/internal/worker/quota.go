@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"edge.local/platform/apps/proxy/internal/limits"
 	access "edge.local/platform/contracts/gen/access/v1"
 	control "edge.local/platform/contracts/gen/control/v1"
 	"google.golang.org/protobuf/proto"
@@ -41,6 +42,7 @@ type quotaGrantPlan struct {
 	entitlement [16]byte
 	period      [16]byte
 	remaining   uint64
+	until       int64
 }
 
 // quotaLedger persists the locally observed remaining allowance for each grant.
@@ -167,7 +169,7 @@ func (l *quotaLedger) prepare(grants []*access.Grant) ([]quotaGrantPlan, error) 
 			return nil, errInvalid
 		}
 		seenID[plan.id], seenScope[scope] = true, true
-		plan.remaining = grant.ReservedUnits
+		plan.remaining, plan.until = grant.ReservedUnits, grant.ValidUntilMs
 		if record, ok := l.grants[plan.id]; ok {
 			entitlement, valid := settingsID(record.Entitlement)
 			if !valid || entitlement != plan.entitlement {
@@ -193,14 +195,7 @@ func (l *quotaLedger) prepare(grants []*access.Grant) ([]quotaGrantPlan, error) 
 func (w *Worker) currentQuotaLimitsLocked() map[[16]byte]uint64 {
 	out := make(map[[16]byte]uint64, len(w.quotas))
 	for id, limit := range w.quotas {
-		out[id] = limit.remaining.Load()
-	}
-	if w.singbox != nil {
-		for id, remaining := range w.singbox.QuotaRemaining() {
-			if current, ok := out[id]; !ok || remaining < current {
-				out[id] = remaining
-			}
-		}
+		out[id] = limit.Remaining()
 	}
 	return out
 }
@@ -215,31 +210,22 @@ func (w *Worker) clampQuotaPlansLocked(plans []quotaGrantPlan) []quotaGrantPlan 
 	return plans
 }
 
-func (w *Worker) stagedQuotaLocked(plan quotaGrantPlan) *quotaLimit {
+func (w *Worker) stagedQuotaLocked(plan quotaGrantPlan) *limits.Quota {
 	if current := w.quotas[plan.id]; current != nil {
 		return current
 	}
-	return newQuotaLimit(plan.remaining)
+	return limits.NewQuota(plan.remaining)
 }
 
-func (w *Worker) commitForwardQuotasLocked(cfg *configuration, now time.Time) error {
+func (w *Worker) commitQuotasLocked(cfg *configuration, now time.Time) error {
 	for _, plan := range cfg.quotaPlans {
 		limit := cfg.quotas[plan.id]
 		if limit == nil {
-			limit = w.stagedQuotaLocked(plan)
-			cfg.quotas[plan.id] = limit
+			return errInvalid
 		}
-		limit.constrain(plan.remaining)
-		if current := w.quotas[plan.id]; current != nil {
-			current.constrain(plan.remaining)
-		} else {
-			w.quotas[plan.id] = limit
-		}
+		limit.Install(plan.remaining, plan.until)
+		w.quotas[plan.id] = limit
 	}
-	return w.quotaLedger.commitPlans(cfg.quotaPlans, w.currentQuotaLimitsLocked(), w.usage.epoch, w.usage.persistedSequence(), now)
-}
-
-func (w *Worker) commitSingboxQuotasLocked(cfg *configuration, now time.Time) error {
 	return w.quotaLedger.commitPlans(cfg.quotaPlans, w.currentQuotaLimitsLocked(), w.usage.epoch, w.usage.persistedSequence(), now)
 }
 

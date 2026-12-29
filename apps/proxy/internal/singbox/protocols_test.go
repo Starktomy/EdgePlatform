@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"edge.local/platform/apps/proxy/internal/limits"
 	access "edge.local/platform/contracts/gen/access/v1"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
@@ -64,8 +65,8 @@ func testGrant(entitlement []byte) *access.Grant {
 
 func TestTrackerEnforcesSharedQuotaBeforeWriting(t *testing.T) {
 	tracker := NewTracker()
-	limit := newQuotaLimit(4)
-	tracker.SetQuotaLimits(map[string]*quotaLimit{"alice": limit})
+	limit := limits.NewQuota(4)
+	tracker.SetQuotaLimits(map[string]*limits.Quota{"alice": limit})
 	client, peer := net.Pipe()
 	defer peer.Close()
 	defer client.Close()

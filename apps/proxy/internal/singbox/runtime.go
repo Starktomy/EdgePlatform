@@ -43,18 +43,19 @@ func (a activeUser) same(b activeUser) bool {
 }
 
 type Runtime struct {
-	mu      sync.Mutex
-	box     *box.Box
-	ctx     context.Context
-	cancel  context.CancelFunc
-	tracker *Tracker
-	grants  map[[16]byte]*quotaLimit
-	cfg     *Config
-	spec    [32]byte
-	target  netip.AddrPort
-	active  map[string]activeUser
-	timer   *time.Timer
-	closed  bool
+	mu          sync.Mutex
+	box         *box.Box
+	ctx         context.Context
+	cancel      context.CancelFunc
+	tracker     *Tracker
+	queuedUsage []UsageRecord
+	grants      map[[16]byte]*limits.Quota
+	cfg         *Config
+	spec        [32]byte
+	target      netip.AddrPort
+	active      map[string]activeUser
+	timer       *time.Timer
+	closed      bool
 }
 
 type rawOptions struct {
@@ -113,7 +114,7 @@ func usersForInbound(active map[string]activeUser, inbound Inbound) []User {
 	return users
 }
 
-func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]byte]*quotaLimit) (*Runtime, error) {
+func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]byte]*limits.Quota) (*Runtime, error) {
 	active := activeUsers(cfg, now)
 	ctx, cancel := newContext()
 	directOutbound := map[string]any{"type": "direct", "tag": "direct"}
@@ -205,7 +206,7 @@ func New(cfg *Config, target netip.AddrPort, now time.Time) (*Runtime, error) {
 	if cfg == nil || !target.IsValid() || target.Addr() != netip.MustParseAddr("127.0.0.1") {
 		return nil, ErrInvalid
 	}
-	r, err := compile(cfg, target, now, make(map[[16]byte]*quotaLimit))
+	r, err := compile(cfg, target, now, make(map[[16]byte]*limits.Quota))
 	if err != nil {
 		return nil, err
 	}
@@ -298,6 +299,7 @@ func (r *Runtime) stopRunning() {
 		r.cancel()
 		r.cancel = nil
 	}
+	r.drainUsageLocked()
 	r.tracker = nil
 	r.active = map[string]activeUser{}
 }
@@ -323,39 +325,35 @@ type UsageRecord struct {
 func (r *Runtime) TakeUsage() []UsageRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.drainUsageLocked()
+	out := r.queuedUsage
+	r.queuedUsage = nil
+	return out
+}
+
+// Keep the original grant and credential even if the tracker disappears
+// before the next metering tick or a disk write has to be retried.
+func (r *Runtime) drainUsageLocked() {
 	if r.tracker == nil || r.cfg == nil {
-		return nil
+		return
 	}
 	deltas := r.tracker.TakeUsage()
-	out := make([]UsageRecord, 0, len(deltas))
 	for _, user := range r.cfg.Users {
 		delta := deltas[user.Key]
 		if delta[0] == 0 && delta[1] == 0 {
 			continue
 		}
-		out = append(out, UsageRecord{
+		r.queuedUsage = append(r.queuedUsage, UsageRecord{
 			Principal: user.Principal, Grant: user.Grant, Credential: user.Credential, Entitlement: user.Entitlement,
 			Generation: user.Generation, Upload: delta[0], Download: delta[1],
 		})
 	}
-	return out
 }
 
 func (r *Runtime) RestoreUsage(records []UsageRecord) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.tracker == nil || r.cfg == nil {
-		return
-	}
-	for _, record := range records {
-		for _, user := range r.cfg.Users {
-			if user.Principal == record.Principal && user.Credential == record.Credential &&
-				user.Entitlement == record.Entitlement && user.Generation == record.Generation {
-				r.tracker.RestoreUsage(user.Key, record.Upload, record.Download)
-				break
-			}
-		}
-	}
+	r.queuedUsage = append(r.queuedUsage, records...)
 }
 
 func (r *Runtime) ActiveConnections() int64 {
@@ -372,7 +370,7 @@ func (r *Runtime) QuotaRemaining() map[[16]byte]uint64 {
 	defer r.mu.Unlock()
 	out := make(map[[16]byte]uint64, len(r.grants))
 	for id, limit := range r.grants {
-		out[id] = limit.remaining.Load()
+		out[id] = limit.Remaining()
 	}
 	return out
 }
@@ -425,6 +423,7 @@ func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Ch
 			}
 		}
 		r.target = target
+		r.drainUsageLocked()
 		r.active, r.cfg = desired, cfg
 		r.schedule(now)
 		return changes, nil
@@ -444,6 +443,7 @@ func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Ch
 			r.cancel()
 		}
 	}
+	r.drainUsageLocked()
 	if err := next.box.Start(); err != nil {
 		_ = next.box.Close()
 		next.cancel()
@@ -513,19 +513,20 @@ func (r *Runtime) diffChanges(desired map[string]activeUser) []Change {
 
 // A fresh snapshot may predate unreported traffic. Never replenish a
 // reservation when credentials rotate or listeners are rebuilt.
-func quotaLimits(cfg *Config, grants map[[16]byte]*quotaLimit) map[string]*quotaLimit {
+func quotaLimits(cfg *Config, grants map[[16]byte]*limits.Quota) map[string]*limits.Quota {
 	for _, quota := range cfg.Quotas {
 		units := quota.Units
 		if floor, ok := cfg.QuotaFloors[quota.ID]; ok && floor < units {
 			units = floor
 		}
-		if existing := grants[quota.ID]; existing != nil {
-			existing.constrain(units)
-		} else {
-			grants[quota.ID] = newQuotaLimit(units)
+		if shared := cfg.GrantLimits[quota.ID]; shared != nil {
+			grants[quota.ID] = shared
+		} else if grants[quota.ID] == nil {
+			grants[quota.ID] = limits.NewQuota(units)
 		}
+		grants[quota.ID].Install(units, quota.ValidUntilMs)
 	}
-	out := make(map[string]*quotaLimit, len(cfg.Users))
+	out := make(map[string]*limits.Quota, len(cfg.Users))
 	for _, user := range cfg.Users {
 		if limit := grants[user.Grant]; limit != nil {
 			out[user.Key] = limit

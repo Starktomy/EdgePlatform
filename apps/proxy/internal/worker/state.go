@@ -164,7 +164,7 @@ func (w *Worker) restore() error {
 		if w.sbRevocations == nil {
 			w.sbRevocations = make(map[string]uint64)
 		}
-		if err = w.commitSingboxQuotasLocked(cfg, time.Now()); err != nil {
+		if err = w.commitQuotasLocked(cfg, time.Now()); err != nil {
 			return err
 		}
 		if !time.Now().Before(cfg.until) {
@@ -189,7 +189,7 @@ func (w *Worker) restore() error {
 	if cp.Revocations != nil {
 		w.sbRevocations = cp.Revocations
 	}
-	if err = w.commitForwardQuotasLocked(cfg, time.Now()); err != nil {
+	if err = w.commitQuotasLocked(cfg, time.Now()); err != nil {
 		return err
 	}
 	if !time.Now().Before(cfg.until) {
@@ -255,7 +255,7 @@ func openWorker(dir string, addr netip.AddrPort, public bool) (*Worker, error) {
 	w := &Worker{dir: dir, lock: lock, target: addr, public: public, listeners: make(map[string]net.Listener), hashing: make(chan struct{}, 4), changed: make(chan struct{}, 1),
 		connections: make(map[*connection]struct{}), generations: make(map[string]uint64), sbGenerations: make(map[string]uint64),
 		sbRevocations: make(map[string]uint64), usage: usage, settings: ownerSettings, quotaLedger: quotaState,
-		quotas: make(map[[16]byte]*quotaLimit), limitTable: limits.NewTable()}
+		quotas: make(map[[16]byte]*limits.Quota), limitTable: limits.NewTable()}
 	w.leases, err = newLeaseClient(w.dir)
 	if err != nil {
 		lock.Close()

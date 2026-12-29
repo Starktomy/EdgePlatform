@@ -93,7 +93,7 @@ func TestQuotaFloorAndEgressBindAffectNewRuntime(t *testing.T) {
 	if remaining := runtime.QuotaRemaining()[grant]; remaining != 7 {
 		t.Fatalf("runtime quota floor = %d", remaining)
 	}
-	if limit := runtime.tracker.limitFor(parsed.Users[0].Key); limit == nil || limit.take(8) || limit.remaining.Load() != 7 {
+	if limit := runtime.tracker.limitFor(parsed.Users[0].Key); limit == nil || limit.Take(8) || limit.Remaining() != 7 {
 		t.Fatal("runtime did not enforce persisted quota floor")
 	}
 }
@@ -125,4 +125,25 @@ func TestPublicRuntimeBuildsDualStackDirectRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime.Close()
+}
+
+func TestFinalUsageSurvivesRuntimeExpiryAndRetry(t *testing.T) {
+	tracker := NewTracker()
+	user := User{Key: "example", Grant: [16]byte{1}, Principal: [16]byte{2}, Credential: [16]byte{3}, Generation: 4}
+	now := time.Now()
+	r := &Runtime{tracker: tracker, cfg: &Config{Until: now, Users: []User{user}}}
+	tracker.RestoreUsage(user.Key, 30, 17)
+	r.refreshLocked(now)
+	if r.tracker != nil {
+		t.Fatal("expired listener is still active")
+	}
+	batch := r.TakeUsage()
+	if len(batch) != 1 || batch[0].Grant != user.Grant || batch[0].Upload != 30 || batch[0].Download != 17 {
+		t.Fatalf("lost final bytes: %v", batch)
+	}
+	r.RestoreUsage(batch)
+	retry := r.TakeUsage()
+	if len(retry) != 1 || retry[0] != batch[0] || len(r.TakeUsage()) != 0 {
+		t.Fatal("retry changed the grant or counted the same usage twice")
+	}
 }

@@ -40,47 +40,6 @@ type usageKey struct {
 
 var errQuotaExceeded = errors.New("proxy quota exceeded")
 
-type quotaLimit struct {
-	remaining atomic.Uint64
-}
-
-func newQuotaLimit(units uint64) *quotaLimit {
-	limit := &quotaLimit{}
-	limit.remaining.Store(units)
-	return limit
-}
-
-func (q *quotaLimit) take(n int) bool {
-	if n < 0 {
-		return false
-	}
-	amount := uint64(n)
-	for {
-		remaining := q.remaining.Load()
-		if amount > remaining {
-			return false
-		}
-		if q.remaining.CompareAndSwap(remaining, remaining-amount) {
-			return true
-		}
-	}
-}
-
-func (q *quotaLimit) refund(n int) {
-	if n > 0 {
-		q.remaining.Add(uint64(n))
-	}
-}
-
-func (q *quotaLimit) constrain(units uint64) {
-	for {
-		remaining := q.remaining.Load()
-		if remaining <= units || q.remaining.CompareAndSwap(remaining, units) {
-			return
-		}
-	}
-}
-
 type usageCounter struct {
 	upload   atomic.Uint64
 	download atomic.Uint64
@@ -500,14 +459,14 @@ func (w *Worker) usageLoop(ctx context.Context) {
 type countingWriter struct {
 	writer  io.Writer
 	counter *usageCounter
-	quota   *quotaLimit
+	quota   *limits.Quota
 	limiter *limits.RateLimiter
 	ctx     context.Context
 	upload  bool
 }
 
 func (w countingWriter) Write(p []byte) (int, error) {
-	if w.quota != nil && !w.quota.take(len(p)) {
+	if w.quota != nil && !w.quota.Take(len(p)) {
 		return 0, errQuotaExceeded
 	}
 	var n int
@@ -518,7 +477,7 @@ func (w countingWriter) Write(p []byte) (int, error) {
 		n, err = w.writer.Write(p)
 	}
 	if w.quota != nil && n < len(p) {
-		w.quota.refund(len(p) - n)
+		w.quota.Refund(len(p) - n)
 	}
 	if w.counter != nil {
 		if w.upload {

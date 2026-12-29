@@ -157,7 +157,7 @@ func (w *Worker) executeSingbox(ctx context.Context, req *local.ExecuteRequest, 
 
 	rawReq, reqErr := proto.Marshal(req)
 	rawResult, resultErr := proto.Marshal(verified)
-	quotaErr := w.commitSingboxQuotasLocked(cfg, now)
+	quotaErr := w.commitQuotasLocked(cfg, now)
 	if reqErr != nil || resultErr != nil || quotaErr != nil || w.persist(checkpoint{
 		Request: rawReq, Result: rawResult, Generations: w.generations,
 		SingboxGenerations: generations, Revocations: revocations,

@@ -126,10 +126,11 @@ type User struct {
 }
 
 type Quota struct {
-	ID          [16]byte
-	Entitlement [16]byte
-	Principal   [16]byte
-	Units       uint64
+	ID           [16]byte
+	Entitlement  [16]byte
+	Principal    [16]byte
+	Units        uint64
+	ValidUntilMs int64
 }
 
 type Config struct {
@@ -142,6 +143,7 @@ type Config struct {
 	EgressBind6  netip.Addr
 	PublicEgress bool
 	QuotaFloors  map[[16]byte]uint64
+	GrantLimits  map[[16]byte]*limits.Quota
 	Connections  *limits.Table
 	Until        time.Time
 }
@@ -283,7 +285,7 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 		}
 		seenIDs[string(grant.Id)] = true
 		grants[key] = grant
-		item := Quota{Units: grant.ReservedUnits}
+		item := Quota{Units: grant.ReservedUnits, ValidUntilMs: grant.ValidUntilMs}
 		copy(item.ID[:], grant.Id)
 		copy(item.Entitlement[:], grant.EntitlementId)
 		copy(item.Principal[:], grant.PrincipalId)

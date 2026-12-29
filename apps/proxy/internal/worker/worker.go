@@ -45,7 +45,7 @@ type Worker struct {
 	sbRevocations map[string]uint64
 	usage         *usageStore
 	quotaLedger   *quotaLedger
-	quotas        map[[16]byte]*quotaLimit
+	quotas        map[[16]byte]*limits.Quota
 	limitTable    *limits.Table
 	leases        *leaseClient
 }
@@ -304,7 +304,7 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	verified.Active = i.Desired
 	verified.EvidenceSha256 = i.Desired.ContentSha256
 	verified.Access = evidence
-	if err = w.commitForwardQuotasLocked(cfg, now); err != nil {
+	if err = w.commitQuotasLocked(cfg, now); err != nil {
 		w.discard(next)
 		result.ErrorCode = "persist_failed"
 		return result, nil

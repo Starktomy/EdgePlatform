@@ -19,47 +19,6 @@ import (
 
 var ErrQuotaExceeded = errors.New("proxy quota exceeded")
 
-type quotaLimit struct {
-	remaining atomic.Uint64
-}
-
-func newQuotaLimit(units uint64) *quotaLimit {
-	limit := &quotaLimit{}
-	limit.remaining.Store(units)
-	return limit
-}
-
-func (q *quotaLimit) take(n int) bool {
-	if n < 0 {
-		return false
-	}
-	amount := uint64(n)
-	for {
-		remaining := q.remaining.Load()
-		if amount > remaining {
-			return false
-		}
-		if q.remaining.CompareAndSwap(remaining, remaining-amount) {
-			return true
-		}
-	}
-}
-
-func (q *quotaLimit) constrain(units uint64) {
-	for {
-		remaining := q.remaining.Load()
-		if remaining <= units || q.remaining.CompareAndSwap(remaining, units) {
-			return
-		}
-	}
-}
-
-func (q *quotaLimit) refund(n int) {
-	if n > 0 {
-		q.remaining.Add(uint64(n))
-	}
-}
-
 type Tracker struct {
 	mu         sync.Mutex
 	revision   uint64
@@ -68,7 +27,7 @@ type Tracker struct {
 	aliases    map[string]string
 	accounts   map[string]string
 	policies   map[string]limits.Policy
-	limits     map[string]*quotaLimit
+	limits     map[string]*limits.Quota
 	slots      *limits.Table
 	tcp        map[*trackedTCP]struct{}
 	udp        map[*trackedUDP]struct{}
@@ -110,7 +69,7 @@ func NewTracker() *Tracker {
 		aliases:  make(map[string]string),
 		accounts: make(map[string]string),
 		policies: make(map[string]limits.Policy),
-		limits:   make(map[string]*quotaLimit),
+		limits:   make(map[string]*limits.Quota),
 		slots:    limits.NewTable(),
 		tcp:      make(map[*trackedTCP]struct{}),
 		udp:      make(map[*trackedUDP]struct{}),
@@ -127,11 +86,11 @@ func (t *Tracker) SetAliases(aliases map[string]string) {
 	}
 }
 
-func (t *Tracker) SetQuotaLimits(limits map[string]*quotaLimit) {
+func (t *Tracker) SetQuotaLimits(quotas map[string]*limits.Quota) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.limits = make(map[string]*quotaLimit, len(limits))
-	for key, limit := range limits {
+	t.limits = make(map[string]*limits.Quota, len(quotas))
+	for key, limit := range quotas {
 		t.limits[key] = limit
 	}
 }
@@ -160,7 +119,7 @@ func (t *Tracker) SetConnectionTable(table *limits.Table) {
 	t.mu.Unlock()
 }
 
-func (t *Tracker) limitFor(owner string) *quotaLimit {
+func (t *Tracker) limitFor(owner string) *limits.Quota {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if key := t.aliases[owner]; key != "" {
@@ -168,7 +127,7 @@ func (t *Tracker) limitFor(owner string) *quotaLimit {
 	}
 	limit := t.limits[owner]
 	if limit == nil && len(t.limits) > 0 {
-		return &quotaLimit{}
+		return &limits.Quota{}
 	}
 	return limit
 }
@@ -297,12 +256,16 @@ func (c *trackedTCP) Read(p []byte) (int, error) {
 	}
 	n, err := c.Conn.Read(p)
 	if n > 0 {
-		if limit := c.tra.limitFor(c.owner); limit != nil && !limit.take(n) {
+		limit := c.tra.limitFor(c.owner)
+		if limit != nil && !limit.Take(n) {
 			_ = c.Close()
 			return 0, ErrQuotaExceeded
 		}
 		if c.rate != nil {
 			if err = c.rate.Wait(c.ctx, n); err != nil {
+				if limit != nil {
+					limit.Refund(n)
+				}
 				_ = c.Close()
 				return 0, err
 			}
@@ -315,7 +278,7 @@ func (c *trackedTCP) Read(p []byte) (int, error) {
 
 func (c *trackedTCP) Write(p []byte) (int, error) {
 	limit := c.tra.limitFor(c.owner)
-	if limit != nil && !limit.take(len(p)) {
+	if limit != nil && !limit.Take(len(p)) {
 		_ = c.Close()
 		return 0, ErrQuotaExceeded
 	}
@@ -327,7 +290,7 @@ func (c *trackedTCP) Write(p []byte) (int, error) {
 		n, err = c.Conn.Write(p)
 	}
 	if limit != nil && n < len(p) {
-		limit.refund(len(p) - n)
+		limit.Refund(len(p) - n)
 	}
 	if c.rate != nil && n < len(p) {
 		c.rate.Refund(len(p) - n)
@@ -363,14 +326,14 @@ func (c *trackedUDP) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 	}
 	if n := buffer.Len(); n > 0 {
 		limit := c.tra.limitFor(c.owner)
-		if limit != nil && !limit.take(n) {
+		if limit != nil && !limit.Take(n) {
 			_ = c.Close()
 			return M.Socksaddr{}, ErrQuotaExceeded
 		}
 		if c.rate != nil {
 			if err = c.rate.Wait(c.ctx, n); err != nil {
 				if limit != nil {
-					limit.refund(n)
+					limit.Refund(n)
 				}
 				_ = c.Close()
 				return M.Socksaddr{}, err
@@ -385,14 +348,14 @@ func (c *trackedUDP) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 func (c *trackedUDP) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
 	n := buffer.Len()
 	limit := c.tra.limitFor(c.owner)
-	if limit != nil && !limit.take(n) {
+	if limit != nil && !limit.Take(n) {
 		_ = c.Close()
 		return ErrQuotaExceeded
 	}
 	if c.rate != nil {
 		if err := c.rate.Wait(c.ctx, n); err != nil {
 			if limit != nil {
-				limit.refund(n)
+				limit.Refund(n)
 			}
 			_ = c.Close()
 			return err
@@ -400,7 +363,7 @@ func (c *trackedUDP) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) er
 	}
 	err := c.PacketConn.WritePacket(buffer, destination)
 	if err != nil && limit != nil {
-		limit.refund(n)
+		limit.Refund(n)
 	}
 	if err != nil && c.rate != nil {
 		c.rate.Refund(n)

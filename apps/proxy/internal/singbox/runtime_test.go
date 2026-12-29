@@ -401,7 +401,7 @@ func TestGrantSelectionExpiryAndReloadBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	if !r.tracker.limitFor(user.Key).take(7) {
+	if !r.tracker.limitFor(user.Key).Take(7) {
 		t.Fatal("initial budget")
 	}
 	for _, port := range []uint16{cfg.Inbounds[0].Port, freePort(t)} {
@@ -411,7 +411,7 @@ func TestGrantSelectionExpiryAndReloadBudget(t *testing.T) {
 		if _, err = r.Apply(&next, target, time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if limit := r.tracker.limitFor(user.Key); limit == nil || limit.take(4) || limit.remaining.Load() != 3 {
+		if limit := r.tracker.limitFor(user.Key); limit == nil || limit.Take(4) || limit.Remaining() != 3 {
 			t.Fatal("snapshot replenished a partially consumed grant")
 		}
 	}
@@ -427,7 +427,7 @@ func TestGrantSelectionExpiryAndReloadBudget(t *testing.T) {
 	if _, err = r.Apply(&rejected, target, time.Now()); err == nil || !r.Active(time.Now()) {
 		t.Fatal("failed replacement lost previous runtime")
 	}
-	if limit := r.tracker.limitFor(user.Key); limit == nil || limit.remaining.Load() != 3 {
+	if limit := r.tracker.limitFor(user.Key); limit == nil || limit.Remaining() != 3 {
 		t.Fatal("rollback replenished quota")
 	}
 }

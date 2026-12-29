@@ -46,7 +46,7 @@ func TestSOCKSUDPAssociationRelaysWholeDatagramsAndCloses(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	conn := &connection{client: inbound, ctx: ctx, cancel: cancel, account: &account{quota: newQuotaLimit(1 << 20)}, rate: limits.NewRateLimiter(80000)}
+	conn := &connection{client: inbound, ctx: ctx, cancel: cancel, account: &account{quota: limits.NewQuota(1 << 20)}, rate: limits.NewRateLimiter(80000)}
 	w := &Worker{}
 	done := make(chan struct{})
 	go func() {

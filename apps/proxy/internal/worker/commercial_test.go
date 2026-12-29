@@ -90,7 +90,7 @@ func TestQuotaPersistsAcrossRestartAndNeverReplenishes(t *testing.T) {
 	f.requestHTTP("GET", f.target, "quota-pass", http.StatusOK).Close()
 	grantID := [16]byte(grant.Id)
 	w.mu.Lock()
-	consumedRemaining := w.quotas[grantID].remaining.Load()
+	consumedRemaining := w.quotas[grantID].Remaining()
 	w.mu.Unlock()
 	if consumedRemaining >= 4096 || consumedRemaining == 0 {
 		t.Fatalf("remaining after traffic = %d", consumedRemaining)
@@ -101,7 +101,7 @@ func TestQuotaPersistsAcrossRestartAndNeverReplenishes(t *testing.T) {
 	must(t, err)
 	t.Cleanup(restarted.Close)
 	restarted.mu.Lock()
-	restored := restarted.quotas[grantID].remaining.Load()
+	restored := restarted.quotas[grantID].Remaining()
 	restarted.mu.Unlock()
 	if restored != consumedRemaining {
 		t.Fatalf("restored remaining = %d, want %d", restored, consumedRemaining)
@@ -117,7 +117,7 @@ func TestQuotaPersistsAcrossRestartAndNeverReplenishes(t *testing.T) {
 		t.Fatalf("stale reload result = %v", result)
 	}
 	restarted.mu.Lock()
-	afterStale := restarted.quotas[grantID].remaining.Load()
+	afterStale := restarted.quotas[grantID].Remaining()
 	restarted.mu.Unlock()
 	if afterStale != restored {
 		t.Fatalf("stale reload replenished quota: %d -> %d", restored, afterStale)
@@ -134,7 +134,7 @@ func TestQuotaPersistsAcrossRestartAndNeverReplenishes(t *testing.T) {
 		t.Fatalf("tightened reload result = %v", result)
 	}
 	restarted.mu.Lock()
-	afterTighten := restarted.quotas[grantID].remaining.Load()
+	afterTighten := restarted.quotas[grantID].Remaining()
 	restarted.mu.Unlock()
 	if afterTighten != lower {
 		t.Fatalf("tightened remaining = %d, want %d", afterTighten, lower)

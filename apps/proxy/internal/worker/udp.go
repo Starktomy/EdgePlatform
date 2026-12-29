@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"edge.local/platform/apps/proxy/internal/limits"
 )
 
 const (
@@ -147,23 +149,23 @@ func socksUDPReply(from netip.AddrPort, data []byte) []byte {
 
 // Wait for the whole datagram before the single UDP write. The stream
 // limiter's chunked Write would turn one client message into many packets.
-func writeUDPDatagram(c *connection, quota *quotaLimit, remote io.Writer, payload []byte) error {
+func writeUDPDatagram(c *connection, quota *limits.Quota, remote io.Writer, payload []byte) error {
 	if err := c.ctx.Err(); err != nil {
 		return err
 	}
-	if quota != nil && !quota.take(len(payload)) {
+	if quota != nil && !quota.Take(len(payload)) {
 		return errQuotaExceeded
 	}
 	if err := c.rate.Wait(c.ctx, len(payload)); err != nil {
 		if quota != nil {
-			quota.refund(len(payload))
+			quota.Refund(len(payload))
 		}
 		return err
 	}
 	n, err := remote.Write(payload)
 	if n < len(payload) {
 		if quota != nil {
-			quota.refund(len(payload) - n)
+			quota.Refund(len(payload) - n)
 		}
 		c.rate.Refund(len(payload) - n)
 		if err == nil {

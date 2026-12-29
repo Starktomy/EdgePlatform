@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"edge.local/platform/apps/proxy/internal/limits"
 	control "edge.local/platform/contracts/gen/control/v1"
 	"google.golang.org/protobuf/proto"
 )
@@ -72,7 +73,7 @@ func TestForwardTrafficPersistsImmutableUsageBatch(t *testing.T) {
 
 func TestCountingWriterStopsAtQuotaLimit(t *testing.T) {
 	var output bytes.Buffer
-	limit := newQuotaLimit(5)
+	limit := limits.NewQuota(5)
 	writer := countingWriter{writer: &output, quota: limit, upload: true}
 	n, err := writer.Write([]byte("abc"))
 	must(t, err)

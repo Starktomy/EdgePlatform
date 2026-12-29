@@ -39,7 +39,7 @@ type account struct {
 	entitlement     [16]byte
 	grant           [16]byte
 	generation      uint64
-	quota           *quotaLimit
+	quota           *limits.Quota
 	policyID        [16]byte
 	policy          limits.Policy
 	verifier        []byte
@@ -61,7 +61,7 @@ type configuration struct {
 	singbox     *singbox.Config
 	egress      egress.Sources
 	quotaPlans  []quotaGrantPlan
-	quotas      map[[16]byte]*quotaLimit
+	quotas      map[[16]byte]*limits.Quota
 	until       time.Time
 }
 
@@ -129,9 +129,9 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		cfg.EgressBind = sources.IPv4
 		cfg.EgressBind6 = sources.IPv6
 		cfg.PublicEgress = w.public
-		cfg.QuotaFloors = make(map[[16]byte]uint64, len(plans))
+		cfg.GrantLimits = make(map[[16]byte]*limits.Quota, len(plans))
 		for _, plan := range plans {
-			cfg.QuotaFloors[plan.id] = plan.remaining
+			cfg.GrantLimits[plan.id] = w.stagedQuotaLocked(plan)
 		}
 		embeddedPolicies, err := signedPolicies(p.Access.Upsert)
 		if err != nil {
@@ -145,7 +145,7 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 			u.Policy = policy
 		}
 		cfg.Connections = w.limitTable
-		return &configuration{singbox: cfg, egress: sources, quotaPlans: plans, until: cfg.Until}, nil
+		return &configuration{singbox: cfg, egress: sources, quotaPlans: plans, quotas: cfg.GrantLimits, until: cfg.Until}, nil
 	}
 	if len(p.Inbounds) != 2 {
 		return nil, errInvalid
@@ -157,7 +157,7 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		return nil, errInvalid
 	}
 	cfg := &configuration{endpoints: make(map[string][16]byte), ports: make(map[string]string), users: make(map[string]*account), byPrincipal: make(map[string]*account),
-		egress: sources, quotas: make(map[[16]byte]*quotaLimit),
+		egress: sources, quotas: make(map[[16]byte]*limits.Quota),
 		until: time.UnixMilli(min(m.ExpiresAtMs, a.ExpiresAtMs))}
 	if !restore && !time.Now().Before(cfg.until) {
 		return nil, errExpired
@@ -185,8 +185,8 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		endpoints[string(in.EndpointId)] = true
 		protocols[in.Protocol] = true
 	}
-	wildcard := make(map[string]*quotaLimit)
-	specific := make(map[string]*quotaLimit)
+	wildcard := make(map[string]*limits.Quota)
+	specific := make(map[string]*limits.Quota)
 	wildcardGrant := make(map[string][]byte)
 	specificGrant := make(map[string][]byte)
 	expiries := map[[16]byte]time.Time{}
@@ -215,7 +215,7 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 	}
 	plans = w.clampQuotaPlansLocked(plans)
 	cfg.quotaPlans = plans
-	quotaByID := make(map[[16]byte]*quotaLimit, len(plans))
+	quotaByID := make(map[[16]byte]*limits.Quota, len(plans))
 	for _, plan := range plans {
 		quotaByID[plan.id] = w.stagedQuotaLocked(plan)
 		cfg.quotas[plan.id] = quotaByID[plan.id]

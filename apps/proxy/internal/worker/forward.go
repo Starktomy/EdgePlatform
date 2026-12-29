@@ -465,24 +465,24 @@ func writeSOCKSBind(w io.Writer, addr *net.UDPAddr) bool {
 	return err == nil
 }
 
-func writeUDPToClient(relay *net.UDPConn, destination *net.UDPAddr, packet []byte, c *connection, quota *quotaLimit) bool {
+func writeUDPToClient(relay *net.UDPConn, destination *net.UDPAddr, packet []byte, c *connection, quota *limits.Quota) bool {
 	if c.ctx.Err() != nil {
 		return false
 	}
-	if quota != nil && !quota.take(len(packet)) {
+	if quota != nil && !quota.Take(len(packet)) {
 		return false
 	}
 	if c.rate != nil {
 		if err := c.rate.Wait(c.ctx, len(packet)); err != nil {
 			if quota != nil {
-				quota.refund(len(packet))
+				quota.Refund(len(packet))
 			}
 			return false
 		}
 	}
 	n, err := relay.WriteToUDP(packet, destination)
 	if n < len(packet) && quota != nil {
-		quota.refund(len(packet) - n)
+		quota.Refund(len(packet) - n)
 	}
 	if c.rate != nil && n < len(packet) {
 		c.rate.Refund(len(packet) - n)
