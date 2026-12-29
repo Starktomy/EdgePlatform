@@ -2,9 +2,10 @@ package agent
 
 import (
 	"context"
+	"sync"
+
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"sync"
 
 	control "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
@@ -17,12 +18,17 @@ type leaseBroker struct {
 	mu      sync.RWMutex
 	client  control.MachineControlClient
 	session *control.Session
+	ready   chan struct{}
 }
 
 func (b *leaseBroker) bind(client control.MachineControlClient, session *control.Session) {
 	b.mu.Lock()
 	b.client = client
 	b.session = session
+	if b.ready != nil {
+		close(b.ready)
+		b.ready = nil
+	}
 	b.mu.Unlock()
 }
 
@@ -47,6 +53,22 @@ func (b *leaseBroker) snapshot() (control.MachineControlClient, *control.Session
 func (b *leaseBroker) acquire(ctx context.Context, request *local.LeaseAcquireRequest) (*control.ConnectionLease, error) {
 	if request == nil || len(request.PrincipalId) != 16 || len(request.AssignmentId) != 16 || len(request.SourceDigest) != 32 || len(request.BindingDigest) != 32 {
 		return nil, status.Error(codes.InvalidArgument, "invalid lease request")
+	}
+	// The ingest socket opens before the authenticated control stream. Wait
+	// within the caller's deadline, but never replay an admission RPC after
+	// an uncertain result: it may already have consumed a connection slot.
+	b.mu.Lock()
+	if b.client == nil && b.ready == nil {
+		b.ready = make(chan struct{})
+	}
+	ready := b.ready
+	b.mu.Unlock()
+	if ready != nil {
+		select {
+		case <-ctx.Done():
+			return nil, status.FromContextError(ctx.Err()).Err()
+		case <-ready:
+		}
 	}
 	client, session := b.snapshot()
 	if client == nil {

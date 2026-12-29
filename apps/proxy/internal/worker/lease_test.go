@@ -13,12 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"edge.local/platform/apps/proxy/internal/limits"
 	access "edge.local/platform/contracts/gen/access/v1"
 	control "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
 	"edge.local/platform/contracts/policy"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/status"
 )
 
@@ -69,6 +71,36 @@ func startLeaseTestServer(t *testing.T, f *fixture, bundle *access.AccessBundle,
 	go server.Serve(listener)
 	t.Cleanup(server.Stop)
 	return s
+}
+
+func TestAdmissionWaitsForRestartingController(t *testing.T) {
+	f := newFixture(t, "127.0.0.1:8080")
+	plan := f.plan(1, 1, hash(t, "lease"))
+	plan.Access.Upsert[0].AccessPolicyId = id()
+	client, err := newLeaseClient(f.dir)
+	must(t, err)
+	defer client.conn.Close()
+	binding := limits.Binding{
+		Assignment: [16]byte(f.machine), Endpoint: [16]byte(f.ep1), Generation: 1,
+		Grant: [16]byte(plan.Access.Grants[0].Id), Policy: [16]byte(plan.Access.Upsert[0].AccessPolicyId),
+	}
+	result := make(chan error, 1)
+	go func() {
+		release, err := client.acquire(hex.EncodeToString(f.principal), netip.IPv4Unspecified(), binding, func() {})
+		if err == nil {
+			release()
+		}
+		result <- err
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	for state := client.conn.GetState(); state != connectivity.TransientFailure; state = client.conn.GetState() {
+		if !client.conn.WaitForStateChange(ctx, state) {
+			t.Fatal("expected the initial dial to encounter the missing controller socket")
+		}
+	}
+	startLeaseTestServer(t, f, plan.Access, f.ep1, codes.OK)
+	must(t, <-result)
 }
 
 func TestForwardDistributedLeaseLifecycle(t *testing.T) {

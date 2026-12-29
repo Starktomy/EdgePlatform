@@ -70,7 +70,18 @@ func TestLeaseBrokerOnlyForProxySocket(t *testing.T) {
 		t.Fatal("lease broker lost session or binding")
 	}
 	broker.unbind(client)
-	if _, err = proxy.AcquireConnectionLease(ctx, request); status.Code(err) != codes.Unavailable {
+	short, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer stop()
+	if _, err = proxy.AcquireConnectionLease(short, request); status.Code(err) != codes.DeadlineExceeded {
 		t.Fatalf("disconnected lease request: %v", err)
+	}
+	next := &control.Session{SessionId: random(16), Epoch: 12}
+	timer := time.AfterFunc(100*time.Millisecond, func() { broker.bind(client, next) })
+	defer timer.Stop()
+	if _, err = proxy.AcquireConnectionLease(ctx, request); err != nil {
+		t.Fatalf("admission across reconnect: %v", err)
+	}
+	if !proto.Equal((<-client.seen).Session, next) || len(client.seen) != 0 {
+		t.Fatal("expected one admission on the new control session")
 	}
 }

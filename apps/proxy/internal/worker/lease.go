@@ -17,6 +17,7 @@ import (
 	local "edge.local/platform/contracts/gen/local/v1"
 	"edge.local/platform/contracts/policy"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
@@ -34,6 +35,10 @@ func newLeaseClient(dir string) (*leaseClient, error) {
 	path := filepath.Join(dir, "ingest.sock")
 	conn, err := grpc.NewClient("passthrough:///edge-agent-ingest",
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return dialAgentIngest(ctx, path) }),
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff:           backoff.Config{BaseDelay: 50 * time.Millisecond, Multiplier: 1.5, Jitter: 0.2, MaxDelay: 250 * time.Millisecond},
+			MinConnectTimeout: time.Second,
+		}),
 		grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDisableRetry(),
 		grpc.WithDisableServiceConfig(), grpc.WithNoProxy(), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(64<<10)))
 	if err != nil {
@@ -62,7 +67,9 @@ func (l *leaseClient) acquire(owner string, source netip.Addr, b limits.Binding,
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	lease, err := l.rpc.AcquireConnectionLease(ctx, &local.LeaseAcquireRequest{PrincipalId: principal, AssignmentId: b.Assignment[:], SourceDigest: sourceDigest[:], BindingDigest: binding[:]})
+	lease, err := l.rpc.AcquireConnectionLease(ctx, &local.LeaseAcquireRequest{
+		PrincipalId: principal, AssignmentId: b.Assignment[:], SourceDigest: sourceDigest[:], BindingDigest: binding[:],
+	}, grpc.WaitForReady(true))
 	if status.Code(err) == codes.ResourceExhausted {
 		return nil, limits.ErrConnectionLimit
 	}
