@@ -1,65 +1,76 @@
 # EdgeNode installation
 
-This package contains the EdgeNode management process and its hardened
-systemd unit. The process establishes mTLS control connections to the
-configured EdgeAPI replicas and stores its identity, session fencing data,
-durable receipts, and telemetry sequence in a private state directory.
+The Linux archive contains the EdgeNode controller, the router, proxy and
+Pingora workers, five systemd units and the release scripts. Select workers
+on each host. Routing uses the system BIRD 2 package and kernel WireGuard.
+An enrolled controller can also operate alone.
 
 ## Install
 
-Create a dedicated service account and release directory on each node.
+Start with a verified package on a clean machine. Run as root. Use a digest
+obtained separately from the build system. Both scripts require Bash, GNU
+tar and coreutils, diff, flock and systemd.
 
 ~~~bash
+set -eu
+VERSION=replace-with-release-id
+ARCHIVE=/var/tmp/edge-node-linux-amd64.tar.gz
+export EDGE_RELEASE_SHA256=replace-with-trusted-digest
+printf '%s  %s\n' "$EDGE_RELEASE_SHA256" "$ARCHIVE" | sha256sum -c -
+STAGE=$(mktemp -d)
+tar --no-same-owner --strip-components=1 -xzf "$ARCHIVE" -C "$STAGE"
 useradd --system --user-group --no-create-home --shell /usr/sbin/nologin edge-node
-install -d -o root -g edge-node -m 0750 /opt/edge-node/releases
 install -d -o edge-node -g edge-node -m 0700 /var/lib/edge-node /run/edge-node
 install -d -o root -g edge-node -m 0750 /etc/edge-node
-install -m 0644 edge-node.service /etc/systemd/system/edge-node.service
-~~~
-
-Verify the archive digest against a trusted build record before unpacking it.
-For a fresh machine, follow the manual steps below so enrollment finishes
-before the first start. An already enrolled machine without a release can
-instead use `install.sh node ARCHIVE VERSION`. The installer starts the
-service and refuses to overwrite an existing `current`.
-
-For later releases, use `upgrade.sh node ARCHIVE VERSION`. Both scripts require
-`flock`. They verify the included checksums and switch `current` atomically.
-The upgrade checks service activity and can probe a direct readiness URL.
-Startup or readiness failure restores the previous release. Apply any changes
-to the installed unit separately.
-
-~~~bash
-VERSION=replace-with-release-id
-RELEASE="/opt/edge-node/releases/$VERSION"
-install -d -m 0755 "$RELEASE"
-tar --no-same-owner -xzf edge-node-linux-amd64.tar.gz --strip-components=1 -C "$RELEASE"
-(cd "$RELEASE" && sha256sum -c SHA256SUMS)
-ln -s "$RELEASE" "/opt/edge-node/.next-$VERSION"
-mv -Tf "/opt/edge-node/.next-$VERSION" /opt/edge-node/current
-systemctl daemon-reload
-~~~
-
-Registration remains an explicit operation. Place the device CA and
-single-use enrollment token in private files, then run the binary as the
-service account.
-
-~~~bash
 install -o edge-node -g edge-node -m 0400 machine-ca.pem /etc/edge-node/machine-ca.pem
 install -o edge-node -g edge-node -m 0400 enrollment.token /run/edge-node/enrollment.token
-runuser -u edge-node -- /opt/edge-node/current/edge-node enroll \
+install -o root -g edge-node -m 0750 "$STAGE/edge-node" /run/edge-node/edge-node
+runuser -u edge-node -- /run/edge-node/edge-node enroll \
   --endpoints control-a.example.net:7443,control-b.example.net:7443 \
-  --ca /etc/edge-node/machine-ca.pem \
-  --token-file /run/edge-node/enrollment.token \
+  --ca /etc/edge-node/machine-ca.pem --token-file /run/edge-node/enrollment.token \
   --state /var/lib/edge-node
-rm -f /run/edge-node/enrollment.token
-systemctl enable --now edge-node.service
+rm -f /run/edge-node/enrollment.token /run/edge-node/edge-node
 ~~~
 
-The `run` command starts only the management process. Proxy, CDN and routing
-workers are enabled by an explicit local service configuration and use
-separate state directories. A routing-enabled node must also provide the
-approved `--routing-state` directory and the restricted `edge-router` worker.
+Keep the printed machine ID. Prepare the host settings below before starting
+the controller. For a router, first install BIRD 2 and ensure that another
+daemon does not own the same peers or ports. The installer leaves unrelated
+services untouched. Use the approved IPv4 router ID for the initial
+device-only configuration. Existing BIRD configuration is checked in place.
+
+| Selected module | Local settings under `/etc/edge-node` |
+| --- | --- |
+| `router` | Optional `router.env` with `EDGE_ROUTER_ARGS=--bird-site /etc/edge-node/site.conf` for trusted local policy |
+| `proxy` | `proxy.env` with `EDGE_PROXY_ARGS=--allow-target 127.0.0.1:18080` for the isolated test origin |
+| `cdn` | `cdn.env` with `EDGE_CDN_ARGS=--machine MACHINE_HEX --listen 192.0.2.10:443 --allow-origin 192.0.2.20:80`. Replace both addresses and the machine ID |
+
+Set the initial comma-separated worker list, for example `router` or
+`proxy,cdn`. Omit it for a controller alone. The installer writes
+`node.env` once. An existing file takes precedence and must use the standard
+state paths. Keep overrides in systemd drop-ins and host environment files.
+
+~~~bash
+EDGE_NODE_MODULES=router EDGE_ROUTER_ID=192.0.2.10 \
+  "$STAGE/install.sh" node "$ARCHIVE" "$VERSION"
+rm -rf -- "$STAGE"
+~~~
+
+## Upgrade
+
+Verify a new archive independently and use a new version identifier.
+
+~~~bash
+EDGE_RELEASE_SHA256=replace-with-trusted-digest \
+  /opt/edge-node/current/upgrade.sh node /var/tmp/edge-node-linux-amd64.tar.gz NEW_VERSION
+~~~
+
+The script reads the worker list from `node.env`, checks package contents,
+replaces the selected units and switches the `current` link. BIRD stays up
+during a normal upgrade. The script checks service activity, worker socket
+paths and an optional direct HTTPS URL. A failed restart or readiness check
+restores the previous link and unit files. This does not restore external
+configuration, node state or database changes. Confirm the new control
+session and peer state in EdgeConsole before upgrading the next host.
 
 ## Machine CA rotation
 

@@ -22,7 +22,7 @@ EdgeNode ── 主动建立 gRPC 连接 ─────────────
 
 ## 构建和安装
 
-在仓库根目录构建。需要 Linux、Go 1.27.5、Python 3.11+、Node.js 22.12+、npm 和 GNU Make。发布包包含 API、两个网站、建表文件、配置样例、密钥脚本、systemd 单元、HAProxy 配置和本手册。节点使用 `make node-bundle` 单独发布，包内包含配套的 `edge-node.service` 和安装说明。节点本版必须和 EdgeAPI 配套升级。
+在仓库根目录构建。需要 Linux、Go 1.27.5、Python 3.11+、Node.js 22.12+、npm 和 GNU Make。发布包包含 API、两个网站、建表文件、配置样例、密钥脚本、systemd 单元、HAProxy 配置和本手册。节点使用 `make node-bundle` 单独发布，包内包含管理进程、三个工作进程、五个 systemd 单元和[按模块安装说明](edge-node.README.md)。节点本版必须和 EdgeAPI 配套升级。
 
 ~~~bash
 npm --prefix apps/portal ci
@@ -155,7 +155,7 @@ systemctl status edge-api.service
 
 滚动升级使用包内 `upgrade.sh`。它会把新版本解压到独立目录，验证包内清单，原子切换符号链接，重启服务，并可用 `/readyz` 验证。仅在切换后发生启动失败、就绪超时或服务失活时回退。提供就绪地址时，脚本最多尝试十次，仅接受 HTTP 200。务必让探测域名在升级主机上直接解析到本机副本，避免入口把请求转发给其他健康实例。升级前仍需按下方步骤摘除入口、确认另一副本可用，并核对数据库迁移兼容性。
 
-脚本只切换二进制及随包资源。若服务单元或配置发生变化，请先审查差异并按下方手工步骤处理。回退不会撤销数据库迁移、配置或密钥。
+脚本同步更新所选服务的 systemd 主单元，失败后还原旧单元和发布目录链接。主机定制放在 drop-in 中。脚本只管理标准单元，使用自定义实例模板的主机需逐实例升级。用独立取得的 `EDGE_RELEASE_SHA256` 核对脚本实际解压的归档。回退不会撤销数据库迁移、配置或密钥。
 
 ~~~bash
 /opt/edge-api/current/upgrade.sh api /secure/releases/edge-api-linux-amd64.tar.gz 2026.12.29-1 \

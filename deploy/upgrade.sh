@@ -1,74 +1,223 @@
 #!/usr/bin/env bash
-# Atomically upgrade a component and roll back if its readiness probe fails.
+# Switch a release and its selected systemd units as one recoverable operation.
 set -euo pipefail
 umask 022
-
-usage() {
-    echo 'usage: upgrade.sh api|node ARCHIVE VERSION [PREFIX] [READY_URL]' >&2
-    exit 2
-}
-[[ $# == 3 || $# == 4 || $# == 5 ]] || usage
-component=$1
-archive=$2
-version=$3
-prefix=${4:-/opt/edge-$component}
+die() { echo "$*" >&2; exit 1; }
+mode=upgrade
+if [[ ${1:-} == --install ]]; then mode=install; shift; fi
+[[ $# -ge 3 && $# -le 5 ]] || die "usage: $mode.sh api|node ARCHIVE VERSION [PREFIX] [READY_URL]"
+component=$1 archive=$2 version=$3
+[[ $component == api || $component == node ]] || die 'invalid component'
+service=edge-$component
+prefix=${4:-/opt/$service}
 ready=${5:-}
-[[ $component == api || $component == node ]] || usage
-[[ $version =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$ ]] || { echo 'invalid release version' >&2; exit 2; }
-[[ -f $archive && ! -L $archive ]] || { echo 'release archive must be a regular file' >&2; exit 2; }
-[[ $prefix =~ ^/[a-zA-Z0-9_./-]+$ && $prefix != */ && $prefix != *"/../"* && $prefix != */.. ]] || usage
-service="edge-$component"
-release="$prefix/releases/$version"
-if [[ ! -d $prefix/releases ]]; then
-    install -d -m 0755 "$prefix/releases"
-fi
-exec 9>"$prefix/.release.lock"
-flock -n 9 || { echo 'another release operation is running' >&2; exit 2; }
-[[ ! -e $release && ! -L $release ]] || { echo 'release directory already exists' >&2; exit 2; }
-[[ -L $prefix/current && -x $prefix/current/$service ]] || { echo 'no installed release to restore' >&2; exit 2; }
-previous=$(readlink -f "$prefix/current")
+[[ $version =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$ ]] || die 'invalid release version'
+[[ $prefix =~ ^/[a-zA-Z0-9_./-]+$ && $prefix != */ && $prefix != *"/../"* && $prefix != */.. ]] || die 'invalid prefix'
+[[ -f $archive && ! -L $archive ]] || die 'release archive must be a regular file'
 if [[ -n $ready ]]; then
-    command -v curl >/dev/null || { echo 'curl is required for readiness verification' >&2; exit 2; }
+    [[ $ready == https://* ]] || die 'readiness URL must use HTTPS'
+    command -v curl >/dev/null || die 'curl is required for readiness verification'
 fi
-stage=$(mktemp -d "$prefix/releases/.upgrade.XXXXXX")
-rollback=0
-cleanup() {
-    rm -rf -- "$stage"
-    if [[ $rollback == 1 ]]; then
-        ln -s "$previous" "$prefix/.rollback-$version"
-        mv -Tf "$prefix/.rollback-$version" "$prefix/current"
-        systemctl daemon-reload
-        systemctl restart "$service.service" || echo 'previous service failed to restart' >&2
+# A private staging root lets the release tests exercise real file operations.
+root=${EDGE_SYSTEM_ROOT:-}
+unitdir=$root/etc/systemd/system
+config=$root/etc/edge-node
+state=$root/var/lib/edge-node
+release=$prefix/releases/$version
+[[ -d $unitdir ]] || die 'systemd unit directory is missing'
+[[ -d $prefix/releases ]] || install -d -m 0755 "$prefix/releases"
+exec 9>"$prefix/.release.lock"
+flock -n 9 || die 'another release operation is running'
+[[ ! -e $release && ! -L $release ]] || die 'release directory already exists'
+previous=
+if [[ $mode == install ]]; then
+    [[ ! -e $prefix/current && ! -L $prefix/current ]] || die 'use upgrade.sh for an installed release'
+else
+    [[ -L $prefix/current && -x $prefix/current/$service ]] || die 'no installed release to restore'
+    previous=$(readlink -f "$prefix/current")
+fi
+
+# Read only the supported module flags. Never execute a systemd environment file.
+units=()
+node_flags=()
+new_env=0
+select_worker() {
+    local role=$1 flag=$1
+    case $role in
+        router) flag=routing; units+=(edge-bird) ;;
+        cdn|proxy) [[ -s $config/$role.env ]] || die "missing $role.env" ;;
+        *) die "unknown worker $role" ;;
+    esac
+    [[ " ${units[*]} " != *" edge-$role "* ]] || die "duplicate worker $role"
+    units+=("edge-$role")
+    node_flags+=("--$flag-state" "/var/lib/edge-node/$role")
+}
+if [[ $component == node ]]; then
+    if [[ -e $config/node.env ]]; then
+        [[ -z ${EDGE_NODE_MODULES:-} ]] || die 'existing node.env owns module selection'
+        [[ -r $config/node.env && -f $config/node.env ]] || die 'cannot read node.env'
+        settings=()
+        while IFS= read -r line || [[ -n $line ]]; do
+            if [[ $line =~ ^[[:space:]]*EDGE_MODULES[[:space:]]*=[[:space:]]*(.*)$ ]]; then settings+=("${BASH_REMATCH[1]}"); fi
+        done < "$config/node.env"
+        (( ${#settings[@]} <= 1 )) || die 'duplicate EDGE_MODULES'
+        if (( ${#settings[@]} )); then
+            raw=${settings[0]}
+            raw=${raw#\"}; raw=${raw%\"}
+            raw=${raw#\'}; raw=${raw%\'}
+            read -ra options <<<"$raw"
+            for ((i=0; i<${#options[@]}; i+=2)); do
+                case ${options[i]} in
+                    --routing-state) role=router ;;
+                    --proxy-state) role=proxy ;;
+                    --cdn-state) role=cdn ;;
+                    *) die 'unexpected EDGE_MODULES flag' ;;
+                esac
+                [[ ${options[i+1]:-} == "/var/lib/edge-node/$role" ]] || die 'unexpected worker directory'
+                select_worker "$role"
+            done
+        fi
+    elif [[ -n ${EDGE_NODE_MODULES:-} ]]; then
+        [[ $mode == install && ${EDGE_NODE_MODULES} =~ ^(router|proxy|cdn)(,(router|proxy|cdn))*$ ]] || die 'invalid initial worker list'
+        IFS=, read -ra roles <<<"$EDGE_NODE_MODULES"
+        for role in "${roles[@]}"; do select_worker "$role"; done
+        new_env=1
     fi
+fi
+units+=("$service")
+stage=$(mktemp -d "$prefix/releases/.stage.XXXXXX")
+rollback=0
+touched=()
+declare -A active enabled
+switch_release() {
+    ln -s "$1" "$stage/link"
+    mv -Tf "$stage/link" "$prefix/current"
+}
+cleanup() {
+    local result=$? u
+    trap - EXIT
+    set +e
+    if (( rollback )); then
+        echo "restoring previous $component release and units" >&2
+        for u in "${touched[@]}"; do
+            if [[ ${active[$u]} == no ]]; then systemctl stop "$u.service"; fi
+            if [[ $mode == install && ${enabled[$u]} == no ]]; then systemctl disable "$u.service"; fi
+        done
+        if [[ -n $previous ]]; then switch_release "$previous"; else rm -f "$prefix/current"; fi
+        for u in "${units[@]}"; do
+            if [[ -e $stage/saved/$u.service ]]; then
+                cp -p "$stage/saved/$u.service" "$unitdir/$u.service"
+            else
+                rm -f "$unitdir/$u.service"
+            fi
+        done
+        if (( new_env )); then rm -f "$config/node.env"; fi
+        systemctl daemon-reload
+        for u in "${touched[@]}"; do
+            if [[ ${active[$u]} == yes && $u != edge-bird ]]; then
+                systemctl restart "$u.service" || echo "failed to restore $u" >&2
+            fi
+        done
+        if [[ $(readlink -f "$prefix/current") != "$release" ]]; then rm -rf -- "$release"; fi
+    fi
+    rm -rf -- "$stage"
+    exit "$result"
 }
 trap cleanup EXIT
-tar --no-same-owner -xzf "$archive" --strip-components=1 -C "$stage"
-[[ -x $stage/$service && -f $stage/$service.service && -f $stage/SHA256SUMS ]] || { echo 'invalid release inventory' >&2; exit 2; }
-[[ -z $(find "$stage" ! -type d ! -type f -print -quit) ]] || { echo 'unexpected release entry' >&2; exit 2; }
-(cd "$stage" && sha256sum --strict -c SHA256SUMS)
-chown -R root:root "$stage"
-# mktemp creates the root as 0700. The service runs as a separate user.
-chmod 0755 "$stage" "$stage/$service"
-mv -T "$stage" "$release"
-ln -s "$release" "$prefix/.next-$version"
-mv -Tf "$prefix/.next-$version" "$prefix/current"
-rollback=1
-systemctl daemon-reload
-systemctl restart "$service.service"
-if [[ -n $ready ]]; then
-    # Allow listeners and asynchronous key observation to converge. Only
-    # the exact readiness response counts, never a redirect to another host.
-    for attempt in {1..10}; do
-        if code=$(curl --silent --max-time 2 --output /dev/null --write-out '%{http_code}' -- "$ready") && [[ $code == 200 ]]; then
-            break
+trap 'exit 1' INT TERM HUP
+mkdir "$stage/saved" "$stage/unpacked"
+# Check the exact copy we will extract, even if the source is replaced.
+cp -- "$archive" "$stage/package"
+if [[ -n ${EDGE_RELEASE_SHA256:-} ]]; then
+    [[ $EDGE_RELEASE_SHA256 =~ ^[0-9a-f]{64}$ ]] || die 'invalid release digest'
+    [[ $(sha256sum <"$stage/package") == "$EDGE_RELEASE_SHA256  -" ]] || die 'release digest mismatch'
+fi
+tar -tvzf "$stage/package" | awk 'substr($0,1,1) !~ /^[-d]$/ { exit 1 }' || die 'unexpected archive entry'
+tar --no-same-owner -xzf "$stage/package" --strip-components=1 -C "$stage/unpacked"
+(
+    cd "$stage/unpacked"
+    [[ -f SHA256SUMS && -s SHA256SUMS ]] || die 'missing release inventory'
+    LC_ALL=C awk '!/^[0-9a-f]+  [a-zA-Z0-9_.\/-]+$/ || length($1)!=64 || $2 ~ /(^\/|(^|\/)\.\.?($|\/))/ {exit 1}' SHA256SUMS || die 'invalid release inventory'
+    diff -u <(cut -c67- SHA256SUMS | LC_ALL=C sort) <(find . -type f ! -path ./SHA256SUMS -printf '%P\n' | LC_ALL=C sort)
+    sha256sum --strict --quiet -c SHA256SUMS
+)
+chown -R root:root "$stage/unpacked"
+chmod 0755 "$stage/unpacked"
+for u in "${units[@]}"; do
+    [[ -f $stage/unpacked/$u.service ]] || die "missing $u unit"
+    [[ $u == edge-bird || -x $stage/unpacked/$u ]] || die "missing $u executable"
+    [[ ! -L $unitdir/$u.service ]] || die "refusing to replace a symlink for $u"
+    if [[ -e $unitdir/$u.service ]]; then cp -p "$unitdir/$u.service" "$stage/saved/"; fi
+    active[$u]=no enabled[$u]=no
+    if systemctl is-active --quiet "$u.service"; then active[$u]=yes; fi
+    if systemctl is-enabled --quiet "$u.service"; then enabled[$u]=yes; fi
+    sed "s|/opt/$service/current|$prefix/current|g" "$stage/unpacked/$u.service" > "$stage/$u.service"
+done
+if [[ $mode == upgrade && $component == node ]]; then
+    for u in edge-router edge-proxy edge-cdn; do
+        if [[ ! -v active[$u] ]] && { systemctl is-active --quiet "$u.service" || systemctl is-enabled --quiet "$u.service"; }; then
+            die "node.env omits configured worker $u"
         fi
-        if [[ $attempt == 10 ]]; then
-            echo 'release readiness check failed' >&2
-            exit 1
-        fi
-        sleep 1
     done
 fi
-systemctl is-active --quiet "$service.service"
-rollback=0
-echo "upgraded $component to $version"
+if [[ -v active[edge-bird] ]]; then
+    [[ -x $root/usr/sbin/bird ]] || die 'install BIRD 2 first'
+    if [[ ! -s $state/bird/edge.conf ]]; then
+        id=${EDGE_ROUTER_ID:-}
+        [[ $mode == install && $id =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die 'provide EDGE_ROUTER_ID on first install'
+        IFS=. read -ra octets <<<"$id"
+        for octet in "${octets[@]}"; do (( 10#$octet <= 255 )) || die 'invalid router ID'; done
+        # The state tree belongs to the node. Write there only as its UID.
+        runuser -u edge-node -- bash -euc '
+            umask 077
+            mkdir -p "$1/bird"
+            set -C
+            printf "router id %s;\nprotocol device {}\n" "$2" > "$1/bird/edge.conf"
+        ' bash "$state" "$id"
+    fi
+    runuser -u edge-node -- "$root/usr/sbin/bird" -p -c "$state/bird/edge.conf"
+fi
+
+mv -T "$stage/unpacked" "$release"
+rollback=1
+if (( new_env )); then
+    [[ -d $config ]] || install -d -m 0755 "$config"
+    printf 'EDGE_MODULES="%s"\n' "${node_flags[*]}" >"$stage/node.env"
+    install -m 0600 "$stage/node.env" "$config/node.env"
+fi
+for u in "${units[@]}"; do install -m 0644 "$stage/$u.service" "$unitdir/$u.service"; done
+switch_release "$release"
+systemctl daemon-reload
+for u in "${units[@]}"; do
+    touched+=("$u")
+    if [[ $mode == install ]]; then systemctl enable "$u.service"; fi
+    # BIRD is supplied by the OS. Do not flap established sessions.
+    if [[ $u == edge-bird ]]; then
+        systemctl start "$u.service"
+    else
+        systemctl restart "$u.service"
+    fi
+done
+healthy() {
+    local u code
+    for u in "${units[@]}"; do
+        systemctl is-active --quiet "$u.service" || return 1
+        case $u in
+            edge-bird) [[ -S $root/run/edge-bird/bird.ctl ]] || return 1 ;;
+            edge-router|edge-proxy|edge-cdn) [[ -S $state/${u#edge-}/worker.sock ]] || return 1 ;;
+        esac
+    done
+    if [[ -n $ready ]]; then
+        code=$(curl -q --silent --max-time 2 --output /dev/null --write-out '%{http_code}' -- "$ready") || return 1
+        [[ $code == 200 ]] || return 1
+    fi
+}
+for attempt in {1..10}; do
+    sleep 1
+    if healthy; then
+        rollback=0
+        echo "$mode completed for $service $version"
+        exit 0
+    fi
+done
+die 'release readiness check failed'
