@@ -8,13 +8,17 @@ import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
 import { passwordProblem } from './password'
 
 type Session = { id: string; last_seen_at: string; expires_at: string }
-const props = defineProps<{ csrf: string; profile: { name: string; locale: string; revision: string; session_id: string } }>()
-const emit = defineEmits<{ expired: []; changed: []; refresh: [] }>()
+const props = defineProps<{ csrf: string; profile: { email_mfa: boolean; name: string; locale: string; revision: string; session_id: string } }>()
+const emit = defineEmits<{ expired: []; changed: [kind: 'factor' | 'password']; refresh: [] }>()
 const sessions = collection<Session>(() => '/api/v1/me/sessions', () => emit('expired'))
 const currentPassword = ref('')
 const nextPassword = ref('')
 const confirmation = ref('')
 const busy = ref(false)
+const configuring = ref(false)
+const factorPassword = ref('')
+const factorCode = ref('')
+const challenge = ref('')
 const error = ref('')
 const feedback = ref('')
 
@@ -26,8 +30,37 @@ function saved() {
 
 function failed(err: unknown) {
   if (err instanceof RequestError && err.status === 401 && err.code === 'unauthenticated') emit('expired')
-  else error.value = err instanceof RequestError && err.code === 'invalid_credentials'
+  else error.value = !challenge.value && err instanceof RequestError && err.code === 'invalid_credentials'
     ? '当前密码不正确，请重新输入。' : message(err)
+}
+
+function configure(open: boolean) {
+  configuring.value = open
+  challenge.value = factorCode.value = factorPassword.value = error.value = feedback.value = ''
+}
+
+async function factor() {
+  if (busy.value) return
+  busy.value = true
+  error.value = feedback.value = ''
+  const action = props.profile.email_mfa ? 'disable' : 'enable'
+  try {
+    if (!challenge.value) {
+      const result = await request<{ resource_id: string }>('/api/v1/me/mfa/challenges', {
+        method: 'POST', csrf: props.csrf, body: { action, password: factorPassword.value }
+      })
+      challenge.value = result.resource_id
+      return
+    }
+    await request('/api/v1/me/mfa', {
+      method: 'POST', csrf: props.csrf, body: { action, challenge_id: challenge.value, code: factorCode.value }
+    })
+    emit('changed', 'factor')
+  } catch (err) { failed(err) }
+  finally {
+    factorPassword.value = ''
+    busy.value = false
+  }
 }
 
 async function change() {
@@ -43,7 +76,7 @@ async function change() {
       method: 'POST', csrf: props.csrf,
       body: { old_password: currentPassword.value, new_password: nextPassword.value }
     })
-    emit('changed')
+    emit('changed', 'password')
   } catch (err) { failed(err) }
   finally {
     currentPassword.value = ''
@@ -75,6 +108,25 @@ async function revoke(id: string) {
       <ProfileEditor path="/api/v1/me" :profile="profile" :csrf="csrf" :disabled="busy"
         @saved="saved" @refresh="emit('refresh')" @expired="emit('expired')"/>
     </section>
+    <section class="panel records" aria-label="登录二次验证">
+      <div class="row between">
+        <h2>邮箱二次验证</h2>
+        <span class="category">{{ profile.email_mfa ? '已开启' : '未开启' }}</span>
+      </div>
+      <p class="muted">开启后，登录需要密码和邮箱验证码。更改此设置会退出所有会话。</p>
+      <button v-if="!configuring" type="button" class="quiet" :disabled="busy" @click="configure(true)">
+        {{ profile.email_mfa ? '关闭二次验证' : '开启二次验证' }}
+      </button>
+      <form v-else @submit.prevent="factor">
+        <label v-if="!challenge">验证账户密码<input type="password" v-model="factorPassword" required autocomplete="current-password" :disabled="busy"/></label>
+        <label v-else>邮箱验证码<input v-model.trim="factorCode" pattern="[0-9]{6}" maxlength="6" inputmode="numeric"
+          autocomplete="one-time-code" required :disabled="busy" placeholder="请输入邮件中的六位验证码"/></label>
+        <div class="row between">
+          <button class="quiet" type="button" :disabled="busy" @click="configure(false)">取消</button>
+          <button :disabled="busy">{{ challenge ? (profile.email_mfa ? '确认关闭并退出' : '确认开启并退出') : '发送验证码' }}</button>
+        </div>
+      </form>
+    </section>
     <form class="panel records" @submit.prevent="change">
       <h2>修改密码</h2>
       <label>当前密码<input type="password" v-model="currentPassword" autocomplete="current-password" required :disabled="busy"/></label>
@@ -103,5 +155,7 @@ async function revoke(id: string) {
 
 <style scoped>
 form.records { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); align-items: end; gap: 18px; }
+section > form, section > button { margin-top: 14px; }
+section > form { display: grid; gap: 14px; max-width: 420px; }
 form h2 { grid-column: 1 / -1; }
 </style>

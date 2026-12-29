@@ -8,14 +8,15 @@ import AccountSecurity from './AccountSecurity.vue'
 import { passwordProblem } from './password'
 import Workspace from './Workspace.vue'
 
-type Profile = { name: string; locale: string; revision: string; email: string; csrf_token: string; session_id: string }
+type Profile = { email_mfa: boolean; name: string; locale: string; revision: string; email: string; csrf_token: string; session_id: string }
 const profile = ref<Profile>()
 const booting = ref(true)
-const mode = ref<'login' | 'register' | 'recover'>('login')
+const mode = ref<'login' | 'register' | 'recover' | 'verify'>('login')
 const view = ref<'workspace' | 'security' | 'help'>('workspace')
 const prompts = {
   login: { title: '登录工作台', hint: '为项目选购服务，查看报价与订单。', action: '登录' },
   register: { title: '创建账户', hint: '验证邮箱后自动创建个人组织和默认项目。', action: '注册并登录' },
+  verify: { title: '验证登录', hint: '请输入发送到注册邮箱的六位登录验证码，5 分钟内有效。', action: '验证并登录' },
   recover: { title: '找回密码', hint: '使用注册邮箱接收验证码。重置密码后，所有设备都需要重新登录。', action: '重置密码' }
 }
 const email = ref('')
@@ -32,12 +33,12 @@ watch([mode, email], () => {
 }, { flush: 'sync' })
 watch(mode, () => { password.value = '' }, { flush: 'sync' })
 
-function changed() {
+function changed(kind: 'password' | 'factor' = 'password') {
   profile.value = undefined
   view.value = 'workspace'
   mode.value = 'login'
   error.value = password.value = ''
-  notice.value = '密码已更新，请使用新密码重新登录。'
+  notice.value = kind === 'factor' ? '登录二次验证设置已更新，请重新登录。' : '密码已更新，请使用新密码重新登录。'
 }
 
 function expired() {
@@ -91,6 +92,14 @@ async function submit() {
   let created = false
   busy.value = true
   try {
+    if (mode.value === 'verify') {
+      await request('/api/v1/auth/mfa', {
+        method: 'POST', body: { challenge_id: challenge.value, code: code.value }
+      })
+      mode.value = 'login'
+      await me()
+      return
+    }
     if (mode.value !== 'login') {
       error.value = passwordProblem(password.value)
       if (error.value) return
@@ -111,8 +120,15 @@ async function submit() {
       created = true
       mode.value = 'login'
     }
-    await request('/api/v1/auth/sessions', { method: 'POST', body: credentials })
+    const result = await request<{ status: string; challenge_id?: string }>('/api/v1/auth/sessions', {
+      method: 'POST', body: credentials
+    })
     password.value = ''
+    if (result.status === 'mfa_required' && result.challenge_id) {
+      mode.value = 'verify'
+      challenge.value = result.challenge_id
+      return
+    }
     await me()
   } catch (err) {
     error.value = created ? '注册成功，请使用新账户登录。' : message(err)
@@ -148,11 +164,12 @@ async function logout() {
   </template>
   <AuthPanel v-else-if="!profile" brand="客户工作台" :title="prompts[mode].title" :hint="prompts[mode].hint">
     <form @submit.prevent="submit">
-      <label>邮箱地址
+      <p v-if="mode === 'verify'" class="muted">{{ email }}</p>
+      <label v-else>邮箱地址
         <input v-model.trim="email" ref="emailInput" type="email" name="email" required
           autocomplete="username" placeholder="name@example.com" :disabled="busy"/>
       </label>
-      <label>{{ mode === 'recover' ? '新密码' : '密码' }}
+      <label v-if="mode !== 'verify'">{{ mode === 'recover' ? '新密码' : '密码' }}
         <input type="password" name="password" required v-model="password" :disabled="busy"
           :placeholder="mode !== 'login' ? '至少 12 个字符，最多 72 字节' : '输入登录密码'" :autocomplete="mode !== 'login' ? 'new-password' : 'current-password'"/>
       </label>
@@ -161,7 +178,7 @@ async function logout() {
         <div class="row">
           <input id="code" v-model.trim="code" type="text" inputmode="numeric" autocomplete="one-time-code"
             required pattern="[0-9]{6}" maxlength="6" placeholder="6 位数字" :disabled="busy"/>
-          <button type="button" class="quiet" @click="send" :disabled="busy">{{ challenge ? '重新发送' : '获取验证码' }}</button>
+          <button v-if="mode !== 'verify'" type="button" class="quiet" @click="send" :disabled="busy">{{ challenge ? '重新发送' : '获取验证码' }}</button>
         </div>
       </div>
       <p v-if="notice" role="status" class="notice">{{ notice }}</p>

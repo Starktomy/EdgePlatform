@@ -50,9 +50,28 @@ export async function exerciseAccount({ customer, browser, portal, user, credent
   await customer.getByText(/密码已更新/).waitFor()
   await credentials(customer, user, next)
   await click(customer, '登录')
+  for (const [action, label] of [['enable', '开启'], ['disable', '关闭']]) {
+    await click(customer, '账户安全')
+    const factor = customer.getByRole('region', { name: '登录二次验证' })
+    await click(factor, label + '二次验证')
+    await factor.getByLabel('验证账户密码').fill(next)
+    await click(factor, '发送验证码')
+    await factor.getByLabel('邮箱验证码').waitFor()
+    await factor.getByLabel('邮箱验证码').fill(code(user, 'customer_mfa_' + action))
+    await click(factor, '确认' + label + '并退出')
+    await customer.getByText(/登录二次验证设置已更新/).waitFor()
+    await credentials(customer, user, next)
+    await click(customer, '登录')
+    if (action === 'enable') {
+      await customer.getByText('验证登录', { exact: true }).waitFor()
+      assert.equal(await customer.locator('input[type=password]').count(), 0)
+      await customer.locator('#code').fill(code(user, 'customer_mfa'))
+      await click(customer, '验证并登录')
+    }
+  }
   await click(customer, '退出登录')
   await customer.getByText('登录工作台', { exact: true }).waitFor()
-  console.log('OK  Chromium recovery, session list, independent browser revocation and password change')
+  console.log('OK  Chromium recovery, session list, independent browser revocation, password change and optional login verification')
 }
 
 export async function exerciseCustomers({ employee, user, credentials, click, read, code, capture }) {
