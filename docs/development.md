@@ -113,9 +113,9 @@ make check test
 make integration
 ~~~
 
-- `make check` 同时校验 Go 路由、OpenAPI 的 `x-implementation: local` 和权限清单中的“本地已实现”标记。手册内搜索“本地已实现”即可列出这 142 个操作。HTTPS 验收也覆盖权限拒绝和无效输入分支。
+- `make check` 同时校验 Go 路由、OpenAPI 的 `x-implementation: local` 和权限清单中的“本地已实现”标记。当前共有 189 个本地已接入操作。HTTPS 验收也覆盖权限拒绝和无效输入分支。
 - `make smoke` 在临时端口启动两站，校验证书并对照 OpenAPI 检查响应，覆盖客户和多个员工角色、跨租户拒绝、6 个并发下单请求、6 个并发付款请求、组合订单履约、合同、权益、交易流水、分页、会话隔离及注销。设备测试启动实际的 EdgeNode，覆盖令牌重签、注册、换钥、离线探测、心跳、撤销和回执。脚本核对进程路径与参数后终止持有会话的完整 EdgeAPI 副本，验证另一副本继续处理原会话、分页、重复付款和新订单，节点重连并完成新探测。
-- 同一次验收通过真实的 HTTP 和 SOCKS5 连接检查正向代理。覆盖项目隔离、节点重连、换密后切断旧连接、撤销后拒绝访问。
+- 同一次验收通过真实的 HTTP 和 SOCKS5 连接检查正向代理。覆盖项目隔离、节点重连、换密后切断旧连接、撤销后拒绝访问。公网出口集成测试额外覆盖 IPv4/IPv6 TCP、SOCKS5 UDP、VLESS TCP/UDP 和指定源地址。
 - `make integration` 包含建表与约束检查、`make smoke`、身份、订单、设备证书和控制会话的真实数据库竞态测试。测试通过 `TEST_DB_SOCKET` 连接隔离实例，使用可建库的本地 root。每组测试使用独立的随机库并清理。
 - 持久部署测试包括 `make replica-smoke`、`make ingress-smoke`、`make database-restart-smoke`、`make database-failover-smoke`、`make node-restart-smoke`、`make restore-smoke` 和 `make api-bundle-smoke`。各自的环境要求与验证范围见[部署手册](../deploy/README.md)。
 - `make routing-integration` 需要 Linux 网络命名空间权限、内核 WireGuard、BIRD 2、birdc、iproute2 和 util-linux。仅在隔离的测试环境执行。测试先检查子进程位于独立且只有回环接口的网络，再验证内核握手、配置重载、双栈 eBGP、BFD 撤路、RPKI RTR 与 ECMP。`make routing-full-table` 单独注入 100 万条合成 IPv4 前缀，检查 BIRD 和 Linux FIB，运行前请预留足够内存。无需真实节点地址或上游口令。
@@ -151,4 +151,4 @@ CHROME_PATH=/path/to/chromium make browser
 
 `make browser` 还验证首次退款响应丢失后的重试、财务审批列表中的金额和对账日期。自动续费弹窗用模拟渠道测试缺少原订单页的情况。MariaDB 集成测试使用本地 HTTP 替身验证 Stripe 下单、回调、自动续费和退款。外部商户环境仍需单独验收。
 
-订单“已完成”表示合同和权益已就绪。代理需要独立的配置发布和节点回执，当前仅放行指定回环 TCP 目标。CDN 支持站点、放置、发布、到期控制和用量回传。已可独立部署 EdgeAPI。真实域名与 CA 验证、商业结算和跨机房切换仍待完成。BGP 与 WireGuard 只对获授权的网络管理员开放。本轮测试边界见[2026-12-29 全流程审查](review-2026-12-29.md)。
+订单“已完成”表示合同和权益已就绪。代理需要独立的配置发布和节点回执。开发模式仍只放行指定回环 TCP 目标，显式公网出口模式已覆盖双栈 TCP、SOCKS5 UDP 和 VLESS UDP 的隔离测试。CDN 支持站点、放置、发布、到期控制和用量回传。已可独立部署 EdgeAPI。真实域名与 CA 验证、商业结算和跨机房切换仍待完成。BGP 与 WireGuard 只对获授权的网络管理员开放。本轮测试边界见[2026-12-29 全流程审查](review-2026-12-29.md)。
