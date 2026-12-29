@@ -38,7 +38,7 @@ func Compile(plan *artifact.RouterPlan) (Config, []WireGuardLink, error) {
 	if !ok || !routerID.Is4() || routerID.IsUnspecified() {
 		return Config{}, nil, fmt.Errorf("invalid router identifier")
 	}
-	cfg := Config{RouterID: routerID, LocalASN: plan.LocalAsn, FibMode: plan.FibMode,
+	cfg := Config{BGPEnabled: plan.Intent.BgpEnabled, RouterID: routerID, LocalASN: plan.LocalAsn, FibMode: plan.FibMode,
 		ECMP: plan.Ecmp, ECMPMax: plan.EcmpMaxPaths}
 	if !plan.Intent.Enabled {
 		cfg.FibMode = "none"

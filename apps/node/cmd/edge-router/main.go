@@ -14,6 +14,7 @@ import (
 func main() {
 	state := flag.String("state", "", "private router worker state directory")
 	birdConfig := flag.String("bird-config", "/etc/bird/edge.conf", "managed BIRD configuration path")
+	site := flag.String("bird-site", "", "local BIRD policy and underlay declarations")
 	birdSocket := flag.String("bird-socket", "/run/bird/bird.ctl", "BIRD control socket")
 	birdBinary := flag.String("bird", "bird", "BIRD validation binary")
 	birdClient := flag.String("birdc", "birdc", "BIRD control client")
@@ -23,9 +24,12 @@ func main() {
 		os.Exit(2)
 	}
 	worker, err := routing.Open(*state, routing.BIRDSpeaker{
-		Binary: *birdBinary, Client: *birdClient, ConfigPath: *birdConfig, Socket: *birdSocket,
+		Binary: *birdBinary, Client: *birdClient, ConfigPath: *birdConfig, SitePath: *site, Socket: *birdSocket,
 	}, routing.KernelWireGuard{})
 	if err != nil {
+		log.Fatal(err)
+	}
+	if err = worker.RestoreLinks(); err != nil {
 		log.Fatal(err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

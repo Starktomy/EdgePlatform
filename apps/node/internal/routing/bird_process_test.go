@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -58,5 +59,54 @@ func TestBIRDSpeakerValidatesActivatesAndRestores(t *testing.T) {
 	}
 	if calls != 4 {
 		t.Fatalf("runner calls = %d", calls)
+	}
+}
+
+func TestNativeSitePolicyIsValidatedWithCandidate(t *testing.T) {
+	bin, err := exec.LookPath("bird")
+	if err != nil {
+		t.Skip("BIRD 2 missing")
+	}
+	root := t.TempDir()
+	s := BIRDSpeaker{Binary: bin, SitePath: filepath.Join(root, "site.conf"), ConfigPath: filepath.Join(root, "bird.conf")}
+	site := []byte(`function edge_site_export6() { return true; }
+function edge_site_import6() { return net ~ [2000::/3{3,48}]; }
+function edge_site_kernel6(bool full) { return full && source = RTS_BGP; }
+protocol bfd site_bfd { interface "*" {}; }
+`)
+	if err = os.WriteFile(s.SitePath, site, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{RouterID: netip.MustParseAddr("192.0.2.1"), BGPEnabled: true, LocalASN: 64512, FibMode: "filtered",
+		Origin: []netip.Prefix{netip.MustParsePrefix("2001:db8:1::/48")},
+		Peers: []Peer{{LocalIP: netip.MustParseAddr("2001:db8::1"), RemoteIP: netip.MustParseAddr("2001:db8::2"),
+			RemoteASN: 64513, Multihop: 2, MaxPrefixes: 10000, ImportFullTable: true, BFD: true, Export: []netip.Prefix{netip.MustParsePrefix("2001:db8:1::/48")}}}}
+	data, err := s.Prepare(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{string(site), "if !edge_site_import6() then reject;", "edge_site_kernel6(false)", `proto = "edge_origin6" && edge_site_export6() && net ~`} {
+		if !bytes.Contains(data, []byte(want)) {
+			t.Fatalf("missing %s", want)
+		}
+	}
+	if err = os.Chmod(s.SitePath, 0666); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Prepare(t.Context(), cfg); err == nil {
+		t.Fatal("accepted writable policy")
+	}
+	cfg.BGPEnabled = false
+	cfg.Peers = nil
+	if data, err = s.Prepare(t.Context(), cfg); err != nil || bytes.Contains(data, site) {
+		t.Fatal("disabled BGP loaded native protocols")
+	}
+}
+
+func TestRestoreCommittedLinks(t *testing.T) {
+	kernel := new(fakeKernel)
+	w := Worker{kernel: kernel, active: []*WireGuardLink{{Name: "edgewg1"}, {Name: "edgewg2"}}}
+	if err := w.RestoreLinks(); err != nil || len(kernel.links) != 2 {
+		t.Fatal(err, kernel.links)
 	}
 }

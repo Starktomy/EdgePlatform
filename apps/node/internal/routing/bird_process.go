@@ -15,6 +15,7 @@ type BIRDSpeaker struct {
 	Binary     string
 	Client     string
 	ConfigPath string
+	SitePath   string
 	Socket     string
 	Run        CommandRunner
 }
@@ -31,7 +32,20 @@ func (s BIRDSpeaker) command(ctx context.Context, name string, args ...string) (
 }
 
 func (s BIRDSpeaker) Prepare(ctx context.Context, cfg Config) ([]byte, error) {
-	rendered, err := Render(cfg)
+	var site []byte
+	if s.SitePath != "" && cfg.BGPEnabled {
+		// Only a host administrator can supply native BIRD declarations.
+		// Snapshot the exact bytes before validation and activation.
+		info, err := os.Lstat(s.SitePath)
+		if err != nil || !filepath.IsAbs(s.SitePath) || !info.Mode().IsRegular() ||
+			info.Mode().Perm()&0022 != 0 || info.Size() <= 0 || info.Size() > 1<<20 {
+			return nil, fmt.Errorf("invalid BIRD site policy")
+		}
+		if site, err = os.ReadFile(s.SitePath); err != nil {
+			return nil, fmt.Errorf("cannot read BIRD site policy")
+		}
+	}
+	rendered, err := render(cfg, site)
 	if err != nil {
 		return nil, err
 	}

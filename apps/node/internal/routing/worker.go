@@ -122,6 +122,19 @@ func (w *Worker) restore() error {
 	return nil
 }
 
+// RestoreLinks reinstates kernel state lost on a host reboot. Only committed
+// links may be restored. KernelWireGuard refuses to replace foreign devices.
+func (w *Worker) RestoreLinks() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, link := range w.active {
+		if err := w.kernel.Apply(*link); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*control.Result, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

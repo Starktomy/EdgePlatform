@@ -23,20 +23,25 @@ type Peer struct {
 }
 
 type Config struct {
-	RouterID netip.Addr
-	LocalASN uint32
-	FibMode  string
-	ECMP     bool
-	ECMPMax  uint32
-	RPKI     []netip.AddrPort
-	Origin   []netip.Prefix
-	Peers    []Peer
+	BGPEnabled bool
+	RouterID   netip.Addr
+	LocalASN   uint32
+	FibMode    string
+	ECMP       bool
+	ECMPMax    uint32
+	RPKI       []netip.AddrPort
+	Origin     []netip.Prefix
+	Peers      []Peer
 }
 
 // Render produces a complete BIRD configuration. Every BGP channel has an
 // explicit allow-list and a reject-all terminal rule; a missing list never
 // widens into an implicit accept.
 func Render(cfg Config) ([]byte, error) {
+	return render(cfg, nil)
+}
+
+func render(cfg Config, site []byte) ([]byte, error) {
 	if !cfg.RouterID.Is4() || cfg.RouterID.IsUnspecified() || cfg.LocalASN == 0 || !validFibMode(cfg.FibMode) {
 		return nil, fmt.Errorf("invalid BIRD router identity or FIB mode")
 	}
@@ -66,14 +71,18 @@ func Render(cfg Config) ([]byte, error) {
 	fmt.Fprintln(&out, "log stderr { error, fatal };")
 	fmt.Fprintf(&out, "router id %s;\n", cfg.RouterID)
 	fmt.Fprintln(&out, "protocol device {}")
-	writeKernel(&out, "edge_kernel4", "ipv4", cfg.FibMode, cfg.ECMP, cfg.ECMPMax)
-	writeKernel(&out, "edge_kernel6", "ipv6", cfg.FibMode, cfg.ECMP, cfg.ECMPMax)
+	if len(site) > 0 {
+		out.Write(site)
+		out.WriteByte('\n')
+	}
+	writeKernel(&out, "edge_kernel4", "ipv4", cfg.FibMode, cfg.ECMP, cfg.ECMPMax, false)
+	writeKernel(&out, "edge_kernel6", "ipv6", cfg.FibMode, cfg.ECMP, cfg.ECMPMax, len(site) > 0)
 	if len(cfg.RPKI) > 0 {
 		writeRPKI(&out, cfg.RPKI)
 	}
 	writeOrigin(&out, "edge_origin4", "ipv4", origin, false)
 	writeOrigin(&out, "edge_origin6", "ipv6", origin, true)
-	if slices.ContainsFunc(cfg.Peers, func(p Peer) bool { return p.BFD }) {
+	if len(site) == 0 && slices.ContainsFunc(cfg.Peers, func(p Peer) bool { return p.BFD }) {
 		fmt.Fprintln(&out, `protocol bfd edge_bfd {
   interface "*" { min rx interval 300 ms; min tx interval 300 ms; multiplier 5; };
   multihop { min rx interval 300 ms; min tx interval 300 ms; multiplier 5; };
@@ -96,11 +105,15 @@ func Render(cfg Config) ([]byte, error) {
 		importName, exportName := "edge_import_"+name, "edge_export_"+name
 		if peer.ImportFullTable {
 			// Full-table import is explicit and never authorizes a default route.
-			writeFullTableFilter(&out, importName, family, len(cfg.RPKI) > 0)
+			writeFullTableFilter(&out, importName, family, len(cfg.RPKI) > 0, len(site) > 0 && family == "ipv6")
 		} else {
 			writeImportFilter(&out, importName, family, len(cfg.RPKI) > 0, peer.Import)
 		}
-		writeFilter(&out, exportName, "source = RTS_STATIC && ", peer.Export)
+		condition := "source = RTS_STATIC && "
+		if len(site) > 0 && family == "ipv6" {
+			condition += `proto = "edge_origin6" && edge_site_export6() && `
+		}
+		writeFilter(&out, exportName, condition, peer.Export)
 		fmt.Fprintf(&out, "protocol bgp %s {\n", name)
 		fmt.Fprintf(&out, "  local %s as %d;\n", peer.LocalIP, cfg.LocalASN)
 		fmt.Fprintf(&out, "  neighbor %s as %d;\n", peer.RemoteIP, peer.RemoteASN)
@@ -118,6 +131,9 @@ func Render(cfg Config) ([]byte, error) {
 		}
 		if peer.BFD {
 			fmt.Fprintln(&out, "  bfd on;")
+		}
+		if len(site) > 0 && peer.RemoteASN != cfg.LocalASN && peer.ImportFullTable {
+			fmt.Fprintln(&out, "  enforce first as on;")
 		}
 		fmt.Fprintln(&out, "  hold time 90;")
 		fmt.Fprintf(&out, "  %s {\n", family)
@@ -184,19 +200,25 @@ func isPrintableASCII(value string) bool {
 	return true
 }
 
-func writeKernel(out *bytes.Buffer, name, family, mode string, ecmp bool, limit uint32) {
+func writeKernel(out *bytes.Buffer, name, family, mode string, ecmp bool, limit uint32, site bool) {
 	if mode == "none" {
 		return
 	}
 	fmt.Fprintf(out, "protocol kernel %s {\n  %s {\n", name, family)
-	switch mode {
-	case "full":
+	switch {
+	case site && (mode == "full" || mode == "filtered"):
+		full := "false"
+		if mode == "full" {
+			full = "true"
+		}
+		fmt.Fprintf(out, "    export where edge_site_kernel6(%s);\n", full)
+	case mode == "full":
 		fmt.Fprintln(out, "    export all;")
-	case "filtered":
+	case mode == "filtered":
 		// Keep imported BGP routes in the RIB. Only locally originated
 		// prefixes go to Linux, preserving the existing host default route.
 		fmt.Fprintln(out, "    export filter { if source = RTS_STATIC then accept; reject; };")
-	case "default":
+	case mode == "default":
 		fmt.Fprintln(out, "    export filter { if source = RTS_STATIC || net.len = 0 then accept; reject; };")
 	}
 	fmt.Fprintln(out, "    import none;")
@@ -223,8 +245,11 @@ func writeRPKI(out *bytes.Buffer, servers []netip.AddrPort) {
 	}
 }
 
-func writeFullTableFilter(out *bytes.Buffer, name, family string, rpki bool) {
+func writeFullTableFilter(out *bytes.Buffer, name, family string, rpki, site bool) {
 	fmt.Fprintf(out, "filter %s {\n", name)
+	if site {
+		fmt.Fprintln(out, "  if !edge_site_import6() then reject;")
+	}
 	writeRPKIGuard(out, family, rpki)
 	fmt.Fprintln(out, "  if net.len > 0 then accept; reject;")
 	fmt.Fprintln(out, "}")
