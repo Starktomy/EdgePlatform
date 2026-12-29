@@ -28,7 +28,8 @@ def build():
         output.mkdir()
         for name_go, module in (("edge-node", "node"), ("edge-router", "node"), ("edge-proxy", "proxy")):
             subprocess.run(
-                ["go", "build", "-trimpath", "-ldflags=-s -w", "-o", output / name_go, f"./apps/{module}/cmd/{name_go}"],
+                # A controller-only commit must not change worker bytes through VCS metadata.
+                ["go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", output / name_go, f"./apps/{module}/cmd/{name_go}"],
                 cwd=ROOT, env=env, check=True,
             )
         target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "apps/cdn/target")).resolve()

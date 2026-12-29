@@ -9,7 +9,8 @@ An enrolled controller can also operate alone.
 
 Start with a verified package on a clean machine. Run as root. Use a digest
 obtained separately from the build system. Both scripts require Bash, GNU
-tar and coreutils, diff, flock and systemd.
+tar and coreutils, diff, flock and systemd. Worker hosts also need `ss` from
+iproute2 to check that their Unix sockets are listening.
 
 ~~~bash
 set -eu
@@ -57,12 +58,27 @@ rm -rf -- "$STAGE"
 
 ## Upgrade
 
+The controller owns the EdgeAPI session and configuration delivery. Each
+worker has its own systemd unit and restart policy. For a controller restart
+run `systemctl restart edge-node.service`. Check the new session epoch in
+EdgeConsole and the BGP establishment times with
+`birdc -s /run/edge-bird/bird.ctl show protocols`. BIRD, kernel WireGuard,
+the router, proxy and CDN keep running during this operation. Proxies that
+require distributed admission still depend on the controller for new and
+renewed leases. Existing grants and certificates keep their expiry times.
+
 Verify a new archive independently and use a new version identifier.
 
 ~~~bash
 EDGE_RELEASE_SHA256=replace-with-trusted-digest \
   /opt/edge-node/current/upgrade.sh node /var/tmp/edge-node-linux-amd64.tar.gz NEW_VERSION
 ~~~
+
+For a controller hotfix, use the verified **new package's** `upgrade.sh`
+with `--controller-only` before `node`. The script checks that every
+selected worker is active and its executable and rendered unit match the
+installed version. A mismatch stops the operation before activation. Plan
+a full upgrade for releases with changed workers.
 
 When a machine operator assigns the first forward proxy in EdgeConsole,
 EdgeAPI initializes the loopback HTTP and SOCKS5 listener ports in the same
@@ -97,9 +113,10 @@ restore the previous selection before the old lease expires. Remove a
 source from the host only after a replacement has been verified.
 
 The script reads the worker list from `node.env`, checks package contents,
-replaces the selected units and switches the `current` link. BIRD stays up
-during a normal upgrade. The script checks service activity, worker socket
-paths and an optional direct HTTPS URL. A failed restart or readiness check
+refreshes changed units and switches the `current` link. A full upgrade
+restarts the controller and changed workers. BIRD stays up during a normal
+upgrade. The script checks service activity, listening worker sockets
+and an optional direct HTTPS URL. A failed restart or readiness check
 restores the previous link and unit files. This does not restore external
 configuration, node state or database changes. Confirm the new control
 session and peer state in EdgeConsole before upgrading the next host.

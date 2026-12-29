@@ -2,7 +2,14 @@
 # Exercise the packaged scripts without writing host units or starting daemons.
 set -euo pipefail
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+cleanup() {
+    if [[ -n ${listener_pid:-} ]]; then
+        kill "$listener_pid" 2>/dev/null || true
+        wait "$listener_pid" 2>/dev/null || true
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
 export work EDGE_SYSTEM_ROOT="$work/system"
 units="$EDGE_SYSTEM_ROOT/etc/systemd/system"
 config="$EDGE_SYSTEM_ROOT/etc/edge-node"
@@ -99,14 +106,19 @@ prefix="$work/full-node"
 rm -f "$units/edge-node.service" "$work/edge-node.service."*
 echo 'EDGE_CDN_ARGS=example' >"$config/cdn.env"
 echo 'EDGE_PROXY_ARGS=example' >"$config/proxy.env"
-python3 - "$EDGE_SYSTEM_ROOT" <<'PY'
-import pathlib, socket, sys
+python3 - "$EDGE_SYSTEM_ROOT" <<'PY' &
+import pathlib, signal, socket, sys
+listeners = []
 for f in ["run/edge-bird/bird.ctl", *["var/lib/edge-node/"+d+"/worker.sock" for d in ("router","proxy","cdn")]]:
     p=pathlib.Path(sys.argv[1])/f
     p.parent.mkdir(parents=True, exist_ok=True)
-    with socket.socket(socket.AF_UNIX) as listener:
-        listener.bind(str(p))
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(p))
+    listener.listen()
+    listeners.append(listener)
+signal.pause()
 PY
+listener_pid=$!
 if EDGE_NODE_MODULES=router,unknown "$work/$root/install.sh" node "$archive" first "$prefix" 2>/dev/null; then exit 1; fi
 [[ ! -e $config/node.env ]]
 EDGE_NODE_MODULES=router,proxy,cdn EDGE_ROUTER_ID=192.0.2.5 "$work/$root/install.sh" node "$archive" first "$prefix"
@@ -114,19 +126,34 @@ grep -q -- '--routing-state /var/lib/edge-node/router --proxy-state /var/lib/edg
 grep -q 'router id 192.0.2.5' "$state/bird/edge.conf"
 for unit in edge-node edge-router edge-bird edge-proxy edge-cdn; do
     [[ -f $units/$unit.service && -e $work/$unit.service.enabled && -e $work/$unit.service.running ]]
-    echo '# preserve me' >>"$units/$unit.service"
 done
 : >"$work/actions"
+"$prefix/current/upgrade.sh" --controller-only node "$archive" controller "$prefix"
+grep -qx 'restart edge-node.service' "$work/actions"
+if grep -Eq '^(start|stop|restart) edge-(bird|router|proxy|cdn).service' "$work/actions"; then exit 1; fi
+touch "$work/fail-edge-node.service"
+if upgrade "$archive" bad-controller 2>/dev/null; then exit 1; fi
+[[ $(readlink "$prefix/current") == "$prefix/releases/controller" ]]
+if grep -Eq '^(start|stop|restart) edge-(bird|router|proxy|cdn).service' "$work/actions"; then exit 1; fi
+echo 'OK  Controller upgrade and rollback leave all healthy, identical workers running'
+echo '# preserve me' >>"$units/edge-proxy.service"
+: >"$work/actions"
+if "$prefix/current/upgrade.sh" --controller-only node "$archive" changed "$prefix" 2>/dev/null; then exit 1; fi
+if grep -Eq '^(start|stop|restart|daemon-reload)' "$work/actions"; then exit 1; fi
 touch "$work/fail-edge-proxy.service"
 if upgrade "$archive" broken 2>/dev/null; then exit 1; fi
-[[ $(readlink "$prefix/current") == "$prefix/releases/first" ]]
+[[ $(readlink "$prefix/current") == "$prefix/releases/controller" ]]
 [[ $(grep -c '^restart edge-proxy.service$' "$work/actions") == 2 ]]
-for file in "$units"/edge-{node,router,bird,proxy,cdn}.service; do grep -q 'preserve me' "$file"; done
-rm "$state/cdn/worker.sock"
+grep -q 'preserve me' "$units/edge-proxy.service"
+if grep -Eq '^(start|stop|restart) edge-(bird|router|cdn).service' "$work/actions"; then exit 1; fi
+kill "$listener_pid"
+wait "$listener_pid" || true
+listener_pid=
+[[ -S $state/cdn/worker.sock ]]
 if upgrade "$archive" offline 2>/dev/null; then exit 1; fi
-[[ $(readlink "$prefix/current") == "$prefix/releases/first" ]]
+[[ $(readlink "$prefix/current") == "$prefix/releases/controller" ]]
 if grep -Eq '^(restart|stop) edge-bird.service' "$work/actions"; then exit 1; fi
-echo 'OK  Per-host worker selection, BIRD bootstrap, failed proxy and missing CDN socket recovery'
+echo 'OK  Per-host worker selection, BIRD bootstrap, failed proxy and stale socket recovery'
 
 # Validate an actual signed update, the pinned component and the replay guard.
 prefix="$EDGE_SYSTEM_ROOT/opt/edge-api"

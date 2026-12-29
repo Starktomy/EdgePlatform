@@ -41,6 +41,10 @@ def exercise():
             service = "edge-" + role
             unit = work / (service + ".service")
             content = (release / unit.name).read_text().replace("/opt/edge-node/current", str(release))
+            if role != "node":
+                assert "edge-node.service" not in content, "workers must survive a controller restart"
+            else:
+                assert all(f"edge-{name}.service" not in content for name in ("bird", "router", "proxy", "cdn"))
             if role == "bird":
                 content = content.replace("/usr/sbin/bird", shutil.which("bird") or "/usr/bin/false")
             else:

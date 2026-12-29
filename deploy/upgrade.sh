@@ -4,10 +4,15 @@ set -euo pipefail
 umask 022
 die() { echo "$*" >&2; exit 1; }
 mode=upgrade
-if [[ ${1:-} == --install ]]; then mode=install; shift; fi
-[[ $# -ge 3 && $# -le 5 ]] || die "usage: $mode.sh api|node ARCHIVE VERSION [PREFIX] [READY_URL]"
+controller_only=0
+case ${1:-} in
+    --install) mode=install; shift ;;
+    --controller-only) controller_only=1; shift ;;
+esac
+[[ $# -ge 3 && $# -le 5 ]] || die "usage: $mode.sh [--controller-only] api|node ARCHIVE VERSION [PREFIX] [READY_URL]"
 component=$1 archive=$2 version=$3
 [[ $component == api || $component == node ]] || die 'invalid component'
+[[ $controller_only == 0 || $component == node ]] || die 'controller-only requires a node upgrade'
 service=edge-$component
 prefix=${4:-/opt/$service}
 ready=${5:-}
@@ -85,9 +90,13 @@ if [[ $component == node ]]; then
     fi
 fi
 units+=("$service")
+if (( ${#units[@]} > 1 )); then
+    command -v ss >/dev/null || die 'install iproute2 for worker readiness checks'
+fi
 stage=$(mktemp -d "$prefix/releases/.stage.XXXXXX")
 rollback=0
 touched=()
+activate=()
 declare -A active enabled
 switch_release() {
     ln -s "$1" "$stage/link"
@@ -104,7 +113,7 @@ cleanup() {
             if [[ $mode == install && ${enabled[$u]} == no ]]; then systemctl disable "$u.service"; fi
         done
         if [[ -n $previous ]]; then switch_release "$previous"; else rm -f "$prefix/current"; fi
-        for u in "${units[@]}"; do
+        for u in "${activate[@]}"; do
             if [[ -e $stage/saved/$u.service ]]; then
                 cp -p "$stage/saved/$u.service" "$unitdir/$u.service"
             else
@@ -152,9 +161,20 @@ for u in "${units[@]}"; do
     if systemctl is-active --quiet "$u.service"; then active[$u]=yes; fi
     if systemctl is-enabled --quiet "$u.service"; then enabled[$u]=yes; fi
     sed "s|/opt/$service/current|$prefix/current|g" "$stage/unpacked/$u.service" > "$stage/$u.service"
+    # Keep healthy workers running on both the forward and rollback paths.
+    # current is shared, so even a later service restart must see the same
+    # worker payload when the operator requests a controller-only upgrade.
+    if [[ $mode == upgrade && $u != "$service" ]]; then
+        if [[ ${active[$u]} == yes ]] && cmp -s "$stage/$u.service" "$unitdir/$u.service" &&
+            { [[ $u == edge-bird ]] || cmp -s "$stage/unpacked/$u" "$previous/$u"; }; then
+            continue
+        fi
+        (( controller_only == 0 )) || die "$u is inactive or changed, schedule a full node upgrade"
+    fi
+    activate+=("$u")
 done
 if [[ $mode == upgrade && $component == node ]]; then
-    for u in edge-router edge-proxy edge-cdn; do
+    for u in edge-bird edge-router edge-proxy edge-cdn; do
         if [[ ! -v active[$u] ]] && { systemctl is-active --quiet "$u.service" || systemctl is-enabled --quiet "$u.service"; }; then
             die "node.env omits configured worker $u"
         fi
@@ -197,10 +217,10 @@ if (( new_env )); then
     printf 'EDGE_MODULES="%s"\n' "${node_flags[*]}" >"$stage/node.env"
     install -m 0600 "$stage/node.env" "$config/node.env"
 fi
-for u in "${units[@]}"; do install -m 0644 "$stage/$u.service" "$unitdir/$u.service"; done
+for u in "${activate[@]}"; do install -m 0644 "$stage/$u.service" "$unitdir/$u.service"; done
 switch_release "$release"
 systemctl daemon-reload
-for u in "${units[@]}"; do
+for u in "${activate[@]}"; do
     touched+=("$u")
     if [[ $mode == install ]]; then systemctl enable "$u.service"; fi
     # BIRD is supplied by the OS. Do not flap established sessions.
@@ -210,13 +230,16 @@ for u in "${units[@]}"; do
         systemctl restart "$u.service"
     fi
 done
+listening() {
+    [[ -S $1 ]] && ss -Hxl | awk -v path="$1" '$1=="u_str" && $2=="LISTEN" && $5==path {found=1} END {exit !found}'
+}
 healthy() {
     local u code
     for u in "${units[@]}"; do
         systemctl is-active --quiet "$u.service" || return 1
         case $u in
-            edge-bird) [[ -S $root/run/edge-bird/bird.ctl ]] || return 1 ;;
-            edge-router|edge-proxy|edge-cdn) [[ -S $state/${u#edge-}/worker.sock ]] || return 1 ;;
+            edge-bird) listening "$root/run/edge-bird/bird.ctl" || return 1 ;;
+            edge-router|edge-proxy|edge-cdn) listening "$state/${u#edge-}/worker.sock" || return 1 ;;
         esac
     done
     if [[ -n $ready ]]; then
