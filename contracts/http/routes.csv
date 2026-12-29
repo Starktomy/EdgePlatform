@@ -102,6 +102,8 @@
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site},cdn.read,本地已实现
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/analytics,cdn.read,本地已实现
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/access-logs,cdn.read,本地已实现
+客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/waf-events,cdn.read,本地已实现
+客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/waf-stats,cdn.read,本地已实现
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/certificates,cdn.read,本地已实现
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/versions,cdn.read,本地已实现
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/sites/{site}/deployment,cdn.read,本地已实现
@@ -214,6 +216,8 @@
 员工,CDN,GET,/api/v1/admin/cdn/sites/{site}/waf,staff.cdn,本地已实现
 员工,CDN,GET,/api/v1/admin/cdn/sites/{site}/analytics,staff.cdn,本地已实现
 员工,CDN,GET,/api/v1/admin/cdn/sites/{site}/access-logs,staff.cdn,本地已实现
+员工,CDN,GET,/api/v1/admin/cdn/sites/{site}/waf-events,staff.cdn,本地已实现
+员工,CDN,GET,/api/v1/admin/cdn/sites/{site}/waf-stats,staff.cdn,本地已实现
 员工,站点和代理,PUT,/api/v1/admin/cdn/sites/{site}/placement,staff.cdn,本地已实现
 员工,站点和代理,GET,/api/v1/admin/cdn/machines,staff.cdn,本地已实现
 员工,站点和代理,POST,/api/v1/admin/cdn/machines/{machine}/releases,staff.cdn,本地已实现

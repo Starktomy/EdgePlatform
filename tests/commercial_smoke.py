@@ -81,6 +81,8 @@ def exercise_site_controls(a, operator, site):
     operator.request('/admin/cdn/waf-templates')
     for client, prefix in [(a, base), (operator, admin)]:
         client.request(prefix + '/access-logs')
+        for endpoint in ('waf-events','waf-stats'):
+            assert client.request(prefix + '/' + endpoint)['items'] == []
         client.request(prefix + '/analytics')
         client.request(prefix + '/waf', want=404)
     a.request(base + '/regions')

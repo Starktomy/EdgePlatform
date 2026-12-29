@@ -375,6 +375,33 @@ func TestSiteAnalyticsAndAccessRecordsUseProjectScope(t *testing.T) {
 	if _, err = f.svc.AdminSiteAccessLogs(f.ctx, finance, site.Site.ID, 0, 10); !errors.Is(err, ErrDenied) {
 		t.Fatalf("finance access records = %v", err)
 	}
+	policy, err := f.svc.CreateWAFPolicy(WithRequestID(f.ctx, mustID(t)), f.staff, "observed", "observed", "observe", []RuleInput{{Priority: 0, Kind: "path_prefix", Expression: "/asset", Action: "log"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range records {
+		f.exec(`INSERT INTO cdn_waf_events(request_id,priority,site_id,policy_id,sampled_at,decision) VALUES(UNHEX(?),0,UNHEX(?),UNHEX(?),UTC_TIMESTAMP(6),'observe')`, row.RequestID, site.Site.ID, policy.ID)
+	}
+	stats, err := f.svc.WAFStats(f.ctx, f.actor, f.project, site.Site.ID, 0, 10)
+	if err != nil || len(stats) != 1 || stats[0].Hits != 2 || stats[0].PolicyID != policy.ID {
+		t.Fatal(stats, err)
+	}
+	f.exec("UPDATE cdn_waf_events SET sampled_at=UTC_TIMESTAMP(6)-INTERVAL 25 HOUR WHERE request_id=UNHEX(?)", records[0].RequestID)
+	stats, err = f.svc.WAFStats(f.ctx, f.staff, "", site.Site.ID, 0, 10)
+	if err != nil || len(stats) != 1 || stats[0].Hits != 1 {
+		t.Fatal(stats, err)
+	}
+	events, err := f.svc.WAFEvents(f.ctx, f.actor, f.project, site.Site.ID, 1, 1)
+	if err != nil || len(events) != 1 || events[0].RequestID != records[0].RequestID {
+		t.Fatal(events, err)
+	}
+	if _, err := f.svc.WAFEvents(f.ctx, f.otherActor, f.project, site.Site.ID, 0, 10); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.WAFStats(f.ctx, finance, "", site.Site.ID, 0, 10); !errors.Is(err, ErrDenied) {
+		t.Fatal(err)
+	}
+
 }
 
 func TestWAFPolicyQueriesAndBindingScope(t *testing.T) {

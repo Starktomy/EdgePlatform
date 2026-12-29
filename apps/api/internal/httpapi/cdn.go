@@ -359,3 +359,15 @@ func (s *server) cdnIssueCertificate(r *request) (any, error) {
 	return s.CDN.CreateACMEOrder(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
 		r.PathValue("project"), r.PathValue("site"), body.ClaimID, body.ConnectionID, r.Header.Get("Idempotency-Key"))
 }
+
+func (s *server) cdnWAFEvents(r *request) (any, error) {
+	return cdnOffsetPage(s, r, func(offset, limit int) ([]cdn.WAFEvent, error) {
+		return s.CDN.WAFEvents(r.Context(), r.principal.ID, r.PathValue("project"), r.PathValue("site"), offset, limit)
+	})
+}
+
+func (s *server) cdnWAFStats(r *request) (any, error) {
+	return cdnOffsetPage(s, r, func(offset, limit int) ([]cdn.WAFStat, error) {
+		return s.CDN.WAFStats(r.Context(), r.principal.ID, r.PathValue("project"), r.PathValue("site"), offset, limit)
+	})
+}
