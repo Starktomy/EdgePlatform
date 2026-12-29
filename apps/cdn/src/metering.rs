@@ -467,10 +467,8 @@ fn pending_batches(dir: &Path) -> Result<Vec<pb::UsageBatch>> {
 }
 
 async fn submit(path: &Path, batch: pb::UsageBatch) -> Result<pb::Disposition> {
-    ensure!(
-        path.metadata()?.permissions().mode() & 0o777 == 0o600,
-        "unsafe ingest socket"
-    );
+    crate::verify_ingest_socket(path)?;
+    let expected_batch = batch.batch_id.clone();
     let socket = path.to_path_buf();
     let channel: Channel = Endpoint::try_from("http://[::]:50051")?
         .connect_with_connector(service_fn(move |_: Uri| {
@@ -494,6 +492,10 @@ async fn submit(path: &Path, batch: pb::UsageBatch) -> Result<pb::Disposition> {
         )
         .await?
         .into_inner();
+    ensure!(
+        ack.batch_id == expected_batch,
+        "usage acknowledgement batch mismatch"
+    );
     pb::Disposition::try_from(ack.disposition).map_err(|_| anyhow!("unknown usage disposition"))
 }
 

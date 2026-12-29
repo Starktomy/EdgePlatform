@@ -51,6 +51,17 @@ use std::{
 };
 use wire::{artifact::v1 as artifact, control::v1 as pb, local::v1 as local};
 
+fn verify_ingest_socket(path: &std::path::Path) -> Result<()> {
+    let metadata = path.symlink_metadata()?;
+    ensure!(
+        metadata.file_type().is_socket()
+            && metadata.uid() == rustix::process::geteuid().as_raw()
+            && metadata.permissions().mode() & 0o777 == 0o600,
+        "unsafe ingest socket"
+    );
+    Ok(())
+}
+
 struct Config {
     dir: PathBuf,
     machine: Vec<u8>,

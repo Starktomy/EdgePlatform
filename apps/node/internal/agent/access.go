@@ -273,7 +273,11 @@ func uploadAccessOnce(ctx context.Context, client control.MachineControlClient, 
 		return err
 	}
 	var readErr error
+	sent := 0
 	for _, name := range pending {
+		if sent == 256 {
+			break
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -289,6 +293,7 @@ func uploadAccessOnce(ctx context.Context, client control.MachineControlClient, 
 			}
 			return err
 		}
+		sent++
 		ack, err := stream.Recv()
 		if err != nil {
 			return err

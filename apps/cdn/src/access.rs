@@ -624,11 +624,7 @@ fn pending_batches(dir: &Path) -> Result<Vec<pb::CdnAccessBatch>> {
 }
 
 async fn submit(path: &Path, batch: pb::CdnAccessBatch) -> Result<pb::Disposition> {
-    let metadata = path.metadata()?;
-    ensure!(
-        metadata.is_file() && metadata.permissions().mode() & 0o777 == 0o600,
-        "unsafe ingest socket"
-    );
+    crate::verify_ingest_socket(path)?;
     let socket = path.to_path_buf();
     let expected_batch = batch.batch_id.clone();
     let channel: Channel = Endpoint::try_from("http://[::]:50051")?
@@ -778,6 +774,24 @@ mod tests {
             .map(|line| line.request_id.clone())
             .collect::<HashSet<_>>();
         assert_eq!(ids.len(), seen.len());
+    }
+
+    #[test]
+    fn ingest_accepts_only_a_private_unix_socket() {
+        let root = private_root("socket");
+        let path = root.join("ingest.sock");
+        fs::write(&path, []).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(crate::verify_ingest_socket(&path).is_err());
+        fs::remove_file(&path).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        crate::verify_ingest_socket(&path).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(crate::verify_ingest_socket(&link).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).unwrap();
+        assert!(crate::verify_ingest_socket(&path).is_err());
     }
 
     #[test]

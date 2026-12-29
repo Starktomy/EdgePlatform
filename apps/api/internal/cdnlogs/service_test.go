@@ -82,7 +82,7 @@ func newFixture(t *testing.T) *fixture {
 	run("INSERT INTO entitlements(id,project_id,contract_id,plan_version,line_no,kind,revision,state) VALUES(?,?,?,?,1,'cdn',1,'active')", entitlement, project, contract, version)
 	run("INSERT INTO cdn_sites(id,project_id,entitlement_id,revision,config_ref) VALUES(?,?,?,1,X'7b7d')", site, project, entitlement)
 	run("INSERT INTO assignments(id,org_id,machine_id,module,resource_id,desired_rev,active_rev,state) VALUES(?,?,?,3,?,1,1,'active')", assignment, org, machine, assignment)
-	run("INSERT INTO cdn_releases(operation_id,machine_id,assignment_id,revision,artifact_id,instruction,expires_at) VALUES(?,?,?,1,?,X'00',UTC_TIMESTAMP(6)+INTERVAL 1 HOUR)", operation, machine, assignment, random(16))
+	run("INSERT INTO cdn_releases(operation_id,machine_id,assignment_id,revision,artifact_id,instruction,expires_at,first_epoch,last_dispatch_epoch) VALUES(?,?,?,1,?,X'00',UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,1,1)", operation, machine, assignment, random(16))
 	run("INSERT INTO cdn_release_sites(operation_id,site_id,project_id,entitlement_id,serve_until) VALUES(?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR)", operation, site, project, entitlement)
 	return f
 }
@@ -198,5 +198,27 @@ func TestIngestFullBatchIsAtomic(t *testing.T) {
 	must(t, f.db.QueryRowContext(f.ctx, "SELECT COUNT(*),(SELECT COUNT(*) FROM cdn_access_logs) FROM cdn_access_batches").Scan(&batches, &lines))
 	if batches != 1 || lines != maxBatchLines {
 		t.Fatalf("partial batch persisted: %d, %d", batches, lines)
+	}
+}
+
+func TestIngestQuarantinesReleaseWithoutTenantSite(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.db.ExecContext(f.ctx, "DELETE FROM cdn_sites WHERE id=?", f.site)
+	must(t, err)
+	ack, err := New(f.db).Ingest(f.ctx, f.machine, f.makeBatch(1))
+	must(t, err)
+	if ack.Disposition != control.Disposition_QUARANTINE {
+		t.Fatalf("unknown historical site: %v", ack.Disposition)
+	}
+}
+
+func TestIngestRequiresADispatchedRelease(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.db.ExecContext(f.ctx, "UPDATE cdn_releases SET first_epoch=NULL,last_dispatch_epoch=NULL")
+	must(t, err)
+	ack, err := New(f.db).Ingest(f.ctx, f.machine, f.makeBatch(1))
+	must(t, err)
+	if ack.Disposition != control.Disposition_QUARANTINE {
+		t.Fatalf("undispatched revision: %v", ack.Disposition)
 	}
 }

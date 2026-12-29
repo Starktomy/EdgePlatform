@@ -131,16 +131,27 @@ func (s *Service) Ingest(ctx context.Context, machineID []byte, batch *control.C
 		return ack, nil
 	}
 	digest := sha256.Sum256(batch.Payload)
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	// Match control-plane lock order. The batch insert needs a machine FK
+	// lock, and a concurrent receipt locks that machine before assignments.
 	var authorized int
+	err = tx.QueryRowContext(ctx, "SELECT 1 FROM machines WHERE id=? LOCK IN SHARE MODE", machineID).Scan(&authorized)
+	if errors.Is(err, sql.ErrNoRows) {
+		ack.Disposition = control.Disposition_QUARANTINE
+		return ack, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	err = tx.QueryRowContext(ctx, `SELECT 1 FROM cdn_releases r
  JOIN assignments a ON a.id=r.assignment_id AND a.machine_id=r.machine_id
  JOIN cdn_release_sites s ON s.operation_id=r.operation_id
- WHERE r.machine_id=? AND r.assignment_id=? AND s.site_id=? AND r.revision=? LIMIT 1 FOR UPDATE`,
+ JOIN cdn_sites site ON site.id=s.site_id AND site.project_id=s.project_id
+ WHERE r.machine_id=? AND r.assignment_id=? AND s.site_id=? AND r.revision=? AND r.first_epoch IS NOT NULL LIMIT 1 FOR UPDATE`,
 		machineID, batch.AssignmentId, batch.SiteId, batch.PolicyRevision).Scan(&authorized)
 	if errors.Is(err, sql.ErrNoRows) {
 		ack.Disposition = control.Disposition_QUARANTINE
