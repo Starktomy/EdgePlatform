@@ -15,6 +15,24 @@
 | 升级后快照 | BuyVM 上游接收 259,684 条，BIRD 与内核 FIB 均为 1。DartNode 上游接收 256,265 条，BIRD 与内核 FIB 均为 256,288。前缀数随上游更新变化 |
 | 数据库 | 两副本、两路由节点，升级前后各取 30 秒。MariaDB 全局 Questions 增量从 2,351 降至 1,153，Com_rollback 增量从 244 降至 5。包含驱动语句及其他后台任务，不能作为吞吐上限 |
 
+## 17:20 复测（北京时间）
+
+两台主机仍运行 `4e2f332`，使用 `edge-node`、`edge-router` 和 `edge-bird` 三个 systemd 服务。通过核对主机指纹的 SSH 会话读取 BIRD 控制口、Linux 路由和 WireGuard 握手时间。两边的 eBGP 和隧道 iBGP 都处于 Established，BFD 为 Up，收发间隔 400 ms，超时 2 秒。
+
+| IPv6 现场快照 | BuyVM | DartNode |
+| --- | ---: | ---: |
+| 上游接收 | 260,047 | 256,595 |
+| 向上游发布 | 1 | 3 |
+| RPKI 导入 | 243,480 | 243,478 |
+| BIRD `edge_kernel6` 导出 | 1 | 256,618 |
+| Linux `ip -6 route show proto bird` 行数 | 1 | 256,618 |
+| 隧道地址 ICMPv6 成功次数、平均 RTT | 4/4，73.454 ms | 4/4，70.745 ms |
+| 业务地址 ICMPv6 成功次数、平均 RTT | 4/4，93.140 ms | 4/4，105.133 ms |
+
+各列代表发起端。两端指定本机地址为源，分别探测对端的隧道地址和业务 `/128`。`ip -6 route get` 确认业务包双向经 `edgewg3188d884` 转发。BuyVM 只向上游发布本机 `/48`，DartNode 发布本机 `/48` 与原有两个 Anycast `/48`。上游路由和 RPKI 记录在持续更新，表中为逐台采样值。
+
+隔离网络命名空间中，`make routing-integration` 通过双栈对等、内核 ECMP、RPKI 和 WireGuard 测试。`make routing-full-table` 注入 1,000,000 条合成路由，18.801 秒完成收敛，内核安装 1,000,000 条，接收端 BIRD RSS 103 MiB，发送端 263 MiB。该耗时仅对应本次本机测试拓扑。
+
 ## 剩余验证
 
 - 两个 EdgeAPI 仍共享主机与单个写库。跨主机切换、旧主隔离、独立备份恢复和入口故障需要单独演练。
