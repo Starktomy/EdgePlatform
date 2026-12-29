@@ -418,3 +418,30 @@ func TestSteeringDisableRecoversAfterOutage(t *testing.T) {
 	}
 	f.count(1, "SELECT COUNT(*) FROM cdn_steering_policies WHERE NOT deleting AND state='active'")
 }
+
+func TestManualAddressChangesExcludeAutomaticSteering(t *testing.T) {
+	f, provider, site, connection := steeringFixture(t)
+	claim := site.Challenge.ClaimID
+	configure := func() error {
+		_, err := f.svc.ConfigureSteering(f.ctx, f.actor, f.project, site.Site.ID, claim, "configure-exclusion", SteeringConfig{ConnectionID: connection.ID, TTLSeconds: 60})
+		return err
+	}
+	f.exec(`INSERT INTO dns_changes(id,connection_id,claim_id,request_key,request_digest,record_name,record_type,ttl,before_value,after_value,state,lease_until)
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),'test',REPEAT('a',32),'steer.example','A',60,'[]','[]','pending',UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE)`, mustID(t), connection.ID, claim)
+	if err := configure(); !errors.Is(err, ErrConflict) {
+		t.Fatalf("started steering during manual change: %v", err)
+	}
+	f.exec("UPDATE dns_changes SET state='applied',lease_until=NULL WHERE claim_id=UNHEX(?)", claim)
+	if err := configure(); err != nil {
+		t.Fatal(err)
+	}
+	for kind, value := range map[string]string{"A": "192.0.2.1", "AAAA": "2001:db8::1", "CNAME": "other.steer.example"} {
+		_, err := f.svc.ApplyDNSRecord(f.ctx, f.actor, f.project, connection.ID, "manual-exclusion-"+kind, DNSRecordInput{ClaimID: claim, Type: kind, Values: []string{value}, TTL: 60})
+		if !errors.Is(err, ErrConflict) {
+			t.Fatalf("manual %s write during steering: %v", kind, err)
+		}
+	}
+	if _, calls := provider.snapshot(); calls != 0 {
+		t.Fatal("provider changed")
+	}
+}

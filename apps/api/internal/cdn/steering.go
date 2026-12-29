@@ -150,6 +150,14 @@ func (s *Service) ConfigureSteering(ctx context.Context, actor, project, site, c
 	if state != "valid" || !withinDNSZone(domain, zone) {
 		return "", ruleError("dns_connection_ineligible", "DNS 区域不包含该域名或连接不可用", ErrConflict)
 	}
+	var busy bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM dns_changes WHERE claim_id=UNHEX(?)
+ AND state='pending' AND record_type IN ('A','AAAA','CNAME') AND lease_until>UTC_TIMESTAMP(6))`, claim).Scan(&busy); err != nil {
+		return "", err
+	}
+	if busy {
+		return "", ruleError("dns_change_pending", "手动 DNS 更新正在执行，请稍后重试", ErrConflict)
+	}
 	var existingConnection string
 	var deleting bool
 	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(connection_id)),deleting FROM cdn_steering_policies

@@ -26,6 +26,7 @@ import (
 )
 
 const maxDNSValues = 8
+const dnsCredentialCapacity = 512 // dns_connections.credential_ref
 
 type DNSConnectionInput struct {
 	Zone        string          `json:"zone"`
@@ -108,7 +109,7 @@ func (s *Service) sealDNS(connection []byte, credentials dnsCredentials) ([]byte
 		return nil, ErrInvalid
 	}
 	plain, err := json.Marshal(credentials)
-	if err != nil || len(plain) > 2048 {
+	if err != nil || len(plain)+1+aead.NonceSize()+aead.Overhead() > dnsCredentialCapacity {
 		return nil, ErrInvalid
 	}
 	nonce := make([]byte, aead.NonceSize())
@@ -147,23 +148,21 @@ func validateDNSCredentials(provider string, input json.RawMessage) (dnsCredenti
 		return credentials, ErrInvalid
 	}
 	switch provider {
-	case "cloudflare":
-		if credentials.Token == "" || len(credentials.Token) > 512 || strings.ContainsAny(credentials.Token, "\r\n") {
+	case "cloudflare", "dnspod", "bunny":
+		if credentials.Token == "" || credentials != (dnsCredentials{Token: credentials.Token}) || strings.IndexFunc(credentials.Token, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
 			return dnsCredentials{}, ErrInvalid
 		}
-	case "dnspod":
-		// DNSPod's current API uses a login token in the form
-		// "id,secret".  Do not accept the retired username/password
-		// fields or a value that could inject a form/header line.
-		if credentials.Token == "" || len(credentials.Token) > 1024 ||
-			strings.ContainsAny(credentials.Token, "\r\n") || strings.Count(credentials.Token, ",") != 1 {
-			return dnsCredentials{}, ErrInvalid
-		}
-	case "bunny":
-		if credentials.Token == "" || len(credentials.Token) > 512 || strings.ContainsAny(credentials.Token, "\r\n") {
-			return dnsCredentials{}, ErrInvalid
+		if provider == "dnspod" {
+			id, secret, ok := strings.Cut(credentials.Token, ",")
+			n, err := strconv.ParseUint(id, 10, 64)
+			if !ok || err != nil || n == 0 || secret == "" || strings.Contains(secret, ",") {
+				return dnsCredentials{}, ErrInvalid
+			}
 		}
 	case "rfc2136":
+		if credentials.Token != "" {
+			return dnsCredentials{}, ErrInvalid
+		}
 		if credentials.Server == "" || credentials.KeyName == "" || credentials.KeySecret == "" || len(credentials.KeySecret) > 512 {
 			return dnsCredentials{}, ErrInvalid
 		}
@@ -194,6 +193,10 @@ func validateDNSCredentials(provider string, input json.RawMessage) (dnsCredenti
 			return dnsCredentials{}, ErrInvalid
 		}
 	default:
+		return dnsCredentials{}, ErrInvalid
+	}
+	raw, err := json.Marshal(credentials)
+	if err != nil || len(raw)+1+chacha20poly1305.NonceSizeX+chacha20poly1305.Overhead > dnsCredentialCapacity {
 		return dnsCredentials{}, ErrInvalid
 	}
 	return credentials, nil
@@ -227,9 +230,9 @@ func makeDNSProvider(provider, zone string, credentials dnsCredentials) (dnsProv
 	case "cloudflare":
 		return &cloudflareZoneDNS{client: &cloudflareDNS{token: credentials.Token}, zone: zone}, nil
 	case "dnspod":
-		return &dnspodDNS{token: credentials.Token, zone: zone, baseURL: "https://api.dnspod.com", httpClient: secureDNSHTTPClient()}, nil
+		return &dnspodDNS{token: credentials.Token, zone: zone, baseURL: "https://api.dnspod.com", httpClient: providerHTTP}, nil
 	case "bunny":
-		return &bunnyDNS{token: credentials.Token, zone: zone, baseURL: "https://api.bunny.net", httpClient: secureDNSHTTPClient()}, nil
+		return &bunnyDNS{token: credentials.Token, zone: zone, baseURL: "https://api.bunny.net", httpClient: providerHTTP}, nil
 	case "rfc2136":
 		return &rfc2136DNS{credentials: credentials, zone: zone}, nil
 	default:
@@ -275,6 +278,15 @@ func (s *Service) CreateDNSConnection(ctx context.Context, actor, project, key s
 		}
 		return connection, loadErr
 	}
+	id, err := newID()
+	if err != nil {
+		return DNSConnection{}, err
+	}
+	idRaw := mustBytes16(id)
+	sealed, err := s.sealDNS(idRaw, credentials)
+	if err != nil {
+		return DNSConnection{}, err
+	}
 	provider, err := s.providers(input.Provider, zone, credentials)
 	if err != nil {
 		return DNSConnection{}, err
@@ -284,15 +296,6 @@ func (s *Service) CreateDNSConnection(ctx context.Context, actor, project, key s
 	cancel()
 	if err != nil {
 		return DNSConnection{}, ruleError("dns_probe_failed", "DNS 授权或服务商连接验证失败", ErrConflict)
-	}
-	id, err := newID()
-	if err != nil {
-		return DNSConnection{}, err
-	}
-	idRaw := mustBytes16(id)
-	sealed, err := s.sealDNS(idRaw, credentials)
-	if err != nil {
-		return DNSConnection{}, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO dns_connections
  (id,project_id,zone,provider,credential_ref,state) VALUES(UNHEX(?),UNHEX(?),?,?,?,'valid')`,
@@ -391,7 +394,7 @@ func (s *Service) ApplyDNSRecord(ctx context.Context, actor, project, connection
 	var domain string
 	err = tx.QueryRowContext(ctx, `SELECT CAST(d.canonical_name AS CHAR) FROM domain_claims d
  JOIN cdn_sites s ON s.id=d.site_id WHERE d.id=UNHEX(?) AND d.verified_at IS NOT NULL
- AND d.released_at IS NULL AND s.project_id=UNHEX(?)`, input.ClaimID, project).Scan(&domain)
+ AND d.released_at IS NULL AND s.project_id=UNHEX(?) FOR UPDATE`, input.ClaimID, project).Scan(&domain)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DNSChange{}, ErrNotFound
 	}
@@ -437,6 +440,15 @@ func (s *Service) ApplyDNSRecord(ctx context.Context, actor, project, connection
 		}
 	case !errors.Is(err, sql.ErrNoRows):
 		return DNSChange{}, err
+	}
+	if recordType != "TXT" {
+		var managed bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM cdn_steering_policies WHERE claim_id=UNHEX(?))`, input.ClaimID).Scan(&managed); err != nil {
+			return DNSChange{}, err
+		}
+		if managed {
+			return DNSChange{}, ruleError("steering_enabled", "请先关闭自动调度再修改地址记录", ErrConflict)
+		}
 	}
 	provider, err := s.providers(connection.Provider, connection.Zone, credentials)
 	if err != nil {
@@ -512,7 +524,7 @@ func (s *Service) ApplyDNSRecord(ctx context.Context, actor, project, connection
 		return DNSChange{}, ErrConflict
 	}
 	if applyErr != nil {
-		return DNSChange{}, ruleError("dns_apply_failed", "更新 DNS 记录失败，已保留原值", ErrConflict)
+		return DNSChange{}, ruleError("dns_apply_failed", "DNS 更新未完成，请核对服务商当前记录", ErrConflict)
 	}
 	return change, nil
 }
