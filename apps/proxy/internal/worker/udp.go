@@ -28,7 +28,7 @@ func (w *Worker) serveUDP(ctx context.Context, c *connection, dial udpDialer, re
 		return
 	}
 	local, ok := c.client.LocalAddr().(*net.TCPAddr)
-	if !ok || local.IP.To4() == nil {
+	if !ok || local.IP == nil {
 		return
 	}
 	_, port, err := net.SplitHostPort(requested)
@@ -39,7 +39,13 @@ func (w *Worker) serveUDP(ctx context.Context, c *connection, dial udpDialer, re
 	if err != nil {
 		return
 	}
-	relay, err := net.ListenUDP("udp4", &net.UDPAddr{IP: local.IP.To4()})
+	network := "udp4"
+	bindIP := local.IP.To4()
+	if bindIP == nil {
+		network = "udp6"
+		bindIP = local.IP
+	}
+	relay, err := net.ListenUDP(network, &net.UDPAddr{IP: bindIP})
 	if err != nil {
 		return
 	}

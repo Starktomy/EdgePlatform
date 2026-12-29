@@ -454,12 +454,22 @@ func readSOCKSAddress(r io.Reader, kind byte) (string, error) {
 
 func writeSOCKSBind(w io.Writer, addr *net.UDPAddr) bool {
 	ip, ok := netip.AddrFromSlice(addr.IP)
-	if !ok || !ip.Unmap().Is4() {
+	if !ok {
 		return false
 	}
-	reply := []byte{5, 0, 0, 1}
-	ip4 := ip.As4()
-	reply = append(reply, ip4[:]...)
+	ip = ip.Unmap()
+	reply := []byte{5, 0, 0}
+	if ip.Is4() {
+		reply = append(reply, 1)
+		ip4 := ip.As4()
+		reply = append(reply, ip4[:]...)
+	} else if ip.Is6() {
+		reply = append(reply, 4)
+		ip6 := ip.As16()
+		reply = append(reply, ip6[:]...)
+	} else {
+		return false
+	}
 	reply = append(reply, byte(addr.Port>>8), byte(addr.Port))
 	_, err := w.Write(reply)
 	return err == nil
