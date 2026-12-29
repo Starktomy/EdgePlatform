@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
-import { message, request, RequestError } from '../../../packages/ui/http'
+import { computed, reactive, ref, watch } from 'vue'
+import { useNetworkPreview, type Machine, type PreviewProps } from './networkPreview'
 
-type Machine = { id: string; name: string; routing_enabled: boolean; lifecycle: string; fault_domain: string }
 type Edge = { left: string; right: string; cost: number }
 type Access = { machine_id: string; gateways: string[] }
 type Session = Edge & { reflector?: string; left_next_hop: string; right_next_hop: string }
@@ -10,21 +9,18 @@ type Preview = {
   asn: number; links: Edge[]; sessions: Session[]; attachments: Access[]; bridges: Edge[]; cut_routers: string[]
   warnings: { code: string; machine_id?: string }[]
 }
-const props = defineProps<{ machines: Machine[]; csrf: string }>()
+const props = defineProps<PreviewProps>()
 const emit = defineEmits<{ expired: [] }>()
 const roles = reactive<Record<string, string>>({})
 const gateways = reactive<Record<string, string[]>>({})
-const candidates = computed(() => props.machines.filter(m => !['revoked', 'retired', 'draining'].includes(m.lifecycle)))
+const { candidates, pending, failure, result, clearPreview, simulate } =
+  useNetworkPreview<Preview>('topology', props, () => emit('expired'))
 const routers = computed(() => candidates.value.filter(m => ['core','rr'].includes(roles[m.id])))
 const leaves = computed(() => candidates.value.filter(m => roles[m.id] === 'leaf'))
 const links = ref<Edge[]>([])
 const asn = ref<number>()
 const transport = ref('full')
 const ibgp = ref('full')
-const pending = ref(false)
-const failure = ref('')
-const result = ref<Preview>()
-let active: AbortController | undefined
 const warnings: Record<string,string> = {
   single_rr: '只有一台 RR', rr_failure_domain: 'RR 缺少独立故障域', single_gateway: '仅接入一个网关',
   gateway_failure_domain: '网关缺少独立故障域', machine_not_online: '机器尚未在线', routing_not_assigned: '尚未分配路由模块'
@@ -52,14 +48,7 @@ const draft = computed(() => ({
   links: transport.value === 'partial' ? links.value : [],
   attachments: leaves.value.map(m => ({machine_id:m.id,gateways:gateways[m.id]}))
 }))
-function clearPreview() {
-  active?.abort()
-  pending.value = false
-  result.value = undefined
-  failure.value = ''
-}
-watch([draft,candidates], clearPreview, {deep:true})
-onScopeDispose(clearPreview)
+watch(draft, clearPreview, {deep:true})
 async function preview() {
   clearPreview()
   const p = draft.value
@@ -74,20 +63,7 @@ async function preview() {
   if (p.attachments.some(a => a.gateways.length < 1 || a.gateways.length > 8)) {
     failure.value = '每台业务节点需要选择 1 至 8 个接入网关。'; return
   }
-  const controller = active = new AbortController()
-  pending.value = true
-  try {
-    const value = await request<Preview>('/api/v1/admin/bgp/topology/preview', {
-      method:'POST', csrf:props.csrf, body:p, signal:controller.signal
-    })
-    if (!controller.signal.aborted) result.value = value
-  } catch (err) {
-    if (controller.signal.aborted) return
-    if (err instanceof RequestError && err.status === 401) emit('expired')
-    else failure.value = message(err)
-  } finally {
-    if (active === controller) pending.value = false
-  }
+  await simulate(p)
 }
 </script>
 
