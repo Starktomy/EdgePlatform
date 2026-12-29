@@ -144,15 +144,21 @@ func webKeys(secret []byte, audience string) (identityKey, cursorKey []byte, err
 
 // Do not expose topology or the database error through load balancer probes.
 // A process remains live during a database outage but must leave rotation.
-func withHealth(ctx context.Context, origin string, check func(context.Context) error, next http.Handler) http.Handler {
+func withHealth(ctx context.Context, origin string, production bool, check func(context.Context) error, next http.Handler) http.Handler {
 	host := strings.TrimPrefix(origin, "https://")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		validOrigin := r.TLS != nil && strings.EqualFold(r.Host, host)
+		if production && validOrigin {
+			// Limit the initial policy to this exact host. Sibling services
+			// and customer domains have independent TLS lifecycles.
+			w.Header().Set("Strict-Transport-Security", "max-age=86400")
+		}
 		if r.URL.Path != "/livez" && r.URL.Path != "/readyz" {
 			next.ServeHTTP(w, r)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		if r.TLS == nil || !strings.EqualFold(r.Host, host) {
+		if !validOrigin {
 			w.WriteHeader(http.StatusMisdirectedRequest)
 			return
 		}
@@ -342,7 +348,7 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 		}
 	}
 	for i, s := range servers {
-		s.Handler = withHealth(ctx, r.sites[i].origin, r.check, s.Handler)
+		s.Handler = withHealth(ctx, r.sites[i].origin, !r.development, r.check, s.Handler)
 	}
 	failures := make(chan error, 3)
 	var workers sync.WaitGroup

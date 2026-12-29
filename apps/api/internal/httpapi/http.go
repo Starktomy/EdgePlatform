@@ -336,7 +336,7 @@ func New(cfg Config) (http.Handler, error) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; form-action 'self'; object-src 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
 		if r.TLS == nil || !strings.EqualFold(r.Host, s.host) {
 			http.Error(w, "misdirected request", 421)
 			return
@@ -464,9 +464,9 @@ func (s *server) process(r *request, auth bool, op operation) (any, error) {
 		if !webhook && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != s.Origin) {
 			return nil, forbidden
 		}
-		if r.Method == "POST" {
+		if r.Method == "POST" || r.Method == "PUT" || r.Method == "PATCH" {
 			kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-			if err != nil || kind != "application/json" {
+			if len(r.Header.Values("Content-Type")) != 1 || err != nil || kind != "application/json" {
 				return nil, problem{415, "json_required", "请使用 JSON 请求"}
 			}
 		}

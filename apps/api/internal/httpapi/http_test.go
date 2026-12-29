@@ -78,6 +78,9 @@ func TestListenerIsolation(t *testing.T) {
 		if w.Code != tc.status {
 			t.Errorf("%+v: got %d", tc, w.Code)
 		}
+		if !strings.Contains(w.Header().Get("Content-Security-Policy"), "form-action 'self'") {
+			t.Error("unrestricted form target")
+		}
 		if w.Header().Get("Cache-Control") != "private, no-store" {
 			t.Error("cacheable response")
 		}
@@ -195,6 +198,26 @@ func TestTrustedProxySource(t *testing.T) {
 		got, ok := s.source(req)
 		if (tc.want != "") != ok || ok && got.String() != tc.want {
 			t.Errorf("%+v got %v, %v", tc, got, ok)
+		}
+	}
+}
+
+func TestWriteMediaType(t *testing.T) {
+	const origin = "https://portal.example"
+	s := &server{Config: Config{Origin: origin}}
+	for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+		for _, headers := range [][]string{nil, {"text/plain"}, {"application/json", "text/plain"}, {"application/json", "application/json"}, {"application/json; charset=utf-8"}} {
+			req := httptest.NewRequest(method, origin+"/api/v1/me", nil)
+			req.Header.Set("Origin", origin)
+			req.Header["Content-Type"] = headers
+			_, err := s.process(&request{Request: req}, true, nil)
+			want := 415
+			if method == "DELETE" || len(headers) == 1 && headers[0] == "application/json; charset=utf-8" {
+				want = 401 // passes content validation, still requires a session
+			}
+			if got := classify(err).status; got != want {
+				t.Errorf("%s %q returned %d, want %d", method, headers, got, want)
+			}
 		}
 	}
 }

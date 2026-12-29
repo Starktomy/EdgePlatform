@@ -38,7 +38,7 @@ func TestReplicaHealth(t *testing.T) {
 	defer stop()
 	checks := 0
 	var problem error
-	h := withHealth(ctx, "https://portal.example", func(call context.Context) error {
+	h := withHealth(ctx, "https://portal.example", true, func(call context.Context) error {
 		checks++
 		if _, ok := call.Deadline(); !ok {
 			t.Fatal("unbounded readiness probe")
@@ -67,5 +67,27 @@ func TestReplicaHealth(t *testing.T) {
 	assert("GET", "https://portal.example/readyz", 503)
 	if checks != 3 {
 		t.Fatal("unexpected database probes")
+	}
+}
+
+func TestProductionHTTPSPolicy(t *testing.T) {
+	const origin = "https://portal.example"
+	for _, tc := range []struct {
+		production bool
+		url, want  string
+	}{
+		{true, origin + "/", "max-age=86400"},
+		{true, origin + "/livez", "max-age=86400"},
+		{true, "https://console.example/livez", ""},
+		{true, "http://portal.example/", ""},
+		{false, origin + "/", ""},
+		{false, origin + "/livez", ""},
+	} {
+		h := withHealth(t.Context(), origin, tc.production, nil, http.NotFoundHandler())
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", tc.url, nil))
+		if got := w.Header().Get("Strict-Transport-Security"); got != tc.want {
+			t.Errorf("host policy for %s (production %v) = %q", tc.url, tc.production, got)
+		}
 	}
 }
