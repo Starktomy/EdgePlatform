@@ -88,6 +88,9 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	if err != nil {
 		return err
 	}
+	if command == "ready" {
+		return cfg.checkLocalReadiness(ctx)
+	}
 	options, err := cfg.Database.options()
 	if err != nil {
 		return err

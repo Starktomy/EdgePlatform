@@ -87,7 +87,11 @@ def exercise(stack, work):
             operator = dict(email='machine@example.test', password=secrets.token_urlsafe(24))
             command(api, 'create-staff', '--config', path, '--role', 'machine', '--email', operator['email'],
                     '--password-file', write(work / 'staff-password', operator['password']))
+        command(api, 'ready', '--config', path, reject=True)
         serve(stack, api, env, path, cfg, sites, control_host=hostname)
+        command(api, 'ready', '--config', path)
+        invalid = dict(cfg, console=dict(cfg['console'], origin='https://wrong.example.test'))
+        command(api, 'ready', '--config', write(dest / 'bad-host.json', invalid), reject=True)
     assert keys[0] != keys[1]
     login(*configs, *sites, operator, code)
     print('OK  Two packaged replicas with distinct device endpoints, both web assets, registration and MFA')
