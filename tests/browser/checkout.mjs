@@ -110,6 +110,39 @@ try {
   assert.equal(await customer.getByRole('button', { name: '去支付' }).count(), 0)
   await capture(customer, 'EdgePortal')
 
+  await customer.getByRole('radio', { name: /订阅代理/ }).check()
+  await click(customer, '获取报价')
+  const pendingCreated = customer.waitForResponse(res =>
+    res.request().method() === 'POST' && res.url().endsWith('/orders'))
+  await click(customer, '确认下单')
+  const pendingId = (await (await pendingCreated).json()).resource_id
+  const pendingRow = customerOrders.locator('tbody tr').filter({ hasText: pendingId })
+  await pendingRow.getByText('待付款', { exact: true }).waitFor()
+  await click(pendingRow, '取消订单')
+  let cancelDialog = customer.getByRole('dialog', { name: '取消订单？' })
+  await click(cancelDialog, '保留订单')
+  await pendingRow.getByText('待付款', { exact: true }).waitFor()
+  let cancellationKey
+  await customer.route('**/orders/*/cancellations', async route => {
+    cancellationKey = route.request().headers()['idempotency-key']
+    const response = await route.fetch()
+    assert.ok(response.ok())
+    await route.abort()
+  }, { times: 1 })
+  await click(pendingRow, '取消订单')
+  cancelDialog = customer.getByRole('dialog', { name: '取消订单？' })
+  await cancelDialog.getByLabel('取消原因').fill('Browser test cancellation')
+  await click(cancelDialog, '确认取消订单')
+  await cancelDialog.getByRole('alert').waitFor()
+  const retryCancellation = customer.waitForRequest(req => req.method() === 'POST'
+    && req.url().endsWith('/cancellations'))
+  await click(cancelDialog, '确认取消订单')
+  assert.ok(cancellationKey)
+  assert.equal((await retryCancellation).headers()['idempotency-key'], cancellationKey)
+  await cancelDialog.waitFor({ state: 'hidden' })
+  await pendingRow.getByText('已取消', { exact: true }).waitFor()
+  assert.equal(await pendingRow.getByRole('button', { name: '去支付' }).count(), 0)
+
   // Simulate another order page and a test channel. The mandate must use
   // the live contract price even when the original purchase is off-page.
   await customer.route('**/organizations/*/orders', route => route.fulfill({ json: { items: [] } }), { times: 1 })
@@ -160,7 +193,8 @@ try {
   await field.fill(code(staff, 'staff_mfa'))
   const orders = employee.waitForResponse(res => res.url().endsWith('/admin/orders'))
   await click(employee, '验证并登录')
-  const [row] = (await (await orders).json()).items
+  const row = (await (await orders).json()).items.find(item => item.id === order)
+  assert.ok(row)
   assert.equal(row.id, order)
   assert.equal(row.state, 'completed')
   assert.equal(row.amount_minor, '2900')

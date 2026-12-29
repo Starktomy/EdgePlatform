@@ -73,23 +73,81 @@ const refundDialog = ref<HTMLDialogElement>()
 // A response can disappear after the server has reserved the refundable
 // amount. Retain the key only for the same request in this organization.
 const pendingRefunds = new Map<string, string>()
+const cancelOrder = ref<Order>()
+const cancelReason = ref('')
+const cancelDialog = ref<HTMLDialogElement>()
+const cancelling = ref('')
+const pendingCancellations = new Map<string, string>()
 const autoDialog = ref<HTMLDialogElement>()
 const autoContract = ref<Contract>()
 const autoChannel = ref('')
 const autoPaymentMethod = ref('')
 let active: AbortController | undefined
+let cancelActive: AbortController | undefined
 onScopeDispose(() => {
   active?.abort()
+  cancelActive?.abort()
   active = undefined
+  cancelActive = undefined
 })
 
 defineExpose({ refreshOrders: orders.refresh })
 
 function confirm(order: Order) {
-  if (order.state !== 'pending' || order.payment_pending || paying.value || !methods.items.length) return
+  if (order.state !== 'pending' || order.payment_pending || paying.value || cancelling.value || !methods.items.length) return
   selected.value = order
   selectedMethod.value = sandbox.value ?? methods.items[0]
   dialog.value?.showModal()
+}
+
+function openCancellation(order: Order) {
+  if (order.state !== 'pending' || paying.value || cancelling.value) return
+  error.value = notice.value = ''
+  cancelOrder.value = order
+  cancelReason.value = ''
+  cancelDialog.value?.showModal()
+}
+
+function closeCancellation() {
+  if (cancelling.value) return
+  cancelDialog.value?.close()
+  cancelOrder.value = undefined
+}
+
+async function submitCancellation() {
+  const order = cancelOrder.value
+  const reason = cancelReason.value.trim()
+  if (!order || cancelling.value) return
+  if (!reason) {
+    error.value = '请填写取消原因。'
+    return
+  }
+  const control = new AbortController()
+  cancelActive = control
+  cancelling.value = order.id
+  error.value = notice.value = ''
+  const signature = JSON.stringify([order.id, reason])
+  const key = pendingCancellations.get(signature) ?? crypto.randomUUID()
+  pendingCancellations.set(signature, key)
+  try {
+    await request(props.prefix + '/orders/' + encodeURIComponent(order.id) + '/cancellations', {
+      method: 'POST', csrf: props.csrf, signal: control.signal, key, body: { reason }
+    })
+    pendingCancellations.delete(signature)
+    cancelDialog.value?.close()
+    cancelOrder.value = undefined
+    notice.value = '订单已取消，不会创建合同或扣款。'
+    await orders.reload()
+  } catch (err) {
+    if (err instanceof RequestError && err.status < 500) pendingCancellations.delete(signature)
+    if (err instanceof RequestError && err.status === 401) expired()
+    else if (cancelActive === control) error.value = message(err)
+  } finally {
+    if (cancelActive === control) {
+      cancelActive = undefined
+      cancelling.value = ''
+    }
+  }
 }
 
 function waitForWorker(signal: AbortSignal) {
@@ -352,11 +410,16 @@ async function disableAutoRenew(contract: Contract) {
       <p v-if="notice" class="notice" role="status">{{ notice }}</p>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
     </template>
-    <template #action="{ order }" v-if="methods.items.length">
+    <template #action="{ order }">
       <span v-if="order.payment_pending" class="muted">请勿重复付款</span>
-      <button v-else-if="order.state === 'pending'" type="button" :disabled="!!paying" @click="confirm(order)">
-        {{ paying === order.id ? '处理中…' : '去支付' }}
-      </button>
+      <div v-else-if="order.state === 'pending'" class="row order-actions">
+        <button v-if="methods.items.length" type="button" :disabled="!!paying || !!cancelling" @click="confirm(order)">
+          {{ paying === order.id ? '处理中…' : '去支付' }}
+        </button>
+        <button class="quiet" type="button" :disabled="!!paying || !!cancelling" @click="openCancellation(order)">
+          {{ cancelling === order.id ? '取消中…' : '取消订单' }}
+        </button>
+      </div>
       <button v-else-if="canRefund(order)" class="quiet" type="button" :disabled="!!paying" @click="openRefund(order)">
         {{ paying === order.id ? '提交中…' : '申请退款' }}
       </button>
@@ -381,6 +444,23 @@ async function disableAutoRenew(contract: Contract) {
         <button class="quiet" type="button" autofocus @click="dialog?.close(); selected = undefined">取消</button>
         <button type="button" :disabled="!selectedMethod" @click="checkout">{{ selectedMethod?.provider === 'sandbox' ? '确认模拟付款' : '前往支付' }}</button>
       </div>
+    </template>
+  </dialog>
+
+  <dialog ref="cancelDialog" class="payment-dialog" aria-labelledby="cancel-title"
+    @cancel.prevent="closeCancellation" @close="cancelOrder = undefined; error = ''">
+    <h2 id="cancel-title">取消订单？</h2>
+    <template v-if="cancelOrder">
+      <p class="muted">订单 <code>{{ cancelOrder.id }}</code> · {{ money(cancelOrder.amount_minor, cancelOrder.currency) }}</p>
+      <form @submit.prevent="submitCancellation">
+        <p>取消后该订单不能继续付款，也不会创建合同或项目权益。已发起外部支付的订单须先完成核对。</p>
+        <label>取消原因<input v-model.trim="cancelReason" required maxlength="256" :disabled="!!cancelling" placeholder="说明取消原因"/></label>
+        <p v-if="error" class="error" role="alert">{{ error }}</p>
+        <div class="row">
+          <button class="quiet" type="button" :disabled="!!cancelling" @click="closeCancellation">保留订单</button>
+          <button type="submit" :disabled="!!cancelling || !cancelReason.trim()">{{ cancelling === cancelOrder.id ? '取消中…' : '确认取消订单' }}</button>
+        </div>
+      </form>
     </template>
   </dialog>
 
@@ -497,4 +577,5 @@ async function disableAutoRenew(contract: Contract) {
 .method-list { display: grid; gap: 8px; margin-top: 16px; }
 .method-option { display: flex; flex-direction: row; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--rule); border-radius: 6px; }
 .method-option input { width: auto; margin-top: 3px; }.method-option span { display: grid; gap: 3px; }.method-option small { color: var(--muted); }
+.order-actions { gap: 8px; flex-wrap: wrap; }
 </style>
