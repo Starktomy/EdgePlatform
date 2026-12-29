@@ -203,7 +203,8 @@ func (ev paidEvent) deliverRenewals(ctx context.Context, tx *sql.Tx, project, or
 		return ErrConflict
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT cc.id,cc.contract_id,c.state,
- TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(6),c.valid_until)
+ TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(6),c.valid_until),
+ TIMESTAMPDIFF(MICROSECOND,c.valid_until,DATE_ADD(c.valid_until,INTERVAL 1 MONTH))
  FROM contract_changes cc JOIN order_items i ON i.id=cc.item_id AND i.project_id=cc.project_id
  JOIN contracts c ON c.id=cc.contract_id AND c.project_id=i.project_id
  WHERE i.project_id=UNHEX(?) AND i.order_id=UNHEX(?) AND i.action_key='renew' FOR UPDATE`, project, order)
@@ -211,14 +212,14 @@ func (ev paidEvent) deliverRenewals(ctx context.Context, tx *sql.Tx, project, or
 		return err
 	}
 	type renewal struct {
-		change, contract []byte
-		state            string
-		seconds          int64
+		change, contract   []byte
+		state              string
+		seconds, extension int64
 	}
 	var items []renewal
 	for rows.Next() {
 		var item renewal
-		if err = rows.Scan(&item.change, &item.contract, &item.state, &item.seconds); err != nil {
+		if err = rows.Scan(&item.change, &item.contract, &item.state, &item.seconds, &item.extension); err != nil {
 			rows.Close()
 			return err
 		}
@@ -248,8 +249,14 @@ func (ev paidEvent) deliverRenewals(ctx context.Context, tx *sql.Tx, project, or
  WHERE contract_id=? AND project_id=UNHEX(?) AND state='suspended'`, item.contract, project); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE contract_changes SET effective_at=UTC_TIMESTAMP(6),
- after_digest=UNHEX(SHA2(CONCAT('renewed/',LOWER(HEX(id))),256)) WHERE id=?`, item.change); err != nil {
+		// Reschedule the next charge for manual and automatic extensions alike.
+		if _, err = tx.ExecContext(ctx, `UPDATE renewal_mandates rm JOIN contracts c ON c.id=rm.contract_id
+ SET rm.next_due_at=DATE_SUB(c.valid_until,INTERVAL 3 DAY),rm.retry_at=NULL
+ WHERE rm.contract_id=? AND rm.revoked_at IS NULL`, item.contract); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE contract_changes SET effective_at=UTC_TIMESTAMP(6),extended_microseconds=?,
+ after_digest=UNHEX(SHA2(CONCAT('renewed/',LOWER(HEX(id))),256)) WHERE id=?`, item.extension, item.change); err != nil {
 			return err
 		}
 	}

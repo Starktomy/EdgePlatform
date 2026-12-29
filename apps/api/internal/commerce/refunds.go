@@ -323,6 +323,17 @@ func (s *Service) SubmitRefund(ctx context.Context, actor, refundID, key string)
 	submission.refundID, submission.amount = refundID, int64(amount)
 	switch submission.refundState {
 	case "approved":
+		// A pre-migration renewal has no exact term to reverse. Do not send
+		// money to the provider before an operator has reconciled that term.
+		var missingTerm bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM order_items i
+ LEFT JOIN contract_changes cc ON cc.item_id=i.id WHERE i.order_id=? AND i.action_key='renew'
+ AND COALESCE(cc.extended_microseconds,0)=0)`, submission.order).Scan(&missingTerm); err != nil {
+			return Refund{}, err
+		}
+		if missingTerm {
+			return Refund{}, ErrConflict
+		}
 		if _, err = tx.ExecContext(ctx, "UPDATE refunds SET state='submitted',submitted_at=UTC_TIMESTAMP(6) WHERE id=UNHEX(?) AND state='approved'", refundID); err != nil {
 			tx.Rollback()
 			return Refund{}, err
@@ -499,13 +510,32 @@ func settleRefundTx(ctx context.Context, tx *sql.Tx, submission refundSubmission
 		return err
 	}
 	if total == paymentAmount {
+		// A calendar month cannot be inverted by subtracting a month on
+		// short months. Remove only the time this purchase actually granted.
+		if _, err = tx.ExecContext(ctx, `UPDATE contracts c JOIN contract_changes cc ON cc.contract_id=c.id
+ JOIN order_items i ON i.id=cc.item_id
+ SET c.valid_until=DATE_SUB(c.valid_until,INTERVAL cc.extended_microseconds MICROSECOND)
+ WHERE i.order_id=UNHEX(?) AND i.action_key='renew' AND cc.extended_microseconds>0 AND c.state IN ('active','suspended')`, orderID); err != nil {
+			return err
+		}
+		// Do not automatically re-bill a term that was just refunded.
+		if _, err = tx.ExecContext(ctx, `UPDATE renewal_mandates rm JOIN contracts c ON c.id=rm.contract_id
+ JOIN order_items i ON i.id=c.original_item SET rm.revoked_at=UTC_TIMESTAMP(6)
+ WHERE i.order_id=UNHEX(?) AND rm.revoked_at IS NULL`, orderID); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE renewal_mandates rm JOIN contract_changes cc ON cc.contract_id=rm.contract_id
+ JOIN order_items i ON i.id=cc.item_id SET rm.revoked_at=UTC_TIMESTAMP(6)
+ WHERE i.order_id=UNHEX(?) AND i.action_key='renew' AND rm.revoked_at IS NULL`, orderID); err != nil {
+			return err
+		}
 		if _, err = tx.ExecContext(ctx, `UPDATE entitlements e JOIN contracts c ON c.id=e.contract_id
- JOIN order_items i ON i.id=c.original_item SET e.state='revoked'
+ JOIN order_items i ON i.id=c.original_item SET e.state='revoked',e.revision=e.revision+1
  WHERE i.order_id=UNHEX(?) AND e.state IN ('active','suspended')`, orderID); err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE contracts c JOIN order_items i ON i.id=c.original_item
- SET c.state='cancelled' WHERE i.order_id=UNHEX(?) AND c.state='active'`, orderID); err != nil {
+ SET c.state='cancelled' WHERE i.order_id=UNHEX(?) AND c.state IN ('active','suspended')`, orderID); err != nil {
 			return err
 		}
 	}

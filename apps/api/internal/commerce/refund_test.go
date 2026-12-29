@@ -137,6 +137,8 @@ func TestRefundWorkflowBooksReversalAndRevokesOnFullRefund(t *testing.T) {
  JOIN order_items i ON i.id=c.original_item WHERE i.order_id=UNHEX(?) AND e.state='active'`, orderID).Scan(&activeEntitlements); err != nil || activeEntitlements == 0 {
 		t.Fatalf("partial refund revoked entitlements: %d, %v", activeEntitlements, err)
 	}
+	exec(`INSERT INTO renewal_mandates(id,contract_id,payment_ref,max_minor,currency,next_due_at)
+ VALUES(UNHEX(?),UNHEX(?),'{}',1000,'CNY',UTC_TIMESTAMP(6))`, newID(), contractID)
 	second, err := svc.RequestRefund(ctx, user, org, orderID, "refund-two", amount-firstAmount, "remaining amount")
 	if err != nil {
 		t.Fatal(err)
@@ -159,6 +161,9 @@ func TestRefundWorkflowBooksReversalAndRevokesOnFullRefund(t *testing.T) {
  JOIN order_items i ON i.id=c.original_item WHERE i.order_id=UNHEX(?) AND e.state NOT IN ('revoked','expired')`, orderID).Scan(&remaining); err != nil || remaining != 0 {
 		t.Fatalf("entitlements after full refund = %d, %v", remaining, err)
 	}
+	if err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM renewal_mandates WHERE revoked_at IS NULL").Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("active mandates after full refund = %d, %v", remaining, err)
+	}
 	var deferred, clearing int64
 	if err = db.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN a.account_key='deferred_revenue' THEN p.amount_minor ELSE 0 END),0),
  COALESCE(SUM(CASE WHEN a.account_key='sandbox_clearing' THEN p.amount_minor ELSE 0 END),0)
@@ -172,4 +177,57 @@ func TestRefundWorkflowBooksReversalAndRevokesOnFullRefund(t *testing.T) {
 	if value, err := strconv.ParseInt(second.AmountMinor, 10, 64); err != nil || value != amount-firstAmount {
 		t.Fatalf("second amount = %q, %v", second.AmountMinor, err)
 	}
+}
+
+func TestRefundReversesOnlyTheDeliveredRenewalTerm(t *testing.T) {
+	f := newFulfillmentFixture(t)
+	f.items = f.items[:1]
+	f.items[0].Quantity = 1
+	f.paid()
+	f.process(true)
+	f.exec("UPDATE payment_channels SET account_key='local',signing_ref='sandbox:local'")
+	f.exec("UPDATE contracts SET valid_until='2096-01-31 01:23:45.678901'")
+	var id string
+	if err := f.db.QueryRowContext(f.ctx, "SELECT LOWER(HEX(id)) FROM contracts").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`INSERT INTO renewal_mandates(id,contract_id,payment_ref,max_minor,currency,next_due_at,retry_at)
+ VALUES(UNHEX(?),UNHEX(?),'{}',1000,'CNY',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`, newID(), id)
+	q, err := f.RenewContractQuote(f.ctx, f.actor, f.org, id, newID(), f.items[0].PriceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err := f.Place(f.ctx, f.actor, f.org, newID(), q.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.CheckoutSandbox(f.ctx, f.actor, f.org, order, f.merchant, newID()); err != nil {
+		t.Fatal(err)
+	}
+	f.process(true)
+	f.count(1, "SELECT COUNT(*) FROM renewal_mandates WHERE retry_at IS NULL AND next_due_at='2096-02-26 01:23:45.678901'")
+	staff := newID()
+	f.exec("INSERT INTO identities(id,audience,email_key,auth_epoch) VALUES(UNHEX(?),'staff',?,1)", staff, staff+"@example.test")
+	f.exec(`INSERT INTO staff_roles(id,identity_id,audience,role_key,scope_id)
+ VALUES(UNHEX(?),UNHEX(?),'staff','finance',UNHEX(REPEAT('00',16)))`, newID(), staff)
+	amount, _ := strconv.ParseInt(q.AmountMinor, 10, 64)
+	refund, err := f.RequestRefund(f.ctx, f.actor, f.org, order, newID(), amount, "renewal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.ReviewRefund(f.ctx, staff, newID(), refund.ID, "approve", "verified"); err != nil {
+		t.Fatal(err)
+	}
+	f.exec("UPDATE contract_changes SET extended_microseconds=NULL")
+	if _, err = f.SubmitRefund(f.ctx, staff, refund.ID, newID()); !errors.Is(err, ErrConflict) {
+		t.Fatalf("legacy untracked term: %v", err)
+	}
+	f.exec("UPDATE contract_changes SET extended_microseconds=29*86400000000")
+	for range 2 {
+		if _, err = f.SubmitRefund(f.ctx, staff, refund.ID, newID()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.count(1, "SELECT COUNT(*) FROM contracts WHERE state='active' AND valid_until='2096-01-31 01:23:45.678901'")
+	f.count(0, "SELECT COUNT(*) FROM renewal_mandates WHERE revoked_at IS NULL")
 }
