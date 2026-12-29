@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"edge.local/platform/apps/api/internal/commerce"
@@ -103,7 +104,8 @@ func (s *server) profile(r *request) (any, error) {
 	if p.Roles == nil {
 		p.Roles = []string{}
 	}
-	return map[string]any{"id": p.ID, "name": p.Name, "email": p.Email, "roles": p.Roles, "session_id": p.SessionID, "csrf_token": p.CSRFToken}, nil
+	r.w.Header().Set("ETag", profileTag(p.ProfileVersion))
+	return map[string]any{"id": p.ID, "name": p.Name, "locale": p.Locale, "revision": strconv.FormatUint(p.ProfileVersion, 10), "email": p.Email, "roles": p.Roles, "session_id": p.SessionID, "csrf_token": p.CSRFToken}, nil
 }
 
 func (s *server) customerSessions(r *request) (any, error) {

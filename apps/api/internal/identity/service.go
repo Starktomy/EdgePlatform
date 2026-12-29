@@ -51,6 +51,8 @@ type LoginResult struct {
 
 type Principal struct {
 	ID, Email, Name, SessionID, CSRFToken string
+	Locale                                string
+	ProfileVersion                        uint64
 	Roles                                 []string
 }
 
@@ -128,6 +130,10 @@ func (s *Service) CreateMachineOperator(ctx context.Context, email, password str
 
 func (s *Service) CreateCDNOperator(ctx context.Context, email, password string) error {
 	return s.createStaff(ctx, email, password, "cdn")
+}
+
+func (s *Service) CreateCustomerOperator(ctx context.Context, email, password string) error {
+	return s.createStaff(ctx, email, password, "customers")
 }
 
 func (s *Service) CreateSupportOperator(ctx context.Context, email, password string) error {

@@ -90,11 +90,12 @@ func (s *Service) Authenticate(ctx context.Context, audience, token string) (Pri
 	}
 	digest := sha256.Sum256([]byte(token))
 	var identityID, sessionID []byte
-	var email string
-	err := s.db.QueryRowContext(ctx, `SELECT i.id,i.email_key,s.id FROM login_sessions s
+	var email, name, locale string
+	var revision uint64
+	err := s.db.QueryRowContext(ctx, `SELECT i.id,i.email_key,s.id,COALESCE(i.display_name,''),i.locale,i.profile_version FROM login_sessions s
  JOIN identities i ON i.id=s.identity_id AND i.audience=s.audience AND i.auth_epoch=s.auth_epoch
  WHERE s.token_digest=? AND s.audience=? AND s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(6)
- AND i.state='active'`, digest[:], audience).Scan(&identityID, &email, &sessionID)
+ AND i.state='active'`, digest[:], audience).Scan(&identityID, &email, &sessionID, &name, &locale, &revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, ErrDenied
 	}
@@ -110,9 +111,11 @@ func (s *Service) Authenticate(ctx context.Context, audience, token string) (Pri
 	if err != nil {
 		return Principal{}, err
 	}
-	local, _, _ := strings.Cut(email, "@")
+	if name == "" {
+		name, _, _ = strings.Cut(email, "@")
+	}
 	return Principal{ID: hex.EncodeToString(identityID), SessionID: hex.EncodeToString(sessionID),
-		Email: email, Name: local, CSRFToken: s.csrf(audience, token), Roles: roles}, nil
+		Email: email, Name: name, Locale: locale, ProfileVersion: revision, CSRFToken: s.csrf(audience, token), Roles: roles}, nil
 }
 
 // Customer role labels are for the profile display only. Every resource query

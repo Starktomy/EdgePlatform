@@ -304,7 +304,7 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	accountMail := identity.New(db, customerKey, r.send)
+	accounts := identity.New(db, customerKey, r.send)
 	var servers [2]*http.Server
 	for i, audience := range []string{httpapi.Customer, httpapi.Staff} {
 		ep := r.sites[i]
@@ -346,7 +346,8 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 	}
 	failures := make(chan error, 3)
 	var workers sync.WaitGroup
-	workers.Go(func() { accountMail.RunSecurityMail(ctx) })
+	workers.Go(func() { accounts.RunSecurityMail(ctx) })
+	workers.Go(func() { accounts.RunSuspensionExpiry(ctx) })
 	workers.Go(func() { runFulfillment(ctx, services.shop) })
 	workers.Go(func() { runRenewals(ctx, services.shop) })
 	workers.Go(func() { services.cdn.RunACME(ctx, 15*time.Second) })

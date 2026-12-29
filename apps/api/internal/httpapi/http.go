@@ -121,6 +121,12 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "POST /api/v1/admin/auth/mfa", false, s.verifyStaff)
 		s.route(routes, "GET /api/v1/admin/me", true, s.profile)
 		s.route(routes, "DELETE /api/v1/admin/auth/sessions/{id}", true, s.logout)
+		s.route(routes, "GET /api/v1/admin/customers", true, customerStaff(s.adminCustomers))
+		s.route(routes, "GET /api/v1/admin/customers/{id}", true, customerStaff(s.adminCustomer))
+		s.route(routes, "PATCH /api/v1/admin/customers/{id}", true, customerStaff(s.customerChange("profile")))
+		s.route(routes, "POST /api/v1/admin/customers/{id}/suspensions", true, customerStaff(s.customerChange("suspend")))
+		s.route(routes, "POST /api/v1/admin/customers/{id}/resumptions", true, customerStaff(s.customerChange("resume")))
+		s.route(routes, "POST /api/v1/admin/customers/{id}/session-revocations", true, customerStaff(s.customerChange("revoke_sessions")))
 		s.route(routes, "GET /api/v1/admin/orders", true, s.adminOrders)
 		s.route(routes, "GET /api/v1/admin/payments", true, s.adminPayments)
 		s.route(routes, "GET /api/v1/admin/refunds", true, financeStaff(s.adminRefunds))
@@ -205,6 +211,7 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "GET /api/v1/me/sessions", true, s.customerSessions)
 		s.route(routes, "POST /api/v1/auth/sessions", false, s.login)
 		s.route(routes, "GET /api/v1/me", true, s.profile)
+		s.route(routes, "PATCH /api/v1/me", true, s.customerChange("profile"))
 		s.route(routes, "DELETE /api/v1/me/sessions/{id}", true, s.logout)
 		s.route(routes, "GET /api/v1/public/catalog", false, s.catalog)
 		s.route(routes, "GET /api/v1/organizations", true, s.organizations)
@@ -357,6 +364,12 @@ func classify(err error) problem {
 		return problem{503, "service_unavailable", "服务暂时不可用，请稍后重试"}
 	case errors.Is(err, identity.ErrThrottled):
 		return rateLimited
+	case errors.Is(err, identity.ErrStaleProfile):
+		return problem{412, "precondition_failed", "账户已更新，请刷新后重试"}
+	case errors.Is(err, identity.ErrCustomerMissing):
+		return problem{404, "not_found", "客户账户不存在"}
+	case errors.Is(err, identity.ErrCustomerForbidden):
+		return forbidden
 	case errors.Is(err, identity.ErrDenied):
 		return problem{401, "invalid_credentials", "身份信息或验证码无效"}
 	case errors.Is(err, identity.ErrInvalid), errors.Is(err, commerce.ErrInvalid), errors.Is(err, fleet.ErrInvalid):

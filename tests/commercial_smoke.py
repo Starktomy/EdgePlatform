@@ -92,3 +92,69 @@ def exercise_site_controls(a, operator, site):
     for action in ('prefetches', 'releases', 'rollbacks'):
         a.request(base + '/' + action, {}, want=400)
     print('OK  Customer and operator CDN observability, placement and DNS policy checks')
+
+
+def exercise_customer_ops(directory, console, browser, code, register, finance):
+    from secrets import token_urlsafe
+    from time import monotonic, sleep
+
+    operator = browser(console)
+    email = 'customers@example.test'
+    login = operator.request('/admin/auth/sessions', dict(
+        email=email, password=(directory / 'staff-password').read_text().strip()))
+    operator.request('/admin/auth/mfa', dict(challenge_id=login['challenge_id'], code=code(email, 'staff_mfa')))
+    assert operator.profile()['roles'] == ['customers']
+    base = '/admin/customers'
+    finance.request(base, want=403)
+    operator.request('/admin/orders', want=403)
+    operator.request('/admin/tickets', want=403)
+    email = 'security@example.test'
+    customer = register(email)
+    account = customer.profile()
+    path = base + '/' + account['id']
+    match = {'If-Match': '"' + account['revision'] + '"'}
+    customer.request('/me', dict(name='Customer'), method='PATCH', want=428)
+    customer.request('/me', dict(name='Customer'), method='PATCH', headers=match)
+    operator.request(path, dict(name='Conflict'), method='PATCH', headers=match, want=412)
+    found, = operator.request(base + '?search=security%40example.test')['items']
+    assert found['name'] == 'Customer' and found['id'] == account['id'] and found['active_sessions'] == 1
+
+    def current():
+        return {'If-Match': '"' + operator.request(path)['revision'] + '"'}
+
+    operator.request(path, dict(name='Updated'), method='PATCH', headers=current())
+    assert customer.profile()['name'] == 'Updated'
+    assert len(customer.request('/me/sessions')['items']) == 1
+    challenge = customer.request('/auth/email-challenges', dict(email=email, purpose='recover'))
+    deadline = monotonic() + 5
+    while True:
+        try:
+            proof = code(email, 'recover')
+            break
+        except StopIteration:
+            assert monotonic() < deadline
+            sleep(0.05)
+    password = token_urlsafe(24)
+    customer.request('/auth/recoveries', dict(challenge_id=challenge['resource_id'], code=proof, new_password=password))
+    customer.request('/me', want=401)
+    customer.request('/auth/sessions', dict(email=email, password=password))
+    credentials = dict(email=email, password=token_urlsafe(24))
+    customer.request('/me/password-changes', dict(old_password=password, new_password=credentials['password']))
+    customer.request('/me', want=401)
+    customer.request('/auth/sessions', credentials)
+    operator.request(path + '/session-revocations', dict(reason='Review'), headers=current())
+    customer.request('/me', want=401)
+    customer.request('/auth/sessions', credentials)
+    ver = current()
+    for _ in range(2):
+        operator.request(path + '/suspensions', dict(reason='Review'), headers=ver, key='hold')
+    assert operator.request(path)['state'] == 'suspended'
+    customer.request('/me', want=401)
+    customer.request('/auth/sessions', credentials, want=401)
+    operator.request(path + '/resumptions', dict(reason='Reviewed'), headers=current())
+    assert len(operator.request(path)['recent_actions']) == 5
+    customer.request('/auth/sessions', credentials)
+    customer.profile()
+    customer.logout()
+    operator.logout()
+    print('OK  Customer directory isolation, profile versions, recovery, staff revocation and suspension')

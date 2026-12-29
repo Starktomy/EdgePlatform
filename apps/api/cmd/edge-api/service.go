@@ -53,7 +53,7 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		flags.StringVar(&input, "input", "", "backup input")
 		flags.StringVar(&checksum, "sha256", "", "required backup SHA-256")
 	case "create-staff":
-		flags.StringVar(&role, "role", "", "finance, support, machine, cdn, proxy or network")
+		flags.StringVar(&role, "role", "", "finance, customers, support, machine, cdn, proxy or network")
 		flags.StringVar(&email, "email", "", "staff login")
 		flags.StringVar(&password, "password-file", "", "private staff password file")
 	case "keys":
@@ -132,12 +132,13 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 func createStaff(ctx context.Context, db *sql.DB, role, email, path string) error {
 	people := identity.New(db, nil, nil)
 	create := map[string]func(context.Context, string, string) error{
-		"machine": people.CreateMachineOperator,
-		"network": people.CreateNetworkOperator,
-		"finance": people.CreateStaff,
-		"support": people.CreateSupportOperator,
-		"proxy":   people.CreateProxyOperator,
-		"cdn":     people.CreateCDNOperator,
+		"machine":   people.CreateMachineOperator,
+		"network":   people.CreateNetworkOperator,
+		"finance":   people.CreateStaff,
+		"support":   people.CreateSupportOperator,
+		"customers": people.CreateCustomerOperator,
+		"proxy":     people.CreateProxyOperator,
+		"cdn":       people.CreateCDNOperator,
 	}[role]
 	if create == nil || email == "" || path == "" {
 		return errors.New("create-staff requires a valid --role, --email and --password-file")

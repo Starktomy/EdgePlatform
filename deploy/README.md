@@ -140,7 +140,7 @@ edge-api restore --config /etc/edge-restore/server.json \
 
 首次启动的副本会在 `settings_versions` 绑定两个站点的 `origin`，并在 `platform_key_versions` 初始化 `web`、`control`、`machine_ca` 各一个 `active` 版本。其他副本必须观察同一 active 集合，否则拒绝启动。监听地址和叶证书可以不同。运行中的副本持续把本地观察写入 `platform_key_observations`，并自动读取配置路径旁的 `.next` 暂存材料。请在启动第一台之前核对绑定内容。长期运行的 `serve` 从文件加载密钥，开发环境变量不会覆盖这些文件。服务不会自动建表、预置员工和套餐或启用模拟支付。
 
-在一台机器上为每位操作员单独创建员工账号。可选角色为 `machine`、`network`、`cdn`、`proxy`、`finance`、`support`。网络计划的提交者和两名审批人使用三个独立账号。下例先将本次员工密码通过受控方式写入 `/run/edge-staff/password`，目录归 `edge-api` 且权限为 `0700`，文件归该账号且权限为 `0400`。密码至少 12 个字符且不超过 72 个 UTF-8 字节。创建后清理该文件。
+在一台机器上为每位操作员单独创建员工账号。可选角色为 `machine`、`network`、`cdn`、`proxy`、`finance`、`customers`、`support`。网络计划的提交者和两名审批人使用三个独立账号。下例先将本次员工密码通过受控方式写入 `/run/edge-staff/password`，目录归 `edge-api` 且权限为 `0700`，文件归该账号且权限为 `0400`。密码至少 12 个字符且不超过 72 个 UTF-8 字节。创建后清理该文件。
 
 ~~~bash
 runuser -u edge-api -- /opt/edge-api/current/edge-api create-staff \
@@ -257,7 +257,9 @@ edge-node run --state /var/lib/edge-node
 
 ## 滚动更新与回退
 
-**当前数据库版本为 012。** 迁移 `012_customer_security_mail.sql` 增加找回密码、改密提醒邮件队列和会话索引。各副本共用网站密钥，独立领取邮件并通过配置的 TLS 中继发送。找回码有效期 5 分钟，同一邮箱每个自然分钟最多申请一次，每个验证码最多试错 5 次。更换网站密钥会使旧验证码失效。队列只保存校验摘要，发送失败可由另一副本重试。中继接收后进程崩溃可能重复发信，验证码只能使用一次。可用 `SELECT purpose,state,COUNT(*) FROM customer_security_mail GROUP BY purpose,state` 监测积压和失败。
+**当前数据库版本为 013。** 迁移 `013_customer_operations.sql` 为账户增加资料版本、暂停截止时间和变更记录。通过 `edge-api create-staff --role customers` 分配独立客户管理员，已有员工权限保持不变。各副本每 10 秒检查一次到期暂停，每次最多恢复 100 个账户。恢复后必须重新登录。
+
+迁移 `012_customer_security_mail.sql` 增加找回密码、改密提醒邮件队列和会话索引。各副本共用网站密钥，独立领取邮件并通过配置的 TLS 中继发送。找回码有效期 5 分钟，同一邮箱每个自然分钟最多申请一次，每个验证码最多试错 5 次。更换网站密钥会使旧验证码失效。队列只保存校验摘要，发送失败可由另一副本重试。中继接收后进程崩溃可能重复发信，验证码只能使用一次。可用 `SELECT purpose,state,COUNT(*) FROM customer_security_mail GROUP BY purpose,state` 监测积压和失败。
 
 迁移 `011_proxy_grant_returns.sql` 记录代理额度归还凭据。先升级数据库和所有 EdgeAPI 副本，再更新代理进程，以免旧版 API 隔离额度归还批次。缺少凭据的历史预留额度会继续保留。
 
