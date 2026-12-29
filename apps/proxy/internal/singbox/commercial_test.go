@@ -11,6 +11,7 @@ import (
 	"edge.local/platform/apps/proxy/internal/limits"
 	"github.com/sagernet/sing-box/adapter"
 	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
 )
 
 func TestTrackerEnforcesPerAccountConnectionAndDeviceLimits(t *testing.T) {
@@ -145,5 +146,17 @@ func TestFinalUsageSurvivesRuntimeExpiryAndRetry(t *testing.T) {
 	retry := r.TakeUsage()
 	if len(retry) != 1 || retry[0] != batch[0] || len(r.TakeUsage()) != 0 {
 		t.Fatal("retry changed the grant or counted the same usage twice")
+	}
+}
+
+type framedPacket struct{ N.PacketConn }
+
+func (framedPacket) FrontHeadroom() int { return 44 }
+func (framedPacket) RearHeadroom() int  { return 12 }
+
+func TestTrackedPacketPreservesFramingSpace(t *testing.T) {
+	packet := &trackedUDP{PacketConn: framedPacket{}}
+	if N.CalculateFrontHeadroom(packet) != 44 || N.CalculateRearHeadroom(packet) != 12 {
+		t.Fatal("UDP tracker hid the protocol framing size")
 	}
 }

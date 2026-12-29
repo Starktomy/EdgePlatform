@@ -319,6 +319,12 @@ func (c *trackedTCP) Close() error {
 	return nil
 }
 
+// The packet copier allocates room for framing before passing the buffer
+// through accounting. Preserve the full nested protocol overhead without
+// making the accounting wrapper replaceable.
+func (c *trackedUDP) FrontHeadroom() int { return N.CalculateFrontHeadroom(c.PacketConn) }
+func (c *trackedUDP) RearHeadroom() int  { return N.CalculateRearHeadroom(c.PacketConn) }
+
 func (c *trackedUDP) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 	destination, err := c.PacketConn.ReadPacket(buffer)
 	if err != nil {
