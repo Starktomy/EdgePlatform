@@ -9,11 +9,44 @@ import (
 
 func networkStaff(fn operation) operation {
 	return func(r *request) (any, error) {
-		if !slices.Contains(r.principal.Roles, "network") {
+		if !slices.Contains(r.principal.Roles, "network") && !slices.Contains(r.principal.Roles, "superadmin") {
 			return nil, forbidden
 		}
 		return fn(r)
 	}
+}
+
+func (s *server) bgpApprovalPolicy(r *request) (any, error) {
+	policy, err := s.Routing.ApprovalPolicy(r.Context(), r.principal.ID)
+	if err == nil {
+		r.w.Header().Set("ETag", revisionTag(policy.Revision))
+	}
+	return policy, err
+}
+
+func (s *server) bgpSetApprovalPolicy(r *request) (any, error) {
+	if !slices.Contains(r.principal.Roles, "superadmin") {
+		return nil, forbidden
+	}
+	revision, err := requiredRevision(r, routing.ErrPolicyRevision)
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		Required *bool `json:"required"`
+	}
+	if err = decode(r, &body); err != nil {
+		return nil, err
+	}
+	if body.Required == nil {
+		return nil, invalid
+	}
+	policy, err := s.Routing.SetApprovalPolicy(routing.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.Header.Get("Idempotency-Key"), revision, *body.Required)
+	if err == nil {
+		r.w.Header().Set("ETag", revisionTag(policy.Revision))
+	}
+	return policy, err
 }
 
 func (s *server) bgpPeers(r *request) (any, error) {

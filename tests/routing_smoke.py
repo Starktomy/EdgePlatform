@@ -13,11 +13,19 @@ def exercise_routing(directory, console, browser, code):
             "email": email, "password": (directory / "staff-password").read_text().strip()})
         b.request("/admin/auth/mfa", {
             "challenge_id": login["challenge_id"], "code": code(email, "staff_mfa")})
-        assert b.profile()["roles"] == ["network"]
+        assert b.profile()["roles"] == ["superadmin" if name == "superadmin" else "network"]
         return b
 
     author, first, second = (staff(name) for name in ("network", "reviewer-one", "reviewer-two"))
     base = "/admin/bgp"
+    admin = staff("superadmin")
+    policy = base + "/approval-policy"
+    assert author.request(policy) == dict(required=True, revision="1", can_manage=False, can_publish_directly=False)
+    assert admin.request(policy) == dict(required=True, revision="1", can_manage=True, can_publish_directly=True)
+    version = {"If-Match": '"1"'}
+    first.request(policy, {"required": False}, headers=version, method="PUT", want=403)
+    admin.request(policy, {"required": False}, method="PUT", want=428)
+    admin.request(policy, {}, headers=version, method="PUT", want=400)
     author.request(base + "/machines")
     assert author.request(base + "/topology")["links"] == []
     org = secrets.token_hex(16)
@@ -71,6 +79,22 @@ def exercise_routing(directory, console, browser, code):
                     f"UPDATE change_sets SET state='committed' WHERE id=UNHEX('{standalone['id']}')")
     rollback = first.request(path + "/rollbacks", {"target_revision": "1", "reason": "restore"})
     assert rollback["state"] == "planned" and rollback["approval_count"] == 0
-    for operator in (author, first, second):
+    pair = base + "/changes/" + link["left"]["change_id"] + "/releases"
+    body = dict(digest=link["left"]["digest"], peer_digests={link["right"]["change_id"]: link["right"]["digest"]})
+    author.request(pair, body, want=409)
+    changed = admin.request(policy, {"required": False}, headers=version, method="PUT")
+    assert changed["revision"] == "2" and not changed["required"]
+    assert author.request(policy)["can_publish_directly"]
+    admin.request(policy, {"required": True}, headers=version, method="PUT", want=412)
+    author.request(pair, {"digest": body["digest"]}, want=409)
+    bad = dict(body, peer_digests={link["right"]["change_id"]: "0" * 64})
+    author.request(pair, bad, want=409)
+    assert len(author.request(pair, body)["members"]) == 2
+    settings = admin.request(policy, {"required": True}, method="PUT", headers={"If-Match": '"2"'})
+    assert settings["required"] and settings["revision"] == "3"
+    restore = base + "/changes/" + rollback["id"] + "/releases"
+    first.request(restore, {"digest": rollback["digest"]}, want=409)
+    assert admin.request(restore, {"digest": rollback["digest"]})["pending"]
+    for operator in (author, first, second, admin):
         operator.logout()
-    print("OK  Routing inventory, paired drafts, preview, two approvals, release and simulated rollback")
+    print("OK  Routing approvals, policy revision, direct pair release and superadmin rollback")

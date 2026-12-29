@@ -30,7 +30,7 @@
   "cache_job_targets":{"":["running"],"running":["completed","failed"]},
   "jobs":{"":["queued"],"queued":["running","cancelled"],"running":["verifying","rolling_back","failed"],"verifying":["committing","rolling_back"],"committing":["completed","commit_pending"],"commit_pending":["committing"],"rolling_back":["rolled_back","rollback_pending"],"rollback_pending":["rolling_back"]},
   "operations":{"":["pending"],"pending":["dispatched","superseded"],"dispatched":["received","verified","failed","superseded"],"received":["verified","failed"],"verified":["acknowledged"],"failed":["acknowledged"]},
-  "change_sets":{"":["draft"],"draft":["planned","discarded"],"planned":["approved","rejected","expired"],"approved":["released","expired"],"released":["committed","rolled_back","failed"]},
+  "change_sets":{"":["draft"],"draft":["planned","discarded"],"planned":["approved","released","rejected","expired"],"approved":["released","expired"],"released":["committed","rolled_back","failed"]},
   "route_observations":{"":["idle","connect","active","opensent","openconfirm","established","down","unknown"]},
   "tickets":{"":["open"],"open":["waiting_customer","waiting_staff","closed"],"waiting_customer":["waiting_staff","closed"],"waiting_staff":["waiting_customer","closed"]},
   "deliveries":{"":["pending"],"pending":["sending","cancelled"],"sending":["sent","retry","dead"],"retry":["sending","dead"]},

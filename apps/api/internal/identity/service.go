@@ -149,6 +149,13 @@ func (s *Service) CreateProxyOperator(ctx context.Context, email, password strin
 	return s.createStaff(ctx, email, password, "proxy")
 }
 
+// CreateSuperadmin is only exposed by trusted staff provisioning. The special
+// grant controls network review policy and direct network releases. Unrelated
+// product scopes continue to require their own explicit grants.
+func (s *Service) CreateSuperadmin(ctx context.Context, email, password string) error {
+	return s.createStaff(ctx, email, password, "superadmin")
+}
+
 // CreateNetworkOperator grants the narrow BGP planning and release role. It
 // does not include finance, proxy, or CDN operator permissions.
 func (s *Service) CreateNetworkOperator(ctx context.Context, email, password string) error {

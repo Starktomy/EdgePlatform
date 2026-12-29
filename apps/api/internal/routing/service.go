@@ -31,7 +31,7 @@ var (
 )
 
 const (
-	roleNetwork     = "network"
+	roleSuperadmin  = "superadmin"
 	maxPlanPeers    = 64
 	maxPeerPrefixes = 4096
 )
@@ -312,17 +312,29 @@ func (s *Service) begin(ctx context.Context, readOnly bool) (*sql.Tx, error) {
 }
 
 func authorizeNetwork(ctx context.Context, tx *sql.Tx, actor string) error {
-	if !validID(actor) {
-		return ErrDenied
-	}
-	var ok int
-	err := tx.QueryRowContext(ctx, `SELECT 1 FROM staff_roles r JOIN identities i ON i.id=r.identity_id AND i.audience=r.audience
- WHERE r.identity_id=UNHEX(?) AND r.audience='staff' AND r.role_key=? AND r.scope_id=UNHEX(REPEAT('00',16))
- AND i.state='active' AND (r.valid_until IS NULL OR r.valid_until>UTC_TIMESTAMP(6))`, actor, roleNetwork).Scan(&ok)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrDenied
-	}
+	_, err := networkGrant(ctx, tx, actor, false)
 	return err
+}
+
+// Read the live, platform-wide grant. Never infer administrator authority
+// from an HTTP flag, the number of other grants, or the plan's author.
+func networkGrant(ctx context.Context, tx *sql.Tx, actor string, lock bool) (bool, error) {
+	if !validID(actor) {
+		return false, ErrDenied
+	}
+	query := `SELECT r.role_key FROM staff_roles r JOIN identities i ON i.id=r.identity_id AND i.audience=r.audience
+ WHERE r.identity_id=UNHEX(?) AND r.audience='staff' AND r.role_key IN ('network','superadmin') AND r.scope_id=UNHEX(REPEAT('00',16))
+ AND i.state='active' AND (r.valid_until IS NULL OR r.valid_until>UTC_TIMESTAMP(6))
+ ORDER BY (r.role_key='superadmin') DESC LIMIT 1`
+	if lock {
+		query += " LOCK IN SHARE MODE"
+	}
+	var role string
+	err := tx.QueryRowContext(ctx, query, actor).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrDenied
+	}
+	return role == roleSuperadmin, err
 }
 
 func isDuplicate(err error) bool {

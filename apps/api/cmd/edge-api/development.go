@@ -66,6 +66,9 @@ func seedDevelopment(ctx context.Context, db *sql.DB, dir string) error {
 	if err := staff.CreateProxyOperator(ctx, "proxy@example.test", strings.TrimSpace(string(password))); err != nil {
 		return fmt.Errorf("create proxy operator: %w", err)
 	}
+	if err := staff.CreateSuperadmin(ctx, "superadmin@example.test", strings.TrimSpace(string(password))); err != nil {
+		return fmt.Errorf("create development superadmin: %w", err)
+	}
 	for _, email := range []string{"network@example.test", "reviewer-one@example.test", "reviewer-two@example.test"} {
 		if err := staff.CreateNetworkOperator(ctx, email, strings.TrimSpace(string(password))); err != nil {
 			return fmt.Errorf("create network operator: %w", err)

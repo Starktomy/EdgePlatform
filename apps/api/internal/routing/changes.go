@@ -329,7 +329,7 @@ const activeNetworkApprovals = `SELECT COUNT(DISTINCT a.reviewer_id)
  FROM change_approvals a JOIN identities i ON i.id=a.reviewer_id AND i.audience=a.audience
  JOIN staff_roles r ON r.identity_id=i.id AND r.audience=i.audience
  WHERE a.audience='staff' AND a.decision='approve' AND i.state='active'
- AND r.role_key='network' AND r.scope_id=UNHEX(REPEAT('00',16))
+ AND r.role_key IN ('network','superadmin') AND r.scope_id=UNHEX(REPEAT('00',16))
  AND (r.valid_until IS NULL OR r.valid_until>UTC_TIMESTAMP(6))`
 
 func lockedApprovalCount(ctx context.Context, tx *sql.Tx, changeID string, digest, author []byte) (uint32, error) {

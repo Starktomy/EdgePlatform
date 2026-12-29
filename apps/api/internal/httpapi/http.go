@@ -194,6 +194,8 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "POST /api/v1/admin/tickets/{id}/closures", true, supportStaff(s.adminCloseTicket))
 		}
 		if s.Routing != nil {
+			s.route(routes, "GET /api/v1/admin/bgp/approval-policy", true, networkStaff(s.bgpApprovalPolicy))
+			s.route(routes, "PUT /api/v1/admin/bgp/approval-policy", true, networkStaff(s.bgpSetApprovalPolicy))
 			s.route(routes, "GET /api/v1/admin/bgp/machines", true, networkStaff(s.bgpMachines))
 			s.route(routes, "GET /api/v1/admin/bgp/peers", true, networkStaff(s.bgpPeers))
 			s.route(routes, "GET /api/v1/admin/bgp/routes", true, networkStaff(s.bgpRoutes))
@@ -434,8 +436,10 @@ func classify(err error) problem {
 		return problem{412, "precondition_failed", "站点版本条件不匹配"}
 	case errors.Is(err, proxycontrol.ErrPolicyRevision):
 		return problem{412, "precondition_failed", "访问策略已被更新，请刷新后重试"}
+	case errors.Is(err, routing.ErrPolicyRevision):
+		return problem{412, "precondition_failed", "审批设置已更新，请刷新后重试"}
 	case errors.Is(err, routing.ErrLinkedRollback):
-		return problem{409, "linked_rollback_required", "回滚涉及 WireGuard 链路，请创建双端草案并重新审批"}
+		return problem{409, "linked_rollback_required", "回滚涉及 WireGuard 链路，请创建双端草案并协同发布"}
 	case errors.Is(err, cdn.ErrConflict), errors.Is(err, routing.ErrConflict):
 		return problem{409, "conflict", "记录已存在或请求冲突"}
 	case errors.Is(err, proxycontrol.ErrRevisionExhausted), errors.Is(err, subscription.ErrConflict), errors.Is(err, provision.ErrConflict), errors.Is(err, tenancy.ErrConflict), errors.Is(err, support.ErrConflict):

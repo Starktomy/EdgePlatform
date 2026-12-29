@@ -22,8 +22,8 @@ type LinkedRollback struct {
 	Changes []Change `json:"changes"`
 }
 
-// PublishLinkedRelease activates the complete approved WireGuard peer set in
-// one database transaction. If any member lacks approval, expired, or changed
+// PublishLinkedRelease activates the complete WireGuard peer set in
+// one database transaction. If any member lacks required approval, expired, or changed
 // after review, no member is released.
 func (s *Service) PublishLinkedRelease(ctx context.Context, actor, key, changeID, digest string,
 	peerDigests map[string]string, ttl time.Duration) (LinkedRelease, error) {
@@ -47,7 +47,8 @@ func (s *Service) PublishLinkedRelease(ctx context.Context, actor, key, changeID
 		return LinkedRelease{}, err
 	}
 	defer tx.Rollback()
-	if err = authorizeNetwork(ctx, tx, actor); err != nil {
+	policy, err := releasePolicy(ctx, tx, actor)
+	if err != nil {
 		return LinkedRelease{}, err
 	}
 	// Traverse the entire connected component. Starting from a leaf must not
@@ -96,7 +97,7 @@ func (s *Service) PublishLinkedRelease(ctx context.Context, actor, key, changeID
 	members := make([]ReleaseStatus, 0, len(ids))
 	for _, id := range ids {
 		status, publishErr := s.publishReleaseTx(ctx, tx, actor, key, id,
-			ReleaseInput{Digest: digests[id], ExpiresInSeconds: uint32(ttl / time.Second)}, true)
+			ReleaseInput{Digest: digests[id], ExpiresInSeconds: uint32(ttl / time.Second)}, true, policy)
 		if publishErr != nil {
 			if errors.Is(publishErr, ErrConflict) && len(ids) > 1 {
 				return LinkedRelease{}, ErrConflict
@@ -112,8 +113,8 @@ func (s *Service) PublishLinkedRelease(ctx context.Context, actor, key, changeID
 }
 
 // RollbackLinked creates the complete replacement peer set and binds it to a
-// fresh WireGuard link in one transaction. Reviewers still approve both new
-// drafts and publish them together through PublishLinkedRelease.
+// fresh WireGuard link in one transaction. Both new drafts follow the active review policy
+// when published together through PublishLinkedRelease.
 func (s *Service) RollbackLinked(ctx context.Context, actor, key, changeID, targetRevision, peerChangeID,
 	peerTargetRevision, reason string, ttl time.Duration) (LinkedRollback, error) {
 	if !validID(actor) || !validKey(key) || !validID(changeID) || !validID(peerChangeID) || changeID == peerChangeID ||

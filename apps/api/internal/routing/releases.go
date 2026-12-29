@@ -54,7 +54,11 @@ func (s *Service) PublishRelease(ctx context.Context, actor, key, changeID strin
 		return ReleaseStatus{}, err
 	}
 	defer tx.Rollback()
-	status, err := s.publishReleaseTx(ctx, tx, actor, key, changeID, input, false)
+	policy, err := releasePolicy(ctx, tx, actor)
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	status, err := s.publishReleaseTx(ctx, tx, actor, key, changeID, input, false, policy)
 	if err != nil {
 		return ReleaseStatus{}, err
 	}
@@ -64,7 +68,7 @@ func (s *Service) PublishRelease(ctx context.Context, actor, key, changeID strin
 	return status, nil
 }
 
-func (s *Service) publishReleaseTx(ctx context.Context, tx *sql.Tx, actor, key, changeID string, input ReleaseInput, coordinated bool) (ReleaseStatus, error) {
+func (s *Service) publishReleaseTx(ctx context.Context, tx *sql.Tx, actor, key, changeID string, input ReleaseInput, coordinated bool, policy ApprovalPolicy) (ReleaseStatus, error) {
 	if !validID(actor) || !validKey(key) || !validID(changeID) || !validDigest(input.Digest) {
 		return ReleaseStatus{}, ErrInvalid
 	}
@@ -74,9 +78,6 @@ func (s *Service) publishReleaseTx(ctx context.Context, tx *sql.Tx, actor, key, 
 	}
 	if ttl < minReleaseTTL || ttl > maxReleaseTTL {
 		return ReleaseStatus{}, ErrInvalid
-	}
-	if err := authorizeNetwork(ctx, tx, actor); err != nil {
-		return ReleaseStatus{}, err
 	}
 	var author, digest []byte
 	var state string
@@ -105,15 +106,26 @@ func (s *Service) publishReleaseTx(ctx context.Context, tx *sql.Tx, actor, key, 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return ReleaseStatus{}, err
 	}
-	if state != "approved" || expired || !bytes.Equal(digest, mustHex(input.Digest)) || bytes.Equal(author, mustHex(actor)) {
+	if (state != "approved" && state != "planned") || expired || !bytes.Equal(digest, mustHex(input.Digest)) {
 		return ReleaseStatus{}, ErrConflict
 	}
-	approvals, err := lockedApprovalCount(ctx, tx, changeID, digest, author)
-	if err != nil {
-		return ReleaseStatus{}, err
-	}
-	if approvals < 2 {
-		return ReleaseStatus{}, ErrConflict
+	action := "routing.release.publish"
+	switch {
+	case policy.CanManage:
+		action = "routing.release.superadmin"
+	case !policy.Required:
+		action = "routing.release.direct"
+	default:
+		if state != "approved" || bytes.Equal(author, mustHex(actor)) {
+			return ReleaseStatus{}, ErrConflict
+		}
+		approvals, err := lockedApprovalCount(ctx, tx, changeID, digest, author)
+		if err != nil {
+			return ReleaseStatus{}, err
+		}
+		if approvals < 2 {
+			return ReleaseStatus{}, ErrConflict
+		}
 	}
 	var planID, machine, assignment []byte
 	var revision uint64
@@ -144,12 +156,13 @@ func (s *Service) publishReleaseTx(ctx context.Context, tx *sql.Tx, actor, key, 
 	if len(plan.Links) > 0 && !coordinated {
 		return ReleaseStatus{}, ErrConflict
 	}
-	// Avoid activating half of a link while its peer is still awaiting review.
+	// Every member also passes its own digest, lifecycle and policy check
+	// in this transaction. A direct release may start with linked drafts.
 	var blocked int
 	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM wireguard_ends l
  JOIN wireguard_ends r ON r.link_id=l.link_id AND r.plan_id<>l.plan_id
  JOIN routing_plan_specs ps ON ps.plan_id=r.plan_id JOIN change_sets c ON c.id=ps.change_id
- WHERE l.plan_id=? AND NOT (c.state IN ('released','committed') OR (c.state='approved' AND c.expires_at>UTC_TIMESTAMP(6)))`, planID).Scan(&blocked); err != nil {
+ WHERE l.plan_id=? AND NOT (c.state IN ('released','committed') OR ((c.state='approved' OR (? AND c.state='planned')) AND c.expires_at>UTC_TIMESTAMP(6)))`, planID, policy.CanPublishDirectly).Scan(&blocked); err != nil {
 		return ReleaseStatus{}, err
 	}
 	if blocked != 0 {
@@ -195,8 +208,12 @@ func (s *Service) publishReleaseTx(ctx context.Context, tx *sql.Tx, actor, key, 
 	if err = requireOne(result); err != nil {
 		return ReleaseStatus{}, err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE change_sets SET state='released' WHERE id=UNHEX(?) AND state='approved'`, changeID)
+	result, err = tx.ExecContext(ctx, `UPDATE change_sets SET state='released' WHERE id=UNHEX(?) AND state=?
+ AND expires_at>UTC_TIMESTAMP(6)`, changeID, state)
 	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	if err = requireOne(result); err != nil {
 		return ReleaseStatus{}, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO idempotency_keys(id,actor_id,scope_id,action_key,client_key,request_digest,result_ref,expires_at)
@@ -206,10 +223,12 @@ func (s *Service) publishReleaseTx(ctx context.Context, tx *sql.Tx, actor, key, 
 		return ReleaseStatus{}, err
 	}
 	var org []byte
-	_ = tx.QueryRowContext(ctx, `SELECT org_id FROM machines WHERE id=?`, machine).Scan(&org)
+	if err = tx.QueryRowContext(ctx, `SELECT org_id FROM machines WHERE id=?`, machine).Scan(&org); err != nil {
+		return ReleaseStatus{}, err
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO platform_audit(id,org_id,principal,action,resource_id,request_id,after_digest,recorded_at)
- VALUES(?,?,?,'routing.release.publish',?,?,?,UTC_TIMESTAMP(6))`,
-		mustRandomID(), org, actor, operationID, requestID(ctx), contentDigest[:])
+ VALUES(?,?,?,?,?,?,?,UTC_TIMESTAMP(6))`,
+		mustRandomID(), org, actor, action, operationID, requestID(ctx), contentDigest[:])
 	if err != nil {
 		return ReleaseStatus{}, err
 	}
@@ -532,7 +551,7 @@ func (s *Service) ListReleases(ctx context.Context, actor, machineID string) ([]
 	return out, rows.Err()
 }
 
-// Rollback starts a new two-person change from a prior immutable plan
+// Rollback starts a new change from a prior immutable plan
 // revision. It never reuses an old signature or an expired sealed artifact.
 func (s *Service) Rollback(ctx context.Context, actor, key, changeID, targetRevision, reason string, ttl time.Duration) (Change, error) {
 	if !validID(actor) || !validKey(key) || !validID(changeID) || targetRevision == "" || len(targetRevision) > 20 ||

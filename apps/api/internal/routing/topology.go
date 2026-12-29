@@ -200,14 +200,15 @@ func (s *Service) CreateLink(ctx context.Context, actor string, input LinkInput)
 		return Link{}, err
 	}
 	defer tx.Rollback()
-	if err = authorizeNetwork(ctx, tx, actor); err != nil {
-		return Link{}, err
-	}
-	leftMachine, err := draftLinkPlan(ctx, tx, leftPlan, actor)
+	admin, err := networkGrant(ctx, tx, actor, true)
 	if err != nil {
 		return Link{}, err
 	}
-	rightMachine, err := draftLinkPlan(ctx, tx, rightPlan, actor)
+	leftMachine, err := draftLinkPlan(ctx, tx, leftPlan, actor, admin)
+	if err != nil {
+		return Link{}, err
+	}
+	rightMachine, err := draftLinkPlan(ctx, tx, rightPlan, actor, admin)
 	if err != nil {
 		return Link{}, err
 	}
@@ -309,7 +310,7 @@ func parseLinkAddr(raw string) (netip.Addr, error) {
 	return addr, nil
 }
 
-func draftLinkPlan(ctx context.Context, tx *sql.Tx, plan []byte, actor string) ([]byte, error) {
+func draftLinkPlan(ctx context.Context, tx *sql.Tx, plan []byte, actor string, admin bool) ([]byte, error) {
 	var machine []byte
 	var enabled, bgp bool
 	var state string
@@ -317,7 +318,7 @@ func draftLinkPlan(ctx context.Context, tx *sql.Tx, plan []byte, actor string) (
 	err := tx.QueryRowContext(ctx, `SELECT ps.machine_id,p.enabled,p.bgp_enabled,c.state,
  (SELECT COUNT(DISTINCT a.reviewer_id) FROM change_approvals a WHERE a.change_id=c.id AND a.decision='approve' AND a.reviewer_id<>c.author_id)
  FROM router_plans p JOIN routing_plan_specs ps ON ps.plan_id=p.id JOIN change_sets c ON c.id=ps.change_id
- WHERE p.id=? AND c.author_id=UNHEX(?) AND c.expires_at>UTC_TIMESTAMP(6) FOR UPDATE`, plan, actor).Scan(&machine, &enabled, &bgp, &state, &approvals)
+ WHERE p.id=? AND (? OR c.author_id=UNHEX(?)) AND c.expires_at>UTC_TIMESTAMP(6) FOR UPDATE`, plan, admin, actor).Scan(&machine, &enabled, &bgp, &state, &approvals)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

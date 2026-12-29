@@ -19165,6 +19165,144 @@
         ],
         "x-implementation": "local"
       }
+    },
+    "/api/v1/admin/bgp/approval-policy": {
+      "get": {
+        "operationId": "get_api_v1_admin_bgp_approval_policy",
+        "tags": [
+          "网络"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.network.read",
+        "x-reserved": false,
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingApprovalPolicy"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "带双引号的审批设置版本号"
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-implementation": "local"
+      },
+      "put": {
+        "operationId": "put_api_v1_admin_bgp_approval_policy",
+        "tags": [
+          "网络"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.network.manage_approval",
+        "x-reserved": false,
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutingApprovalPolicy"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "带双引号的审批设置版本号"
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-implementation": "local",
+        "description": "仅全局 superadmin 可以更改。适用于下一次发布，包含未发布的已有计划。",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "required": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "required"
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -28373,6 +28511,32 @@
           "max_devices",
           "rate_bps",
           "sources"
+        ]
+      },
+      "RoutingApprovalPolicy": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "required": {
+            "type": "boolean",
+            "description": "普通网络管理员发布是否需要两名独立审批人，默认开启"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "can_manage": {
+            "type": "boolean"
+          },
+          "can_publish_directly": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "required",
+          "revision",
+          "can_manage",
+          "can_publish_directly"
         ]
       }
     },
