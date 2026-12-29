@@ -145,6 +145,13 @@ func (w *Worker) restore() error {
 	if err != nil {
 		return err
 	}
+	// A verified snapshot is written only after the local grant ledger.
+	// Losing the latter must never restore the original issued amount.
+	for _, plan := range cfg.quotaPlans {
+		if !w.quotaLedger.inherited[plan.id] {
+			return errInvalid
+		}
+	}
 	if cfg.singbox != nil {
 		if cp.SingboxGenerations == nil {
 			return errInvalid

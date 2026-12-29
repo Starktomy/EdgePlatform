@@ -281,9 +281,9 @@ func randomBytes(n int) []byte {
 	return raw
 }
 
-// captureUsageLocked snapshots counters for the active assignment. The caller
+// captureTrafficLocked snapshots counters for the active assignment. The caller
 // holds Worker.mu so the target and sing-box runtime cannot change beneath it.
-func (w *Worker) captureUsageLocked(now time.Time) error {
+func (w *Worker) captureTrafficLocked(now time.Time) error {
 	if w.usage == nil || w.result == nil {
 		return nil
 	}
@@ -315,7 +315,7 @@ func (w *Worker) captureUsageLocked(now time.Time) error {
 	}
 	to := now.UTC()
 	from := w.usage.windowStart.UTC()
-	if !to.After(from) {
+	if to.UnixMilli() <= from.UnixMilli() {
 		to = from.Add(time.Millisecond)
 	}
 	keys := make([]usageKey, 0, len(values))
@@ -333,10 +333,16 @@ func (w *Worker) captureUsageLocked(now time.Time) error {
 		if quantity == 0 {
 			continue
 		}
+		var period []byte
+		if w.quotaLedger != nil {
+			if id, ok := settingsID(w.quotaLedger.grants[key.grant].Period); ok {
+				period = id[:]
+			}
+		}
 		lines = append(lines, &control.UsageLine{
 			PrincipalId: key.principal[:], CredentialId: key.credential[:],
 			CredentialGeneration: key.generation, EntitlementId: key.entitlement[:],
-			QuotaGrantId: key.grant[:], ResourceId: target.GetAssignmentId(), Metric: "proxy_transfer",
+			QuotaGrantId: key.grant[:], PeriodId: period, ResourceId: target.GetAssignmentId(), Metric: "proxy_transfer",
 			UploadBytes: value[0], DownloadBytes: value[1], Quantity: quantity,
 		})
 	}

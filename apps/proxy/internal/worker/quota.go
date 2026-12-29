@@ -28,6 +28,7 @@ type quotaRecord struct {
 	Period      string `json:"period"`
 	Remaining   uint64 `json:"remaining"`
 	UpdatedAt   int64  `json:"updated_at"`
+	SealedUntil int64  `json:"sealed_until,omitempty"`
 }
 
 type quotaDocument struct {
@@ -43,6 +44,8 @@ type quotaGrantPlan struct {
 	period      [16]byte
 	remaining   uint64
 	until       int64
+	recovered   bool
+	sealed      bool
 }
 
 // quotaLedger persists the locally observed remaining allowance for each grant.
@@ -58,11 +61,13 @@ type quotaLedger struct {
 	sequence          uint64
 	grants            map[[16]byte]quotaRecord
 	pendingDeductions map[[16]byte]uint64
+	inherited         map[[16]byte]bool
 }
 
 func newQuotaLedger(dir string, usage *usageStore, now time.Time) (*quotaLedger, error) {
 	ledger := &quotaLedger{
 		dir:               dir,
+		inherited:         make(map[[16]byte]bool),
 		grants:            make(map[[16]byte]quotaRecord),
 		pendingDeductions: make(map[[16]byte]uint64),
 	}
@@ -93,7 +98,7 @@ func newQuotaLedger(dir string, usage *usageStore, now time.Time) (*quotaLedger,
 		ledger.sequence = document.Sequence
 		for rawID, record := range document.Grants {
 			id, ok := settingsID(rawID)
-			if !ok || id == ([16]byte{}) || record.UpdatedAt <= 0 {
+			if !ok || id == ([16]byte{}) || record.UpdatedAt <= 0 || record.SealedUntil < 0 {
 				return nil, errInvalid
 			}
 			entitlement, ok := settingsID(record.Entitlement)
@@ -105,6 +110,7 @@ func newQuotaLedger(dir string, usage *usageStore, now time.Time) (*quotaLedger,
 				return nil, errInvalid
 			}
 			ledger.grants[id] = record
+			ledger.inherited[id] = true
 		}
 	}
 	if usage != nil {
@@ -171,6 +177,7 @@ func (l *quotaLedger) prepare(grants []*access.Grant) ([]quotaGrantPlan, error) 
 		seenID[plan.id], seenScope[scope] = true, true
 		plan.remaining, plan.until = grant.ReservedUnits, grant.ValidUntilMs
 		if record, ok := l.grants[plan.id]; ok {
+			plan.recovered, plan.sealed = l.inherited[plan.id], record.SealedUntil >= plan.until
 			entitlement, valid := settingsID(record.Entitlement)
 			if !valid || entitlement != plan.entitlement {
 				return nil, errStale
@@ -186,6 +193,9 @@ func (l *quotaLedger) prepare(grants []*access.Grant) ([]quotaGrantPlan, error) 
 			plan.remaining = 0
 		} else {
 			plan.remaining -= deduction
+		}
+		if _, pending := l.pendingDeductions[plan.id]; pending {
+			plan.recovered = true
 		}
 		plans = append(plans, plan)
 	}
@@ -224,9 +234,16 @@ func (w *Worker) commitQuotasLocked(cfg *configuration, now time.Time) error {
 			return errInvalid
 		}
 		limit.Install(plan.remaining, plan.until)
+		if plan.sealed {
+			limit.Seal(plan.until, time.UnixMilli(plan.until))
+		}
 		w.quotas[plan.id] = limit
 	}
-	return w.quotaLedger.commitPlans(cfg.quotaPlans, w.currentQuotaLimitsLocked(), w.usage.epoch, w.usage.persistedSequence(), now)
+	if err := w.quotaLedger.commitPlans(cfg.quotaPlans, w.currentQuotaLimitsLocked(), w.usage.epoch, w.usage.persistedSequence(), now); err != nil {
+		return err
+	}
+	w.trackReturnsLocked(cfg.quotaPlans)
+	return nil
 }
 
 func (l *quotaLedger) commitPlans(plans []quotaGrantPlan, limits map[[16]byte]uint64, epoch []byte, sequence uint64, now time.Time) error {
@@ -256,6 +273,10 @@ func (l *quotaLedger) commitPlans(plans []quotaGrantPlan, limits map[[16]byte]ui
 			Period:      hex.EncodeToString(plan.period[:]),
 			Remaining:   remaining,
 			UpdatedAt:   now.UnixMilli(),
+			SealedUntil: nextGrants[plan.id].SealedUntil,
+		}
+		if plan.recovered {
+			l.inherited[plan.id] = true
 		}
 		delete(nextPending, plan.id)
 	}

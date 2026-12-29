@@ -46,6 +46,7 @@ type Worker struct {
 	usage         *usageStore
 	quotaLedger   *quotaLedger
 	quotas        map[[16]byte]*limits.Quota
+	returns       map[[16]byte]quotaGrantPlan
 	limitTable    *limits.Table
 	leases        *leaseClient
 }
