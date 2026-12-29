@@ -29,7 +29,7 @@ def build():
     with TemporaryDirectory(dir=dist, prefix='.api-') as stage:
         output = Path(stage) / name
         output.mkdir()
-        subprocess.run(['go', 'build', '-trimpath', '-o', output / 'edge-api',
+        subprocess.run(['go', 'build', '-trimpath', '-buildvcs=false', '-o', output / 'edge-api',
                         './apps/api/cmd/edge-api'], cwd=ROOT, env=env, check=True)
         for site in ('portal', 'console'):
             static = ROOT / 'apps' / site / 'dist'

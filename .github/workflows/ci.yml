@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: edge-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
 jobs:
   verify:
     name: Contracts, Go and Rust
@@ -89,7 +93,7 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           test "$(go env GOARCH)" = "$ARCH"
-          make node-bundle api-bundle
+          make api-bundle node-bundle
           cd dist
           sha256sum "edge-api-linux-$ARCH.tar.gz" "edge-node-linux-$ARCH.tar.gz" > "checksums-$ARCH"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
