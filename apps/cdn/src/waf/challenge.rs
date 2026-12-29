@@ -21,6 +21,7 @@ use std::{
 pub const PATH: &str = "/.well-known/edge-waf/verify";
 const COOKIE: &str = "__Host-EdgeClearance";
 const TTL: u64 = 300;
+static VERIFICATION_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(128);
 type Binding = [u8; 32];
 
 struct Puzzle {
@@ -174,7 +175,13 @@ impl Challenges {
         );
         Some(token)
     }
-    pub async fn verify(&self, s: &mut Session, who: Binding) -> Result<bool> {
+    pub async fn verify(
+        &self,
+        s: &mut Session,
+        who: Binding,
+        site: [u8; 16],
+        peer: IpAddr,
+    ) -> Result<bool> {
         let req = s.req_header();
         if req.method != Method::POST
             || req.uri.query().is_some()
@@ -185,6 +192,25 @@ impl Challenges {
         {
             return deny(s, 403).await;
         }
+        // Bound POST reads even when a sender has no pending ticket. Keep this
+        // budget independent of the browser's User-Agent or submitted answer.
+        if self.issuance.exceeded(
+            Key {
+                site,
+                rule: [0; 32],
+                peer,
+            },
+            Limit {
+                requests: 30,
+                seconds: 60,
+            },
+            Instant::now(),
+        ) {
+            return deny(s, 429).await;
+        }
+        let Ok(_slot) = VERIFICATION_SLOTS.try_acquire() else {
+            return deny(s, 503).await;
+        };
         let read = async {
             let mut data = Vec::with_capacity(54);
             while let Some(part) = s.read_request_body().await? {
@@ -343,6 +369,148 @@ mod tests {
             assert!(state.solve(who, format!("{id}=12345").as_bytes()).is_none());
         }
     }
+    #[tokio::test]
+    async fn verified_post_sets_scoped_cookie_and_later_block_still_runs() {
+        use crate::{
+            artifact,
+            waf::{Context, Engine, Policy, geo},
+        };
+        use artifact::waf_rule::{Action, Kind};
+        use pingora::protocols::l4::stream::Stream;
+        use prost::Message;
+        use tokio::{io::AsyncWriteExt, net::UnixStream};
+
+        async fn session(msg: &str) -> (Session, UnixStream) {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            client.write_all(msg.as_bytes()).await.unwrap();
+            let mut s = Session::new_h1(Box::new(Stream::from(server)));
+            s.read_request().await.unwrap();
+            (s, client)
+        }
+        let policy = Policy::decode(
+            &artifact::WafPolicy {
+                mode: "enforce".into(),
+                report_hits: true,
+                rules: vec![
+                    artifact::WafRule {
+                        priority: 1,
+                        kind: Kind::PathPrefix as i32,
+                        expression: "/".into(),
+                        action: Action::Challenge as i32,
+                        ..Default::default()
+                    },
+                    artifact::WafRule {
+                        priority: 2,
+                        kind: Kind::PathPrefix as i32,
+                        expression: "/private".into(),
+                        action: Action::Block as i32,
+                        ..Default::default()
+                    },
+                ],
+            }
+            .encode_to_vec(),
+        )
+        .unwrap();
+        let engine = Engine::default();
+        let db = geo::Databases::default();
+        let context = || Context {
+            host: "example.test",
+            path: Some("/"),
+            site: [1; 16],
+            peer: "192.0.2.9".parse().unwrap(),
+            empty: true,
+            cookie: None,
+            geo: &db,
+        };
+        let mut hits = vec![];
+        let (mut get, _get_client) = session("GET / HTTP/1.1\r\nHost: example.test\r\n\r\n").await;
+        assert!(
+            policy
+                .filter(&mut get, &engine, context(), &mut hits)
+                .await
+                .unwrap()
+        );
+        let header = get.response_written().unwrap();
+        assert_eq!(header.status, 403);
+        assert_eq!(header.headers["cache-control"], "private, no-store");
+        assert_eq!(hits[0].decision, "challenge");
+        // Inspect test process state directly, without inferring digits from the image.
+        let answer = {
+            let puzzles = engine.challenges.puzzles.lock().unwrap();
+            let (id, puzzle) = puzzles.peek_lru().unwrap();
+            format!("{id}={}", puzzle.code)
+        };
+        let post = format!(
+            "POST {PATH} HTTP/1.1\r\nHost: example.test\r\nContent-Length: 54\r\n\r\n{answer}"
+        );
+        let (mut verify, _post_client) = session(&post).await;
+        hits.clear();
+        assert!(
+            policy
+                .filter(
+                    &mut verify,
+                    &engine,
+                    Context {
+                        empty: false,
+                        path: Some(PATH),
+                        ..context()
+                    },
+                    &mut hits
+                )
+                .await
+                .unwrap()
+        );
+        let header = verify.response_written().unwrap();
+        assert_eq!(header.status, 204);
+        let cookie = header.headers["set-cookie"].to_str().unwrap();
+        assert!(cookie.ends_with("; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=300"));
+        let cookie = cookie.split(';').next().unwrap();
+        for (path, blocked) in [("/", false), ("/private", true)] {
+            let (mut req, _client) = session(&format!(
+                "GET {path} HTTP/1.1\r\nHost: example.test\r\nCookie: {cookie}\r\n\r\n"
+            ))
+            .await;
+            let token = take_cookie(req.req_header_mut()).unwrap();
+            assert!(!req.req_header().headers.contains_key("cookie"));
+            hits.clear();
+            assert_eq!(
+                policy
+                    .filter(
+                        &mut req,
+                        &engine,
+                        Context {
+                            cookie: token.as_deref(),
+                            path: Some(path),
+                            ..context()
+                        },
+                        &mut hits
+                    )
+                    .await
+                    .unwrap(),
+                blocked
+            );
+            assert_eq!(hits[0].decision, "cleared");
+            if blocked {
+                assert_eq!(hits[1].decision, "block");
+            }
+        }
+        let (mut replay, _replay_client) = session(&post).await;
+        policy
+            .filter(
+                &mut replay,
+                &engine,
+                Context {
+                    empty: false,
+                    path: Some(PATH),
+                    ..context()
+                },
+                &mut vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(replay.response_written().unwrap().status, 403);
+    }
+
     #[test]
     fn only_private_cookie_is_removed() {
         let mut req = RequestHeader::build(Method::GET, b"/", None).unwrap();

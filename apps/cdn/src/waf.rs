@@ -67,6 +67,7 @@ pub struct Policy {
     report: bool,
     fingerprint: [u8; 32],
     geo: bool,
+    challenge: bool,
 }
 
 fn parse_leaf(kind: Kind, x: String) -> Result<Matcher> {
@@ -242,6 +243,8 @@ impl Policy {
         }
         Ok(Self {
             enforce: wire.mode == "enforce",
+            challenge: wire.mode == "enforce"
+                && rules.iter().any(|r| r.action == Action::Challenge),
             rules,
             report: wire.report_hits,
             fingerprint: Sha256::digest(raw).into(),
@@ -445,17 +448,22 @@ impl Policy {
         ctx: Context<'_>,
         hits: &mut Vec<WafHit>,
     ) -> pingora::Result<bool> {
-        let who = challenge::binding(
-            s.req_header(),
-            ctx.host,
-            ctx.site,
-            self.fingerprint,
-            ctx.peer,
-        );
+        let who = self.challenge.then(|| {
+            challenge::binding(
+                s.req_header(),
+                ctx.host,
+                ctx.site,
+                self.fingerprint,
+                ctx.peer,
+            )
+        });
         if s.req_header().uri.path() == VERIFY_PATH {
-            return engine.challenges.verify(s, who).await;
+            let Some(who) = who else {
+                return crate::proxy::reject(s, 403).await;
+            };
+            return engine.challenges.verify(s, who, ctx.site, ctx.peer).await;
         }
-        let cleared = engine.challenges.valid(ctx.cookie, who);
+        let cleared = who.is_some_and(|id| engine.challenges.valid(ctx.cookie, id));
         let location = if self.geo {
             ctx.geo.lookup(Some(ctx.peer))
         } else {
@@ -506,7 +514,12 @@ impl Policy {
                 Decision::Throttle => return crate::proxy::reject(s, 429).await,
                 Decision::Block => return crate::proxy::reject(s, 403).await,
                 Decision::Reject(code) => return crate::proxy::reject(s, code).await,
-                Decision::Challenge => return engine.challenges.prompt(s, who, key).await,
+                Decision::Challenge => {
+                    let Some(who) = who else {
+                        return crate::proxy::reject(s, 403).await;
+                    };
+                    return engine.challenges.prompt(s, who, key).await;
+                }
             }
         }
         Ok(false)
