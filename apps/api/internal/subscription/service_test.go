@@ -467,3 +467,53 @@ func TestExpiredTokenAndNoReadyEndpoints(t *testing.T) {
 		t.Fatalf("malformed token: %v", err)
 	}
 }
+
+func TestReadyMinimumCountsDistinctAuthorizedMachines(t *testing.T) {
+	f := newSubscriptionFixture(t)
+	issued := f.create("replicas")
+	_, service := f.addEndpoint(f.ent, f.group, "vless", "tcp", "tls", "", "{}", true, true)
+	second, _ := f.addEndpointWith(f.ent, f.group, "vless", "tcp", "tls", "", "{}", "v2.example.test", 443, "tcp", true, true)
+	f.exec("UPDATE proxy_endpoints SET service_id=UNHEX(?) WHERE id=UNHEX(?)", service, second)
+	f.exec("UPDATE proxy_services SET min_ready=2 WHERE id=UNHEX(?)", service)
+	check := func(want int) {
+		t.Helper()
+		list, err := f.svc.SubscriptionsPage(f.ctx, f.actor, f.project, "", 10)
+		if err != nil || len(list) != 1 || list[0].ReadyEndpoints != want {
+			t.Fatalf("expected %d ready endpoints, got %+v (%v)", want, list, err)
+		}
+		cfg, err := f.svc.RenderToken(f.ctx, issued.Value)
+		if want == 0 {
+			if !errors.Is(err, ErrNoReadyEndpoints) {
+				t.Fatalf("below minimum: %v", err)
+			}
+			return
+		}
+		var parsed struct{ Outbounds []map[string]any }
+		if err != nil || jsonUnmarshal(cfg, &parsed) != nil || len(parsed.Outbounds) != want {
+			t.Fatalf("expected %d rendered endpoints: %v", want, err)
+		}
+	}
+	check(0)
+	node, assignment, digest := testID(t), testID(t), testDigest()
+	f.exec(`INSERT INTO machines(id,org_id,name,fault_domain,lifecycle,session_epoch,auth_epoch,capabilities)
+ VALUES(UNHEX(?),UNHEX(?),'edge2','remote','online',1,1,'["vless"]')`, node, f.org)
+	f.exec(`INSERT INTO machine_credentials(cert_digest,machine_id,public_key_digest,leaf_der,request_id,request_digest,auth_epoch,expires_at)
+ VALUES(?,UNHEX(?),?,?,UNHEX(?),?,1,UTC_TIMESTAMP(6)+INTERVAL 1 DAY)`, digest, node, digest, []byte("test-leaf"), testID(t), digest)
+	f.exec(`INSERT INTO machine_sessions(machine_id,session_id,epoch,owner_api,cert_digest,lease_until)
+ VALUES(UNHEX(?),UNHEX(?),1,UNHEX(?),?,UTC_TIMESTAMP(6)+INTERVAL 1 DAY)`, node, testID(t), testID(t), digest)
+	f.exec(`INSERT INTO assignments(id,org_id,machine_id,module,resource_id,desired_rev,active_rev,state)
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),4,UNHEX(?),1,1,'active')`, assignment, f.org, node, testID(t))
+	f.exec(`UPDATE proxy_endpoint_targets SET assignment_id=UNHEX(?) WHERE endpoint_id=UNHEX(?)`, assignment, second)
+	check(2)
+	f.exec("UPDATE proxy_group_members SET group_id=UNHEX(?) WHERE endpoint_id=UNHEX(?)", f.otherGroup, second)
+	check(0)
+	f.exec("UPDATE proxy_group_members SET group_id=UNHEX(?) WHERE endpoint_id=UNHEX(?)", f.group, second)
+	check(2)
+	f.exec("UPDATE assignments SET state='degraded' WHERE id=UNHEX(?)", assignment)
+	check(0)
+	f.exec("UPDATE assignments SET state='active' WHERE id=UNHEX(?)", assignment)
+	f.exec("UPDATE machine_sessions SET lease_until=UTC_TIMESTAMP(6) WHERE machine_id=UNHEX(?)", node)
+	check(0)
+	f.addEndpoint(f.ent, f.group, "trojan", "tcp", "tls", "", "{}", true, true)
+	check(1)
+}

@@ -61,27 +61,35 @@ var vmessSecurityModes = map[string]bool{
 	"auto": true, "aes-128-gcm": true, "chacha20-poly1305": true, "none": true, "zero": true,
 }
 
+// Count healthy machines per service inside this entitlement. Additional
+// listeners or overlapping groups on one machine do not supply redundancy.
 func (s *Service) readyEndpoints(ctx context.Context, tx *sql.Tx, entitlement string) ([]readyEndpoint, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT LOWER(HEX(e.id)),e.host,e.port,e.transport,
- LOWER(HEX(s.id)),s.name,s.protocol,s.link_transport,s.security_mode,s.flow_key,
- COALESCE(CAST(s.client_options AS CHAR),'{}')
+	rows, err := tx.QueryContext(ctx, `WITH ready AS (
+ SELECT DISTINCT e.id AS endpoint_id,e.service_id,m.id AS machine_id
  FROM proxy_group_rights gr
  JOIN proxy_groups g ON g.id=gr.group_id
  JOIN proxy_group_members gm ON gm.group_id=g.id
  JOIN proxy_endpoints e ON e.id=gm.endpoint_id
- JOIN proxy_services s ON s.id=e.service_id
  JOIN endpoint_realms er ON er.endpoint_id=e.id AND er.realm_id=UNHEX(?)
  JOIN proxy_endpoint_targets t ON t.endpoint_id=e.id AND t.weight>0 AND t.ready_until>UTC_TIMESTAMP(6)
  JOIN assignments a ON a.id=t.assignment_id AND a.module=4 AND a.active_rev>0
-  AND a.active_rev=a.desired_rev AND a.retired_at IS NULL
+  AND a.active_rev=a.desired_rev AND a.retired_at IS NULL AND a.state='active'
  JOIN machines m ON m.id=a.machine_id AND m.lifecycle='online'
  JOIN machine_sessions ms ON ms.machine_id=m.id AND ms.epoch=m.session_epoch
   AND ms.lease_until>UTC_TIMESTAMP(6)
  JOIN machine_credentials mc ON mc.machine_id=m.id AND mc.cert_digest=ms.cert_digest
   AND mc.auth_epoch=m.auth_epoch AND mc.revoked_at IS NULL AND mc.expires_at>UTC_TIMESTAMP(6)
  WHERE gr.entitlement_id=UNHEX(?) AND gr.valid_until>UTC_TIMESTAMP(6)
-  AND e.published_revision IS NOT NULL AND er.realm_id=UNHEX(?)
- ORDER BY s.name,s.id,e.host,e.port,e.transport,e.id`, SubscriptionRealmID, entitlement, SubscriptionRealmID)
+ AND e.published_revision IS NOT NULL
+ )
+ SELECT DISTINCT LOWER(HEX(e.id)),e.host,e.port,e.transport,
+ LOWER(HEX(s.id)),s.name,s.protocol,s.link_transport,s.security_mode,s.flow_key,
+ COALESCE(CAST(s.client_options AS CHAR),'{}')
+ FROM ready r JOIN proxy_endpoints e ON e.id=r.endpoint_id
+ JOIN proxy_services s ON s.id=r.service_id
+ JOIN (SELECT service_id,COUNT(DISTINCT machine_id) AS healthy FROM ready GROUP BY service_id) h
+ ON h.service_id=s.id AND h.healthy>=s.min_ready
+ ORDER BY s.name,s.id,e.host,e.port,e.transport,e.id`, SubscriptionRealmID, entitlement)
 	if err != nil {
 		return nil, err
 	}
