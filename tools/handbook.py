@@ -54,6 +54,8 @@ for key,title,path in [
         ('cdn','Rust CDN 引擎设计','docs/spec/cdn.md'),
         ('fabric','边缘接入与区域 Anycast','docs/spec/fabric.md'),
         ('security','统一安全中心设计草案','docs/spec/security.md'),
+        ('crs-regression','Rust CRS 离线回归','tools/crs/README.md'),
+        ('xdp-regression','XDP 内核回归','apps/node/bpf/README.md'),
         ('standards','工程与事务规范','docs/spec/standards.md'),
         ('build','实施与验收','docs/spec/implementation.md')]:
     add(key,title,(root/path).read_text(),'开发规范',path)
