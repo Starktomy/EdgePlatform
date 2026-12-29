@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"edge.local/platform/apps/api/internal/migrations"
 	"github.com/go-sql-driver/mysql"
 )
 
@@ -21,6 +22,7 @@ func testDB(t *testing.T) *sql.DB {
 		t.Skip("set IDENTITY_TEST_DB_SOCKET to run isolated MariaDB tests")
 	}
 	cfg := mysql.NewConfig()
+	cfg.ParseTime = true
 	cfg.Net = "unix"
 	cfg.Addr = socket
 	cfg.User = "root"
@@ -40,10 +42,9 @@ func testDB(t *testing.T) *sql.DB {
 	db, err := sql.Open("mysql", cfg.FormatDSN())
 	check(t, err)
 	t.Cleanup(func() { db.Close() })
-	schema, err := os.ReadFile("../../../../db/schema.sql")
-	check(t, err)
-	_, err = db.Exec(string(schema))
-	check(t, err)
+	if err := migrations.Apply(t.Context(), db, "../../../../db/schema.sql"); err != nil {
+		t.Fatal(err)
+	}
 	return db
 }
 

@@ -21,6 +21,7 @@ import (
 
 	"edge.local/platform/apps/api/internal/commerce"
 	"edge.local/platform/apps/api/internal/identity"
+	"edge.local/platform/apps/api/internal/migrations"
 	"edge.local/platform/apps/api/internal/provision"
 	"github.com/go-sql-driver/mysql"
 )
@@ -69,11 +70,7 @@ func proxyHTTPDB(t *testing.T) *sql.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	raw, err := os.ReadFile("../../../../db/schema.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(string(raw)); err != nil {
+	if err := migrations.Apply(t.Context(), db, "../../../../db/schema.sql"); err != nil {
 		t.Fatal(err)
 	}
 	return db

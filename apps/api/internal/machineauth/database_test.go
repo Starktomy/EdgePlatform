@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"edge.local/platform/apps/api/internal/migrations"
 	pb "edge.local/platform/contracts/gen/control/v1"
 	"github.com/go-sql-driver/mysql"
 	"google.golang.org/grpc/codes"
@@ -25,6 +26,7 @@ func machineDB(t *testing.T) *sql.DB {
 		t.Skip("set EDGE_FLEET_TEST_SOCKET to a disposable MariaDB socket")
 	}
 	cfg := mysql.NewConfig()
+	cfg.ParseTime = true
 	cfg.Net = "unix"
 	cfg.User = "root"
 	cfg.Addr = socket
@@ -44,10 +46,9 @@ func machineDB(t *testing.T) *sql.DB {
 	db, err := sql.Open("mysql", cfg.FormatDSN())
 	check(t, err)
 	t.Cleanup(func() { db.Close() })
-	raw, err := os.ReadFile("../../../../db/schema.sql")
-	check(t, err)
-	_, err = db.Exec(string(raw))
-	check(t, err)
+	if err := migrations.Apply(t.Context(), db, "../../../../db/schema.sql"); err != nil {
+		t.Fatal(err)
+	}
 	return db
 }
 

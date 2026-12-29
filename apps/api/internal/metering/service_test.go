@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"edge.local/platform/apps/api/internal/migrations"
 	control "edge.local/platform/contracts/gen/control/v1"
 	"github.com/go-sql-driver/mysql"
 	"google.golang.org/protobuf/proto"
@@ -35,6 +36,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Skip("set EDGE_FLEET_TEST_SOCKET to an isolated MariaDB socket")
 	}
 	cfg := mysql.NewConfig()
+	cfg.ParseTime = true
 	cfg.User, cfg.Net, cfg.Addr = "root", "unix", socket
 	cfg.Timeout = 3 * time.Second
 	admin, err := sql.Open("mysql", cfg.FormatDSN())
@@ -52,10 +54,9 @@ func newFixture(t *testing.T) *fixture {
 	db, err := sql.Open("mysql", cfg.FormatDSN())
 	must(t, err)
 	t.Cleanup(func() { db.Close() })
-	raw, err := os.ReadFile("../../../../db/schema.sql")
-	must(t, err)
-	_, err = db.Exec(string(raw))
-	must(t, err)
+	if err := migrations.Apply(t.Context(), db, "../../../../db/schema.sql"); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	t.Cleanup(cancel)
 	f := &fixture{
