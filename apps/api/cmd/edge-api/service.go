@@ -35,6 +35,7 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	var schema, role, email, password, output, kind, input, checksum string
 	var keyOperation, keyPurposeText, keyMaterialFile, keyMaterialKeyFile string
 	var keyRevision uint64
+	var join, empty bool
 	var expires, timeout time.Duration
 	if command == "keys" {
 		keyOperation, args = args[0], args[1:]
@@ -43,6 +44,9 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		flags.DurationVar(&timeout, "timeout", time.Hour, "time limit for the complete database operation")
 	}
 	switch command {
+	case "check-config":
+		flags.BoolVar(&join, "join", false, "also verify the existing cluster identity and active keys")
+		flags.BoolVar(&empty, "empty", false, "also verify that the target database is empty")
 	case "migrate":
 		flags.StringVar(&schema, "schema", "", "pinned db/schema.sql")
 	case "backup":
@@ -63,7 +67,7 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		flags.Uint64Var(&keyRevision, "revision", 0, "version to retire")
 	}
 	parseErr := flags.Parse(args)
-	if parseErr != nil || flags.NArg() != 0 || *path == "" ||
+	if parseErr != nil || flags.NArg() != 0 || *path == "" || join && empty ||
 		(command == "migrate" && schema == "") || (command == "backup" && output == "") ||
 		(command == "restore" && input == "") || (command == "keys" && keyPurposeText == "") {
 		flags.SetOutput(os.Stderr)
@@ -95,6 +99,16 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	if err != nil {
 		return err
 	}
+	if command == "check-config" && !join {
+		initial, err := cfg.prepareInitial()
+		if err != nil {
+			return err
+		}
+		defer initial.keys.clearSecrets()
+		if !empty {
+			return nil
+		}
+	}
 	db, err := openDatabase(ctx, options)
 	if err != nil {
 		return err
@@ -110,6 +124,16 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	}
 	startup, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	if command == "check-config" && empty {
+		var tables int
+		if err = db.QueryRowContext(startup, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()").Scan(&tables); err != nil {
+			return err
+		}
+		if tables != 0 {
+			return errors.New("initial installation requires an empty database")
+		}
+		return nil
+	}
 	if command == "migrate" {
 		if err = migrations.Apply(startup, db, schema); err != nil {
 			return err
@@ -118,6 +142,19 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	}
 	if err = migrations.Check(startup, db); err != nil {
 		return err
+	}
+	if command == "check-config" {
+		// A join must never initialize a second cluster by accident. Only
+		// read the existing identity and key set. No leases or listeners.
+		r, err := cfg.prepareGeneration(startup, db, cfg.keyFiles(), randomKey()[:16])
+		if err != nil {
+			return err
+		}
+		defer r.keys.clearSecrets()
+		if err = r.validateHandlers(db); err != nil {
+			return err
+		}
+		return r.check(startup)
 	}
 	if command == "keys" {
 		return runKeyOperation(startup, db, cfg, keyCommandOptions{
@@ -314,11 +351,11 @@ func (c serviceConfig) prepareGeneration(ctx context.Context, db *sql.DB, files 
 	return r, nil
 }
 
-func (c serviceConfig) serve(ctx context.Context, bootstrap *sql.DB, options *mysql.Config) error {
+func (c serviceConfig) prepareInitial() (*replica, error) {
 	files := c.keyFiles()
 	initialKeys, err := loadActiveKeySet(files, time.Now())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	initialRoots := x509.NewCertPool()
 	for _, cert := range initialKeys.CA.Certificates {
@@ -332,8 +369,18 @@ func (c serviceConfig) serve(ctx context.Context, bootstrap *sql.DB, options *my
 	initial, err := c.prepareWithKeys(initialKeys, initialRoots, trustDigest([][32]byte{initialKeys.CA.activeDigest()}))
 	if err != nil {
 		initialKeys.clearSecrets()
+		return nil, err
+	}
+	return initial, nil
+}
+
+func (c serviceConfig) serve(ctx context.Context, bootstrap *sql.DB, options *mysql.Config) error {
+	files := c.keyFiles()
+	initial, err := c.prepareInitial()
+	if err != nil {
 		return err
 	}
+	initialKeys := initial.keys
 	if err = initial.validateHandlers(bootstrap); err != nil {
 		initialKeys.clearSecrets()
 		_ = bootstrap.Close()
