@@ -219,6 +219,19 @@ assert 'next_cursor' not in last
 assert {p['items'][0]['id'] for p in (page, last)} == {order_id, other}
 a.request(orders + '?cursor=' + cursor + 'x', want=400)
 b.request(b.org + '/orders?cursor=' + cursor, want=400)
+cancel_quote = a.request(quotes, one)
+cancelled_order = a.request(orders, dict(quote_id=cancel_quote['id']))['resource_id']
+cancellation = orders + '/' + cancelled_order + '/cancellations'
+b.request(cancellation, dict(reason='Wrong tenant'), want=403)
+b.request(b.org + '/orders/' + cancelled_order + '/cancellations', dict(reason='Wrong tenant'), want=404)
+a.request(cancellation, dict(reason=''), want=400)
+a.request(cancellation, dict(reason='x' * 257), want=400)
+cancelled = a.request(cancellation, dict(reason='不再需要'), key='cancel-order')
+assert cancelled['status'] == 'cancelled' and cancelled['resource_id'] == cancelled_order
+retry = a.request(cancellation, dict(reason='不再需要'), key='cancel-order')
+assert retry['resource_id'] == cancelled_order and retry['status'] == 'cancelled'
+a.request(cancellation, dict(reason='不再需要'), key='cancel-order-again', want=409)
+assert a.request(orders + '/' + cancelled_order)['state'] == 'cancelled'
 print("OK  Register, tenant isolation, quote, 6 concurrent order submissions, order detail and pagination")
 
 def completed(customer, order):
@@ -313,7 +326,7 @@ staff.request('/admin/auth/mfa', proof)
 staff.request('/admin/auth/mfa', proof, want=401)
 assert 'finance' in staff.profile()['roles']
 assert {o['id']: o['state'] for o in staff.request('/admin/orders')['items']} == {
-    other: 'pending', order_id: 'completed', combo_id: 'completed'}
+    other: 'pending', order_id: 'completed', combo_id: 'completed', cancelled_order: 'cancelled'}
 payments = all_rows(staff, '/admin/payments')
 assert len(payments) == 2 and all(v['state'] == 'booked' for v in payments)
 assert {v['order_id']: v['amount_minor'] for v in payments} == paid

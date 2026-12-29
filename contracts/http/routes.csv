@@ -49,7 +49,7 @@
 客户,组织结算,POST,/api/v1/organizations/{org}/quotes,finance.manage,本地已实现
 客户,组织结算,POST,/api/v1/organizations/{org}/orders,finance.manage,本地已实现
 客户,组织结算,POST,/api/v1/organizations/{org}/orders/{id}/checkout,finance.manage,本地已实现
-客户,组织结算,POST,/api/v1/organizations/{org}/orders/{id}/cancellations,finance.manage,正式设计
+客户,组织结算,POST,/api/v1/organizations/{org}/orders/{id}/cancellations,finance.manage,本地已实现
 客户,组织结算,GET,/api/v1/organizations/{org}/refunds,finance.read,本地已实现
 客户,组织结算,POST,/api/v1/organizations/{org}/orders/{id}/refund-requests,finance.manage,本地已实现
 客户,组织结算,POST,/api/v1/organizations/{org}/contracts/{id}/renewals,finance.manage,本地已实现

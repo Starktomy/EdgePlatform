@@ -3021,6 +3021,16 @@
                   "$ref": "#/components/schemas/Receipt"
                 }
               }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store"
+                  ]
+                }
+              }
             }
           },
           "default": {
@@ -3067,7 +3077,8 @@
               "type": "string"
             }
           }
-        ]
+        ],
+        "x-implementation": "local"
       }
     },
     "/api/v1/organizations/{org}/orders/{id}/refund-requests": {
