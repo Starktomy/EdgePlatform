@@ -99,7 +99,7 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 	if err != nil || !bytes.Equal(hash[:], v.ContentSha256) {
 		return nil, errInvalid
 	}
-	sources, err := w.settings.sources(p.EgressPolicyRef)
+	sources, err := w.settings.planSources(p, w.public)
 	if err != nil {
 		return nil, errInvalid
 	}

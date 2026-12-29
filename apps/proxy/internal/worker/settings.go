@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 
 	"edge.local/platform/apps/proxy/internal/egress"
 	"edge.local/platform/apps/proxy/internal/limits"
 	access "edge.local/platform/contracts/gen/access/v1"
+	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	contract "edge.local/platform/contracts/policy"
 )
 
@@ -23,15 +25,17 @@ const (
 )
 
 type settings struct {
-	egress map[[16]byte]egress.Sources
+	approved map[netip.Addr]bool
+	egress   map[[16]byte]egress.Sources
 }
 
 // Local configuration supplies interface addresses only. The legacy
 // policies field remains readable during upgrades but never grants access.
 type settingsDocument struct {
-	Version  uint32                  `json:"version"`
-	Policies map[string]policyRecord `json:"policies"`
-	Egress   map[string]egressRecord `json:"egress"`
+	AllowedSources []string                `json:"allowed_sources,omitempty"`
+	Version        uint32                  `json:"version"`
+	Policies       map[string]policyRecord `json:"policies"`
+	Egress         map[string]egressRecord `json:"egress"`
 }
 
 type policyRecord struct {
@@ -58,10 +62,18 @@ func loadSettings(dir string) (*settings, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&document); err != nil || decoder.Decode(&struct{}{}) != io.EOF || document.Version != settingsVersion ||
-		len(document.Policies) > maxSettingsEntries || len(document.Egress) > maxSettingsEntries {
+		len(document.AllowedSources) > maxSettingsEntries || len(document.Policies) > maxSettingsEntries || len(document.Egress) > maxSettingsEntries {
 		return nil, errInvalid
 	}
 	out := &settings{egress: make(map[[16]byte]egress.Sources, len(document.Egress))}
+	out.approved = make(map[netip.Addr]bool, len(document.AllowedSources))
+	for _, raw := range document.AllowedSources {
+		ip, err := netip.ParseAddr(raw)
+		if err != nil || ip.Zone() != "" || ip.Is4In6() || !ip.IsGlobalUnicast() && !ip.IsLoopback() || out.approved[ip] {
+			return nil, errInvalid
+		}
+		out.approved[ip] = true
+	}
 	for rawID, record := range document.Egress {
 		id, ok := settingsID(rawID)
 		if !ok || id == ([16]byte{}) {
@@ -166,6 +178,50 @@ func (s *settings) sources(ref []byte) (egress.Sources, error) {
 		return egress.Sources{}, errInvalid
 	}
 	return source, nil
+}
+
+// Managed plans require both an authenticated source pair and host approval.
+// Check the actual bind before accepting or restoring the revision so the
+// operator never sees a verified assignment for an unusable local address.
+func (s *settings) planSources(plan *artifact.ProxyPlan, public bool) (egress.Sources, error) {
+	if plan.Egress == nil {
+		return s.sources(plan.EgressPolicyRef)
+	}
+	if s == nil || len(plan.EgressPolicyRef) != 16 || [16]byte(plan.EgressPolicyRef) == ([16]byte{}) {
+		return egress.Sources{}, errInvalid
+	}
+	var pair egress.Sources
+	for _, family := range []struct {
+		raw  []byte
+		size int
+		out  *netip.Addr
+	}{
+		{plan.Egress.Ipv4, 4, &pair.IPv4}, {plan.Egress.Ipv6, 16, &pair.IPv6},
+	} {
+		if len(family.raw) == 0 {
+			continue
+		}
+		ip, ok := netip.AddrFromSlice(family.raw)
+		if !ok || len(family.raw) != family.size || ip.Is4In6() ||
+			!s.approved[ip] || public == ip.IsLoopback() {
+			return egress.Sources{}, errInvalid
+		}
+		*family.out = ip
+	}
+	if pair == (egress.Sources{}) {
+		return pair, errInvalid
+	}
+	for _, ip := range []netip.Addr{pair.IPv4, pair.IPv6} {
+		if !ip.IsValid() {
+			continue
+		}
+		conn, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(ip, 0)))
+		if err != nil {
+			return egress.Sources{}, errInvalid
+		}
+		_ = conn.Close()
+	}
+	return pair, nil
 }
 
 func (s *settings) egressFor(ref []byte, target netip.Addr) (netip.Addr, error) {

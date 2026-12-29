@@ -89,3 +89,7 @@ cdn-check:
 	cargo test --locked --manifest-path $(CDN_MANIFEST)
 cdn-smoke: cdn web
 	EDGE_CDN_BIN="$(abspath $(CDN_TARGET))/debug/edge-cdn" bash tools/dev.sh smoke
+
+.PHONY: proxy-egress-integration
+proxy-egress-integration:
+	bash tests/proxy_egress_integration.sh

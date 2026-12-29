@@ -20,6 +20,7 @@ import (
 	"time"
 
 	access "edge.local/platform/contracts/gen/access/v1"
+	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	control "edge.local/platform/contracts/gen/control/v1"
 	"google.golang.org/protobuf/proto"
 )
@@ -365,5 +366,51 @@ func TestConflictingGrantsFailClosed(t *testing.T) {
 	must(t, err)
 	if result.ErrorCode != "invalid_artifact" {
 		t.Fatalf("overlapping grants result = %v", result)
+	}
+}
+
+func TestManagedPoolRequiresApprovedSourcePair(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, r.RemoteAddr) }))
+	defer origin.Close()
+	f := newFixture(t, origin.Listener.Addr().String())
+	writeWorkerSettings(t, f.dir, settingsDocument{Version: settingsVersion, AllowedSources: []string{"127.0.0.2", "::1"}})
+	w := f.open()
+	plan := f.plan(1, 1, hash(t, "managed"))
+	plan.EgressPolicyRef = id()
+	plan.Egress = &artifact.ProxyEgress{Ipv4: []byte{127, 0, 0, 2}, Ipv6: netip.IPv6Loopback().AsSlice()}
+	for _, bad := range []*artifact.ProxyEgress{
+		{}, {Ipv4: []byte{127, 0, 0, 3}}, {Ipv6: []byte{127, 0, 0, 2}},
+		{Ipv4: []byte{127, 0, 0, 2}, Ipv6: netip.MustParseAddr("::ffff:127.0.0.2").AsSlice()},
+	} {
+		if _, err := w.settings.planSources(&artifact.ProxyPlan{EgressPolicyRef: plan.EgressPolicyRef, Egress: bad}, false); err == nil {
+			t.Fatal("accepted incomplete or unapproved member")
+		}
+	}
+	if _, err := w.settings.planSources(plan, true); err == nil {
+		t.Fatal("public worker accepted loopback source")
+	}
+	if _, err := w.settings.planSources(&artifact.ProxyPlan{Egress: plan.Egress}, false); err == nil {
+		t.Fatal("accepted a missing reference")
+	}
+	result, err := w.Execute(t.Context(), f.request(plan))
+	must(t, err)
+	if result.State != control.ResultState_VERIFIED {
+		t.Fatal(result.ErrorCode)
+	}
+	status, body := requestFromLocal(t, f, netip.Addr{}, "GET", "managed")
+	if status != http.StatusOK || !strings.HasPrefix(body, "127.0.0.2:") {
+		t.Fatal("worker did not bind the managed address")
+	}
+	bad := f.plan(2, 1, hash(t, "managed"))
+	bad.EgressPolicyRef = plan.EgressPolicyRef
+	bad.Egress = &artifact.ProxyEgress{Ipv4: []byte{127, 0, 0, 3}}
+	result, err = w.Execute(t.Context(), f.request(bad))
+	must(t, err)
+	if result.ErrorCode != "invalid_artifact" {
+		t.Fatal("unapproved change was accepted")
+	}
+	status, body = requestFromLocal(t, f, netip.Addr{}, "GET", "managed")
+	if status != http.StatusOK || !strings.HasPrefix(body, "127.0.0.2:") {
+		t.Fatal("failed update replaced active binding")
 	}
 }
