@@ -198,15 +198,30 @@ def exercise_forward(directory, operator, customer, other, grants, endpoints):
         assert _http(restricted, password, target)[0] == 403
         with _socks(restricted, password, target, allowed=False):
             pass
+        customer.request(policy_path, dict(restricted_policy, sources=[]), method='PUT',
+                         key='forward-policy-leases', headers={'If-Match': '"1"'})
+        leased = _wait(current, lambda v: v['state'] == 'active'
+                       and v['access_policy']['revision'] == '2', 'distributed lease policy')
+        epoch = int(operator.request(resource)['session_epoch'])
+        with _socks(leased, password, target) as existing:
+            _stop(node_proc)
+            existing.sendall(b'GET /leased HTTP/1.0\r\nHost: ' + target.encode() + b'\r\n\r\n')
+            with HTTPResponse(existing) as response:
+                response.begin()
+                assert response.status == 200 and response.read() == b'forward-smoke:/leased'
+            node_proc = start(*run)
+            assert _http(leased, password, target) == (200, b'forward-smoke:/via-http')
+        online(epoch)
+        print('OK  Leased SOCKS5 tunnel served during the outage and HTTP admission resumed on restart')
         cleared_policy = dict(max_connections=0, max_devices=0, rate_bps='0', sources=[])
         cleared = customer.request(policy_path, cleared_policy, method='PUT', key='forward-policy-clear',
-                                   headers={'If-Match': '"1"'})
-        assert cleared['revision'] == '2' and cleared['sources'] == []
+                                   headers={'If-Match': '"2"'})
+        assert cleared['revision'] == '3' and cleared['sources'] == []
         unrestricted = _wait(current, lambda v: v['state'] == 'active'
-                             and v['access_policy']['revision'] == '2', 'cleared forward policy receipt')
+                             and v['access_policy']['revision'] == '3', 'cleared forward policy receipt')
         _verify_access(unrestricted, password, target)
 
-        # Keep the worker running. Traffic must survive the supervisor outage,
+        # Keep the worker running. Traffic must survive the controller outage,
         # and the next control session must still be able to deploy a rotation.
         epoch = int(operator.request(resource)['session_epoch'])
         _stop(node_proc)

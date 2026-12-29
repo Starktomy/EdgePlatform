@@ -321,10 +321,15 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 		result.ErrorCode = "persist_failed"
 		return result, nil
 	}
-	// No in-flight authentication can cross this switch. The new receipt is
-	// sent only after the state is durable and obsolete streams are closed.
+	// A reconnect replays the same instruction under a new session epoch.
+	// Persist its new receipt without interrupting authentication waiting on
+	// that very session. A real configuration change still fences all logins.
+	replay := w.config != nil && w.config.singbox == nil && w.config.egress == cfg.egress &&
+		proto.Equal(w.request.GetInstruction(), i) && maps.Equal(w.listeners, next)
 	w.request, w.result, w.generations = proto.Clone(req).(*local.ExecuteRequest), verified, generations
-	w.activate(cfg, next)
+	if !replay {
+		w.activate(cfg, next)
+	}
 	select {
 	case w.changed <- struct{}{}:
 	default:

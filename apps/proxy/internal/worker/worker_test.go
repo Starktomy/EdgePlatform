@@ -217,6 +217,30 @@ func closed(t *testing.T, c net.Conn, wait time.Duration) {
 	}
 }
 
+func TestSessionReplayDuringSOCKSAuthentication(t *testing.T) {
+	f := newFixture(t, "127.0.0.1:8080")
+	w := f.open()
+	request := f.request(f.plan(1, 1, hash(t, "first")))
+	first := applySnapshot(t, w, request, control.ResultState_VERIFIED)
+	client := dial(t, f.socks)
+	exchange(t, client, []byte{5, 1, 2}, []byte{5, 2})
+
+	replay := proto.Clone(request).(*local.ExecuteRequest)
+	replay.SessionEpoch++
+	result := applySnapshot(t, w, replay, control.ResultState_VERIFIED)
+	if result.ExecutedUnderEpoch != replay.SessionEpoch || bytes.Equal(result.ReceiptId, first.ReceiptId) {
+		t.Fatal("replay did not produce a receipt for the new session")
+	}
+	applySnapshot(t, w, request, control.ResultState_FAILED)
+	exchange(t, client, []byte("\x01\x04test\x05first"), []byte{1, 0})
+
+	// A genuinely new credential must still terminate the pending connection.
+	rotation := f.request(f.plan(2, 2, hash(t, "second")))
+	rotation.SessionEpoch = replay.SessionEpoch
+	applySnapshot(t, w, rotation, control.ResultState_VERIFIED)
+	closed(t, client, time.Second)
+}
+
 func TestUnixWorkerAndAuth(t *testing.T) {
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/test" || r.RequestURI != "/test" || r.Header.Get("Authorization") != "" || r.Header.Get("Proxy-Authorization") != "" || r.Header.Get("Proxy-Connection") != "" {
