@@ -163,7 +163,10 @@ def exercise(stack, work):
         for cfg in (a, b):
             for site in (portal, staff):
                 assert not site.request(cfg, '/livez')
-                assert not site.request(cfg, '/readyz', want=status)
+                if status == 200:
+                    site.wait_ready(cfg)
+                else:
+                    assert not site.request(cfg, '/readyz', want=status)
 
     health(503)
     proxy.target = None

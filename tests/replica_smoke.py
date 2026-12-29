@@ -200,6 +200,21 @@ class Website:
         finally:
             conn.close()
 
+    def wait_ready(self, replica):
+        # Key observation is asynchronous. A writer becoming reachable can
+        # precede the next successful key check. Never retry other statuses.
+        deadline = monotonic() + 5
+        while True:
+            try:
+                body = self.request(replica, '/readyz')
+            except AssertionError as error:
+                if error.args != (('GET', '/readyz', 503, 200),) or monotonic() >= deadline:
+                    raise
+                sleep(0.1)
+            else:
+                assert not body
+                return
+
     def profile(self, replica):
         path = '/api/v1/admin/me' if self.name == 'console' else '/api/v1/me'
         data = self.request(replica, path)
@@ -361,7 +376,7 @@ def exercise(stack, directory):
     finally:
         sql(f'ALTER USER {account} ACCOUNT UNLOCK')
     for cfg in (a, b):
-        portal.request(cfg, '/readyz')
+        portal.wait_ready(cfg)
         assert portal.profile(cfg) == customer and staff.profile(cfg) == operator_profile
     print('OK  Both replicas leave readiness while the test database account is unavailable and recover')
 

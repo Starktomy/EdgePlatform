@@ -164,7 +164,10 @@ def exercise(stack, work):
         for replica in (a, b):
             for site in (portal, staff):
                 assert not site.request(replica, '/livez')
-                assert not site.request(replica, '/readyz', want=expected)
+                if expected == 200:
+                    site.wait_ready(replica)
+                else:
+                    assert not site.request(replica, '/readyz', want=expected)
 
     db.sql('SET GLOBAL read_only=1')
     try:
