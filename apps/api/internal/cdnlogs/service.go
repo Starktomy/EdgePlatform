@@ -49,7 +49,7 @@ func validLine(line *control.CDNAccessLine, from, to int64) bool {
 	if line == nil || !validID(line.RequestId) || line.SampledAtUnixMs < from || line.SampledAtUnixMs > to ||
 		line.Status < 100 || line.Status > 599 || !validMethod(line.Method) || line.DurationMs > 86_400_000 ||
 		len(line.Path) < 1 || len(line.Path) > 2048 ||
-		!utf8.ValidString(line.Path) || !strings.HasPrefix(line.Path, "/") ||
+		!utf8.ValidString(line.Path) || !strings.HasPrefix(line.Path, "/") || strings.ContainsAny(line.Path, "?#") ||
 		strings.IndexFunc(line.Path, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 ||
 		!cacheValid {
 		return false
@@ -150,13 +150,17 @@ func (s *Service) Ingest(ctx context.Context, machineID []byte, batch *control.C
 		return nil, err
 	}
 	var priorMachine, priorAssignment, priorSite, priorDigest []byte
-	var priorSequence uint64
-	err = tx.QueryRowContext(ctx, `SELECT machine_id,assignment_id,site_id,sequence,payload_sha256
+	var priorSequence, priorRevision uint64
+	var priorFrom, priorTo int64
+	err = tx.QueryRowContext(ctx, `SELECT machine_id,assignment_id,site_id,sequence,payload_sha256,policy_revision,
+ TIMESTAMPDIFF(MICROSECOND,'1970-01-01',range_from) DIV 1000,
+ TIMESTAMPDIFF(MICROSECOND,'1970-01-01',range_to) DIV 1000
  FROM cdn_access_batches WHERE batch_id=? FOR UPDATE`, batch.BatchId).
-		Scan(&priorMachine, &priorAssignment, &priorSite, &priorSequence, &priorDigest)
+		Scan(&priorMachine, &priorAssignment, &priorSite, &priorSequence, &priorDigest, &priorRevision, &priorFrom, &priorTo)
 	if err == nil {
 		if bytes.Equal(priorMachine, machineID) && bytes.Equal(priorAssignment, batch.AssignmentId) &&
-			bytes.Equal(priorSite, batch.SiteId) && priorSequence == batch.Sequence && bytes.Equal(priorDigest, digest[:]) {
+			bytes.Equal(priorSite, batch.SiteId) && priorSequence == batch.Sequence && priorRevision == batch.PolicyRevision &&
+			priorFrom == batch.FromUnixMs && priorTo == batch.ToUnixMs && bytes.Equal(priorDigest, digest[:]) {
 			ack.Disposition = control.Disposition_DUPLICATE
 		} else {
 			ack.Disposition = control.Disposition_QUARANTINE
@@ -188,19 +192,23 @@ func (s *Service) Ingest(ctx context.Context, machineID []byte, batch *control.C
 		}
 		return nil, err
 	}
+	// Validation caps the batch at 512 rows. A single parameterized statement
+	// keeps the transaction independent of per-line database round trips.
+	const tuple = "(?,?,?,?,?,?,?,?,?,?)"
+	args := make([]any, 0, 10*len(lines))
 	for ordinal, line := range lines {
-		_, err = tx.ExecContext(ctx, `INSERT INTO cdn_access_logs
+		args = append(args, batch.BatchId, ordinal, line.RequestId, time.UnixMilli(line.SampledAtUnixMs).UTC(),
+			line.Status, line.Method, []byte(line.Path), line.DeliveredBytes, cacheState(line.Cache), line.DurationMs)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO cdn_access_logs
  (batch_id,ordinal,request_id,sampled_at,status,method,path,delivered_bytes,cache_state,duration_ms)
- VALUES(?,?,?,?,?,?,?,?,?,?)`, batch.BatchId, ordinal, line.RequestId,
-			time.UnixMilli(line.SampledAtUnixMs).UTC(), line.Status, line.Method, []byte(line.Path),
-			line.DeliveredBytes, cacheState(line.Cache), line.DurationMs)
-		if err != nil {
-			if isDuplicate(err) {
-				ack.Disposition = control.Disposition_QUARANTINE
-				return ack, nil
-			}
-			return nil, err
+ VALUES `+strings.Repeat(tuple+",", len(lines)-1)+tuple, args...)
+	if err != nil {
+		if isDuplicate(err) {
+			ack.Disposition = control.Disposition_QUARANTINE
+			return ack, nil
 		}
+		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err

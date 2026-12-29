@@ -118,6 +118,13 @@ func TestIngestStoresDeduplicatesAndRejectsConflicts(t *testing.T) {
 	if duplicate.Disposition != control.Disposition_DUPLICATE {
 		t.Fatalf("duplicate disposition = %v", duplicate.Disposition)
 	}
+	changed := proto.Clone(batch).(*control.CDNAccessBatch)
+	changed.FromUnixMs--
+	replayed, err := service.Ingest(f.ctx, f.machine, changed)
+	must(t, err)
+	if replayed.Disposition != control.Disposition_QUARANTINE {
+		t.Fatalf("altered envelope = %v", replayed.Disposition)
+	}
 	conflict := proto.Clone(batch).(*control.CDNAccessBatch)
 	conflict.BatchId = random(16)
 	quarantined, err := service.Ingest(f.ctx, f.machine, conflict)
@@ -152,5 +159,44 @@ func TestIngestRejectsInvalidPayloadAndWrongRelease(t *testing.T) {
 	must(t, f.db.QueryRowContext(f.ctx, "SELECT COUNT(*) FROM cdn_access_batches").Scan(&count))
 	if count != 0 || !bytes.Equal(ack.BatchId, batch.BatchId) {
 		t.Fatal("rejected batch was stored")
+	}
+}
+
+func TestIngestFullBatchIsAtomic(t *testing.T) {
+	f := newFixture(t)
+	service := New(f.db)
+	batch := f.makeBatch(1)
+	var payload control.CDNAccessLines
+	must(t, proto.Unmarshal(batch.Payload, &payload))
+	for len(payload.Lines) < maxBatchLines {
+		line := proto.Clone(payload.Lines[0]).(*control.CDNAccessLine)
+		line.RequestId = random(16)
+		payload.Lines = append(payload.Lines, line)
+	}
+	submit := func(want control.Disposition) {
+		t.Helper()
+		raw, err := proto.Marshal(&payload)
+		must(t, err)
+		digest := sha256.Sum256(raw)
+		batch.Payload, batch.PayloadSha256 = raw, digest[:]
+		ack, err := service.Ingest(f.ctx, f.machine, batch)
+		must(t, err)
+		if ack.Disposition != want {
+			t.Fatalf("got %v want %v", ack.Disposition, want)
+		}
+	}
+	payload.Lines[0].Path = "/asset?secret=redacted"
+	submit(control.Disposition_QUARANTINE)
+	payload.Lines[0].Path = "/asset"
+	submit(control.Disposition_STORED)
+	batch.BatchId, batch.Sequence = random(16), 2
+	for _, line := range payload.Lines[:maxBatchLines-1] {
+		line.RequestId = random(16)
+	}
+	submit(control.Disposition_QUARANTINE)
+	var batches, lines int
+	must(t, f.db.QueryRowContext(f.ctx, "SELECT COUNT(*),(SELECT COUNT(*) FROM cdn_access_logs) FROM cdn_access_batches").Scan(&batches, &lines))
+	if batches != 1 || lines != maxBatchLines {
+		t.Fatalf("partial batch persisted: %d, %d", batches, lines)
 	}
 }
