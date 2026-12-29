@@ -53,6 +53,7 @@ def exercise_billing(a, finance, order_id):
     quote = a.request(base + '/renewals', dict(price_id=contract['price_id']))
     assert int(quote['amount_minor']) > 0
     a.request(base + '/renewal-mandates', {}, want=400)
+    a.request(base, {}, method='PATCH', headers={'If-Match': '*'}, want=400)
     a.request(base, dict(auto_renew=False), method='PATCH', headers={'If-Match': '*'})
     a.request('/hooks/payments/' + '0' * 32, {}, want=400)
     finance.request('/admin/payment-channels')
@@ -70,9 +71,8 @@ def exercise_billing(a, finance, order_id):
     print('OK  Renewal quote, invalid webhook, sandbox partial refund and ledger review')
 
 
-def exercise_site_controls(a, operator):
+def exercise_site_controls(a, operator, site):
     root = '/projects/' + a.project + '/cdn'
-    site = a.request(root + '/sites')['items'][0]['id']
     base = root + '/sites/' + site
     admin = '/admin/cdn/sites/' + site
     a.request(root + '/waf-policies')

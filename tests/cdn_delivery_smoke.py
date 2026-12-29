@@ -113,12 +113,15 @@ class _RustWorker:
         self.start()
 
 
-def _curl(cert, domain, port, *, path="/", expect_ok=True):
+def _curl(cert, domain, port, *, path="/", expect_ok=True, anonymous=False):
     command = [
         "curl", "--noproxy", "*", "--http1.1", "--silent", "--show-error", "--include",
         "--max-time", "5", "--cacert", str(cert),
         "--resolve", f"{domain}:{port}:127.0.0.1", f"https://{domain}:{port}{path}",
     ]
+    if anonymous:
+        # Match the anonymous Accept: */* variant warmed by the node.
+        command.extend(["--header", "User-Agent:"])
     result = subprocess.run(command, capture_output=True, timeout=10)
     if not expect_ok:
         assert result.returncode != 0, "disabled site still accepted TLS"
@@ -272,6 +275,9 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         }, method="PUT", headers={"If-Match": detail["revision"]}, key=f"cdn-waf-bind-{suffix}")
         detail = customer.request(site_path)
         assert detail["revision"] == binding["revision"]
+        for client, prefix in ((customer, site_path), (cdn_staff, admin_site)):
+            active = client.request(prefix + "/waf")
+            assert active["policy_id"] == policy["id"] and active["mode"] == "enforce"
         placement = cdn_staff.request(admin_site + "/placement", {
             "machine_id": machine, "certificate_sha256": fingerprint,
             "public_cache_ttl_seconds": 60, "denied_paths": ["/denied"],
@@ -317,6 +323,21 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         rust.restart()
         assert _curl(cert, domain, listen_port, path="/other")[2] == b"hit"
         print("OK  Targeted purge preserves unrelated cache entries across restart")
+        def prefetch():
+            return customer.request(site_path + "/prefetches", {"paths": ["/warm"]},
+                                    key=f"cdn-warm-{suffix}", want=202)
+
+        job = prefetch()
+        completed = _wait_for("prefetch receipt", prefetch, lambda result: result["state"] in ("completed", "failed"))
+        assert completed["id"] == job["id"] and completed["state"] == "completed", completed
+        assert _curl(cert, domain, listen_port, path="/warm", anonymous=True) == (200, b"alpha/warm", b"hit")
+        logs = _wait_for("authenticated client access log",
+                         lambda: customer.request(site_path + "/access-logs")["items"],
+                         lambda items: any(row["path"] == "/warm" for row in items))
+        warm = [row for row in logs if row["path"] == "/warm"]
+        assert len(warm) == 1 and warm[0]["cache"] == "HIT" and warm[0]["status"] == 200, warm
+        assert warm[0] in cdn_staff.request(admin_site + "/access-logs")["items"]
+        print("OK  Customer prefetch warms the first hit and both sites report only the external request")
         changed_origin = {
             "scheme": "http", "host": "127.0.0.1", "host_header": "origin.test",
             "port": beta.server_port, "weight": 1,
@@ -325,7 +346,7 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
                                    headers={"If-Match": detail["revision"]},
                                    key=f"cdn-delivery-origin-{suffix}")
         assert int(changed["revision"]) > int(detail["revision"])
-        published = _publish(cdn_staff, machine, listen, f"cdn-delivery-release-3-{suffix}", revision=3, renew=True)
+        published = _publish(cdn_staff, machine, listen, f"cdn-delivery-release-4-{suffix}", revision=4, renew=True)
         assert customer.request(site_path + "/deployment")["state"] == "verified"
         assert _curl(cert, domain, listen_port) == (200, b"beta/", b"miss")
         assert _curl(cert, domain, listen_port) == (200, b"beta/", b"hit")
@@ -333,11 +354,11 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         # Advance the scheduler only. Dispatch, HTTPS checks and the receipt
         # all run through the live control stream and the Rust process.
         _dev_db_execute("UPDATE cdn_releases SET renew_at=UTC_TIMESTAMP(6) "
-                        f"WHERE machine_id=UNHEX('{machine}') AND revision=3")
+                        f"WHERE machine_id=UNHEX('{machine}') AND revision=4")
         renewed = _wait_for(
             "automatic lease renewal",
             lambda: cdn_staff.request(f"/admin/cdn/machines/{machine}/releases"),
-            lambda status: status["revision"] == "4" and status["verified"],
+            lambda status: status["revision"] == "5" and status["verified"],
         )
         assert renewed["auto_renew"] and renewed["expires_at"] > published["expires_at"]
         assert _curl(cert, domain, listen_port) == (200, b"beta/", b"hit")
@@ -347,7 +368,7 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         customer.request(site_path, {"enabled": False}, method="PATCH",
                          headers={"If-Match": detail["revision"]},
                          key=f"cdn-delivery-disable-{suffix}")
-        _publish(cdn_staff, machine, listen, f"cdn-delivery-release-5-{suffix}", revision=5)
+        _publish(cdn_staff, machine, listen, f"cdn-delivery-release-6-{suffix}", revision=6)
         assert customer.request(site_path + "/deployment")["state"] == "disabled"
         assert rust.process.poll() is None
         _curl(cert, domain, listen_port, expect_ok=False)

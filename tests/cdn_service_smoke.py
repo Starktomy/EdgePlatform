@@ -155,3 +155,4 @@ def exercise_cdn(customer, other, grants, staff, finance, machine_operator):
         assert len(result["items"]) == 2 and all(r["revision"] == "2" for r in result["items"])
     print("OK  Two regional placements, fanout and idempotent publication")
     print("OK  CDN site, domain challenge, origin revisions, deployment and role isolation")
+    return site

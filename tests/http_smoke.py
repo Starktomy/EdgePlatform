@@ -53,7 +53,7 @@ def verify_contract(method, path, reply, status):
         route = route.replace('/hooks/payments/{id}', '/hooks/payments/{channel}')
         key = (method.lower(), '/api/v1' + route)
     op = operations[key]
-    response = op['responses']['200' if status == 200 else 'default']
+    response = op['responses'][str(status) if str(status) in op['responses'] else 'default']
     kind, = response['content'].keys()
     schema = dict(response['content'][kind]['schema'], components=spec['components'])
     # Don't include the response or any credentials when reporting an error.
@@ -345,7 +345,7 @@ cdn_login = cdn_staff.request('/admin/auth/sessions', {
 cdn_staff.request('/admin/auth/mfa', {
     'challenge_id': cdn_login['challenge_id'], 'code': code(cdn_email, 'staff_mfa')})
 assert cdn_staff.profile()['roles'] == ['cdn']
-exercise_cdn(a, b, grants, cdn_staff, staff, machine)
+site_without_waf = exercise_cdn(a, b, grants, cdn_staff, staff, machine)
 exercise_cdn_delivery(directory, a, grants, cdn_staff, machine)
 exercise_subscriptions(portal, a, b, grants, public_get)
 proxy_staff = Browser(console)
@@ -391,7 +391,7 @@ a.request('/projects/' + a.project + '/cdn/sites/' + '0' * 32 + '/waf',
 
 exercise_accounts(directory, console, Browser, code, a, b, staff)
 exercise_billing(a, staff, order_id)
-exercise_site_controls(a, cdn_staff)
+exercise_site_controls(a, cdn_staff, site_without_waf)
 for browser in (a, b, staff, machine, cdn_staff, proxy_staff):
     browser.logout()
 assert visited == set(operations), set(operations) - visited
