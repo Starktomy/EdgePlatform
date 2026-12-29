@@ -267,6 +267,37 @@ def check_kernel(routers):
         assert all(data['stats64'][direction]['packets'] > 0 for direction in ('rx', 'tx'))
 
 
+def restart_controllers(stack, directory, routers, staff, cfg, env):
+    # Capture establishment times as well as process identity. A quick flap
+    # could otherwise be hidden by the time the controller reconnects.
+    def sessions():
+        result = []
+        for router in routers:
+            assert router.bird.poll() is None and router.worker.poll() is None
+            bgp, = (line.split() for line in router.query('show protocols').splitlines()
+                    if 'Established' in line and 'BGP' in line)
+            bfd, = (line.split() for line in router.query('show bfd sessions').splitlines()
+                    if 'edgewg' in line and 'Up' in line)
+            # BIRD can round the same monotonic start time by 1 ms.
+            result.append((bgp[4].split('.')[0], bfd[3].split('.')[0], router.routes()))
+        return result
+
+    before = sessions()
+    for router in routers:
+        args = router.node.args
+        stop(router.node)
+        assert router.node.returncode == 0
+        check_kernel(routers)
+        traffic(stack, directory, *routers)
+        router.node = start(stack, args, env)
+        epoch = int(router.online['session_epoch'])
+        router.online = wait_for(lambda: staff.request(cfg, router.path), lambda m:
+                                 m['lifecycle'] == 'online' and int(m['session_epoch']) > epoch)
+        assert sessions() == before
+        traffic(stack, directory, *routers)
+    print('OK  TCP over WireGuard survived each controller outage with stable BGP, BFD and kernel routes')
+
+
 def check_failover(processes, routers, changes, staff, author, b):
     assert routers[0].online['owner_api'] == routers[1].online['owner_api']
     processes[0].kill()
@@ -332,6 +363,7 @@ def exercise(stack, directory):
     check_kernel(routers)
     traffic(stack, directory, *routers)
     print('OK  Single-hop iBGP, BFD and TCP over the learned prefixes on isolated kernel WireGuard')
+    restart_controllers(stack, directory, routers, staff, b, env)
     check_failover(processes, routers, changes, staff, author, b)
     check_kernel(routers)
     traffic(stack, directory, *routers)

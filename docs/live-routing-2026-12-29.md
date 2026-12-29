@@ -33,6 +33,17 @@
 
 隔离网络命名空间中，`make routing-integration` 通过双栈对等、内核 ECMP、RPKI 和 WireGuard 测试。`make routing-full-table` 注入 1,000,000 条合成路由，18.801 秒完成收敛，内核安装 1,000,000 条，接收端 BIRD RSS 103 MiB，发送端 263 MiB。该耗时仅对应本次本机测试拓扑。
 
+## EdgeNode 独立重启
+
+在 `4e2f332` 的多服务部署上，先确认 `edge-node.service` 与 `edge-router.service`、`edge-bird.service` 的启停关系独立，再依次在 BuyVM 和 DartNode 执行 `systemctl restart edge-node.service`。每次从本机业务地址向对端业务地址每 200 ms 发一个 ICMPv6 包，持续约 8 秒，覆盖重启前、重启中和重连后。
+
+| 重启端 | 业务包 | 平均 RTT | 控制会话代次 |
+| --- | ---: | ---: | --- |
+| BuyVM | 40/40 | 96.046 ms | 7 → 8 |
+| DartNode | 40/40 | 90.841 ms | 7 → 8 |
+
+两次检查中，BIRD 和 edge-router 的 PID、业务下一跳、IPv6 eBGP、隧道 iBGP 和 BFD 的建立时间均一致。BIRD 时间按秒核对，BuyVM 上同一上游会话的毫秒显示相差 1 ms。`make routing-delivery-smoke` 另在双网络命名空间内逐台停止控制进程，在停机期间通过 WireGuard 新建 TCP 连接、双向收发数据，再启动控制进程并复核路由和会话。
+
 ## 剩余验证
 
 - 两个 EdgeAPI 仍共享主机与单个写库。跨主机切换、旧主隔离、独立备份恢复和入口故障需要单独演练。
