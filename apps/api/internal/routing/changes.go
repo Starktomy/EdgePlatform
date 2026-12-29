@@ -323,6 +323,23 @@ func requireOriginAuthorization(ctx context.Context, tx *sql.Tx, config Config) 
 	return nil
 }
 
+// Preserve historical decisions for audit, but count only reviewers who
+// still have an active global network grant on the exact plan being applied.
+const activeNetworkApprovals = `SELECT COUNT(DISTINCT a.reviewer_id)
+ FROM change_approvals a JOIN identities i ON i.id=a.reviewer_id AND i.audience=a.audience
+ JOIN staff_roles r ON r.identity_id=i.id AND r.audience=i.audience
+ WHERE a.audience='staff' AND a.decision='approve' AND i.state='active'
+ AND r.role_key='network' AND r.scope_id=UNHEX(REPEAT('00',16))
+ AND (r.valid_until IS NULL OR r.valid_until>UTC_TIMESTAMP(6))`
+
+func lockedApprovalCount(ctx context.Context, tx *sql.Tx, changeID string, digest, author []byte) (uint32, error) {
+	var count uint32
+	err := tx.QueryRowContext(ctx, activeNetworkApprovals+`
+ AND a.change_id=UNHEX(?) AND a.plan_digest=? AND a.reviewer_id<>? LOCK IN SHARE MODE`,
+		changeID, digest, author).Scan(&count)
+	return count, err
+}
+
 func (s *Service) ApproveChange(ctx context.Context, actor, changeID, expectedDigest, decision, reason string) (Change, error) {
 	if !validID(actor) || !validID(changeID) || !validDigest(expectedDigest) || decision != "approve" && decision != "reject" ||
 		!validReason(reason) {
@@ -348,8 +365,19 @@ func (s *Service) ApproveChange(ctx context.Context, actor, changeID, expectedDi
 	if err != nil {
 		return Change{}, err
 	}
-	if state != "planned" || expired || !bytes.Equal(digest, mustHex(expectedDigest)) || bytes.Equal(author, mustHex(actor)) {
+	if (state != "planned" && state != "approved") || expired || !bytes.Equal(digest, mustHex(expectedDigest)) || bytes.Equal(author, mustHex(actor)) {
 		return Change{}, ErrConflict
+	}
+	if state == "approved" {
+		// A replacement reviewer may act only after a previously approved
+		// change has lost its quorum. Keep the original decisions intact.
+		count, err := lockedApprovalCount(ctx, tx, changeID, digest, author)
+		if err != nil {
+			return Change{}, err
+		}
+		if count >= 2 {
+			return Change{}, ErrConflict
+		}
 	}
 	var existingDecision string
 	err = tx.QueryRowContext(ctx, `SELECT decision FROM change_approvals WHERE change_id=UNHEX(?) AND reviewer_id=UNHEX(?) AND plan_digest=?`,
@@ -377,14 +405,14 @@ func (s *Service) ApproveChange(ctx context.Context, actor, changeID, expectedDi
 	if decision == "reject" {
 		nextState = "rejected"
 	} else {
-		var approvals uint32
-		err = tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT reviewer_id) FROM change_approvals
- WHERE change_id=UNHEX(?) AND plan_digest=? AND decision='approve' AND reviewer_id<>?`, changeID, digest, author).Scan(&approvals)
+		approvals, err := lockedApprovalCount(ctx, tx, changeID, digest, author)
 		if err != nil {
 			return Change{}, err
 		}
 		if approvals >= 2 {
 			nextState = "approved"
+		} else {
+			nextState = "planned"
 		}
 	}
 	if nextState != state {
@@ -433,7 +461,9 @@ func loadChangeTx(ctx context.Context, tx *sql.Tx, changeID string) (Change, err
  COALESCE(DATE_FORMAT(c.expires_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
  COALESCE(DATE_FORMAT(p.created_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
  c.target_id,c.base_rev,r.revision,r.assignment_id,p.machine_id,p.summary,
- (SELECT COUNT(DISTINCT a.reviewer_id) FROM change_approvals a WHERE a.change_id=c.id AND a.decision='approve' AND a.reviewer_id<>c.author_id)
+ IF(c.state IN ('planned','approved'),
+ (`+activeNetworkApprovals+` AND a.change_id=c.id AND a.plan_digest=c.plan_digest AND a.reviewer_id<>c.author_id),
+ (SELECT COUNT(DISTINCT a.reviewer_id) FROM change_approvals a WHERE a.change_id=c.id AND a.decision='approve' AND a.reviewer_id<>c.author_id))
  FROM change_sets c JOIN routing_plan_specs p ON p.change_id=c.id AND p.plan_id=c.target_id
  JOIN router_plans r ON r.id=p.plan_id
  WHERE c.id=UNHEX(?) AND c.kind='routing'`, changeID).Scan(&change.ID, &digest, &author, &state, &risk, &expires, &created,
@@ -448,6 +478,9 @@ func loadChangeTx(ctx context.Context, tx *sql.Tx, changeID string) (Change, err
 	change.AssignmentID, change.Revision, change.BaseRevision = hex.EncodeToString(assignment), strconv.FormatUint(revision, 10), strconv.FormatUint(base, 10)
 	change.Digest, change.State, change.Risk = digest, state, risk
 	change.ExpiresAt, change.CreatedAt, change.ApprovalCount = expires, created, uint32(approvals)
+	if state == "approved" && approvals < 2 {
+		change.State = "planned"
+	}
 	if (state == "planned" || state == "approved") && expires < time.Now().UTC().Format("2006-01-02T15:04:05.000000Z") {
 		change.State = "expired"
 	}

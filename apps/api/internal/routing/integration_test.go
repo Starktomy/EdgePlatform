@@ -627,3 +627,36 @@ func TestLinkedReleaseFromLeafRequiresEntireComponent(t *testing.T) {
 		t.Fatalf("full topology returned %d members, %v", len(result.Members), err)
 	}
 }
+
+func TestReleaseRequiresTwoCurrentlyAuthorizedReviewers(t *testing.T) {
+	for _, revoke := range []string{
+		"UPDATE staff_roles SET valid_until=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE identity_id=UNHEX(?)",
+		"DELETE FROM staff_roles WHERE identity_id=UNHEX(?)",
+		"UPDATE identities SET state='suspended' WHERE id=UNHEX(?)",
+	} {
+		f := newRoutingFixture(t)
+		f.authorize("2001:db8:100::/48", 64512)
+		change := f.approvedChange(f.machine, routingConfig(), "quorum")
+		if _, err := f.db.ExecContext(f.ctx, revoke, f.reviewer2); err != nil {
+			t.Fatal(err)
+		}
+		publish := func() error {
+			_, err := f.svc.PublishRelease(f.ctx, f.reviewer1, "publish", change.ID, ReleaseInput{Digest: change.Digest})
+			return err
+		}
+		if err := publish(); !errors.Is(err, ErrConflict) {
+			t.Fatalf("accepted stale reviewer: %v", err)
+		}
+		list, err := f.svc.ListChanges(f.ctx, f.author, "")
+		if err != nil || len(list) != 1 || list[0].State != "planned" || list[0].ApprovalCount != 1 || len(list[0].Approvals) != 2 {
+			t.Fatalf("expected one effective approval and two recorded decisions: %v", err)
+		}
+		review, err := f.svc.ApproveChange(f.ctx, f.staff("replacement"), change.ID, change.Digest, "approve", "rechecked")
+		if err != nil || review.State != "approved" || review.ApprovalCount != 2 || len(review.Approvals) != 3 {
+			t.Fatalf("replacement failed: %v", err)
+		}
+		if err := publish(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

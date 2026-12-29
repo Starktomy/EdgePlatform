@@ -108,9 +108,8 @@ func (s *Service) publishReleaseTx(ctx context.Context, tx *sql.Tx, actor, key, 
 	if state != "approved" || expired || !bytes.Equal(digest, mustHex(input.Digest)) || bytes.Equal(author, mustHex(actor)) {
 		return ReleaseStatus{}, ErrConflict
 	}
-	var approvals uint32
-	if err = tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT reviewer_id) FROM change_approvals
- WHERE change_id=UNHEX(?) AND plan_digest=? AND decision='approve' AND reviewer_id<>?`, changeID, digest, author).Scan(&approvals); err != nil {
+	approvals, err := lockedApprovalCount(ctx, tx, changeID, digest, author)
+	if err != nil {
 		return ReleaseStatus{}, err
 	}
 	if approvals < 2 {
