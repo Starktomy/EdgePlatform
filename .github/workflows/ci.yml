@@ -81,7 +81,7 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            iproute2 openssl protobuf-compiler python3 systemd util-linux
+            cmake iproute2 openssl protobuf-compiler python3 systemd util-linux
           npm --prefix apps/portal ci
           npm --prefix apps/console ci
       - name: Build native release archives and test installation and rollback

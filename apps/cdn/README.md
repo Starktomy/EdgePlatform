@@ -4,7 +4,7 @@
 
 ## 一条命令验收
 
-在仓库根运行。构建需要 Linux、Rust 和 Cargo 1.93 或更新版本、C 编译环境、Perl、Make、pkg-config、OpenSSL 和 protoc。缺少 protoc 时可使用仓库的 Python 依赖。检查另需 rustfmt、Clippy。集成验收还需 Go 1.27.5、Python 3.11+、Node.js 22.12+、支持 HTTP/2 的 curl、MariaDB 客户端和隔离的 MariaDB 测试实例。
+在仓库根运行。构建需要 Linux、Rust 和 Cargo 1.93 或更新版本、C 编译环境、Perl、Make、CMake、pkg-config、OpenSSL 和 protoc。缺少 protoc 时可使用仓库的 Python 依赖。检查另需 rustfmt、Clippy。集成验收还需 Go 1.27.5、Python 3.11+、Node.js 22.12+、支持 HTTP/2 的 curl、MariaDB 客户端和隔离的 MariaDB 测试实例。
 
 ~~~bash
 python3 -m venv .venv
