@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	control "edge.local/platform/contracts/gen/control/v1"
+	"edge.local/platform/contracts/wafevidence"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -197,7 +198,7 @@ func validAccessBatch(batch *control.CDNAccessBatch) bool {
 }
 
 func validAccessLine(line *control.CDNAccessLine, from, to int64) bool {
-	if line == nil || !validAccessID(line.RequestId) || line.SampledAtUnixMs < from || line.SampledAtUnixMs > to ||
+	if line == nil || !wafevidence.Valid(line) || !validAccessID(line.RequestId) || line.SampledAtUnixMs < from || line.SampledAtUnixMs > to ||
 		line.Status < 100 || line.Status > 599 || line.DurationMs > 86_400_000 ||
 		!validAccessMethod(line.Method) ||
 		len(line.Path) == 0 || len(line.Path) > maxAccessPath || !utf8.ValidString(line.Path) ||

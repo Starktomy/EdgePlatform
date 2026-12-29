@@ -267,6 +267,12 @@ message CDNAccessLine {
   }
   CacheStatus cache = 7;
   uint32 duration_ms = 8;
+  repeated WAFHit waf_hits = 9;
+}
+// No raw input. Policy identity is resolved against the dispatched release.
+message WAFHit {
+  uint32 priority = 1;
+  string decision = 2;
 }
 message CDNAccessAck { bytes batch_id = 1; Disposition disposition = 2; }
 message ConnectionLeaseRequest {

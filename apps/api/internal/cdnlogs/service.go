@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	control "edge.local/platform/contracts/gen/control/v1"
+	"edge.local/platform/contracts/wafevidence"
 	"github.com/go-sql-driver/mysql"
 	"google.golang.org/protobuf/proto"
 )
@@ -46,7 +47,7 @@ func validBatch(batch *control.CDNAccessBatch) bool {
 func validLine(line *control.CDNAccessLine, from, to int64) bool {
 	cacheValid := line != nil && (line.Cache == control.CDNAccessLine_CACHE_STATUS_HIT ||
 		line.Cache == control.CDNAccessLine_CACHE_STATUS_MISS || line.Cache == control.CDNAccessLine_CACHE_STATUS_BYPASS)
-	if line == nil || !validID(line.RequestId) || line.SampledAtUnixMs < from || line.SampledAtUnixMs > to ||
+	if line == nil || !wafevidence.Valid(line) || !validID(line.RequestId) || line.SampledAtUnixMs < from || line.SampledAtUnixMs > to ||
 		line.Status < 100 || line.Status > 599 || !validMethod(line.Method) || line.DurationMs > 86_400_000 ||
 		len(line.Path) < 1 || len(line.Path) > 2048 ||
 		!utf8.ValidString(line.Path) || !strings.HasPrefix(line.Path, "/") || strings.ContainsAny(line.Path, "?#") ||
@@ -147,12 +148,13 @@ func (s *Service) Ingest(ctx context.Context, machineID []byte, batch *control.C
 	if err != nil {
 		return nil, err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM cdn_releases r
+	var siteRevision uint64
+	err = tx.QueryRowContext(ctx, `SELECT s.site_revision FROM cdn_releases r
  JOIN assignments a ON a.id=r.assignment_id AND a.machine_id=r.machine_id
  JOIN cdn_release_sites s ON s.operation_id=r.operation_id
  JOIN cdn_sites site ON site.id=s.site_id AND site.project_id=s.project_id
  WHERE r.machine_id=? AND r.assignment_id=? AND s.site_id=? AND r.revision=? AND r.first_epoch IS NOT NULL LIMIT 1 FOR UPDATE`,
-		machineID, batch.AssignmentId, batch.SiteId, batch.PolicyRevision).Scan(&authorized)
+		machineID, batch.AssignmentId, batch.SiteId, batch.PolicyRevision).Scan(&siteRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		ack.Disposition = control.Disposition_QUARANTINE
 		return ack, nil
@@ -216,6 +218,13 @@ func (s *Service) Ingest(ctx context.Context, machineID []byte, batch *control.C
  VALUES `+strings.Repeat(tuple+",", len(lines)-1)+tuple, args...)
 	if err != nil {
 		if isDuplicate(err) {
+			ack.Disposition = control.Disposition_QUARANTINE
+			return ack, nil
+		}
+		return nil, err
+	}
+	if err = storeWAF(ctx, tx, batch.SiteId, siteRevision, lines); err != nil {
+		if errors.Is(err, errBadWAF) {
 			ack.Disposition = control.Disposition_QUARANTINE
 			return ack, nil
 		}

@@ -74,6 +74,7 @@ pub struct AccessRecord {
     pub delivered_bytes: u64,
     pub cache: CacheStatus,
     pub duration_ms: u32,
+    pub waf_hits: Vec<pb::WafHit>,
 }
 
 struct State {
@@ -174,6 +175,7 @@ impl AccessLogger {
             delivered_bytes: observation.delivered_bytes,
             cache: observation.cache.wire(),
             duration_ms: observation.duration_ms,
+            waf_hits: observation.waf_hits,
         };
         let flush_due = {
             let Ok(mut state) = self.state.lock() else {
@@ -697,6 +699,7 @@ mod tests {
             delivered_bytes: bytes,
             cache: CacheStatus::Miss,
             duration_ms: 4,
+            waf_hits: Vec::new(),
         }
     }
 

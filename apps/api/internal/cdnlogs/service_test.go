@@ -222,3 +222,47 @@ func TestIngestRequiresADispatchedRelease(t *testing.T) {
 		t.Fatalf("undispatched revision: %v", ack.Disposition)
 	}
 }
+
+func TestWAFEvidenceRequiresTheDispatchedRevisionAndDeduplicates(t *testing.T) {
+	f := newFixture(t)
+	var v, p = random(16), random(16)
+	run := func(q string, a ...any) { _, err := f.db.ExecContext(f.ctx, q, a...); must(t, err) }
+	run("INSERT INTO site_versions(id,site_id,revision,base_rev,digest,config_ref,state) VALUES(?,?,3,1,?,X'00','published')", v, f.site, random(32))
+	run(`INSERT INTO waf_policies(id,name,revision,mode_key,rules) VALUES(?,'first',1,'enforce','[{"priority":1,"action":"log"},{"priority":2,"action":"block"}]')`, p)
+	run("INSERT INTO waf_bindings(id,version_id,policy_id,priority,mode_key) VALUES(?,?,?,0,'enforce')", random(16), v, p)
+	batch := f.makeBatch(1)
+	var payload control.CDNAccessLines
+	must(t, proto.Unmarshal(batch.Payload, &payload))
+	l := payload.Lines[0]
+	l.Status = 403
+	l.WafHits = []*control.WAFHit{{Priority: 1, Decision: "observe"}, {Priority: 2, Decision: "block"}}
+	submit := func(want control.Disposition) {
+		t.Helper()
+		raw, err := proto.Marshal(&payload)
+		must(t, err)
+		sum := sha256.Sum256(raw)
+		batch.Payload, batch.PayloadSha256 = raw, sum[:]
+		ack, err := New(f.db).Ingest(f.ctx, f.machine, batch)
+		must(t, err)
+		if ack.Disposition != want {
+			t.Fatal(ack.Disposition)
+		}
+	}
+	submit(control.Disposition_QUARANTINE)
+	run("UPDATE cdn_release_sites SET site_revision=3")
+	l.WafHits[1].Priority = 8
+	submit(control.Disposition_QUARANTINE)
+	l.WafHits[1].Priority = 1
+	submit(control.Disposition_QUARANTINE)
+	l.WafHits[1].Priority = 2
+	l.WafHits[1].Decision = "challenge"
+	submit(control.Disposition_QUARANTINE)
+	l.WafHits[1].Decision = "block"
+	submit(control.Disposition_STORED)
+	submit(control.Disposition_DUPLICATE)
+	var n int
+	must(t, f.db.QueryRowContext(f.ctx, "SELECT COUNT(*) FROM cdn_waf_events WHERE policy_id=? AND request_id=?", p, l.RequestId).Scan(&n))
+	if n != 2 {
+		t.Fatal(n)
+	}
+}

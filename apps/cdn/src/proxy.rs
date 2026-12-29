@@ -115,6 +115,7 @@ pub struct Request {
     access: Option<AccessContext>,
     started: Option<Instant>,
     cache_status: CacheStatus,
+    waf_hits: Vec<crate::pb::WafHit>,
 }
 impl Drop for Request {
     fn drop(&mut self) {
@@ -474,6 +475,7 @@ impl ProxyHttp for Cdn {
                     path: request.uri.path().to_owned(),
                     delivered_bytes: s.body_bytes_sent() as u64,
                     cache: c.cache_status,
+                    waf_hits: std::mem::take(&mut c.waf_hits),
                     duration_ms: c.started.map_or(0, |started| {
                         started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32
                     }),

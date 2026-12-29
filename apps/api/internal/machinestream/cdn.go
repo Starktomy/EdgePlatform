@@ -142,8 +142,8 @@ func PublishCDNPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, base uint
 			}
 			until = &deadline
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO cdn_release_sites(operation_id,site_id,project_id,entitlement_id,serve_until)
- VALUES(?,?,?,?,?)`, i.OperationId, site.Id, site.ProjectId, site.EntitlementId, until); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO cdn_release_sites(operation_id,site_id,project_id,entitlement_id,serve_until,site_revision)
+ VALUES(?,?,?,?,?,?)`, i.OperationId, site.Id, site.ProjectId, site.EntitlementId, until, site.Revision); err != nil {
 			return PublishedCDN{}, err
 		}
 	}
