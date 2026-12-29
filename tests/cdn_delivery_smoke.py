@@ -291,6 +291,19 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         assert _curl(cert, domain, listen_port) == (200, b"alpha/", b"miss")
         assert _curl(cert, domain, listen_port) == (200, b"alpha/", b"hit")
 
+        epoch = int(node_state()["session_epoch"])
+        _stop(node)
+        assert rust.process.poll() is None
+        assert _curl(cert, domain, listen_port) == (200, b"alpha/", b"hit")
+        assert _curl(cert, domain, listen_port, path="/offline") == (200, b"alpha/offline", b"miss")
+        assert _curl(cert, domain, listen_port, path="/private")[0] == 403
+        node = subprocess.Popen(node.args)
+        stack.callback(_stop, node)
+        _wait_for("new CDN control session", node_state, lambda value:
+                  value["lifecycle"] == "online" and int(value["session_epoch"]) > epoch)
+        assert _curl(cert, domain, listen_port, path="/offline") == (200, b"alpha/offline", b"hit")
+        print("OK  Pingora kept serving cached and fresh HTTPS requests and enforcing WAF across EdgeNode restart")
+
         assert _curl(cert, domain, listen_port, path="/private")[0] == 403
         assert _curl(cert, domain, listen_port, path="/pr%69vate")[0] == 403
         assert _curl(cert, domain, listen_port, path="/de%6Eied")[0] == 403
