@@ -167,6 +167,7 @@ make check
 | `make key-rotation-smoke` | 两个运行副本对 web、control 和重叠机器 CA 执行 stage、观察校验、commit、热切换和 retire | 隔离 MariaDB、`TEST_DB_SOCKET`、mariadb 客户端、OpenSSL |
 | `make routing-full-table` | 在隔离网络中以可配置条数测试 BIRD RIB、Linux FIB、收敛时间和进程 RSS | BIRD 2、`birdc`、iproute2、util-linux；默认 100 万条 |
 | `make browser` | 客户下单、员工二次验证、节点接入等浏览器操作 | 先执行 `npm --prefix tests/browser ci`，用 `CHROME_PATH` 指定 Chromium |
+| `make portal-steering-smoke` | 在浏览器中验证 DNSPod 和 Bunny 的凭据录入、区域规则、移动端布局及停用清理 | 使用本地模拟接口，依赖门户和浏览器测试包，通过 `CHROME_PATH` 指定 Chromium |
 | `make cdn-check` | Rust 格式、Clippy 和单元测试 | Rust / Cargo 1.93+ 及 [CDN 构建依赖](apps/cdn/README.md) |
 | `make cdn-smoke` | 真实 Rust 进程、HTTPS 回源、缓存、WAF、清理、预热、用量和访问日志回传 | `smoke` 环境、CDN 构建依赖、支持 HTTP/2 的 curl |
 | `make routing-delivery-smoke` | 真实双端路由审批、发布、回执、WireGuard 上的 iBGP、转发、API 接管与 BFD 撤路 | `replica-smoke` 环境和下方隔离网络条件 |

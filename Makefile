@@ -1,7 +1,7 @@
 MODULES = ./contracts/... ./apps/api/... ./apps/node/... ./apps/proxy/...
 export GOTOOLCHAIN ?= go1.27.5
 
-.PHONY: generate proto check test schema docs web api-bundle api-bundle-smoke node-bundle node-bundle-smoke release-scripts-smoke backup-smoke key-rotation-smoke dev dev-ha smoke integration browser routing-integration routing-full-table
+.PHONY: generate proto check test schema docs web api-bundle api-bundle-smoke node-bundle node-bundle-smoke release-scripts-smoke backup-smoke key-rotation-smoke dev dev-ha smoke integration browser portal-steering-smoke routing-integration routing-full-table
 generate:
 	python3 tools/models.py
 proto:
@@ -45,6 +45,8 @@ smoke: web
 	bash tools/dev.sh smoke
 browser: web
 	bash tools/dev.sh browser
+portal-steering-smoke:
+	node tests/browser/cdn_steering.mjs
 integration: schema smoke
 	EDGE_FLEET_TEST_SOCKET="$${TEST_DB_SOCKET}" IDENTITY_TEST_DB_SOCKET="$${TEST_DB_SOCKET}" \
 	EDGE_ROUTING_TEST_SOCKET="$${TEST_DB_SOCKET}" EDGE_SUBSCRIPTION_TEST_SOCKET="$${TEST_DB_SOCKET}" \
