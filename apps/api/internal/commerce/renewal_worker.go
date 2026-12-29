@@ -229,6 +229,11 @@ func (s *Service) dispatchRenewal(ctx context.Context, item dueRenewal, orderID 
 		if err = tx.Commit(); err != nil {
 			return err
 		}
+		// Keep the intent ID even for an unexpected capture amount. Recovery
+		// must retrieve that charge without initiating another one.
+		if !intent.collectedInFull() {
+			return ErrConflict
+		}
 		event := PaymentEvent{MethodID: ref.ChannelID, AttemptID: a.ID, OrderID: orderID,
 			EventID: "evt_renew_" + a.ID, TransactionID: intent.ID, AmountMinor: a.AmountMinor, Currency: a.Currency}
 		if _, err = s.bookProviderPayment(ctx, event, "stripe"); err != nil {

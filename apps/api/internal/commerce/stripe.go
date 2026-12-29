@@ -58,12 +58,17 @@ type stripeRefund struct {
 }
 
 type stripePaymentIntent struct {
-	ID       string            `json:"id"`
-	Status   string            `json:"status"`
-	Amount   int64             `json:"amount"`
-	Currency string            `json:"currency"`
-	Customer string            `json:"customer"`
-	Metadata map[string]string `json:"metadata"`
+	ID             string            `json:"id"`
+	Status         string            `json:"status"`
+	Amount         int64             `json:"amount"`
+	AmountReceived int64             `json:"amount_received"`
+	Currency       string            `json:"currency"`
+	Customer       string            `json:"customer"`
+	Metadata       map[string]string `json:"metadata"`
+}
+
+func (intent stripePaymentIntent) collectedInFull() bool {
+	return intent.Status == "succeeded" && intent.Amount > 0 && intent.AmountReceived == intent.Amount
 }
 
 type stripeCustomer struct {
@@ -417,34 +422,29 @@ func (p *stripeProvider) verifyWebhook(payload []byte, signature string) (Paymen
 			Metadata          map[string]string `json:"metadata"`
 		}
 		if json.Unmarshal(event.Data.Object, &object) != nil || object.PaymentStatus != "paid" ||
-			object.AmountTotal <= 0 || object.Currency == "" || !validExternalRef(object.PaymentIntent) {
+			object.AmountTotal <= 0 || object.Currency == "" || !stripeResourceID(object.PaymentIntent, "pi_") {
 			return PaymentEvent{}, ErrInvalid
 		}
 		attemptID := object.ClientReferenceID
 		if attemptID == "" {
 			attemptID = object.Metadata["attempt_id"]
 		}
-		if !validID(attemptID) || !validID(object.Metadata["order_id"]) {
+		if !validID(attemptID) || !validID(object.Metadata["order_id"]) ||
+			object.Metadata["attempt_id"] != "" && object.Metadata["attempt_id"] != attemptID {
 			return PaymentEvent{}, ErrInvalid
 		}
 		return PaymentEvent{AttemptID: attemptID, OrderID: object.Metadata["order_id"], EventID: event.ID,
 			TransactionID: object.PaymentIntent, AmountMinor: strconv.FormatInt(object.AmountTotal, 10),
 			Currency: strings.ToUpper(object.Currency)}, nil
 	case "payment_intent.succeeded":
-		var object struct {
-			ID       string            `json:"id"`
-			Status   string            `json:"status"`
-			Amount   int64             `json:"amount"`
-			Currency string            `json:"currency"`
-			Metadata map[string]string `json:"metadata"`
-		}
-		if json.Unmarshal(event.Data.Object, &object) != nil || object.Status != "succeeded" ||
-			object.Amount <= 0 || object.Currency == "" || !validID(object.Metadata["attempt_id"]) ||
-			!validID(object.Metadata["order_id"]) || !validExternalRef(object.ID) {
+		var object stripePaymentIntent
+		if json.Unmarshal(event.Data.Object, &object) != nil || !object.collectedInFull() ||
+			object.Currency == "" || !validID(object.Metadata["attempt_id"]) ||
+			!validID(object.Metadata["order_id"]) || !stripeResourceID(object.ID, "pi_") {
 			return PaymentEvent{}, ErrInvalid
 		}
 		return PaymentEvent{AttemptID: object.Metadata["attempt_id"], OrderID: object.Metadata["order_id"], EventID: event.ID,
-			TransactionID: object.ID, AmountMinor: strconv.FormatInt(object.Amount, 10),
+			TransactionID: object.ID, AmountMinor: strconv.FormatInt(object.AmountReceived, 10),
 			Currency: strings.ToUpper(object.Currency)}, nil
 	default:
 		return PaymentEvent{}, ErrInvalid

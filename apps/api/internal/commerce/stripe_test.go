@@ -113,6 +113,35 @@ func TestStripeCheckoutSessionAndWebhookSignature(t *testing.T) {
 	if _, err = provider.verifyWebhook(payload, signStripePayload(t, webhook, payload, old)); !errors.Is(err, ErrDenied) {
 		t.Fatalf("expired signature = %v", err)
 	}
+	conflicting := []byte(strings.Replace(string(payload), `"attempt_id":"`+attempt.ID, `"attempt_id":"`+newID(), 1))
+	if _, err := provider.verifyWebhook(conflicting, signStripePayload(t, webhook, conflicting, signedAt)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("conflicting checkout references = %v", err)
+	}
+}
+
+func TestStripePaymentIntentRequiresFullCollection(t *testing.T) {
+	now := time.Unix(1_900_000_000, 0)
+	provider := stripeProvider{webhookSecret: []byte("whsec_local_test"), now: func() time.Time { return now }}
+	for _, received := range []int64{-1, 0, 2800, 2901, 2900} {
+		object := map[string]any{"id": "pi_receipt", "status": "succeeded", "amount": 2900, "currency": "cny",
+			"metadata": map[string]string{"attempt_id": newID(), "order_id": newID()}}
+		if received >= 0 {
+			object["amount_received"] = received
+		}
+		payload, err := json.Marshal(map[string]any{"id": "evt_receipt", "type": "payment_intent.succeeded",
+			"data": map[string]any{"object": object}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, err := provider.verifyWebhook(payload, signStripePayload(t, provider.webhookSecret, payload, now))
+		if received == 2900 {
+			if err != nil || event.AmountMinor != "2900" || event.TransactionID != "pi_receipt" {
+				t.Fatalf("full collection = %+v, %v", event, err)
+			}
+		} else if !errors.Is(err, ErrInvalid) {
+			t.Fatalf("unexpected amount_received=%d accepted: %+v, %v", received, event, err)
+		}
+	}
 }
 
 func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
@@ -264,7 +293,7 @@ func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
 }
 
 func TestStripeAutoRenewalChargesOffSessionOnce(t *testing.T) {
-	for _, scenario := range []string{"immediate", "processing", "declined", "revoked", "lost-response"} {
+	for _, scenario := range []string{"immediate", "processing", "declined", "revoked", "lost-response", "short-capture"} {
 		t.Run(scenario, func(t *testing.T) { runAutoRenewal(t, scenario) })
 	}
 }
@@ -293,8 +322,11 @@ func runAutoRenewal(t *testing.T, scenario string) {
 				return
 			}
 			amount, _ := strconv.ParseInt(r.Form.Get("amount"), 10, 64)
-			intent := stripePaymentIntent{ID: "pi_renew_test", Status: "succeeded", Amount: amount, Currency: "cny", Customer: "cus_renew_test",
+			intent := stripePaymentIntent{ID: "pi_renew_test", Status: "succeeded", Amount: amount, AmountReceived: amount, Currency: "cny", Customer: "cus_renew_test",
 				Metadata: map[string]string{"attempt_id": r.Form.Get("metadata[attempt_id]"), "order_id": r.Form.Get("metadata[order_id]")}}
+			if scenario == "short-capture" {
+				intent.AmountReceived--
+			}
 			if old := captured.Load(); old != nil && old.Metadata["attempt_id"] != intent.Metadata["attempt_id"] {
 				t.Error("retry changed the provider idempotency key")
 			}
@@ -306,9 +338,11 @@ func runAutoRenewal(t *testing.T, scenario string) {
 			result := intent
 			if scenario == "processing" {
 				result.Status = "processing"
+				result.AmountReceived = 0
 			}
 			if scenario == "declined" {
 				result.Status = "requires_payment_method"
+				result.AmountReceived = 0
 				w.WriteHeader(http.StatusPaymentRequired)
 				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"payment_intent": result}})
 				return
@@ -424,6 +458,23 @@ func runAutoRenewal(t *testing.T, scenario string) {
 	}
 	first, second := <-results, <-results
 	processed, err := first.n+second.n, errors.Join(first.err, second.err)
+	if scenario == "short-capture" {
+		if !errors.Is(err, ErrConflict) || processed != 0 || intents.Load() != 1 {
+			t.Fatalf("partial collection: %d %v, POST=%d", processed, err, intents.Load())
+		}
+		exec("UPDATE renewal_mandates SET retry_at=NULL")
+		processed, err = svc.ProcessRenewals(ctx, 1)
+		if !errors.Is(err, ErrConflict) || processed != 0 || intents.Load() != 1 || lookups.Load() != 1 {
+			t.Fatalf("partial collection retry: %d %v, POST=%d, GET=%d", processed, err, intents.Load(), lookups.Load())
+		}
+		var unresolved int
+		if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM orders o JOIN payment_attempts a ON a.order_id=o.id
+ WHERE o.renewal_mandate_id=UNHEX(?) AND o.state='pending' AND a.state='pending' AND a.provider_ref='pi_renew_test'
+ AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id=o.id)`, mandate.ID).Scan(&unresolved); err != nil || unresolved != 1 {
+			t.Fatalf("partial collection must stay unbooked: count=%d, %v", unresolved, err)
+		}
+		return
+	}
 	if scenario == "lost-response" {
 		if err == nil || processed != 0 || intents.Load() != 1 {
 			t.Fatalf("missing response: processed=%d, %v, requests=%d", processed, err, intents.Load())
