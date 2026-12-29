@@ -18,6 +18,7 @@ def exercise_routing(directory, console, browser, code):
 
     author, first, second = (staff(name) for name in ("network", "reviewer-one", "reviewer-two"))
     base = "/admin/bgp"
+    author.request(base + "/machines")
     assert author.request(base + "/topology")["links"] == []
     org = secrets.token_hex(16)
     _dev_db_execute(f"INSERT INTO organizations(id,name) VALUES(UNHEX('{org}'),'routing-fixture')")

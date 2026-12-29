@@ -4137,7 +4137,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Receipt"
+                  "$ref": "#/components/schemas/TicketDetail"
                 }
               }
             }

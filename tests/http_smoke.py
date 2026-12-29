@@ -12,6 +12,7 @@ from time import monotonic, sleep
 from urllib.parse import urlsplit
 
 from jsonschema import Draft4Validator
+from commercial_smoke import exercise_accounts, exercise_billing, exercise_site_controls
 from fleet_smoke import test_fleet
 from forward_smoke import exercise_forward
 from cdn_service_smoke import exercise_cdn
@@ -48,6 +49,8 @@ def verify_contract(method, path, reply, status):
         route = route.replace('/admin/bgp/changes/{id}', '/admin/bgp/changes/{change}')
         route = route.replace('/proxy/machines/{id}/releases', '/proxy/machines/{machine}/releases')
         route = route.replace('/proxy/entitlements/{id}/rights', '/proxy/entitlements/{entitlement}/rights')
+        route = route.replace('/steering/{id}', '/steering/{claim}')
+        route = route.replace('/hooks/payments/{id}', '/hooks/payments/{channel}')
         key = (method.lower(), '/api/v1' + route)
     op = operations[key]
     response = op['responses']['200' if status == 200 else 'default']
@@ -379,13 +382,16 @@ a.request('/projects/' + a.project + '/cdn/dns/connections')
 a.request('/projects/' + a.project + '/cdn/dns/connections', {}, want=400)
 a.request('/projects/' + a.project + '/cdn/dns/records', {}, want=400)
 a.request('/projects/' + a.project + '/cdn/sites/' + '0' * 32 + '/purges', {"paths": ["/"]}, want=404)
-a.request('/projects/' + a.project + '/cdn/sites/' + '0' * 32 + '/certificates')
+a.request('/projects/' + a.project + '/cdn/sites/' + '0' * 32 + '/certificates', want=404)
 a.request('/projects/' + a.project + '/cdn/sites/' + '0' * 32 + '/certificates',
           {"claim_id": "0" * 32, "method": "upload"}, want=409)
 a.request('/projects/' + a.project + '/cdn/sites/' + '0' * 32 + '/waf',
           {"policy_id": "0" * 32, "mode": "enforce"}, method="PUT",
           headers={"If-Match": "0"}, want=404)
 
+exercise_accounts(directory, console, Browser, code, a, b, staff)
+exercise_billing(a, staff, order_id)
+exercise_site_controls(a, cdn_staff)
 for browser in (a, b, staff, machine, cdn_staff, proxy_staff):
     browser.logout()
 assert visited == set(operations), set(operations) - visited
