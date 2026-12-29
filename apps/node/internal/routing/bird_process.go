@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 type CommandRunner func(context.Context, string, ...string) ([]byte, error)
@@ -76,8 +77,7 @@ func (s BIRDSpeaker) Activate(ctx context.Context, candidate []byte) error {
 	}
 	// The daemon can have a different default file. Require a completed
 	// reload of this exact managed file before returning a verified result.
-	output, err := s.command(ctx, s.Client, "-s", s.Socket, fmt.Sprintf("configure %q", s.ConfigPath))
-	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(output)), "Reconfigured") {
+	if err := s.confirmConfiguration(ctx); err != nil {
 		if previousErr == nil {
 			err = writePrivate(s.ConfigPath, previous)
 		} else {
@@ -89,6 +89,38 @@ func (s BIRDSpeaker) Activate(ctx context.Context, candidate []byte) error {
 		return fmt.Errorf("BIRD did not confirm the managed configuration")
 	}
 	return nil
+}
+
+// A protocol restart can complete asynchronously. Do not acknowledge a
+// queued reload. Wait for the daemon to settle and require an explicit
+// acknowledgement of the exact same configuration file.
+func (s BIRDSpeaker) confirmConfiguration(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	for {
+		output, err := s.command(ctx, s.Client, "-s", s.Socket, fmt.Sprintf("configure %q", s.ConfigPath))
+		if err != nil {
+			return err
+		}
+		reply := strings.TrimSpace(string(output))
+		switch reply[strings.LastIndexByte(reply, '\n')+1:] {
+		case "Reconfigured":
+			return nil
+		case "Reconfiguration in progress", "Reconfiguration already in progress, queueing new config":
+		default:
+			return fmt.Errorf("unexpected BIRD configure response")
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+			if s.Status(ctx) == nil {
+				break
+			}
+		}
+	}
 }
 
 func (s BIRDSpeaker) Status(ctx context.Context) error {

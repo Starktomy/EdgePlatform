@@ -110,3 +110,35 @@ func TestRestoreCommittedLinks(t *testing.T) {
 		t.Fatal(err, kernel.links)
 	}
 }
+
+func TestBIRDWaitsForCompletedProtocolRestart(t *testing.T) {
+	dir := t.TempDir()
+	calls := 0
+	s := BIRDSpeaker{ConfigPath: filepath.Join(dir, "bird.conf"), Socket: filepath.Join(dir, "bird.ctl"), Client: "birdc"}
+	s.Run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if args[2] == "show status" {
+			return []byte("Daemon is up and running"), nil
+		}
+		if args[2] != `configure "`+s.ConfigPath+`"` {
+			t.Fatal("unexpected command")
+		}
+		calls++
+		if calls == 1 {
+			return []byte("BIRD 2.18 ready.\nReconfiguration in progress\n"), nil
+		}
+		return []byte("Reconfigured\n"), nil
+	}
+	if err := s.Activate(t.Context(), []byte("protocol device {}")); err != nil || calls != 2 {
+		t.Fatalf("reload: %v, %d calls", err, calls)
+	}
+	s.Run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		return []byte("Not Reconfigured"), nil
+	}
+	if err := s.Activate(t.Context(), []byte("other")); err == nil {
+		t.Fatal("accepted negative completion")
+	}
+	stored, err := os.ReadFile(s.ConfigPath)
+	if err != nil || string(stored) != "protocol device {}" {
+		t.Fatal("previous file lost")
+	}
+}
