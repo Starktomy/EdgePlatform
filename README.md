@@ -119,6 +119,8 @@ flowchart TB
 
 ### 运营网络
 
+[BuyVM 与 DartNode 联合验收](docs/live-routing-2026-12-29.md)覆盖 IPv6 上游、双端 WireGuard、iBGP、BFD、实际 FIB、控制进程切换与滚动升级。
+
 网络管理员授权前缀、预览计划，经两名独立审核人批准后发布。WireGuard 要求同一组相连计划在一个数据库事务中发布，避免只更新一端。双端回滚会生成新草案，重新绑定并审批。多链路需要重新构建完整计划，当前双端回滚入口会拒绝截断其他链路。`edge-router` 检查配置并协调 BIRD 重载。只有显式列入 `export_prefixes` 的前缀才可向邻居宣告，内核路由安装策略支持 `full`、`filtered`、`default` 和 `none`。WireGuard 只随获批的 BGP 骨干链路启用，无需单独的管理隧道。
 
 计划可显式启用 ECMP、限制每条路由的等价下一跳数，并指定最多四个字面地址的 RPKI RTR 缓存。节点读取 Linux 实际安装的 BIRD FIB 数量与多路径路由数，和 BIRD 导出计数对账。不一致时报告未就绪。隔离测试已验证真实 RTR ROA 入表、无效 origin 拒绝、两个下一跳的 Linux ECMP 路由和实际内核 FIB。本轮向隔离 BIRD 注入 100 万条合成 IPv4 前缀，18.599 秒后 Linux FIB 达到 100 万条，接收端 BIRD RSS 为 104 MiB。这个结果只描述本机该次测试，真实上游的路径属性、双栈规模和更新压力需要单独测量。
