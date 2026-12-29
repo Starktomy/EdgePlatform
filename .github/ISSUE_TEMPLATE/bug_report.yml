@@ -1,0 +1,63 @@
+name: 故障报告
+description: 报告部署、升级、业务请求或节点运行中的异常
+title: '[Bug] '
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: 这里是公开讨论区。请先隐去令牌、订阅链接、密码、私钥、Cookie、客户资料和真实网络配置。
+  - type: dropdown
+    id: component
+    attributes:
+      label: 受影响的组件
+      multiple: true
+      options:
+        - EdgeAPI 与数据库
+        - EdgePortal 客户站
+        - EdgeConsole 员工站
+        - EdgeNode 注册与控制
+        - BIRD 与 WireGuard
+        - EdgeProxy
+        - EdgeCDN
+        - 发布包、容器与安装升级
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 填写 Git Tag、提交号或镜像摘要。控制面和节点版本不同时请分别列出。
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 部署环境
+      description: 操作系统、CPU 架构、Docker 或 systemd、相关组件版本及副本数量。网站问题请附浏览器版本。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从最小配置开始，列出操作顺序、发生频率以及是否在升级后首次出现。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: 实际结果和影响范围
+      description: 包括发生时间、时区、错误码或请求编号，以及哪些请求、节点或会话受到了影响。
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志摘录
+      render: text

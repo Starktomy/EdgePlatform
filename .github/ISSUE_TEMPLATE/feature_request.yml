@@ -1,0 +1,29 @@
+name: 功能建议
+description: 说明使用场景、希望改善的流程和验收方式
+title: '[Feature] '
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景
+      description: 谁在什么环境下执行哪个操作？目前遇到什么困难？
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 期望的行为
+      description: 描述入口、操作过程和预期结果，涉及多个角色时请注明各自的权限。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 如何验收
+      description: 给出一组可验证的输入和输出，或说明如何判断服务达到了目标。
+  - type: textarea
+    id: constraints
+    attributes:
+      label: 现有做法与兼容性要求
+      description: 说明已有配置、部署方式或客户端版本需要怎样兼容。示例请使用虚构数据。
