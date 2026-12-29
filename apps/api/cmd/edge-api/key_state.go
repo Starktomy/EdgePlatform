@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -418,16 +419,23 @@ func writeKeyObservation(ctx context.Context, db *sql.DB, replicaID []byte, obse
 	if _, err = tx.ExecContext(ctx, `DELETE FROM platform_key_observations WHERE replica_id=?`, replicaID); err != nil {
 		return err
 	}
-	for _, item := range observations {
-		var trust any
-		if item.Trust != nil {
-			value := *item.Trust
-			trust = value[:]
+	// Publish the entire observation set at one database timestamp, with
+	// the same lease for all purposes and both active and staged versions.
+	if len(observations) > 0 {
+		const tuple = "(?,?,?,?,?,?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)+INTERVAL ? SECOND)"
+		values := make([]string, len(observations))
+		args := make([]any, 0, 7*len(observations))
+		for i, item := range observations {
+			var trust any
+			if item.Trust != nil {
+				trust = item.Trust[:]
+			}
+			values[i] = tuple
+			args = append(args, replicaID, item.Purpose, item.State, item.Revision, item.Digest[:], trust, int64(keyObservationLease/time.Second))
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO platform_key_observations
  (replica_id,purpose,state,revision,digest,trust_digest,observed_at,expires_at)
- VALUES(?,?,?,?,?,?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)+INTERVAL ? SECOND)`,
-			replicaID, item.Purpose, item.State, item.Revision, item.Digest[:], trust, int64(keyObservationLease/time.Second)); err != nil {
+ VALUES `+strings.Join(values, ","), args...); err != nil {
 			return err
 		}
 	}
