@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"edge.local/platform/apps/api/internal/migrations"
 	"github.com/go-sql-driver/mysql"
 )
 
@@ -41,16 +42,13 @@ func isolatedDB(t *testing.T) *sql.DB {
 	})
 	cfg.MultiStatements = true
 	cfg.DBName = name
+	cfg.ParseTime = true
 	db, e := sql.Open("mysql", cfg.FormatDSN())
 	if e != nil {
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { db.Close() })
-	raw, e := os.ReadFile("../../../../db/schema.sql")
-	if e != nil {
-		t.Fatal(e)
-	}
-	if _, e := db.Exec(string(raw)); e != nil {
+	if e = migrations.Apply(t.Context(), db, "../../../../db/schema.sql"); e != nil {
 		t.Fatal(e)
 	}
 	return db
