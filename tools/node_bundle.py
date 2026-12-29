@@ -2,6 +2,7 @@
 from hashlib import sha256
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
@@ -12,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def install_mode(info):
     info.uid = info.gid = 0
     info.uname = info.gname = "root"
-    info.mode = 0o755 if info.isdir() or Path(info.name).name in {"edge-node", "install.sh", "upgrade.sh", "rotate-keys.sh"} else 0o644
+    info.mode = 0o755 if info.isdir() or Path(info.name).name in {"edge-node", "edge-proxy", "edge-router", "edge-cdn", "install.sh", "upgrade.sh", "rotate-keys.sh"} else 0o644
     return info
 
 
@@ -25,13 +26,22 @@ def build():
     with TemporaryDirectory(dir=dist, prefix=".node-") as stage:
         output = Path(stage) / name
         output.mkdir()
-        subprocess.run(
-            ["go", "build", "-trimpath", "-o", output / "edge-node", "./apps/node/cmd/edge-node"],
-            cwd=ROOT,
-            env=env,
-            check=True,
-        )
-        for filename in ("edge-node.service", "edge-node.README.md", "install.sh", "upgrade.sh", "rotate-keys.sh"):
+        for name_go, module in (("edge-node", "node"), ("edge-router", "node"), ("edge-proxy", "proxy")):
+            subprocess.run(
+                ["go", "build", "-trimpath", "-ldflags=-s -w", "-o", output / name_go, f"./apps/{module}/cmd/{name_go}"],
+                cwd=ROOT, env=env, check=True,
+            )
+        target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "apps/cdn/target")).resolve()
+        subprocess.run(["cargo", "build", "--locked", "--release", "--manifest-path", "apps/cdn/Cargo.toml",
+                        "--target-dir", target], cwd=ROOT, check=True)
+        binary = target / "release/edge-cdn"
+        with binary.open("rb") as f:
+            header = f.read(20)
+        if header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != {"amd64": 62, "arm64": 183}.get(arch):
+            raise ValueError("CDN executable does not match the target Linux architecture")
+        shutil.copyfile(binary, output / "edge-cdn")
+        for filename in ("edge-node.service", "edge-router.service", "edge-proxy.service", "edge-bird.service",
+                         "edge-cdn.service", "edge-node.README.md", "install.sh", "upgrade.sh", "rotate-keys.sh"):
             (output / filename).write_bytes((ROOT / "deploy" / filename).read_bytes())
         files = sorted(f for f in output.rglob("*") if f.is_file())
         with (output / "SHA256SUMS").open("w") as sums:

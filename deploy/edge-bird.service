@@ -1,0 +1,36 @@
+[Unit]
+Description=EdgePlatform BIRD routing daemon
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=edge-node
+Group=edge-node
+WorkingDirectory=/opt/edge-node/current
+StateDirectory=edge-node
+StateDirectoryMode=0700
+RuntimeDirectory=edge-bird
+RuntimeDirectoryMode=0700
+ExecStart=/usr/sbin/bird -f -c /var/lib/edge-node/bird/edge.conf -s /run/edge-bird/bird.ctl -P /run/edge-bird/bird.pid
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=25s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+LimitCORE=0
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

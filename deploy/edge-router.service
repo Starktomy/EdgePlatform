@@ -1,0 +1,36 @@
+[Unit]
+Description=EdgePlatform routing worker
+Wants=network-online.target
+After=network-online.target edge-bird.service
+Wants=edge-bird.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=edge-node
+Group=edge-node
+WorkingDirectory=/opt/edge-node/current
+StateDirectory=edge-node
+StateDirectoryMode=0700
+EnvironmentFile=-/etc/edge-node/router.env
+ExecStart=/opt/edge-node/current/edge-router --state /var/lib/edge-node/router --bird-config /var/lib/edge-node/bird/edge.conf --bird-socket /run/edge-bird/bird.ctl $EDGE_ROUTER_ARGS
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=25s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+LimitCORE=0
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

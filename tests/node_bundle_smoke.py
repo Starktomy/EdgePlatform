@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import tarfile
 from tempfile import TemporaryDirectory
 
@@ -35,10 +36,20 @@ def exercise():
         assert (release / "edge-node.service").stat().st_mode & 0o777 == 0o644
         for script in ("install.sh", "upgrade.sh", "rotate-keys.sh"):
             assert (release / script).stat().st_mode & 0o777 == 0o755
-        unit = work / "edge-node.service"
-        unit.write_text((release / "edge-node.service").read_text().replace(
-            "/opt/edge-node/current/edge-node", str(release / "edge-node")))
-        subprocess.run(["systemd-analyze", "verify", "--man=no", str(unit)], check=True)
+        units = []
+        for role in ("node", "proxy", "cdn", "router", "bird"):
+            service = "edge-" + role
+            unit = work / (service + ".service")
+            content = (release / unit.name).read_text().replace("/opt/edge-node/current", str(release))
+            if role == "bird":
+                content = content.replace("/usr/sbin/bird", shutil.which("bird") or "/usr/bin/false")
+            else:
+                assert (release / service).stat().st_mode & 0o777 == 0o755
+            if role in ("node", "proxy", "cdn"):
+                assert "CAP_NET_ADMIN" not in content
+            unit.write_text(content)
+            units.append(str(unit))
+        subprocess.run(["systemd-analyze", "verify", "--man=no", *units], check=True)
         result = subprocess.run([str(release / "edge-node")], capture_output=True, timeout=5)
         assert result.returncode != 0
     print("OK  Standalone EdgeNode archive, checksums, permissions and systemd unit")
