@@ -2,6 +2,8 @@
 import { computed, nextTick, onMounted, onScopeDispose, ref } from 'vue'
 import { pages, request, message, RequestError } from '../../../packages/ui/http'
 import { localTime } from '../../../packages/ui/format'
+import AccessPolicyDialog from '../../../packages/ui/AccessPolicyDialog.vue'
+import { type AccountAccessPolicy } from '../../../packages/ui/proxyPolicy'
 
 type Entitlement = { id: string; kind: string; state: string; valid_until?: string }
 type Login = {
@@ -12,6 +14,7 @@ type Login = {
   generation: string
   expires_at: string
   follows_contract: boolean
+  access_policy: AccountAccessPolicy
   http_address: string
   socks5_address: string
 }
@@ -195,6 +198,9 @@ function confirmRevoke() {
             <td data-label="到期时间"><div>{{ localTime(login.expires_at) }}<small v-if="login.follows_contract">随合同续费</small></div></td>
             <td data-label="操作">
               <div v-if="active(login)" class="row actions">
+                <AccessPolicyDialog :csrf="csrf" :path="path + '/' + login.id + '/access-policy'"
+                  :policy="login.access_policy" :label="login.username" @saved="refresh()"
+                  @refresh="refresh()" @expired="emit('expired')"/>
                 <button class="quiet" :disabled="saving || !!readError" @click="change('rotate', login)">换密</button>
                 <button class="quiet danger" :disabled="saving || !!readError"
                   @click="removal = login; dialog?.showModal()">撤销</button>

@@ -2,6 +2,8 @@
 import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { localTime } from '../../../packages/ui/format'
 import { message, pages, request, RequestError } from '../../../packages/ui/http'
+import AccessPolicyDialog from '../../../packages/ui/AccessPolicyDialog.vue'
+import { type AccountAccessPolicy } from '../../../packages/ui/proxyPolicy'
 
 type Entitlement = { id: string; kind: string; state: string; valid_until?: string }
 type Subscription = {
@@ -13,6 +15,7 @@ type Subscription = {
   credential_generation?: string
   ready_endpoints?: number
   follows_contract?: boolean
+  access_policy: AccountAccessPolicy
 }
 type Issued = { id: string; value: string; expires_at?: string }
 type IssuedLink = { id: string; name: string; link: string; expiresAt?: string }
@@ -369,6 +372,9 @@ onScopeDispose(() => {
             <td data-label="到期时间"><div>{{ localTime(item.expires_at ?? null) }}<small v-if="item.follows_contract">随合同续费</small></div></td>
             <td data-label="操作">
               <div v-if="item.state === 'active'" class="row actions">
+                <AccessPolicyDialog :csrf="csrf" :path="path + '/' + item.id + '/access-policy'"
+                  :policy="item.access_policy" :label="item.name" @saved="refresh()"
+                  @refresh="refresh()" @expired="emit('expired')"/>
                 <button class="quiet" type="button" :disabled="busy || !!readError" @click="ask('rotate-token', item)">换链接</button>
                 <button class="quiet" type="button" :disabled="busy || !!readError" @click="ask('rotate-identity', item)">换身份和链接</button>
                 <button class="quiet danger" type="button" :disabled="busy || !!readError" @click="ask('revoke', item)">撤销</button>
