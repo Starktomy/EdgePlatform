@@ -370,3 +370,51 @@ func TestSteeringRequiresPublishedHostAndCurrentEntitlement(t *testing.T) {
 		t.Fatalf("revoked site retained DNS: %v", records)
 	}
 }
+
+func TestSteeringDisableRecoversAfterOutage(t *testing.T) {
+	f, provider, site, connection := steeringFixture(t)
+	liveSteeringMachine(t, f, site.Site.ID, "steering-retry", "192.0.2.41:443", f.certificate("retry-cert"))
+	configure := func(key string) {
+		t.Helper()
+		if _, err := f.svc.ConfigureSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID,
+			key, SteeringConfig{ConnectionID: connection.ID, TTLSeconds: 60}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.svc.reconcileSteeringDue(f.ctx, 2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	disable := func() error {
+		_, err := f.svc.DisableSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID, "disable-retry")
+		return err
+	}
+	configure("start")
+	provider.fail = true
+	if err := disable(); err == nil {
+		t.Fatal("provider outage acknowledged as complete")
+	}
+	f.count(1, "SELECT COUNT(*) FROM cdn_steering_policies WHERE deleting AND state='failed'")
+	provider.fail = false
+	f.exec("UPDATE dns_connections SET state='disabled'")
+	_, calls := provider.snapshot()
+	if err := f.svc.reconcileSteeringDue(f.ctx, 2); err == nil {
+		t.Fatal("disabled connection was used")
+	}
+	if _, updated := provider.snapshot(); updated != calls {
+		t.Fatal("DNS changed through a disabled connection")
+	}
+	f.exec("UPDATE dns_connections SET state='valid'")
+	if err := f.svc.reconcileSteeringDue(f.ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	f.count(0, "SELECT COUNT(*) FROM cdn_steering_policies")
+	f.count(1, "SELECT COUNT(*) FROM platform_audit WHERE action='cdn.steering.removed'")
+	if records, _ := provider.snapshot(); len(records["A"])+len(records["AAAA"]) != 0 {
+		t.Fatal("records still present")
+	}
+	configure("restart")
+	if err := disable(); err != nil {
+		t.Fatal(err)
+	}
+	f.count(1, "SELECT COUNT(*) FROM cdn_steering_policies WHERE NOT deleting AND state='active'")
+}
