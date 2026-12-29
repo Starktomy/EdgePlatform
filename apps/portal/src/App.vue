@@ -3,6 +3,7 @@ import { onMounted, ref, watch } from 'vue'
 import AuthPanel from '../../../packages/ui/AuthPanel.vue'
 import Brand from '../../../packages/ui/Brand.vue'
 import { request, message, RequestError } from '../../../packages/ui/http'
+import HelpCenter from './HelpCenter.vue'
 import AccountSecurity from './AccountSecurity.vue'
 import { passwordProblem } from './password'
 import Workspace from './Workspace.vue'
@@ -11,7 +12,7 @@ type Profile = { name: string; locale: string; revision: string; email: string; 
 const profile = ref<Profile>()
 const booting = ref(true)
 const mode = ref<'login' | 'register' | 'recover'>('login')
-const security = ref(false)
+const view = ref<'workspace' | 'security' | 'help'>('workspace')
 const prompts = {
   login: { title: '登录工作台', hint: '为项目选购服务，查看报价与订单。', action: '登录' },
   register: { title: '创建账户', hint: '验证邮箱后自动创建个人组织和默认项目。', action: '注册并登录' },
@@ -33,7 +34,7 @@ watch(mode, () => { password.value = '' }, { flush: 'sync' })
 
 function changed() {
   profile.value = undefined
-  security.value = false
+  view.value = 'workspace'
   mode.value = 'login'
   error.value = password.value = ''
   notice.value = '密码已更新，请使用新密码重新登录。'
@@ -41,7 +42,7 @@ function changed() {
 
 function expired() {
   profile.value = undefined
-  security.value = false
+  view.value = 'workspace'
   notice.value = ''
   error.value = '登录已失效，请重新登录。'
 }
@@ -127,7 +128,7 @@ async function logout() {
       method: 'DELETE', csrf: profile.value.csrf_token
     })
     profile.value = undefined
-    security.value = false
+    view.value = 'workspace'
     email.value = ''
   } catch (err) {
     if (err instanceof RequestError && err.status === 401) expired()
@@ -138,6 +139,13 @@ async function logout() {
 
 <template>
   <main class="empty" v-if="booting">正在恢复会话…</main>
+  <template v-else-if="!profile && view === 'help'">
+    <header class="mast"><div class="wrap row between">
+      <Brand>客户工作台</Brand>
+      <button class="quiet" @click="view = 'workspace'">返回登录</button>
+    </div></header>
+    <HelpCenter/>
+  </template>
   <AuthPanel v-else-if="!profile" brand="客户工作台" :title="prompts[mode].title" :hint="prompts[mode].hint">
     <form @submit.prevent="submit">
       <label>邮箱地址
@@ -161,6 +169,7 @@ async function logout() {
       <button type="submit" :disabled="busy">{{ busy ? '处理中…' : prompts[mode].action }}</button>
       <div v-if="mode === 'login'" class="row between">
         <button type="button" class="link" @click="mode = 'register'" :disabled="busy">注册新账户</button>
+        <button type="button" class="link" @click="password = ''; view = 'help'" :disabled="busy">知识库</button>
         <button type="button" class="link" @click="mode = 'recover'" :disabled="busy">忘记密码</button>
       </div>
       <button v-else type="button" class="link" @click="mode = 'login'" :disabled="busy">返回登录</button>
@@ -171,12 +180,23 @@ async function logout() {
       <Brand>客户工作台</Brand>
       <div class="row account">
         <span>{{ profile.email }}</span>
-        <button class="quiet" :disabled="busy" @click="security = !security">{{ security ? '返回工作台' : '账户安全' }}</button>
+        <button v-if="view !== 'workspace'" class="quiet" :disabled="busy" @click="view = 'workspace'">返回工作台</button>
+        <button v-if="view !== 'help'" class="quiet" :disabled="busy" @click="view = 'help'">消息与帮助</button>
+        <button v-if="view !== 'security'" class="quiet" :disabled="busy" @click="view = 'security'">账户安全</button>
         <button class="quiet" :disabled="busy" @click="logout">退出登录</button>
       </div>
     </div></header>
     <p v-if="error" class="error wrap" role="alert">{{ error }}</p>
-    <AccountSecurity v-if="security" :csrf="profile.csrf_token" :profile="profile" @refresh="refreshProfile" @expired="expired" @changed="changed"/>
+    <HelpCenter v-if="view === 'help'" :csrf="profile.csrf_token" @expired="expired"/>
+    <AccountSecurity v-else-if="view === 'security'" :csrf="profile.csrf_token" :profile="profile" @refresh="refreshProfile" @expired="expired" @changed="changed"/>
     <Workspace v-else :csrf="profile.csrf_token" @expired="expired"/>
   </template>
 </template>
+
+<style scoped>
+.account { gap: 8px; flex-wrap: wrap; }
+@media (max-width: 600px) {
+  .account span { width: 100%; }
+  .account button { flex: 1; padding-inline: 6px; }
+}
+</style>

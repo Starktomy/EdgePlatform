@@ -61,9 +61,11 @@ export function pager<T>(fetchPage: (cursor: string, signal: AbortSignal) => Pro
 // The app supplies a complete, same-origin collection path. An empty path
 // disables reads when there is no selection or the user has no permission.
 export function collection<T>(path: () => string, expired: () => void) {
-  const list = pager<T>((cursor, signal) => request<Page<T>>(
-    path() + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''), { signal }
-  ), expired)
+  const list = pager<T>((cursor, signal) => {
+    const url = path()
+    const separator = url.includes('?') ? '&' : '?'
+    return request<Page<T>>(url + (cursor ? separator + 'cursor=' + encodeURIComponent(cursor) : ''), { signal })
+  }, expired)
   watch(path, url => {
     list.resetPage()
     if (url) void list.refresh()
