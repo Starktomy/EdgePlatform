@@ -67,7 +67,7 @@ def _recv(sock, size):
 
 
 @contextmanager
-def _socks(login, password, target, *, denied=False):
+def _socks(login, password, target, *, denied=False, allowed=True):
     with socket.create_connection(_address(login['socks5_address']), timeout=5) as sock:
         sock.sendall(b'\x05\x01\x02')
         assert _recv(sock, 2) == b'\x05\x02'
@@ -81,7 +81,12 @@ def _socks(login, password, target, *, denied=False):
         assert auth == b'\x01\x00'
         host, port = _address(target)
         sock.sendall(b'\x05\x01\x00\x01' + socket.inet_aton(host) + port.to_bytes(2, 'big'))
-        assert _recv(sock, 10)[:4] == b'\x05\x00\x00\x01'
+        reply = _recv(sock, 10)
+        if not allowed:
+            assert reply[:4] == b'\x05\x02\x00\x01'
+            yield None
+            return
+        assert reply[:4] == b'\x05\x00\x00\x01'
         yield sock
 
 
@@ -174,6 +179,32 @@ def exercise_forward(directory, operator, customer, other, grants, endpoints):
         assert login['username'] == create['username']
         _verify_access(login, password, target)
         _verify_denied(login, 'wrong-password', target)
+
+        policy_path = account + '/access-policy'
+        restricted_policy = dict(max_connections=2, max_devices=1, rate_bps='8000000',
+                                 sources=['203.0.113.9/24'])
+        other.request(policy_path, restricted_policy, method='PUT', headers={'If-Match': '"0"'}, want=404)
+        customer.request(policy_path, restricted_policy, method='PUT', want=428)
+        saved_policy = customer.request(policy_path, restricted_policy, method='PUT', key='forward-policy',
+                                        headers={'If-Match': '"0"'})
+        assert saved_policy['revision'] == '1' and saved_policy['sources'] == ['203.0.113.0/24']
+        assert saved_policy['rate_bps'] == '8000000' and saved_policy['max_connections'] == 2
+        assert customer.request(policy_path, restricted_policy, method='PUT', key='forward-policy',
+                                headers={'If-Match': '"0"'}) == saved_policy
+        customer.request(policy_path, restricted_policy, method='PUT', key='forward-policy-stale',
+                         headers={'If-Match': '"0"'}, want=412)
+        restricted = _wait(current, lambda v: v['state'] == 'active'
+                           and v['access_policy']['revision'] == '1', 'forward source policy receipt')
+        assert _http(restricted, password, target)[0] == 403
+        with _socks(restricted, password, target, allowed=False):
+            pass
+        cleared_policy = dict(max_connections=0, max_devices=0, rate_bps='0', sources=[])
+        cleared = customer.request(policy_path, cleared_policy, method='PUT', key='forward-policy-clear',
+                                   headers={'If-Match': '"1"'})
+        assert cleared['revision'] == '2' and cleared['sources'] == []
+        unrestricted = _wait(current, lambda v: v['state'] == 'active'
+                             and v['access_policy']['revision'] == '2', 'cleared forward policy receipt')
+        _verify_access(unrestricted, password, target)
 
         # Keep the worker running. Traffic must survive the supervisor outage,
         # and the next control session must still be able to deploy a rotation.

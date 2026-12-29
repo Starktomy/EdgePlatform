@@ -205,6 +205,36 @@ def exercise_proxy(directory, customer, grants, proxy_staff, machine_operator, p
 
         _vless_tcp_probe(listen_port, vless["uuid"], echo.server_port)
 
+        policy_path = f"/projects/{customer.project}/proxy/subscriptions/{issued['id']}/access-policy"
+        restricted_policy = dict(max_connections=1, max_devices=1, rate_bps='8000000',
+                                 sources=['203.0.113.9/24'])
+
+        def subscription_machine():
+            return next(row for row in proxy_staff.request('/admin/proxy/machines')['items'] if row['id'] == machine)
+
+        before_policy = subscription_machine()
+        customer.request(policy_path, restricted_policy, method='PUT', want=428)
+        saved_policy = customer.request(policy_path, restricted_policy, method='PUT', key='subscription-policy',
+                                        headers={'If-Match': '"0"'})
+        assert saved_policy['revision'] == '1' and saved_policy['sources'] == ['203.0.113.0/24']
+        assert customer.request(policy_path, restricted_policy, method='PUT', key='subscription-policy',
+                                headers={'If-Match': '"0"'}) == saved_policy
+        customer.request(policy_path, restricted_policy, method='PUT', key='subscription-policy-stale',
+                         headers={'If-Match': '"0"'}, want=412)
+
+        _wait(subscription_machine, lambda row: row['ready'] and
+              int(row['desired_revision']) > int(before_policy['desired_revision']),
+              'subscription source policy receipt', timeout=25)
+        _vless_tcp_probe(listen_port, vless["uuid"], echo.server_port, denied=True)
+        cleared_policy = dict(max_connections=0, max_devices=0, rate_bps='0', sources=[])
+        cleared = customer.request(policy_path, cleared_policy, method='PUT', key='subscription-policy-clear',
+                                   headers={'If-Match': '"1"'})
+        assert cleared['revision'] == '2' and cleared['sources'] == []
+        _wait(subscription_machine, lambda row: row['ready'] and
+              row['active_revision'] == row['desired_revision'],
+              'cleared subscription policy receipt', timeout=25)
+        _vless_tcp_probe(listen_port, vless["uuid"], echo.server_port)
+
         pools = '/admin/proxy/egress-pools'
         machines = '/admin/proxy/machines'
         machine_operator.request(pools, want=403)

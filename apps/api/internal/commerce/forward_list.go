@@ -1,19 +1,24 @@
 package commerce
 
-import "context"
+import (
+	"context"
+
+	"edge.local/platform/apps/api/internal/proxycontrol"
+)
 
 type ForwardLogin struct {
-	ID              string   `json:"id"`
-	EntitlementID   string   `json:"entitlement_id"`
-	Username        string   `json:"username"`
-	Protocols       []string `json:"protocols"`
-	Region          string   `json:"region"`
-	State           string   `json:"state"`
-	Generation      string   `json:"generation"`
-	ExpiresAt       string   `json:"expires_at"`
-	FollowsContract bool     `json:"follows_contract"`
-	HTTPAddress     string   `json:"http_address"`
-	SOCKS5Address   string   `json:"socks5_address"`
+	ID              string                     `json:"id"`
+	EntitlementID   string                     `json:"entitlement_id"`
+	Username        string                     `json:"username"`
+	Protocols       []string                   `json:"protocols"`
+	Region          string                     `json:"region"`
+	State           string                     `json:"state"`
+	Generation      string                     `json:"generation"`
+	ExpiresAt       string                     `json:"expires_at"`
+	FollowsContract bool                       `json:"follows_contract"`
+	HTTPAddress     string                     `json:"http_address"`
+	SOCKS5Address   string                     `json:"socks5_address"`
+	AccessPolicy    proxycontrol.AccountPolicy `json:"access_policy"`
 }
 
 // Read the newest credential generation and its deployment state from the
@@ -47,9 +52,20 @@ func (s *Service) ForwardLoginsPage(ctx context.Context, actor, project, after s
  WHERE p.project_id=UNHEX(?) AND p.realm_id=UNHEX(?) AND p.kind='forward'
  AND v.generation=(SELECT MAX(x.generation) FROM credential_versions x WHERE x.credential_id=p.id)
  AND (?='' OR p.id>UNHEX(?)) ORDER BY p.id LIMIT ?`, project, ForwardRealmID, after, after, limit+1)
-	return collectRows(rows, err, func(v *ForwardLogin) []any {
+	items, err := collectRows(rows, err, func(v *ForwardLogin) []any {
 		v.Protocols = []string{"http", "socks5"}
 		v.Region = "local"
 		return []any{&v.ID, &v.EntitlementID, &v.Username, &v.Generation, &v.FollowsContract, &v.ExpiresAt, &v.HTTPAddress, &v.SOCKS5Address, &v.State}
 	})
+	if err != nil {
+		return nil, err
+	}
+	for index := range items {
+		policy, err := proxycontrol.LatestPolicyTx(ctx, tx, items[index].ID)
+		if err != nil {
+			return nil, err
+		}
+		items[index].AccessPolicy = policy
+	}
+	return items, nil
 }

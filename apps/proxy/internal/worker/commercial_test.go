@@ -239,6 +239,7 @@ func TestPolicyUpdateClosesExistingForwardTunnels(t *testing.T) {
 	tunnel := f.requestHTTP("CONNECT", f.target, "policy-update", http.StatusOK)
 	defer tunnel.Close()
 	plan.Access.Revision++
+	binding.AccessPolicyId = id()
 	binding.AccessPolicy.Sources = []string{"192.0.2.0/24"}
 	result, err = w.Execute(t.Context(), f.request(plan))
 	if err != nil || result.State != control.ResultState_VERIFIED || len(result.Access.Changed) != 1 || result.Access.Changed[0].ClosedConnections != 1 {

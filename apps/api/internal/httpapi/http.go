@@ -288,11 +288,13 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "POST /api/v1/projects/{project}/proxy/logins", true, s.createForwardLogin)
 		s.route(routes, "POST /api/v1/projects/{project}/proxy/logins/{id}/rotations", true, s.rotateForwardLogin)
 		s.route(routes, "DELETE /api/v1/projects/{project}/proxy/logins/{id}", true, s.revokeForwardLogin)
+		s.route(routes, "PUT /api/v1/projects/{project}/proxy/logins/{id}/access-policy", true, s.updateForwardAccessPolicy)
 		if s.Subscription != nil {
 			s.route(routes, "GET /api/v1/projects/{project}/proxy/subscriptions", true, s.proxySubscriptions)
 			s.route(routes, "POST /api/v1/projects/{project}/proxy/subscriptions", true, s.createProxySubscription)
 			s.route(routes, "POST /api/v1/projects/{project}/proxy/subscriptions/{id}/rotations", true, s.rotateProxySubscription)
 			s.route(routes, "DELETE /api/v1/projects/{project}/proxy/subscriptions/{id}", true, s.revokeProxySubscription)
+			s.route(routes, "PUT /api/v1/projects/{project}/proxy/subscriptions/{id}/access-policy", true, s.updateSubscriptionAccessPolicy)
 			s.route(routes, "GET /s/{token}", false, s.subscriptionToken)
 		}
 		if s.CDN != nil {
@@ -429,6 +431,8 @@ func classify(err error) problem {
 		return problem{404, "not_found", "资源不存在"}
 	case errors.Is(err, cdn.ErrPrecondition):
 		return problem{412, "precondition_failed", "站点版本条件不匹配"}
+	case errors.Is(err, proxycontrol.ErrPolicyRevision):
+		return problem{412, "precondition_failed", "访问策略已被更新，请刷新后重试"}
 	case errors.Is(err, routing.ErrLinkedRollback):
 		return problem{409, "linked_rollback_required", "回滚涉及 WireGuard 链路，请创建双端草案并重新审批"}
 	case errors.Is(err, cdn.ErrConflict), errors.Is(err, routing.ErrConflict):

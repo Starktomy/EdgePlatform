@@ -49,8 +49,15 @@ type account struct {
 func (a *account) valid(now time.Time) bool { return !now.Before(a.from) && now.Before(a.until) }
 
 func (a *account) same(b *account) bool {
+	return a.sameIdentity(b) && b != nil && a.policyID == b.policyID
+}
+
+// Access policies can change without rotating an account credential. Compare
+// only the authenticated identity here; policy equality still decides whether
+// existing connections must be closed after admission.
+func (a *account) sameIdentity(b *account) bool {
 	return b != nil && b.user == a.user && b.principal == a.principal && b.generation == a.generation &&
-		a.policyID == b.policyID && bytes.Equal(a.credential, b.credential) && bytes.Equal(a.verifier, b.verifier)
+		bytes.Equal(a.credential, b.credential) && bytes.Equal(a.verifier, b.verifier)
 }
 
 type configuration struct {

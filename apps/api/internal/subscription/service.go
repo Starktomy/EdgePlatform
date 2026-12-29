@@ -16,6 +16,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"edge.local/platform/apps/api/internal/proxycontrol"
+
 	"github.com/go-sql-driver/mysql"
 )
 
@@ -49,14 +51,15 @@ func New(db *sql.DB, secret []byte) (*Service, error) {
 }
 
 type Subscription struct {
-	ID                   string `json:"id"`
-	Name                 string `json:"name"`
-	Format               string `json:"format"`
-	ExpiresAt            string `json:"expires_at,omitempty"`
-	State                string `json:"state"`
-	CredentialGeneration string `json:"credential_generation"`
-	ReadyEndpoints       int    `json:"ready_endpoints"`
-	FollowsContract      bool   `json:"follows_contract"`
+	ID                   string                     `json:"id"`
+	Name                 string                     `json:"name"`
+	Format               string                     `json:"format"`
+	ExpiresAt            string                     `json:"expires_at,omitempty"`
+	State                string                     `json:"state"`
+	CredentialGeneration string                     `json:"credential_generation"`
+	ReadyEndpoints       int                        `json:"ready_endpoints"`
+	FollowsContract      bool                       `json:"follows_contract"`
+	AccessPolicy         proxycontrol.AccountPolicy `json:"access_policy"`
 }
 
 type CreateInput struct {

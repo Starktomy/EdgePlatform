@@ -18916,6 +18916,244 @@
         ],
         "x-implementation": "local"
       }
+    },
+    "/api/v1/projects/{project}/proxy/logins/{id}/access-policy": {
+      "put": {
+        "operationId": "put_api_v1_projects_project_proxy_logins_id_access_policy",
+        "tags": [
+          "用户代理"
+        ],
+        "security": [
+          {
+            "customer": []
+          },
+          {
+            "apiToken": []
+          }
+        ],
+        "x-audience": "客户",
+        "x-permission": "proxy.credentials",
+        "x-reserved": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProxyAccessPolicyInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyAccessPolicy"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[!-~]+$"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "账号访问策略的 revision，带双引号；首次设置传 \"0\"。"
+          }
+        ],
+        "x-implementation": "local"
+      }
+    },
+    "/api/v1/projects/{project}/proxy/subscriptions/{id}/access-policy": {
+      "put": {
+        "operationId": "put_api_v1_projects_project_proxy_subscriptions_id_access_policy",
+        "tags": [
+          "用户代理"
+        ],
+        "security": [
+          {
+            "customer": []
+          },
+          {
+            "apiToken": []
+          }
+        ],
+        "x-audience": "客户",
+        "x-permission": "proxy.credentials",
+        "x-reserved": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProxyAccessPolicyInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyAccessPolicy"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[!-~]+$"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "账号访问策略的 revision，带双引号；首次设置传 \"0\"。"
+          }
+        ],
+        "x-implementation": "local"
+      }
     }
   },
   "components": {
@@ -20110,13 +20348,17 @@
           "follows_contract": {
             "type": "boolean",
             "description": "生效期间随合同续费和续费退款调整截止时间。"
+          },
+          "access_policy": {
+            "$ref": "#/components/schemas/ProxyAccessPolicy"
           }
         },
         "required": [
           "id",
           "name",
           "format",
-          "follows_contract"
+          "follows_contract",
+          "access_policy"
         ]
       },
       "ProxyLogin": {
@@ -20175,6 +20417,9 @@
           "follows_contract": {
             "type": "boolean",
             "description": "生效期间随合同续费和续费退款调整截止时间。"
+          },
+          "access_policy": {
+            "$ref": "#/components/schemas/ProxyAccessPolicy"
           }
         },
         "required": [
@@ -20187,7 +20432,8 @@
           "generation",
           "http_address",
           "socks5_address",
-          "follows_contract"
+          "follows_contract",
+          "access_policy"
         ]
       },
       "SessionView": {
@@ -28031,6 +28277,91 @@
           "items"
         ],
         "additionalProperties": false
+      },
+      "ProxyAccessPolicy": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "max_connections": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "max_devices": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "rate_bps": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "description": "单连接速率上限，单位 bit/s；0 表示不限。"
+          },
+          "sources": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "description": "允许接入的来源 CIDR；空列表表示不限来源。"
+          }
+        },
+        "required": [
+          "revision",
+          "max_connections",
+          "max_devices",
+          "rate_bps",
+          "sources"
+        ]
+      },
+      "ProxyAccessPolicyInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "max_connections": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "并发连接上限；0 表示不限。"
+          },
+          "max_devices": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "活跃来源 IP 上限；0 表示不限。"
+          },
+          "rate_bps": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "description": "单连接速率上限，单位 bit/s；0 表示不限。"
+          },
+          "sources": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "description": "允许接入的来源 CIDR；空列表表示不限来源。"
+          }
+        },
+        "required": [
+          "max_connections",
+          "max_devices",
+          "rate_bps",
+          "sources"
+        ]
       }
     },
     "securitySchemes": {

@@ -191,6 +191,10 @@ func (s *Service) loadSubscriptionStatus(ctx context.Context, tx *sql.Tx, id, pr
 		return Subscription{}, err
 	}
 	item.ReadyEndpoints = len(endpoints)
+	item.AccessPolicy, err = proxycontrol.LatestPolicyTx(ctx, tx, id)
+	if err != nil {
+		return Subscription{}, err
+	}
 	return item, nil
 }
 

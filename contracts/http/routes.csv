@@ -85,11 +85,13 @@
 客户,用户代理,GET,/api/v1/projects/{project}/proxy/usage,proxy.read,本地已实现
 客户,用户代理,POST,/api/v1/projects/{project}/proxy/subscriptions,proxy.credentials,本地已实现
 客户,用户代理,POST,/api/v1/projects/{project}/proxy/subscriptions/{id}/rotations,proxy.credentials,本地已实现
+客户,用户代理,PUT,/api/v1/projects/{project}/proxy/subscriptions/{id}/access-policy,proxy.credentials,本地已实现
 客户,用户代理,DELETE,/api/v1/projects/{project}/proxy/subscriptions/{id},proxy.credentials,本地已实现
 客户,用户代理,POST,/api/v1/projects/{project}/proxy/identities/{id}/rotations,proxy.credentials,正式设计
 客户,用户代理,POST,/api/v1/projects/{project}/proxy/logins,proxy.credentials,本地已实现
 客户,用户代理,PATCH,/api/v1/projects/{project}/proxy/logins/{id},proxy.credentials,正式设计
 客户,用户代理,POST,/api/v1/projects/{project}/proxy/logins/{id}/rotations,proxy.credentials,本地已实现
+客户,用户代理,PUT,/api/v1/projects/{project}/proxy/logins/{id}/access-policy,proxy.credentials,本地已实现
 客户,用户代理,DELETE,/api/v1/projects/{project}/proxy/logins/{id},proxy.credentials,本地已实现
 客户,用户代理,POST,/api/v1/projects/{project}/proxy/disconnects,proxy.credentials,正式设计
 客户,自助 CDN,GET,/api/v1/projects/{project}/cdn/dns/connections,cdn.manage,本地已实现

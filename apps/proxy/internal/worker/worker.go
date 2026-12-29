@@ -221,7 +221,7 @@ func (w *Worker) checkVersion(req *local.ExecuteRequest, cfg *configuration) err
 	}
 	for id, a := range cfg.byPrincipal {
 		highest := w.generations[id]
-		if a.generation < highest || a.generation == highest && !a.same(w.config.byPrincipal[id]) {
+		if a.generation < highest || a.generation == highest && !a.sameIdentity(w.config.byPrincipal[id]) {
 			return errStale
 		}
 	}

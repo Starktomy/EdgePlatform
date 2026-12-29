@@ -345,3 +345,34 @@ func TestSubscriptionScopeRestoresRightsWithoutRevivingCredentials(t *testing.T)
 	w = f.open()
 	apply(9, 6, first, false, denied)
 }
+
+func TestSingboxPolicyRevisionClosesExistingConnection(t *testing.T) {
+	target, stopEcho := sbEcho(t)
+	defer stopEcho()
+	f := newFixture(t, target)
+	serverPort, socksPort := sbFreePort(t), sbFreePort(t)
+	const user = "11111111-1111-4111-8111-111111111111"
+	w := f.open()
+	first := sbPlan(f, 1, 1, serverPort, user)
+	result, err := w.Execute(t.Context(), f.request(first))
+	must(t, err)
+	if result.State != control.ResultState_VERIFIED {
+		t.Fatalf("initial result = %v", result)
+	}
+	_, stopClient := sbClient(t, socksPort, serverPort, user)
+	defer stopClient()
+	conn, err := sbSocksDial(socksPort, mustPort(t, target))
+	must(t, err)
+	defer conn.Close()
+	must(t, sbEchoRoundTrip(conn, "before-policy-change"))
+
+	updated := sbPlan(f, 2, 1, serverPort, user)
+	updated.Access.Upsert[0].AccessPolicyId = []byte("0123456789abcdef")
+	updated.Access.Upsert[0].AccessPolicy = &access.AccessPolicy{MaxConnections: 1, MaxDevices: 1}
+	result, err = w.Execute(t.Context(), f.request(updated))
+	must(t, err)
+	if result.State != control.ResultState_VERIFIED || result.Access == nil || len(result.Access.Changed) != 1 ||
+		result.Access.Changed[0].ClosedConnections != 1 {
+		t.Fatalf("policy update result = %v", result)
+	}
+}
