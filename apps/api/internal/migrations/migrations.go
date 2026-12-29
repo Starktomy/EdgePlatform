@@ -127,6 +127,41 @@ func Apply(ctx context.Context, db *sql.DB, schemaPath string) error {
 	if err != nil {
 		return err
 	}
+	return withSchemaLock(ctx, db, func(conn *sql.Conn) error {
+		return apply(ctx, conn, script)
+	})
+}
+
+// WithBackup checks the source and holds the migration lock for the entire
+// logical dump and its manifest write. Application DML can continue.
+func WithBackup(ctx context.Context, db *sql.DB, dump func(*sql.Conn) error) error {
+	return withSchemaLock(ctx, db, func(conn *sql.Conn) error {
+		if err := check(ctx, conn); err != nil {
+			return err
+		}
+		return dump(conn)
+	})
+}
+
+// WithRestore serializes the empty-target check, import and final structure
+// verification with other restorations and migrations on this writer.
+func WithRestore(ctx context.Context, db *sql.DB, restore func() error) error {
+	return withSchemaLock(ctx, db, func(conn *sql.Conn) error {
+		occupied, _, err := inspectTarget(ctx, conn)
+		if err != nil {
+			return err
+		}
+		if occupied {
+			return errors.New("restore target is not empty")
+		}
+		if err := restore(); err != nil {
+			return err
+		}
+		return check(ctx, conn)
+	})
+}
+
+func withSchemaLock(ctx context.Context, db *sql.DB, operation func(*sql.Conn) error) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
@@ -145,6 +180,10 @@ func Apply(ctx context.Context, db *sql.DB, schemaPath string) error {
 	if !acquired.Valid || acquired.Int64 != 1 {
 		return errors.New("could not lock the selected database for migration")
 	}
+	return operation(conn)
+}
+
+func inspectTarget(ctx context.Context, conn *sql.Conn) (bool, bool, error) {
 	var occupied, managed bool
 	if err := conn.QueryRowContext(ctx, `SELECT
  EXISTS(SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE())
@@ -152,7 +191,15 @@ func Apply(ctx context.Context, db *sql.DB, schemaPath string) error {
  OR EXISTS(SELECT 1 FROM information_schema.EVENTS WHERE EVENT_SCHEMA=DATABASE()),
  EXISTS(SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
  AND TABLE_NAME='edge_schema_migrations' AND TABLE_TYPE='BASE TABLE')`).Scan(&occupied, &managed); err != nil {
-		return fmt.Errorf("inspect migration target: %w", err)
+		return false, false, fmt.Errorf("inspect database target: %w", err)
+	}
+	return occupied, managed, nil
+}
+
+func apply(ctx context.Context, conn *sql.Conn, script string) error {
+	occupied, managed, err := inspectTarget(ctx, conn)
+	if err != nil {
+		return err
 	}
 	if !managed {
 		if occupied {

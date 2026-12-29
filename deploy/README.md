@@ -113,12 +113,16 @@ cd /opt/edge-api/current
 
 `migrate` 验证本版本锁定的 SQL 摘要，在写库上获取互斥锁，初始化业务表和默认机器池。后续 SQL 迁移以编号、源摘要和结构摘要写入 `edge_schema_migrations`，重复执行只应用未完成版本。`serve` 每次启动检查全部迁移记录和结构摘要。遇到无迁移记录的非空库、未完成的迁移或结构漂移会退出。保留失败现场，恢复到已核实的备份或重新准备空库。不要手工填完成标记或把开发库直接接入。
 
-正式运行模式提供受限的逻辑备份和空库恢复命令。备份文件必须放在私有目录，命令会用独立的 `mariadb-dump` 进程、单事务快照、二进制安全格式和 SHA-256 写入 `backup_manifests`。恢复只接受常规文件、可选摘要匹配且目标库必须为空，导入后再次校验全部迁移和结构。增量日志和物理快照由数据库运维系统负责，位置和校验结果应回填备份清单。
+逻辑备份使用 [mariadb-dump 的单事务快照](https://mariadb.com/docs/server/clients-and-utilities/backup-restore-and-import-clients/mariadb-dump#single-transaction) 导出 InnoDB 表，边写入边计算 SHA-256，成功后登记到 `backup_manifests`。备份文件使用 `0600` 权限且拒绝覆盖。备份、恢复和迁移共用同一写库上的互斥锁。执行期间也要暂停其他工具发起的 DDL。清单过期时间仅供保留策略使用，增量日志、物理快照和过期清理由运维系统管理。
+
+恢复前，从可信的备份清单取得 SHA-256。只导入可信来源的 SQL，摘要校验无法判断 SQL 是否安全。目标应使用独立空库和只授权该库的账号。命令先将常规文件复制到临时快照，校验通过后才允许导入。请为 `TMPDIR` 预留至少一份备份的空间。含有表、视图、例程或事件的库均会被拒绝，即使只剩迁移表。导入后自动核对迁移记录和结构。若中途失败，保留现场并改用新空库重试。
+
+两条命令默认超时一小时，可按数据量设置 `--timeout`。示例中 `720h` 为 30 天。
 
 ~~~bash
 edge-api backup --config /etc/edge-api/server.json \
   --output /secure/backups/edge-$(date -u +%Y%m%dT%H%M%SZ).sql \
-  --expires 30d
+  --expires 720h
 edge-api restore --config /etc/edge-restore/server.json \
   --input /secure/backups/edge-20261229T000000Z.sql \
   --sha256 REPLACE_WITH_VERIFIED_SHA256
@@ -303,7 +307,8 @@ mariadb --defaults-file=/secure/restore.cnf --binary-mode --database=edge_restor
 | `make key-rotation-smoke` | 两个真实副本执行 web、control 和重叠机器 CA 的 stage、观察校验、commit、热切换与 retire |
 | `make replica-smoke` | 迁移、MFA、分页、幂等、强停副本、整套重启、设备重连和跨副本注销 |
 | `make ingress-smoke` | 使用真实 HAProxy，验证前后端 TLS、Host 过滤、来源重写、轮流强停两个后端和数据库连接恢复。可设 `HAPROXY_BIN` |
-| `make database-restart-smoke` | 使用独立的临时 MariaDB 服务和 TLS 账号，验证证书、只读、停机、重启及节点新回执。`MARIADB_BASEDIR` 默认 `/usr`，需包含 `bin/mariadb-install-db`、`sbin/mariadbd` 和系统表脚本，`localhost` 须解析为回环地址 |
+| `make database-restart-smoke` | 使用独立的临时 MariaDB 服务和 TLS 账号，验证证书、受限账号备份恢复、只读、停机、重启及节点新回执。`MARIADB_BASEDIR` 默认 `/usr`，需包含 `bin/mariadb-install-db`、`sbin/mariadbd` 和系统表脚本，`localhost` 须解析为回环地址 |
 | `make database-failover-smoke` | 两个临时 MariaDB 经 TLS 异步复制。冻结旧库写入、核对二进制日志位点、停旧库、切换测试入口、提升备库。核验可写但集群标记错误时拒绝连接，再验证两站会话、幂等、节点重连和新旧回执。依赖同上一项，未模拟随机宕机或自动选主 |
 | `make node-restart-smoke` | 在回执入库前和入库后、确认前分别强停 EdgeNode 及其当前 API，核验重启后原始回执编号、执行代次和去重 |
+| `make backup-smoke` | 验证流式备份、摘要、空库检查、并发恢复互斥和异常清理 |
 | `make restore-smoke` | 用 `mariadb-dump` 实际导出再导入另一个库，核验快照时的注销、吊销状态、原设备身份和未决探测。可设 `MARIADB_DUMP_BIN` |

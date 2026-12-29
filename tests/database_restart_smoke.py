@@ -1,5 +1,6 @@
 """Exercise EdgeAPI against its own temporary MariaDB process, never an existing server."""
 from contextlib import ExitStack
+import hashlib
 import os
 from pathlib import Path
 import pwd
@@ -146,6 +147,23 @@ def exercise(stack, work):
         trial = subprocess.run([api, 'serve', '--config', path], env=env, capture_output=True, timeout=10)
         # An unrelated connection/login failure must not count as TLS rejection.
         assert trial.returncode == 1 and b'x509:' in trial.stderr and reason in trial.stderr
+
+    # Use the same TLS-only account for a restricted dump and restore to a
+    # separate empty database. No DROP, LOCK TABLES or FILE privilege is needed.
+    snapshot = work / 'transfer.sql'
+    subprocess.run([api, 'backup', '--config', configs[0], '--output', snapshot],
+                   env=env, stdout=subprocess.DEVNULL, check=True, timeout=30)
+    target = 'restore' + secrets.token_hex(8)
+    db.sql(f"CREATE DATABASE {target}; GRANT SELECT, CREATE, INSERT, REFERENCES ON {target}.* "
+           f"TO '{app['user']}'@'{LOOPBACK}'")
+    restore_config = write(work / 'restore.json', dict(database=dict(app, name=target)))
+    with snapshot.open('rb') as stream:
+        checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
+    subprocess.run([api, 'restore', '--config', restore_config, '--input', snapshot, '--sha256', checksum],
+                   env=env, check=True, timeout=30)
+    assert db.sql(f'SELECT COUNT(*) FROM {target}.edge_schema_migrations') == db.sql(
+        f"SELECT COUNT(*) FROM {app['name']}.edge_schema_migrations")
+    print('OK  TLS-only MariaDB backup and restricted empty-target restore')
 
     operator = dict(email='machine@example.test', password=secrets.token_urlsafe(24))
     password = write(work / 'staff-password', operator['password'])

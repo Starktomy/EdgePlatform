@@ -35,9 +35,12 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	var schema, role, email, password, output, kind, input, checksum string
 	var keyOperation, keyPurposeText, keyMaterialFile, keyMaterialKeyFile string
 	var keyRevision uint64
-	var expires time.Duration
+	var expires, timeout time.Duration
 	if command == "keys" {
 		keyOperation, args = args[0], args[1:]
+	}
+	if command == "backup" || command == "restore" {
+		flags.DurationVar(&timeout, "timeout", time.Hour, "time limit for the complete database operation")
 	}
 	switch command {
 	case "migrate":
@@ -48,7 +51,7 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		flags.DurationVar(&expires, "expires", 30*24*time.Hour, "backup manifest lifetime")
 	case "restore":
 		flags.StringVar(&input, "input", "", "backup input")
-		flags.StringVar(&checksum, "sha256", "", "expected backup SHA-256")
+		flags.StringVar(&checksum, "sha256", "", "required backup SHA-256")
 	case "create-staff":
 		flags.StringVar(&role, "role", "", "finance, support, machine, cdn, proxy or network")
 		flags.StringVar(&email, "email", "", "staff login")
@@ -78,6 +81,9 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 			return parsePurposeErr
 		}
 	}
+	if (command == "backup" || command == "restore") && timeout <= 0 {
+		return errors.New("database operation timeout must be positive")
+	}
 	cfg, err := readConfig(*path)
 	if err != nil {
 		return err
@@ -91,6 +97,14 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		return err
 	}
 	defer db.Close()
+	if command == "backup" || command == "restore" {
+		operation, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		if command == "backup" {
+			return runBackup(operation, db, options, cfg.Database.CAFile, output, kind, expires)
+		}
+		return runRestore(operation, db, options, cfg.Database.CAFile, input, checksum)
+	}
 	startup, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if command == "migrate" {
@@ -98,12 +112,6 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 			return err
 		}
 		return fleet.New(db).EnsureDefaultPool(startup)
-	}
-	if command == "restore" {
-		if err = runRestore(startup, cfg, input, checksum); err != nil {
-			return err
-		}
-		return migrations.Check(startup, db)
 	}
 	if err = migrations.Check(startup, db); err != nil {
 		return err
@@ -113,9 +121,6 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 			operation: keyOperation, purpose: purpose,
 			file: keyMaterialFile, keyFile: keyMaterialKeyFile, revision: keyRevision,
 		})
-	}
-	if command == "backup" {
-		return runBackup(startup, cfg, output, kind, expires)
 	}
 	if command == "create-staff" {
 		return createStaff(startup, db, role, email, password)
