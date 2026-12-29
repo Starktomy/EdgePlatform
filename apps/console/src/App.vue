@@ -3,6 +3,8 @@ import { computed, onMounted, ref } from 'vue'
 import AuthPanel from '../../../packages/ui/AuthPanel.vue'
 import Brand from '../../../packages/ui/Brand.vue'
 import OrderTable from '../../../packages/ui/OrderTable.vue'
+import ProxyLines from './ProxyLines.vue'
+import ProxyRights from './ProxyRights.vue'
 import ProxyEgress from './ProxyEgress.vue'
 import Machines from './Machines.vue'
 import CDNAdmin from './CDNAdmin.vue'
@@ -18,7 +20,7 @@ import { type Order } from '../../../packages/ui/format'
 import { collection } from '../../../packages/ui/pager'
 
 type Profile = { email: string; csrf_token: string; session_id: string; roles: string[] }
-type RoleView = 'proxy' | 'machine' | 'cdn' | 'network' | 'finance' | 'catalog' | 'support' | 'customers' | 'publications'
+type RoleView = 'proxyLines' | 'proxyRights' | 'proxy' | 'machine' | 'cdn' | 'network' | 'finance' | 'catalog' | 'support' | 'customers' | 'publications'
 const profile = ref<Profile>()
 const view = ref<RoleView>()
 const canReadOrders = computed(() => profile.value?.roles.includes('finance'))
@@ -26,7 +28,11 @@ const views = computed<{ key: RoleView; label: string }[]>(() => {
   const roles = profile.value?.roles ?? []
   const available: { key: RoleView; label: string }[] = []
   if (roles.includes('machine')) available.push({ key: 'machine', label: '边缘节点' })
-  if (roles.includes('proxy')) available.push({ key: 'proxy', label: '代理出口' })
+  if (roles.includes('proxy')) available.push(
+    { key: 'proxy', label: '代理出口' },
+    { key: 'proxyLines', label: '订阅线路' },
+    { key: 'proxyRights', label: '线路授权' }
+  )
   if (roles.includes('cdn')) available.push({ key: 'cdn', label: 'CDN 管理' })
   if (roles.includes('network')) available.push({ key: 'network', label: 'BGP 与 WireGuard' })
   if (roles.includes('catalog')) available.push({ key: 'catalog', label: '商品与定价' })
@@ -153,6 +159,8 @@ async function logout() {
           @click="view = item.key">{{ item.label }}</button>
       </nav>
       <Machines v-if="view === 'machine'" :csrf="profile.csrf_token" @expired="expired"/>
+      <ProxyLines v-else-if="view === 'proxyLines'" :csrf="profile.csrf_token" @expired="expired"/>
+      <ProxyRights v-else-if="view === 'proxyRights'" :csrf="profile.csrf_token" @expired="expired"/>
       <ProxyEgress v-else-if="view === 'proxy'" :csrf="profile.csrf_token" @expired="expired"/>
       <CDNAdmin v-else-if="view === 'cdn'" :csrf="profile.csrf_token" @expired="expired"/>
       <RoutingAdmin v-else-if="view === 'network'" :csrf="profile.csrf_token" @expired="expired"/>

@@ -3,7 +3,7 @@ import { computed, onScopeDispose, ref } from 'vue'
 import ProxyLogins from './ProxyLogins.vue'
 import Subscriptions from './Subscriptions.vue'
 import CDNSites from './CDNSites.vue'
-import UsagePanel from './UsagePanel.vue'
+import UsagePanel from '../../../packages/ui/UsagePanel.vue'
 import OrderTable from '../../../packages/ui/OrderTable.vue'
 import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
 import SettlementTable, { type Settlement } from '../../../packages/ui/SettlementTable.vue'
@@ -437,7 +437,8 @@ async function disableAutoRenew(contract: Contract) {
     @expired="expired"/>
   <CDNSites v-if="project" :key="'cdn-' + project" ref="cdn" :project :csrf
     :entitlements="rights.items" @expired="expired"/>
-  <UsagePanel v-if="project" :key="'usage-' + project" ref="usage" :project @expired="expired"/>
+  <UsagePanel v-if="project" :key="'usage-' + project" ref="usage" title="项目用量"
+    :path="'/api/v1/projects/' + encodeURIComponent(project) + '/usage'" @expired="expired"/>
   <RecordsPanel :list="refunds" title="退款记录" name="退款">
     <table>
       <thead><tr><th>退款编号</th><th>关联订单</th><th>金额</th><th>原因</th><th>状态</th><th>申请时间</th></tr></thead>

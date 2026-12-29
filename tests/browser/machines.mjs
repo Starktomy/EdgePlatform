@@ -12,7 +12,7 @@ import { exerciseForward } from './forward.mjs'
 export async function exerciseMachines({ open, consoleURL, credentials, click, read, capture, code, customer }) {
   const dir = process.argv[2]
   const work = await mkdtemp(join(tmpdir(), 'edge-browser-'))
-  let proc, worker
+  const children = []
   // Reserve the allowed loopback target without exposing a service. The
   // independent Python smoke drives HTTP/SOCKS5 traffic through the worker.
   const target = createServer(socket => socket.destroy())
@@ -33,34 +33,39 @@ export async function exerciseMachines({ open, consoleURL, credentials, click, r
     await click(page, '创建节点')
     await page.locator('tbody tr').getByText('正向代理', { exact: true }).waitFor()
     assert.equal(await proxyOption.isDisabled(), true)
-    await click(page, '签发令牌')
-    const downloading = page.waitForEvent('download')
-    await click(page, '下载一次性令牌')
-    const download = await downloading
-    const id = download.suggestedFilename().match(/^enroll-([0-9a-f]{32})\.token$/)[1]
-    const token = join(work, 'enroll.token')
-    const state = join(work, 'node')
-    const node = join(dir, 'edge-node')
-    const endpoints = [read('control-1.addr'), read('control-2.addr')].join(',')
-    await download.saveAs(token)
-    await download.delete()
-    const enrolled = await promisify(execFile)(node, ['enroll', '--state', state,
-      '--endpoints', endpoints, '--token-file', token, '--ca', join(dir, 'machine-ca.pem')],
-      { timeout: 15000 })
-    assert.equal(enrolled.stdout.trim(), id)
     target.listen(0, '127.0.0.1')
     await once(target, 'listening')
-    const proxy = join(work, 'proxy')
-    await mkdir(proxy, { mode: 0o700 })
-    await writeFile(join(proxy, 'proxy.json'), JSON.stringify({
-      version: 1, allowed_sources: ['127.0.0.2', '::1']
-    }), { mode: 0o600 })
-    worker = spawn(join(dir, 'edge-proxy'), [
-      '--state', proxy, '--allow-target', '127.0.0.1:' + target.address().port
-    ], { stdio: 'ignore' })
-    await once(worker, 'spawn')
-    proc = spawn(node, ['run', '--state', state, '--proxy-state', proxy], { stdio: 'ignore' })
-    await once(proc, 'spawn')
+    async function enroll(name) {
+      await click(page.locator('tbody tr').filter({ hasText: name }), '签发令牌')
+      const downloading = page.waitForEvent('download')
+      await click(page, '下载一次性令牌')
+      const download = await downloading
+      const id = download.suggestedFilename().match(/^enroll-([0-9a-f]{32})\.token$/)[1]
+      const token = join(work, 'enroll.token')
+      const state = join(work, name + '-state')
+      const node = join(dir, 'edge-node')
+      const endpoints = [read('control-1.addr'), read('control-2.addr')].join(',')
+      await download.saveAs(token)
+      await download.delete()
+      const enrolled = await promisify(execFile)(node, ['enroll', '--state', state,
+        '--endpoints', endpoints, '--token-file', token, '--ca', join(dir, 'machine-ca.pem')],
+        { timeout: 15000 })
+      assert.equal(enrolled.stdout.trim(), id)
+      const proxy = join(work, name + '-proxy')
+      await mkdir(proxy, { mode: 0o700 })
+      await writeFile(join(proxy, 'proxy.json'), JSON.stringify({
+        version: 1, allowed_sources: ['127.0.0.2', '::1']
+      }), { mode: 0o600 })
+      const worker = spawn(join(dir, 'edge-proxy'), [
+        '--state', proxy, '--allow-target', '127.0.0.1:' + target.address().port
+      ], { stdio: 'ignore' })
+      children.push(worker)
+      await once(worker, 'spawn')
+      const proc = spawn(node, ['run', '--state', state, '--proxy-state', proxy], { stdio: 'ignore' })
+      children.unshift(proc)
+      await once(proc, 'spawn')
+    }
+    await enroll('edge-lab-01')
     // No manual refresh. The visible page tracks the new control session.
     await page.getByText('在线', { exact: true }).waitFor({ timeout: 12000 })
     await click(page, '链路探测')
@@ -68,17 +73,35 @@ export async function exerciseMachines({ open, consoleURL, credentials, click, r
     await page.getByText('回执编号', { exact: false }).waitFor()
     await capture(page, 'EdgeMachines')
     await exerciseForward(customer, click, capture)
-    await exerciseEgress({ browser: page.context().browser(), consoleURL, credentials, click, read, capture, code })
+    async function enrollSubscription() {
+      await page.bringToFront()
+      await page.locator('input[name=machine]').fill('edge-lab-02')
+      await page.locator('input[name=domain]').fill('local-b')
+      await click(page, '创建节点')
+      await enroll('edge-lab-02')
+      await page.locator('tbody tr').filter({ hasText: 'edge-lab-02' }).getByText('在线', { exact: true }).waitFor({ timeout: 15000 })
+      const portCheck = createServer()
+      portCheck.listen(0, '127.0.0.1')
+      await once(portCheck, 'listening')
+      const port = portCheck.address().port
+      portCheck.close()
+      await once(portCheck, 'close')
+      return port
+    }
+    await exerciseEgress({ browser: page.context().browser(), consoleURL, credentials, click, read, capture, code, enrollSubscription, customer })
     await page.bringToFront()
-    await click(page, '撤销')
-    await page.getByLabel('撤销原因').fill('结束本机测试')
-    await click(page, '确认撤销')
-    await page.getByText('已撤销', { exact: true }).waitFor()
+    for (const name of ['edge-lab-01', 'edge-lab-02']) {
+      const row = page.locator('tbody tr').filter({ hasText: name })
+      await click(row, '撤销')
+      await page.getByLabel('撤销原因').fill('结束本机测试')
+      await click(page, '确认撤销')
+      await row.getByText('已撤销', { exact: true }).waitFor()
+    }
     await click(page, '退出登录')
     await page.getByText('员工登录', { exact: true }).waitFor()
     console.log('OK  Chromium operator, token download, real node enrollment, probe, revoke')
   } finally {
-    for (const child of [proc, worker]) {
+    for (const child of children) {
       if (!child?.pid || child.exitCode !== null || child.signalCode !== null) continue
       const exited = once(child, 'exit')
       child.kill('SIGTERM')

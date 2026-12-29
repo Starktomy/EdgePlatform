@@ -2,6 +2,15 @@ import { onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { message, pages, request, RequestError } from '../../../packages/ui/http'
 
 export const proxyBase = '/api/v1/admin/proxy'
+export type ProxyGroup = { id: string; name: string; region: string; endpoint_ids: string[] }
+export type ProxyService = {
+  id: string; name: string; protocol: string; min_ready: number; link_transport: string
+  security_mode: string; flow_key?: string; client_options: Record<string, unknown>
+}
+export type ProxyEndpoint = {
+  id: string; service_id: string; host: string; port: number; transport: string
+  machine_id: string; listen_port: number; weight: number; published_revision?: string
+}
 export type ProxyMachine = {
   id: string; name: string; fault_domain: string; mode: 'forward' | 'subscription'
   online: boolean; pool_id?: string; revision: string; desired_revision: string
