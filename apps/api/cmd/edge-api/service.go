@@ -47,6 +47,8 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	case "check-config":
 		flags.BoolVar(&join, "join", false, "also verify the existing cluster identity and active keys")
 		flags.BoolVar(&empty, "empty", false, "also verify that the target database is empty")
+		flags.StringVar(&email, "admin-email", "", "validate the initial staff login before installation")
+		flags.StringVar(&password, "admin-password-file", "", "private initial staff password file")
 	case "migrate":
 		flags.StringVar(&schema, "schema", "", "pinned db/schema.sql")
 	case "backup":
@@ -94,6 +96,18 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	}
 	if command == "ready" {
 		return cfg.checkLocalReadiness(ctx)
+	}
+	if command == "check-config" && (email != "" || password != "") {
+		if join || email == "" || password == "" {
+			return errors.New("initial staff validation requires --admin-email and --admin-password-file without --join")
+		}
+		pwd, err := passwordFile(password)
+		if err != nil {
+			return err
+		}
+		if _, err := identity.ValidateStaffCredentials(email, pwd); err != nil {
+			return errors.New("invalid initial staff email or password")
+		}
 	}
 	options, err := cfg.Database.options()
 	if err != nil {

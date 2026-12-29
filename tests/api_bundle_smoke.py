@@ -88,8 +88,14 @@ def exercise(stack, work):
         configs.append(cfg)
         if i == 0:
             operator = dict(email='machine@example.test', password=secrets.token_urlsafe(24))
+            password = write(work / 'staff-password', operator['password'])
+            verify = (api, 'check-config', '--config', path, '--admin-password-file', password)
+            command(*verify, reject=True)
+            command(*verify, '--admin-email', 'invalid', reject=True)
+            command(*verify, '--admin-email', operator['email'], '--join', reject=True)
+            command(*verify, '--admin-email', operator['email'])
             command(api, 'create-staff', '--config', path, '--role', 'machine', '--email', operator['email'],
-                    '--password-file', write(work / 'staff-password', operator['password']))
+                    '--password-file', password)
         command(api, 'check-config', '--config', path)
         command(api, 'check-config', '--config', path, '--empty', reject=True)
         command(api, 'check-config', '--config', path, '--join', reject=(i == 0))

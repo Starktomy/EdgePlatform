@@ -162,10 +162,20 @@ func (s *Service) CreateNetworkOperator(ctx context.Context, email, password str
 	return s.createStaff(ctx, email, password, "network")
 }
 
-func (s *Service) createStaff(ctx context.Context, email, password, role string) error {
+// ValidateStaffCredentials checks the same inputs during bootstrap and creation.
+// Preflight can run before the service database exists.
+func ValidateStaffCredentials(email, password string) (string, error) {
 	normalized, err := normalizeEmail(email)
 	if err != nil || !validPassword(password) {
-		return ErrInvalid
+		return "", ErrInvalid
+	}
+	return normalized, nil
+}
+
+func (s *Service) createStaff(ctx context.Context, email, password, role string) error {
+	normalized, err := ValidateStaffCredentials(email, password)
+	if err != nil {
+		return err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
