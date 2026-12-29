@@ -116,6 +116,8 @@ func usersForInbound(active map[string]activeUser, inbound Inbound) []User {
 	return users
 }
 
+const publicOutboundTag = "public-egress"
+
 func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]byte]*limits.Quota) (*Runtime, error) {
 	active := activeUsers(cfg, now)
 	directOutbound := map[string]any{"type": "direct", "tag": "direct"}
@@ -138,8 +140,8 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]b
 		"final": "block",
 	}
 	if cfg.PublicEgress {
-		directOutbound = map[string]any{"type": publicType, "tag": "direct"}
-		route = map[string]any{"final": "direct"}
+		directOutbound = map[string]any{"type": publicType, "tag": publicOutboundTag}
+		route = map[string]any{"final": publicOutboundTag}
 	}
 	options := rawOptions{
 		Log:       map[string]any{"disabled": true},
@@ -149,7 +151,7 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]b
 	}
 	for _, entry := range cfg.Inbounds {
 		handler, ok := ProtocolHandlerFor(entry.Protocol)
-		if !ok {
+		if !ok || entry.Security == "reality" && !cfg.PublicEgress {
 			cancel()
 			return nil, ErrInvalid
 		}

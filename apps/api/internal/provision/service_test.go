@@ -369,6 +369,12 @@ func TestServiceAndEndpointValidation(t *testing.T) {
 		{"reality websocket", func(in *CreateServiceInput) {
 			in.SecurityMode, in.LinkTransport, in.ClientOptions = "reality", "ws", json.RawMessage(`{"server_name":"a.example","ws_path":"/ws"}`)
 		}},
+		{"reality private handshake", func(in *CreateServiceInput) {
+			in.SecurityMode, in.ClientOptions = "reality", json.RawMessage(`{"server_name":"10.0.0.1"}`)
+		}},
+		{"reality internal name", func(in *CreateServiceInput) {
+			in.SecurityMode, in.ClientOptions = "reality", json.RawMessage(`{"server_name":"service.internal"}`)
+		}},
 		{"reality missing server name", func(in *CreateServiceInput) {
 			in.SecurityMode, in.ClientOptions = "reality", json.RawMessage(`{}`)
 		}},

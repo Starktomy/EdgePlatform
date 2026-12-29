@@ -15,6 +15,7 @@ import (
 	access "edge.local/platform/contracts/gen/access/v1"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	pb "edge.local/platform/contracts/gen/control/v1"
+	"edge.local/platform/contracts/netpolicy"
 	"edge.local/platform/contracts/proxyidentity"
 )
 
@@ -260,7 +261,7 @@ func buildInbound(item placedEndpoint, realm []byte, secret []byte) (*artifact.I
 			return nil, err
 		}
 		serverName := item.Options.ServerName
-		if !validPublicHost(serverName) {
+		if !netpolicy.DNSName(strings.ToLower(serverName)) {
 			return nil, ErrInvalid
 		}
 		shortID := item.Options.RealityShortID

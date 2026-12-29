@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"edge.local/platform/apps/api/internal/subscription"
+	"edge.local/platform/contracts/netpolicy"
 )
 
 var subscriptionProtocols = map[string]bool{
@@ -287,14 +288,14 @@ func normalizeClientOptions(protocol, linkTransport, securityMode string, raw js
 	}
 	if securityMode == "reality" {
 		serverName, present, err := optionString(values, "server_name")
-		if err != nil || !present || !validPublicHost(serverName) {
+		if err != nil || !present || !netpolicy.DNSName(strings.ToLower(serverName)) {
 			return nil, ErrInvalid
 		}
 		if shortID, provided, err := optionString(values, "reality_short_id"); err != nil {
 			return nil, err
 		} else if provided {
 			rawID, decodeErr := hex.DecodeString(shortID)
-			if decodeErr != nil || len(rawID) == 0 || len(rawID) > 16 || strings.ToLower(shortID) != shortID {
+			if decodeErr != nil || len(rawID) == 0 || len(rawID) > 8 || strings.ToLower(shortID) != shortID {
 				return nil, ErrInvalid
 			}
 		}

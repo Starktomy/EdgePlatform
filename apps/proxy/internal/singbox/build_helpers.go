@@ -4,11 +4,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"net"
-	"strconv"
 	"strings"
 	"unicode"
 
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
+	"edge.local/platform/contracts/netpolicy"
 )
 
 type multiTransportHandler interface {
@@ -188,16 +188,14 @@ func validateTLSConfig(in Inbound) error {
 		}
 		for _, value := range in.Options.RealityShortID {
 			raw, err := hex.DecodeString(value)
-			if err != nil || len(raw) == 0 || len(raw) > 16 {
+			if err != nil || len(raw) == 0 || len(raw) > 8 {
 				return ErrInvalid
 			}
 		}
-		if in.Options.RealityHandshakePort > 65535 ||
-			(in.Options.RealityHandshakePort != 0 && in.Options.RealityHandshake == "") ||
-			(in.Options.RealityHandshake != "" && !validTransportHost(in.Options.RealityHandshake)) {
-			return ErrInvalid
-		}
-		if in.Options.RealityServerName != "" && !validTransportHost(in.Options.RealityServerName) {
+		name := strings.ToLower(in.Options.RealityServerName)
+		target := strings.ToLower(in.Options.RealityHandshake)
+		if !netpolicy.DNSName(name) || (target != name && target != name+":443") ||
+			(in.Options.RealityHandshakePort != 0 && in.Options.RealityHandshakePort != 443) {
 			return ErrInvalid
 		}
 		return nil
@@ -246,27 +244,12 @@ func applyTLS(base map[string]any, in Inbound, defaultALPN []string) error {
 			"short_id": append([]string(nil), in.Options.RealityShortID...),
 		}
 		tlsOptions := map[string]any{"enabled": true, "reality": reality}
-		if in.Options.RealityHandshake != "" {
-			server := in.Options.RealityHandshake
-			port := in.Options.RealityHandshakePort
-			if host, parsed, err := net.SplitHostPort(server); err == nil {
-				n, parseErr := strconv.ParseUint(parsed, 10, 16)
-				if parseErr != nil || n == 0 {
-					return ErrInvalid
-				}
-				server, port = host, uint32(n)
-			}
-			if port == 0 {
-				port = 443
-			}
-			if port > 65535 || !validTransportHost(server) {
-				return ErrInvalid
-			}
-			reality["handshake"] = map[string]any{"server": server, "server_port": port}
+		// sing-box uses a separate dialer for the handshake. Force that
+		// dialer through the same public-only outbound as user traffic.
+		reality["handshake"] = map[string]any{
+			"server": in.Options.RealityServerName, "server_port": uint32(443), "detour": publicOutboundTag,
 		}
-		if in.Options.RealityServerName != "" {
-			tlsOptions["server_name"] = in.Options.RealityServerName
-		}
+		tlsOptions["server_name"] = in.Options.RealityServerName
 		if len(in.Options.ALPN) != 0 {
 			tlsOptions["alpn"] = append([]string(nil), in.Options.ALPN...)
 		}

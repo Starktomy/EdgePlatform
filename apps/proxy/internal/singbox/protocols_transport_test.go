@@ -166,8 +166,27 @@ func TestVLESSRealityOptionsAndTransportRejections(t *testing.T) {
 	}
 	tlsOptions := built["tls"].(map[string]any)
 	reality := tlsOptions["reality"].(map[string]any)
-	if reality["private_key"] != in.Options.RealityPrivateKey || reality["handshake"].(map[string]any)["server"] != "example.com" {
-		t.Fatalf("reality options = %#v", reality)
+	handshake := reality["handshake"].(map[string]any)
+	if reality["private_key"] != in.Options.RealityPrivateKey || handshake["server"] != "example.com" ||
+		handshake["detour"] != publicOutboundTag || handshake["server_port"] != uint32(443) {
+		t.Fatal("missing restricted REALITY handshake dialer")
+	}
+	for _, host := range []string{"127.0.0.1", "[::1]", "service.internal", "example.com:8443", "localhost", ""} {
+		blocked := proto.Clone(raw).(*artifact.Inbound)
+		blocked.Singbox.RealityHandshakeServer = host
+		blocked.Singbox.RealityServerName = host
+		if handler.ValidateInbound(blocked) == nil {
+			t.Fatalf("unsafe handshake host %q accepted", host)
+		}
+	}
+	alternate := proto.Clone(raw).(*artifact.Inbound)
+	alternate.Singbox.RealityHandshakePort = 8443
+	if handler.ValidateInbound(alternate) == nil {
+		t.Fatal("unapproved handshake port accepted")
+	}
+	if r, err := compile(&Config{Inbounds: []Inbound{in}}, netip.MustParseAddrPort("127.0.0.1:9"), time.Now(), nil); err == nil {
+		r.Close()
+		t.Fatal("handshake configured without public egress")
 	}
 	bad := proto.Clone(raw).(*artifact.Inbound)
 	bad.Singbox = &artifact.SingBoxOptions{RealityPrivateKey: "too-short", RealityShortId: []string{"01"}}
