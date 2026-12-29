@@ -83,7 +83,7 @@ flowchart TB
 
 在安装好前端依赖的 Linux 构建机上运行 `make api-bundle`。发布包为 `dist/edge-api-linux-<架构>.tar.gz`，包含 Go 二进制、两站静态文件、`schema.sql`、密钥脚本、配置样例、systemd 单元和 HAProxy 模板。节点单独运行 `make node-bundle`，生成 `dist/edge-node-linux-<架构>.tar.gz`，包含 EdgeNode、路由、代理、Pingora 和五个 systemd 单元。[节点安装脚本](deploy/edge-node.README.md)按主机选择工作进程，升级失败会还原程序和单元。
 
-1. 准备同一个 MariaDB 写入口，使用 `edge-api migrate` 初始化空库或应用编号迁移。当前数据库版本为 010，旧版本升级前先做备份并核对[升级注意事项](deploy/README.md#滚动更新与回退)。服务启动和恢复都会核对每条迁移的源摘要与实际结构摘要，拒绝结构漂移、未完成迁移和无迁移记录的非空库。
+1. 准备同一个 MariaDB 写入口，使用 `edge-api migrate` 初始化空库或应用编号迁移。当前数据库版本为 011，旧版本升级前先做备份并核对[升级注意事项](deploy/README.md#滚动更新与回退)。服务启动和恢复都会核对每条迁移的源摘要与实际结构摘要，拒绝结构漂移、未完成迁移和无迁移记录的非空库。
 2. 在不同主机上部署至少两个 `edge-api serve`。两台使用相同的应用主密钥、设备 CA 和网站域名，各自持有独立的设备服务证书。通过 `edge-api create-staff` 创建员工账号，配置 TLS 邮件中继投递验证码。
 3. 两个网站分别按 `/readyz` 分流，设备直连各副本公开的控制地址。为网站入口和数据库分别配置冗余，逐台演练故障与恢复。
 

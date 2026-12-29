@@ -55,7 +55,9 @@ func (s *Service) Ingest(ctx context.Context, machineID []byte, batch *control.U
 	}
 	digest := batchDigest(batch)
 	lines := new(control.UsageLines)
-	if proto.Unmarshal(batch.Payload, lines) != nil || len(lines.Lines) == 0 || len(lines.Lines) > maxBatchLines {
+	if proto.Unmarshal(batch.Payload, lines) != nil ||
+		len(lines.Lines)+len(lines.GrantReturns) == 0 || len(lines.Lines) > 0 && len(lines.GrantReturns) > 0 ||
+		len(lines.Lines) > maxBatchLines || len(lines.GrantReturns) > maxBatchLines {
 		ack.Disposition = control.Disposition_QUARANTINE
 		return ack, nil
 	}
@@ -75,6 +77,11 @@ func (s *Service) Ingest(ctx context.Context, machineID []byte, batch *control.U
 	}
 	if err != nil {
 		return nil, err
+	}
+
+	if len(lines.GrantReturns) > 0 && module != uint16(control.Module_PROXY) {
+		ack.Disposition = control.Disposition_QUARANTINE
+		return ack, nil
 	}
 
 	var storedDigest []byte
@@ -167,6 +174,14 @@ func (s *Service) Ingest(ctx context.Context, machineID []byte, batch *control.U
 
 	if err = advanceCheckpoint(ctx, tx, batch.AssignmentId, batch.MeterEpoch, batch.Sequence); err != nil {
 		return nil, err
+	}
+	if len(lines.GrantReturns) > 0 {
+		if err = recordReturns(ctx, tx, batch, lines.GrantReturns); errors.Is(err, ErrInvalid) || errors.Is(err, ErrConflict) {
+			ack.Disposition = control.Disposition_QUARANTINE
+			return ack, nil
+		} else if err != nil {
+			return nil, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
@@ -290,9 +305,33 @@ func resolveLine(ctx context.Context, tx *sql.Tx, batch *control.UsageBatch, lin
 			return nil, err
 		}
 	}
+	if line.Metric == "proxy_transfer" {
+		// A worker can flush its final one-second window just after the
+		// grant (or UTC month) ends. Bill only a window intersecting this
+		// grant, at the last covered millisecond. Recheck under lock below.
+		var expiry time.Time
+		err := tx.QueryRowContext(ctx, `SELECT expires_at FROM quota_grants
+ WHERE id=? AND assignment_id=? AND entitlement_id=? AND state='active'`,
+			line.QuotaGrantId, assignment, line.EntitlementId).Scan(&expiry)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrInvalid
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !at.Before(expiry) {
+			if batch.FromUnixMs >= expiry.UnixMilli() || at.Sub(expiry) > 5*time.Second {
+				return nil, ErrInvalid
+			}
+			at = time.UnixMilli(expiry.UnixMilli() - 1).UTC()
+		}
+	}
 	period, err := ensureQuota(ctx, tx, mustHex(project), line.EntitlementId, line.Metric, at)
 	if err != nil {
 		return nil, err
+	}
+	if len(line.PeriodId) != 0 && !bytes.Equal(line.PeriodId, period.periodID) {
+		return nil, ErrInvalid
 	}
 	if len(line.QuotaGrantId) == 16 {
 		var matched int

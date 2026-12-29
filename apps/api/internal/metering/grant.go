@@ -5,18 +5,20 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"time"
 
 	access "edge.local/platform/contracts/gen/access/v1"
 )
 
 // AllocateGrantTx reserves one assignment's share of the current entitlement
-// period. The grant id is stable within a period, so a retried publication
-// returns the same remaining allowance instead of reserving twice.
+// period. Retries reuse an open grant. Issuing after a settled return uses
+// a new ID so an old receipt or snapshot cannot debit the next reservation.
 func AllocateGrantTx(ctx context.Context, tx *sql.Tx, assignment, entitlement []byte, at, expires time.Time) (*access.Grant, error) {
 	if len(assignment) != 16 || len(entitlement) != 16 || !expires.After(at) {
 		return nil, ErrInvalid
 	}
+	at, expires = at.UTC(), expires.UTC()
 	projectBytes, err := txProjectID(ctx, tx, entitlement)
 	if err != nil {
 		return nil, err
@@ -36,8 +38,10 @@ func AllocateGrantTx(ctx context.Context, tx *sql.Tx, assignment, entitlement []
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id,reserved,consumed,
- TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',expires_at) DIV 1000,state
- FROM quota_grants
+ TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',expires_at) DIV 1000,state,
+ EXISTS(SELECT 1 FROM quota_grant_returns r WHERE r.grant_id=g.id AND r.settled_at IS NULL
+ AND r.valid_until_ms=TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',g.expires_at) DIV 1000)
+ FROM quota_grants g
  WHERE project_id=? AND entitlement_id=? AND period_id=? AND assignment_id=? AND principal_id IS NULL
  FOR UPDATE`, projectBytes, entitlement, period.periodID, assignment)
 	if err != nil {
@@ -48,14 +52,20 @@ func AllocateGrantTx(ctx context.Context, tx *sql.Tx, assignment, entitlement []
 		reserved, consumed uint64
 		expiry             time.Time
 		state              string
+		pendingReturn      bool
 	}
+	var settled uint64
 	stored := make([]storedGrant, 0, 1)
 	for rows.Next() {
 		var item storedGrant
 		var expiryMs int64
-		if err = rows.Scan(&item.id, &item.reserved, &item.consumed, &expiryMs, &item.state); err != nil {
+		if err = rows.Scan(&item.id, &item.reserved, &item.consumed, &expiryMs, &item.state, &item.pendingReturn); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if item.state == "settled" {
+			settled++
+			continue
 		}
 		item.expiry = time.UnixMilli(expiryMs).UTC()
 		stored = append(stored, item)
@@ -67,6 +77,9 @@ func AllocateGrantTx(ctx context.Context, tx *sql.Tx, assignment, entitlement []
 	if err = rows.Close(); err != nil {
 		return nil, err
 	}
+	if settled > 0 {
+		grantID = stableID("quota/successor", string(grantID), strconv.FormatUint(settled, 10))
+	}
 	if len(stored) > 1 {
 		return nil, ErrConflict
 	}
@@ -76,7 +89,7 @@ func AllocateGrantTx(ctx context.Context, tx *sql.Tx, assignment, entitlement []
 			return nil, ErrConflict
 		}
 		reserved, consumed, grantExpiry, state := item.reserved, item.consumed, item.expiry, item.state
-		if state != "active" || consumed >= reserved {
+		if state != "active" || consumed >= reserved || item.pendingReturn {
 			return nil, nil
 		}
 		if expires.After(grantExpiry) {
@@ -166,6 +179,9 @@ func txProjectID(ctx context.Context, tx *sql.Tx, entitlement []byte) ([]byte, e
 // allocation; using the rows as the source of truth prevents both
 // oversubscription and an irrecoverable stale reservation count.
 func reconcileOutstandingTx(ctx context.Context, tx *sql.Tx, project []byte, period *quotaPeriod) error {
+	if err := settleReturnsTx(ctx, tx, period.periodID); err != nil {
+		return err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT reserved,consumed FROM quota_grants
  WHERE project_id=? AND period_id=? AND state='active' FOR UPDATE`, project, period.periodID)
 	if err != nil {
