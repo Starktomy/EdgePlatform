@@ -44,6 +44,22 @@ type acmeAuthority struct {
 	key       *ecdsa.PrivateKey
 	resolver  TXTResolver
 	directory string
+	transport http.RoundTripper
+}
+
+// ACME servers supply further endpoint URLs in the directory and order
+// documents. Require TLS for each request, including those discovered URLs.
+type acmeTransport struct{ next http.RoundTripper }
+
+func (t acmeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "https" || req.URL.Hostname() == "" || req.URL.User != nil || req.URL.Fragment != "" {
+		return nil, errors.New("invalid ACME endpoint")
+	}
+	resp, err := t.next.RoundTrip(req)
+	if err == nil {
+		resp.Body = http.MaxBytesReader(nil, resp.Body, 4<<20)
+	}
+	return resp, err
 }
 
 func newACMEIssuer(secret []byte) acmeIssuer {
@@ -62,14 +78,19 @@ func newACMEIssuer(secret []byte) acmeIssuer {
 		}
 		key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), raw)
 		if err == nil {
-			return &acmeAuthority{key: key, directory: directory, resolver: net.DefaultResolver}
+			return &acmeAuthority{key: key, directory: directory, resolver: net.DefaultResolver, transport: http.DefaultTransport}
 		}
 	}
 	return nil
 }
 
 func (a *acmeAuthority) Issue(ctx context.Context, domain string, present func(context.Context, string) error, cleanup func(context.Context) error) (issuedCertificate, error) {
-	client := &acme.Client{Key: a.key, DirectoryURL: a.directory, HTTPClient: &http.Client{Timeout: 30 * time.Second}}
+	client := &acme.Client{Key: a.key, DirectoryURL: a.directory, HTTPClient: &http.Client{
+		Timeout: 30 * time.Second, Transport: acmeTransport{next: a.transport},
+		// A returned 3xx is retriable in x/crypto/acme. Stop the request
+		// outright so a redirect cannot monopolize an issuance slot.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("ACME redirect denied") },
+	}}
 	if _, err := client.Register(ctx, &acme.Account{}, acme.AcceptTOS); err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
 		return issuedCertificate{}, err
 	}

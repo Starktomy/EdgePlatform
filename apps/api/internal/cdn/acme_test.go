@@ -103,7 +103,7 @@ func TestACMEDNS01IssuesStoresAndSealsCertificateMaterial(t *testing.T) {
 	f.place("acme-place", site.Site.ID, machine, oldCertificate.SHA256, "0")
 	connection, err := f.svc.CreateDNSConnection(f.ctx, f.actor, f.project, "acme-dns", DNSConnectionInput{
 		Zone: "example.test", Provider: "rfc2136",
-		Credentials: json.RawMessage(`{"server":"192.0.2.1:53","key_name":"edge","key_secret":"test","algorithm":"hmac-sha256"}`),
+		Credentials: json.RawMessage(`{"server":"93.184.216.2:53","key_name":"edge","key_secret":"test","algorithm":"hmac-sha256"}`),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +222,7 @@ func TestRealACMEClientDNS01(t *testing.T) {
 			var certificate atomic.Value
 			var nonce atomic.Uint64
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				base := "http://" + r.Host
+				base := "https://" + r.Host
 				w.Header().Set("Replay-Nonce", fmt.Sprintf("nonce%08d", nonce.Add(1)))
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
@@ -291,7 +291,8 @@ func TestRealACMEClientDNS01(t *testing.T) {
 					http.NotFound(w, r)
 				}
 			})
-			server := httptest.NewServer(handler)
+			server := httptest.NewTLSServer(handler)
+			issuer.transport = server.Client().Transport
 			defer server.Close()
 			issuer.directory = server.URL + "/directory"
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -480,5 +481,31 @@ func TestACMESnapshotRenewalDuringCertificateHandoff(t *testing.T) {
 	want := peer.issuer.(*fakeACMEIssuer).certificate.Fingerprint
 	if len(next.Sites) != 1 || !bytes.Equal(next.Sites[0].CertificateSha256, want[:]) || len(next.Sites[0].SealedCertificateRef) == 0 {
 		t.Fatal("lease renewal dropped the site during certificate handoff")
+	}
+}
+
+func TestACMERequiresTLSAndRejectsRedirects(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Redirect(w, r, "/untrusted", http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	issuer := newACMEIssuer(make([]byte, 32)).(*acmeAuthority)
+	issuer.directory = server.URL + "/directory"
+	issuer.transport = server.Client().Transport
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if _, err := issuer.Issue(ctx, "test.example", nil, nil); err == nil || calls.Load() != 1 {
+		t.Fatalf("ACME redirect handling: %v, requests=%d", err, calls.Load())
+	}
+	for _, url := range []string{"http://ca.example/order", "https://user@ca.example/auth", "https://ca.example/new#other"} {
+		req, err := http.NewRequest(http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = (acmeTransport{}).RoundTrip(req); err == nil {
+			t.Errorf("allowed %s", url)
+		}
 	}
 }

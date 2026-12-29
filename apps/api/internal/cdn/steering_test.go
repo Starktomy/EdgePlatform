@@ -63,7 +63,7 @@ func steeringConnection(t *testing.T, f *fixture, zone string) DNSConnection {
 	}
 	connection, err := f.svc.CreateDNSConnection(f.ctx, f.actor, f.project, "steering-dns-"+zone, DNSConnectionInput{
 		Zone: zone, Provider: "rfc2136",
-		Credentials: json.RawMessage(`{"server":"192.0.2.1:53","key_name":"edge","key_secret":"dGVzdC1zZWNyZXQ=","algorithm":"hmac-sha256"}`),
+		Credentials: json.RawMessage(`{"server":"93.184.216.2:53","key_name":"edge","key_secret":"dGVzdC1zZWNyZXQ=","algorithm":"hmac-sha256"}`),
 	})
 	if err != nil {
 		t.Fatal(err)

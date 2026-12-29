@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"edge.local/platform/contracts/netpolicy"
 	"github.com/miekg/dns"
 	"golang.org/x/crypto/chacha20poly1305"
 )
@@ -174,7 +175,7 @@ func validateDNSCredentials(provider string, input json.RawMessage) (dnsCredenti
 			}
 			address = endpoint.Addr()
 		}
-		if !publicDNSAddress(address) {
+		if !netpolicy.PublicIP(address) {
 			return dnsCredentials{}, ErrInvalid
 		}
 		if _, ok := dns.IsDomainName(credentials.KeyName); !ok || credentials.KeyName == "." {
@@ -202,8 +203,8 @@ func validateDNSCredentials(provider string, input json.RawMessage) (dnsCredenti
 	return credentials, nil
 }
 
-// Accept only literal DNS endpoints. A hostname could resolve differently
-// when a deferred update is sent.
+// DNS record values do not open sockets. Update servers have a separate,
+// stricter policy and must be pinned to a public address on port 53.
 func publicDNSAddress(ip netip.Addr) bool {
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Is4In6() || ip.Zone() != "" {
 		return false
@@ -753,6 +754,21 @@ func (r *rfc2136DNS) endpoint() (string, string, string) {
 
 func (r *rfc2136DNS) exchange(ctx context.Context, message *dns.Msg) (*dns.Msg, error) {
 	server, key, algorithm := r.endpoint()
+	// Recheck at the actual egress boundary even for a persisted provider.
+	endpoint, err := netip.ParseAddrPort(server)
+	if err != nil || endpoint.Port() != 53 || !netpolicy.PublicIP(endpoint.Addr()) {
+		return nil, ErrInvalid
+	}
+	local, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
+	for _, addr := range local {
+		prefix, err := netip.ParsePrefix(addr.String())
+		if err != nil || prefix.Addr().Unmap() == endpoint.Addr() {
+			return nil, ErrInvalid
+		}
+	}
 	message.SetTsig(key, algorithm, 300, time.Now().Unix())
 	client := &dns.Client{Timeout: 10 * time.Second, TsigSecret: map[string]string{key: r.credentials.KeySecret}}
 	answer, _, err := client.ExchangeContext(ctx, message, server)
