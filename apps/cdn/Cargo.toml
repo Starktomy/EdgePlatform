@@ -18,6 +18,10 @@ lru = "0.18"
 nix = { version = "0.31", features = ["net"] }
 openssl = "0.10"
 percent-encoding = "2.3"
+regex = "1"
+serde = "1"
+serde_json = "1"
+maxminddb = "0.28"
 pingora = { version = "0.9.1", features = ["openssl", "proxy"] }
 prost = "0.14"
 rustix = { version = "1", features = ["fs", "process"] }

@@ -587,7 +587,9 @@ fn load_route(
     let waf = if s.waf_ref.is_empty() {
         None
     } else {
-        Some(crate::waf::Policy::decode(&s.waf_ref)?)
+        let policy = crate::waf::Policy::decode(&s.waf_ref)?;
+        policy.validate_geo(&cfg.geo)?;
+        Some(policy)
     };
     ensure!(
         !s.verified_hosts.is_empty()
@@ -1048,6 +1050,7 @@ mod tests {
                 .map(|origin| origin.parse().unwrap())
                 .collect(),
             access_log: false,
+            geo: Default::default(),
             cache_dir: None,
             cache_bytes: crate::cache::DEFAULT_DISK_BYTES,
         }

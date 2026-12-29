@@ -82,6 +82,7 @@ pub struct Cdn {
     cache: Cache,
     metering: Arc<crate::metering::Metering>,
     access: Arc<AccessLogger>,
+    waf: crate::waf::Engine,
 }
 impl Cdn {
     pub fn new(
@@ -95,6 +96,7 @@ impl Cdn {
             cache,
             metering,
             access,
+            waf: Default::default(),
         }
     }
 }
@@ -146,7 +148,7 @@ fn host(req: &RequestHeader, port: u16) -> Option<String> {
     }
     Some(name)
 }
-async fn reject(s: &mut Session, code: u16) -> Result<bool> {
+pub(crate) async fn reject(s: &mut Session, code: u16) -> Result<bool> {
     s.set_keepalive(None);
     s.respond_error(code).await?;
     Ok(true)
@@ -245,23 +247,41 @@ impl ProxyHttp for Cdn {
         {
             return reject(s, 403).await;
         }
-        let client_ip = s
-            .client_addr()
-            .and_then(|addr| addr.as_inet())
-            .map(|addr| addr.ip());
-        match route.waf.as_ref().and_then(|policy| {
-            policy.evaluate_path(req, policy_path.as_deref(), client_ip, body_empty)
-        }) {
-            Some(crate::waf::Decision::Block) => {
-                if self.state.cfg.access_log {
-                    eprintln!("site={} waf=block", hex::encode(route.binding.site));
+        let policy_path = policy_path.map(|p| p.into_owned());
+        let cookie = crate::waf::take_cookie(s.req_header_mut())?;
+        if let Some(policy) = route.waf.as_ref() {
+            let Some(peer) = s
+                .client_addr()
+                .and_then(|addr| addr.as_inet())
+                .map(|addr| addr.ip().to_canonical())
+            else {
+                return reject(s, 400).await;
+            };
+            let ctx = crate::waf::Context {
+                host: &name,
+                path: policy_path.as_deref(),
+                site: route.binding.site,
+                peer,
+                empty: body_empty,
+                cookie: cookie.as_deref(),
+                geo: &self.state.cfg.geo,
+            };
+            let done = policy.filter(s, &self.waf, ctx, &mut c.waf_hits).await?;
+            if self.state.cfg.access_log {
+                for hit in &c.waf_hits {
+                    eprintln!(
+                        "site={} waf={} priority={}",
+                        hex::encode(route.binding.site),
+                        hit.decision,
+                        hit.priority
+                    );
                 }
-                return reject(s, 403).await;
             }
-            Some(crate::waf::Decision::Log) if self.state.cfg.access_log => {
-                eprintln!("site={} waf=observe", hex::encode(route.binding.site))
+            if done {
+                return Ok(true);
             }
-            _ => {}
+        } else if s.req_header().uri.path() == crate::waf::VERIFY_PATH {
+            return reject(s, 403).await;
         }
         self.state.inflight.fetch_add(1, Ordering::Relaxed);
         c.counted = Some(self.state.clone());

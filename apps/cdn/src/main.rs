@@ -69,6 +69,7 @@ struct Config {
     listen: SocketAddr,
     origins: HashSet<SocketAddr>,
     access_log: bool,
+    geo: waf::geo::Databases,
     cache_dir: Option<PathBuf>,
     cache_bytes: u64,
 }
@@ -78,6 +79,7 @@ fn config() -> Result<Config> {
     let (mut dir, mut machine, mut listen) = (None, None, None);
     let mut origins = HashSet::new();
     let mut access_log = false;
+    let (mut geo, mut asn) = (None, None);
     let mut cache_dir = None;
     let mut cache_bytes = None;
     while let Some(flag) = args.next() {
@@ -89,6 +91,8 @@ fn config() -> Result<Config> {
             "expected --state DIR --machine HEX --listen IP:PORT --allow-origin IP:PORT ...",
         )?;
         match flag.as_str() {
+            "--geo-mmdb" if geo.is_none() => geo = Some(PathBuf::from(value)),
+            "--asn-mmdb" if asn.is_none() => asn = Some(PathBuf::from(value)),
             "--state" if dir.is_none() => dir = Some(PathBuf::from(value)),
             "--machine" if machine.is_none() => machine = Some(hex::decode(value)?),
             "--listen" if listen.is_none() => listen = Some(value.parse::<SocketAddr>()?),
@@ -132,6 +136,7 @@ fn config() -> Result<Config> {
         listen,
         origins,
         access_log,
+        geo: waf::geo::Databases::load(geo, asn)?,
         cache_dir,
         cache_bytes,
     })

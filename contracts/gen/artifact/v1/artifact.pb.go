@@ -81,17 +81,37 @@ const (
 	WAFRule_HEADER_CONTAINS  WAFRule_Kind = 3
 	WAFRule_CLIENT_CIDR      WAFRule_Kind = 4
 	WAFRule_BODY_SIZE_GT     WAFRule_Kind = 5
+	WAFRule_BODY_CONTAINS    WAFRule_Kind = 6
+	WAFRule_JSON_PAIR        WAFRule_Kind = 7
+	WAFRule_MANAGED          WAFRule_Kind = 8
+	WAFRule_BOT              WAFRule_Kind = 9
+	WAFRule_COUNTRY          WAFRule_Kind = 10
+	WAFRule_REGION           WAFRule_Kind = 11
+	WAFRule_ASN              WAFRule_Kind = 12
+	WAFRule_METHOD           WAFRule_Kind = 13
+	WAFRule_ALL              WAFRule_Kind = 14
+	WAFRule_ANY              WAFRule_Kind = 15
 )
 
 // Enum value maps for WAFRule_Kind.
 var (
 	WAFRule_Kind_name = map[int32]string{
-		0: "KIND_UNSPECIFIED",
-		1: "PATH_PREFIX",
-		2: "QUERY_PAIR",
-		3: "HEADER_CONTAINS",
-		4: "CLIENT_CIDR",
-		5: "BODY_SIZE_GT",
+		0:  "KIND_UNSPECIFIED",
+		1:  "PATH_PREFIX",
+		2:  "QUERY_PAIR",
+		3:  "HEADER_CONTAINS",
+		4:  "CLIENT_CIDR",
+		5:  "BODY_SIZE_GT",
+		6:  "BODY_CONTAINS",
+		7:  "JSON_PAIR",
+		8:  "MANAGED",
+		9:  "BOT",
+		10: "COUNTRY",
+		11: "REGION",
+		12: "ASN",
+		13: "METHOD",
+		14: "ALL",
+		15: "ANY",
 	}
 	WAFRule_Kind_value = map[string]int32{
 		"KIND_UNSPECIFIED": 0,
@@ -100,6 +120,16 @@ var (
 		"HEADER_CONTAINS":  3,
 		"CLIENT_CIDR":      4,
 		"BODY_SIZE_GT":     5,
+		"BODY_CONTAINS":    6,
+		"JSON_PAIR":        7,
+		"MANAGED":          8,
+		"BOT":              9,
+		"COUNTRY":          10,
+		"REGION":           11,
+		"ASN":              12,
+		"METHOD":           13,
+		"ALL":              14,
+		"ANY":              15,
 	}
 )
 
@@ -136,6 +166,7 @@ const (
 	WAFRule_ACTION_UNSPECIFIED WAFRule_Action = 0
 	WAFRule_BLOCK              WAFRule_Action = 1
 	WAFRule_LOG                WAFRule_Action = 2
+	WAFRule_CHALLENGE          WAFRule_Action = 3
 )
 
 // Enum value maps for WAFRule_Action.
@@ -144,11 +175,13 @@ var (
 		0: "ACTION_UNSPECIFIED",
 		1: "BLOCK",
 		2: "LOG",
+		3: "CHALLENGE",
 	}
 	WAFRule_Action_value = map[string]int32{
 		"ACTION_UNSPECIFIED": 0,
 		"BLOCK":              1,
 		"LOG":                2,
+		"CHALLENGE":          3,
 	}
 )
 
@@ -1275,9 +1308,11 @@ func (x *CDNOrigin) GetWeight() uint32 {
 }
 
 type WAFPolicy struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Mode          string                 `protobuf:"bytes,1,opt,name=mode,proto3" json:"mode,omitempty"`
-	Rules         []*WAFRule             `protobuf:"bytes,2,rep,name=rules,proto3" json:"rules,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Mode  string                 `protobuf:"bytes,1,opt,name=mode,proto3" json:"mode,omitempty"`
+	Rules []*WAFRule             `protobuf:"bytes,2,rep,name=rules,proto3" json:"rules,omitempty"`
+	// Report priority and outcome only when the control plane understands events.
+	ReportHits    bool `protobuf:"varint,3,opt,name=report_hits,json=reportHits,proto3" json:"report_hits,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1326,12 +1361,24 @@ func (x *WAFPolicy) GetRules() []*WAFRule {
 	return nil
 }
 
+func (x *WAFPolicy) GetReportHits() bool {
+	if x != nil {
+		return x.ReportHits
+	}
+	return false
+}
+
 type WAFRule struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Priority      uint32                 `protobuf:"varint,1,opt,name=priority,proto3" json:"priority,omitempty"`
-	Kind          WAFRule_Kind           `protobuf:"varint,2,opt,name=kind,proto3,enum=edge.artifact.v1.WAFRule_Kind" json:"kind,omitempty"`
-	Action        WAFRule_Action         `protobuf:"varint,3,opt,name=action,proto3,enum=edge.artifact.v1.WAFRule_Action" json:"action,omitempty"`
-	Expression    string                 `protobuf:"bytes,4,opt,name=expression,proto3" json:"expression,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Priority   uint32                 `protobuf:"varint,1,opt,name=priority,proto3" json:"priority,omitempty"`
+	Kind       WAFRule_Kind           `protobuf:"varint,2,opt,name=kind,proto3,enum=edge.artifact.v1.WAFRule_Kind" json:"kind,omitempty"`
+	Action     WAFRule_Action         `protobuf:"varint,3,opt,name=action,proto3,enum=edge.artifact.v1.WAFRule_Action" json:"action,omitempty"`
+	Expression string                 `protobuf:"bytes,4,opt,name=expression,proto3" json:"expression,omitempty"`
+	// Groups contain only leaves. Limits always use a group, including one leaf,
+	// so older workers reject the snapshot rather than dropping the threshold.
+	Conditions    []*WAFCondition `protobuf:"bytes,5,rep,name=conditions,proto3" json:"conditions,omitempty"`
+	Requests      uint32          `protobuf:"varint,6,opt,name=requests,proto3" json:"requests,omitempty"`
+	WindowSeconds uint32          `protobuf:"varint,7,opt,name=window_seconds,json=windowSeconds,proto3" json:"window_seconds,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1394,6 +1441,79 @@ func (x *WAFRule) GetExpression() string {
 	return ""
 }
 
+func (x *WAFRule) GetConditions() []*WAFCondition {
+	if x != nil {
+		return x.Conditions
+	}
+	return nil
+}
+
+func (x *WAFRule) GetRequests() uint32 {
+	if x != nil {
+		return x.Requests
+	}
+	return 0
+}
+
+func (x *WAFRule) GetWindowSeconds() uint32 {
+	if x != nil {
+		return x.WindowSeconds
+	}
+	return 0
+}
+
+type WAFCondition struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Kind          WAFRule_Kind           `protobuf:"varint,1,opt,name=kind,proto3,enum=edge.artifact.v1.WAFRule_Kind" json:"kind,omitempty"`
+	Expression    string                 `protobuf:"bytes,2,opt,name=expression,proto3" json:"expression,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WAFCondition) Reset() {
+	*x = WAFCondition{}
+	mi := &file_artifact_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WAFCondition) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WAFCondition) ProtoMessage() {}
+
+func (x *WAFCondition) ProtoReflect() protoreflect.Message {
+	mi := &file_artifact_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WAFCondition.ProtoReflect.Descriptor instead.
+func (*WAFCondition) Descriptor() ([]byte, []int) {
+	return file_artifact_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *WAFCondition) GetKind() WAFRule_Kind {
+	if x != nil {
+		return x.Kind
+	}
+	return WAFRule_KIND_UNSPECIFIED
+}
+
+func (x *WAFCondition) GetExpression() string {
+	if x != nil {
+		return x.Expression
+	}
+	return ""
+}
+
 type ProxyPlan struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	Inbounds []*Inbound             `protobuf:"bytes,1,rep,name=inbounds,proto3" json:"inbounds,omitempty"`
@@ -1408,7 +1528,7 @@ type ProxyPlan struct {
 
 func (x *ProxyPlan) Reset() {
 	*x = ProxyPlan{}
-	mi := &file_artifact_proto_msgTypes[12]
+	mi := &file_artifact_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1420,7 +1540,7 @@ func (x *ProxyPlan) String() string {
 func (*ProxyPlan) ProtoMessage() {}
 
 func (x *ProxyPlan) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[12]
+	mi := &file_artifact_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1433,7 +1553,7 @@ func (x *ProxyPlan) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProxyPlan.ProtoReflect.Descriptor instead.
 func (*ProxyPlan) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{12}
+	return file_artifact_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ProxyPlan) GetInbounds() []*Inbound {
@@ -1476,7 +1596,7 @@ type ProxyEgress struct {
 
 func (x *ProxyEgress) Reset() {
 	*x = ProxyEgress{}
-	mi := &file_artifact_proto_msgTypes[13]
+	mi := &file_artifact_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1488,7 +1608,7 @@ func (x *ProxyEgress) String() string {
 func (*ProxyEgress) ProtoMessage() {}
 
 func (x *ProxyEgress) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[13]
+	mi := &file_artifact_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1501,7 +1621,7 @@ func (x *ProxyEgress) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProxyEgress.ProtoReflect.Descriptor instead.
 func (*ProxyEgress) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{13}
+	return file_artifact_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ProxyEgress) GetIpv4() []byte {
@@ -1541,7 +1661,7 @@ type Inbound struct {
 
 func (x *Inbound) Reset() {
 	*x = Inbound{}
-	mi := &file_artifact_proto_msgTypes[14]
+	mi := &file_artifact_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1553,7 +1673,7 @@ func (x *Inbound) String() string {
 func (*Inbound) ProtoMessage() {}
 
 func (x *Inbound) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[14]
+	mi := &file_artifact_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1566,7 +1686,7 @@ func (x *Inbound) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Inbound.ProtoReflect.Descriptor instead.
 func (*Inbound) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{14}
+	return file_artifact_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *Inbound) GetEndpointId() []byte {
@@ -1682,7 +1802,7 @@ type SingBoxOptions struct {
 
 func (x *SingBoxOptions) Reset() {
 	*x = SingBoxOptions{}
-	mi := &file_artifact_proto_msgTypes[15]
+	mi := &file_artifact_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1694,7 +1814,7 @@ func (x *SingBoxOptions) String() string {
 func (*SingBoxOptions) ProtoMessage() {}
 
 func (x *SingBoxOptions) ProtoReflect() protoreflect.Message {
-	mi := &file_artifact_proto_msgTypes[15]
+	mi := &file_artifact_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1707,7 +1827,7 @@ func (x *SingBoxOptions) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SingBoxOptions.ProtoReflect.Descriptor instead.
 func (*SingBoxOptions) Descriptor() ([]byte, []int) {
-	return file_artifact_proto_rawDescGZIP(), []int{15}
+	return file_artifact_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *SingBoxOptions) GetMethod() string {
@@ -1980,17 +2100,24 @@ const file_artifact_proto_rawDesc = "" +
 	"\x04port\x18\x02 \x01(\rR\x04port\x12\x12\n" +
 	"\x04host\x18\x03 \x01(\tR\x04host\x12\x19\n" +
 	"\btls_name\x18\x04 \x01(\tR\atlsName\x12\x16\n" +
-	"\x06weight\x18\x05 \x01(\rR\x06weight\"P\n" +
+	"\x06weight\x18\x05 \x01(\rR\x06weight\"q\n" +
 	"\tWAFPolicy\x12\x12\n" +
 	"\x04mode\x18\x01 \x01(\tR\x04mode\x12/\n" +
-	"\x05rules\x18\x02 \x03(\v2\x19.edge.artifact.v1.WAFRuleR\x05rules\"\xe0\x02\n" +
+	"\x05rules\x18\x02 \x03(\v2\x19.edge.artifact.v1.WAFRuleR\x05rules\x12\x1f\n" +
+	"\vreport_hits\x18\x03 \x01(\bR\n" +
+	"reportHits\"\xeb\x04\n" +
 	"\aWAFRule\x12\x1a\n" +
 	"\bpriority\x18\x01 \x01(\rR\bpriority\x122\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x1e.edge.artifact.v1.WAFRule.KindR\x04kind\x128\n" +
 	"\x06action\x18\x03 \x01(\x0e2 .edge.artifact.v1.WAFRule.ActionR\x06action\x12\x1e\n" +
 	"\n" +
 	"expression\x18\x04 \x01(\tR\n" +
-	"expression\"u\n" +
+	"expression\x12>\n" +
+	"\n" +
+	"conditions\x18\x05 \x03(\v2\x1e.edge.artifact.v1.WAFConditionR\n" +
+	"conditions\x12\x1a\n" +
+	"\brequests\x18\x06 \x01(\rR\brequests\x12%\n" +
+	"\x0ewindow_seconds\x18\a \x01(\rR\rwindowSeconds\"\xed\x01\n" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\x0f\n" +
 	"\vPATH_PREFIX\x10\x01\x12\x0e\n" +
@@ -1998,11 +2125,30 @@ const file_artifact_proto_rawDesc = "" +
 	"QUERY_PAIR\x10\x02\x12\x13\n" +
 	"\x0fHEADER_CONTAINS\x10\x03\x12\x0f\n" +
 	"\vCLIENT_CIDR\x10\x04\x12\x10\n" +
-	"\fBODY_SIZE_GT\x10\x05\"4\n" +
+	"\fBODY_SIZE_GT\x10\x05\x12\x11\n" +
+	"\rBODY_CONTAINS\x10\x06\x12\r\n" +
+	"\tJSON_PAIR\x10\a\x12\v\n" +
+	"\aMANAGED\x10\b\x12\a\n" +
+	"\x03BOT\x10\t\x12\v\n" +
+	"\aCOUNTRY\x10\n" +
+	"\x12\n" +
+	"\n" +
+	"\x06REGION\x10\v\x12\a\n" +
+	"\x03ASN\x10\f\x12\n" +
+	"\n" +
+	"\x06METHOD\x10\r\x12\a\n" +
+	"\x03ALL\x10\x0e\x12\a\n" +
+	"\x03ANY\x10\x0f\"C\n" +
 	"\x06Action\x12\x16\n" +
 	"\x12ACTION_UNSPECIFIED\x10\x00\x12\t\n" +
 	"\x05BLOCK\x10\x01\x12\a\n" +
-	"\x03LOG\x10\x02\"\xdb\x01\n" +
+	"\x03LOG\x10\x02\x12\r\n" +
+	"\tCHALLENGE\x10\x03\"b\n" +
+	"\fWAFCondition\x122\n" +
+	"\x04kind\x18\x01 \x01(\x0e2\x1e.edge.artifact.v1.WAFRule.KindR\x04kind\x12\x1e\n" +
+	"\n" +
+	"expression\x18\x02 \x01(\tR\n" +
+	"expression\"\xdb\x01\n" +
 	"\tProxyPlan\x125\n" +
 	"\binbounds\x18\x01 \x03(\v2\x19.edge.artifact.v1.InboundR\binbounds\x124\n" +
 	"\x06access\x18\x02 \x01(\v2\x1c.edge.access.v1.AccessBundleR\x06access\x12*\n" +
@@ -2063,7 +2209,7 @@ func file_artifact_proto_rawDescGZIP() []byte {
 }
 
 var file_artifact_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_artifact_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_artifact_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_artifact_proto_goTypes = []any{
 	(Listener_Transport)(0),  // 0: edge.artifact.v1.Listener.Transport
 	(WAFRule_Kind)(0),        // 1: edge.artifact.v1.WAFRule.Kind
@@ -2080,25 +2226,26 @@ var file_artifact_proto_goTypes = []any{
 	(*CDNOrigin)(nil),        // 12: edge.artifact.v1.CDNOrigin
 	(*WAFPolicy)(nil),        // 13: edge.artifact.v1.WAFPolicy
 	(*WAFRule)(nil),          // 14: edge.artifact.v1.WAFRule
-	(*ProxyPlan)(nil),        // 15: edge.artifact.v1.ProxyPlan
-	(*ProxyEgress)(nil),      // 16: edge.artifact.v1.ProxyEgress
-	(*Inbound)(nil),          // 17: edge.artifact.v1.Inbound
-	(*SingBoxOptions)(nil),   // 18: edge.artifact.v1.SingBoxOptions
-	(*v1.Version)(nil),       // 19: edge.control.v1.Version
-	(*v1.RoutingIntent)(nil), // 20: edge.control.v1.RoutingIntent
-	(*v1.BackboneLink)(nil),  // 21: edge.control.v1.BackboneLink
-	(*v11.AccessBundle)(nil), // 22: edge.access.v1.AccessBundle
+	(*WAFCondition)(nil),     // 15: edge.artifact.v1.WAFCondition
+	(*ProxyPlan)(nil),        // 16: edge.artifact.v1.ProxyPlan
+	(*ProxyEgress)(nil),      // 17: edge.artifact.v1.ProxyEgress
+	(*Inbound)(nil),          // 18: edge.artifact.v1.Inbound
+	(*SingBoxOptions)(nil),   // 19: edge.artifact.v1.SingBoxOptions
+	(*v1.Version)(nil),       // 20: edge.control.v1.Version
+	(*v1.RoutingIntent)(nil), // 21: edge.control.v1.RoutingIntent
+	(*v1.BackboneLink)(nil),  // 22: edge.control.v1.BackboneLink
+	(*v11.AccessBundle)(nil), // 23: edge.access.v1.AccessBundle
 }
 var file_artifact_proto_depIdxs = []int32{
-	19, // 0: edge.artifact.v1.Manifest.desired:type_name -> edge.control.v1.Version
+	20, // 0: edge.artifact.v1.Manifest.desired:type_name -> edge.control.v1.Version
 	5,  // 1: edge.artifact.v1.Manifest.routing:type_name -> edge.artifact.v1.RouterPlan
 	8,  // 2: edge.artifact.v1.Manifest.cdn:type_name -> edge.artifact.v1.CDNPlan
-	15, // 3: edge.artifact.v1.Manifest.proxy:type_name -> edge.artifact.v1.ProxyPlan
+	16, // 3: edge.artifact.v1.Manifest.proxy:type_name -> edge.artifact.v1.ProxyPlan
 	0,  // 4: edge.artifact.v1.Listener.transport:type_name -> edge.artifact.v1.Listener.Transport
-	20, // 5: edge.artifact.v1.RouterPlan.intent:type_name -> edge.control.v1.RoutingIntent
+	21, // 5: edge.artifact.v1.RouterPlan.intent:type_name -> edge.control.v1.RoutingIntent
 	6,  // 6: edge.artifact.v1.RouterPlan.peers:type_name -> edge.artifact.v1.Peer
 	7,  // 7: edge.artifact.v1.RouterPlan.links:type_name -> edge.artifact.v1.Link
-	21, // 8: edge.artifact.v1.Link.intent:type_name -> edge.control.v1.BackboneLink
+	22, // 8: edge.artifact.v1.Link.intent:type_name -> edge.control.v1.BackboneLink
 	4,  // 9: edge.artifact.v1.CDNPlan.listeners:type_name -> edge.artifact.v1.Listener
 	9,  // 10: edge.artifact.v1.CDNPlan.sites:type_name -> edge.artifact.v1.Site
 	12, // 11: edge.artifact.v1.Site.http_origin:type_name -> edge.artifact.v1.CDNOrigin
@@ -2108,16 +2255,18 @@ var file_artifact_proto_depIdxs = []int32{
 	14, // 15: edge.artifact.v1.WAFPolicy.rules:type_name -> edge.artifact.v1.WAFRule
 	1,  // 16: edge.artifact.v1.WAFRule.kind:type_name -> edge.artifact.v1.WAFRule.Kind
 	2,  // 17: edge.artifact.v1.WAFRule.action:type_name -> edge.artifact.v1.WAFRule.Action
-	17, // 18: edge.artifact.v1.ProxyPlan.inbounds:type_name -> edge.artifact.v1.Inbound
-	22, // 19: edge.artifact.v1.ProxyPlan.access:type_name -> edge.access.v1.AccessBundle
-	16, // 20: edge.artifact.v1.ProxyPlan.egress:type_name -> edge.artifact.v1.ProxyEgress
-	4,  // 21: edge.artifact.v1.Inbound.listener:type_name -> edge.artifact.v1.Listener
-	18, // 22: edge.artifact.v1.Inbound.singbox:type_name -> edge.artifact.v1.SingBoxOptions
-	23, // [23:23] is the sub-list for method output_type
-	23, // [23:23] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	15, // 18: edge.artifact.v1.WAFRule.conditions:type_name -> edge.artifact.v1.WAFCondition
+	1,  // 19: edge.artifact.v1.WAFCondition.kind:type_name -> edge.artifact.v1.WAFRule.Kind
+	18, // 20: edge.artifact.v1.ProxyPlan.inbounds:type_name -> edge.artifact.v1.Inbound
+	23, // 21: edge.artifact.v1.ProxyPlan.access:type_name -> edge.access.v1.AccessBundle
+	17, // 22: edge.artifact.v1.ProxyPlan.egress:type_name -> edge.artifact.v1.ProxyEgress
+	4,  // 23: edge.artifact.v1.Inbound.listener:type_name -> edge.artifact.v1.Listener
+	19, // 24: edge.artifact.v1.Inbound.singbox:type_name -> edge.artifact.v1.SingBoxOptions
+	25, // [25:25] is the sub-list for method output_type
+	25, // [25:25] is the sub-list for method input_type
+	25, // [25:25] is the sub-list for extension type_name
+	25, // [25:25] is the sub-list for extension extendee
+	0,  // [0:25] is the sub-list for field type_name
 }
 
 func init() { file_artifact_proto_init() }
@@ -2139,7 +2288,7 @@ func file_artifact_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_artifact_proto_rawDesc), len(file_artifact_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   16,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -6,8 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"net/netip"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -18,13 +16,6 @@ import (
 )
 
 const maxWAFRules = 128
-
-type RuleInput struct {
-	Priority   uint32 `json:"priority"`
-	Kind       string `json:"kind"`
-	Expression string `json:"expression"`
-	Action     string `json:"action"`
-}
 
 type WAFPolicyView struct {
 	ID        string      `json:"id"`
@@ -190,61 +181,6 @@ func normalizeWAFMode(mode string) (string, error) {
 	return mode, nil
 }
 
-func normalizeWAFRules(input []RuleInput) ([]RuleInput, error) {
-	if len(input) == 0 || len(input) > maxWAFRules {
-		return nil, ErrInvalid
-	}
-	out := make([]RuleInput, 0, len(input))
-	priorities := make(map[uint32]bool, len(input))
-	for _, rule := range input {
-		if rule.Priority > 1_000_000 || priorities[rule.Priority] || len(rule.Expression) == 0 || len(rule.Expression) > 512 ||
-			!utf8.ValidString(rule.Expression) || strings.IndexFunc(rule.Expression, unicode.IsControl) >= 0 {
-			return nil, ErrInvalid
-		}
-		rule.Kind = strings.ToLower(strings.TrimSpace(rule.Kind))
-		rule.Action = strings.ToLower(strings.TrimSpace(rule.Action))
-		if rule.Action != "block" && rule.Action != "log" {
-			return nil, ErrInvalid
-		}
-		switch rule.Kind {
-		case "path_prefix":
-			if !strings.HasPrefix(rule.Expression, "/") || strings.Contains(rule.Expression, "*") || !validPathPolicy(rule.Expression) {
-				return nil, ErrInvalid
-			}
-		case "query_pair":
-			key, value, ok := strings.Cut(rule.Expression, "=")
-			if !ok || key == "" || len(key) > 96 || len(value) > 256 || !validToken(key) || strings.ContainsAny(value, "&#\x00") {
-				return nil, ErrInvalid
-			}
-		case "header_contains":
-			name, value, ok := strings.Cut(rule.Expression, ":")
-			name = strings.ToLower(name)
-			if !ok || value == "" || len(name) > 96 || len(value) > 256 || !validToken(name) || strings.ContainsAny(value, "\r\n\x00") {
-				return nil, ErrInvalid
-			}
-			rule.Expression = name + ":" + value
-		case "client_cidr":
-			prefix, err := netip.ParsePrefix(rule.Expression)
-			if err != nil || !prefix.IsValid() || prefix.Addr().IsUnspecified() || prefix.Addr().IsMulticast() || prefix.Addr().Zone() != "" {
-				return nil, ErrInvalid
-			}
-			rule.Expression = prefix.Masked().String()
-		case "body_size_gt":
-			size, err := strconv.ParseUint(rule.Expression, 10, 32)
-			if err != nil || size == 0 || size > 1<<30 {
-				return nil, ErrInvalid
-			}
-			rule.Expression = strconv.FormatUint(size, 10)
-		default:
-			return nil, ErrInvalid
-		}
-		priorities[rule.Priority] = true
-		out = append(out, rule)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Priority < out[j].Priority })
-	return out, nil
-}
-
 func validToken(value string) bool {
 	if value == "" || len(value) > 96 {
 		return false
@@ -259,7 +195,7 @@ func validToken(value string) bool {
 
 func (s *Service) CreateWAFPolicy(ctx context.Context, actor, key, name, mode string, rules []RuleInput) (WAFPolicyView, error) {
 	name = strings.TrimSpace(name)
-	if !validID(actor) || !validKey(key) || name == "" || len(name) > 256 ||
+	if !validID(actor) || !validKey(key) || name == "" || utf8.RuneCountInString(name) > 96 ||
 		!utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsControl) >= 0 {
 		return WAFPolicyView{}, ErrInvalid
 	}
@@ -449,32 +385,9 @@ func compileWAFTx(ctx context.Context, tx *sql.Tx, siteID string) (*artifact.WAF
 	if json.Unmarshal(rulesRaw, &rules) != nil {
 		return nil, ErrInvalid
 	}
-	policy := &artifact.WAFPolicy{Mode: mode}
-	for _, rule := range rules {
-		converted := &artifact.WAFRule{Priority: rule.Priority, Expression: rule.Expression}
-		switch rule.Kind {
-		case "path_prefix":
-			converted.Kind = artifact.WAFRule_PATH_PREFIX
-		case "query_pair":
-			converted.Kind = artifact.WAFRule_QUERY_PAIR
-		case "header_contains":
-			converted.Kind = artifact.WAFRule_HEADER_CONTAINS
-		case "client_cidr":
-			converted.Kind = artifact.WAFRule_CLIENT_CIDR
-		case "body_size_gt":
-			converted.Kind = artifact.WAFRule_BODY_SIZE_GT
-		default:
-			return nil, ErrInvalid
-		}
-		switch rule.Action {
-		case "block":
-			converted.Action = artifact.WAFRule_BLOCK
-		case "log":
-			converted.Action = artifact.WAFRule_LOG
-		default:
-			return nil, ErrInvalid
-		}
-		policy.Rules = append(policy.Rules, converted)
+	policy, err := compileWAFRules(mode, rules)
+	if err != nil {
+		return nil, err
 	}
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(policy)
 	if err != nil || len(raw) > 256<<10 {

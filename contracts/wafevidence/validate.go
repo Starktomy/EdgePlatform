@@ -25,7 +25,7 @@ func Valid(line *control.CDNAccessLine) bool {
 				return false
 			}
 		case "reject_body":
-			if (line.Status != 413 && line.Status != 415 && line.Status != 400) || i+1 != len(line.WafHits) {
+			if (line.Status != 413 && line.Status != 415 && line.Status != 400 && line.Status != 503) || i+1 != len(line.WafHits) {
 				return false
 			}
 		default:

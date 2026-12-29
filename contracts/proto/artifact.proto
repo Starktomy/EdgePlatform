@@ -125,6 +125,8 @@ message CDNOrigin {
 message WAFPolicy {
   string mode = 1;
   repeated WAFRule rules = 2;
+  // Report priority and outcome only when the control plane understands events.
+  bool report_hits = 3;
 }
 message WAFRule {
   enum Kind {
@@ -134,16 +136,36 @@ message WAFRule {
     HEADER_CONTAINS = 3;
     CLIENT_CIDR = 4;
     BODY_SIZE_GT = 5;
+    BODY_CONTAINS = 6;
+    JSON_PAIR = 7;
+    MANAGED = 8;
+    BOT = 9;
+    COUNTRY = 10;
+    REGION = 11;
+    ASN = 12;
+    METHOD = 13;
+    ALL = 14;
+    ANY = 15;
   }
   enum Action {
     ACTION_UNSPECIFIED = 0;
     BLOCK = 1;
     LOG = 2;
+    CHALLENGE = 3;
   }
   uint32 priority = 1;
   Kind kind = 2;
   Action action = 3;
   string expression = 4;
+  // Groups contain only leaves. Limits always use a group, including one leaf,
+  // so older workers reject the snapshot rather than dropping the threshold.
+  repeated WAFCondition conditions = 5;
+  uint32 requests = 6;
+  uint32 window_seconds = 7;
+}
+message WAFCondition {
+  WAFRule.Kind kind = 1;
+  string expression = 2;
 }
 message ProxyPlan {
   repeated Inbound inbounds = 1;

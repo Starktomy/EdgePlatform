@@ -22031,7 +22031,17 @@
               "query_pair",
               "header_contains",
               "client_cidr",
-              "body_size_gt"
+              "body_size_gt",
+              "body_contains",
+              "json_pair",
+              "managed",
+              "bot",
+              "country",
+              "region",
+              "asn",
+              "method",
+              "all",
+              "any"
             ]
           },
           "expression": {
@@ -22045,16 +22055,45 @@
             "maxLength": 256,
             "enum": [
               "block",
-              "log"
+              "log",
+              "challenge"
+            ]
+          },
+          "conditions": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/WAFCondition"
+            }
+          },
+          "rate_limit": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "requests": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000000
+              },
+              "window_seconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3600
+              }
+            },
+            "required": [
+              "requests",
+              "window_seconds"
             ]
           }
         },
         "required": [
           "priority",
           "kind",
-          "expression",
           "action"
-        ]
+        ],
+        "description": "A single matcher takes expression. all and any take 2 to 8 leaf conditions instead. Limits count matching requests per site, peer IP and rule at one worker."
       },
       "PlanItem": {
         "type": "object",
@@ -24905,7 +24944,7 @@
           "name": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 96
           },
           "rules": {
             "type": "array",
@@ -28835,6 +28874,39 @@
           "revision",
           "can_manage",
           "can_publish_directly"
+        ]
+      },
+      "WAFCondition": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "path_prefix",
+              "query_pair",
+              "header_contains",
+              "client_cidr",
+              "body_size_gt",
+              "body_contains",
+              "json_pair",
+              "managed",
+              "bot",
+              "country",
+              "region",
+              "asn",
+              "method"
+            ]
+          },
+          "expression": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "required": [
+          "kind",
+          "expression"
         ]
       },
       "WAFEvent": {
