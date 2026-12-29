@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,9 +121,9 @@ func TestConcurrentInitializationAndDrift(t *testing.T) {
 
 	exec("INSERT INTO organizations(id,name) VALUES('test','preserved')")
 	ready()
-	exec("UPDATE edge_schema_migrations SET version=8 WHERE version=7")
+	exec(fmt.Sprintf("UPDATE edge_schema_migrations SET version=%d WHERE version=%d", latestVersion+1, latestVersion))
 	reject()
-	exec("UPDATE edge_schema_migrations SET version=7 WHERE version=8")
+	exec(fmt.Sprintf("UPDATE edge_schema_migrations SET version=%d WHERE version=%d", latestVersion, latestVersion+1))
 	exec("UPDATE edge_schema_migrations SET source_sha256=REPEAT('0',64) WHERE version=7")
 	reject()
 	exec("UPDATE edge_schema_migrations SET source_sha256='" + migration7SHA256 + "' WHERE version=7")
@@ -250,5 +251,46 @@ func TestRejectUncommittedOrUnconstrainedSession(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.TABLES
  WHERE TABLE_SCHEMA=DATABASE()`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("migration modified the database despite invalid session settings: %v", err)
+	}
+}
+
+func TestUpgradeRejectsDriftAndUnknownLedgerEntriesBeforeDDL(t *testing.T) {
+	ctx, db := t.Context(), database(t)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	script, err := baseline(schemaFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.ExecContext(ctx, createLedger); err != nil {
+		t.Fatal(err)
+	}
+	if err = applyOne(ctx, conn, baselineVersion, baselineSHA256, script); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("ALTER TABLE organizations ADD COLUMN unexpected INT"); err != nil {
+		t.Fatal(err)
+	}
+	if err = Apply(ctx, db, schemaFile); err == nil {
+		t.Fatal("accepted drifted v1")
+	}
+	var count int
+	if err = db.QueryRow("SELECT COUNT(*) FROM edge_schema_migrations").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("ledger changed: %d %v", count, err)
+	}
+	if _, err = db.Exec("ALTER TABLE organizations DROP COLUMN unexpected"); err != nil {
+		t.Fatal(err)
+	}
+	if err = Apply(ctx, db, schemaFile); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`INSERT INTO edge_schema_migrations SELECT version+1,source_sha256,structure_sha256,started_at,applied_at FROM edge_schema_migrations WHERE version=?`, latestVersion); err != nil {
+		t.Fatal(err)
+	}
+	if err = Apply(ctx, db, schemaFile); err == nil {
+		t.Fatal("accepted newer version")
 	}
 }

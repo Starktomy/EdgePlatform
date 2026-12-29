@@ -157,6 +157,13 @@ func Apply(ctx context.Context, db *sql.DB, schemaPath string) error {
 	if err := conn.QueryRowContext(ctx, `SELECT version FROM edge_schema_migrations ORDER BY version DESC LIMIT 1`).Scan(&current); err != nil {
 		return err
 	}
+	// Validate the previous fingerprint before capturing a new one. Otherwise
+	// an unrelated schema edit becomes part of the newly trusted structure.
+	if managed && current < latestVersion {
+		if err := verifyStructure(ctx, conn, current); err != nil {
+			return err
+		}
+	}
 	for _, next := range pendingMigrations() {
 		if current >= next.version {
 			continue
@@ -218,9 +225,13 @@ func check(ctx context.Context, conn *sql.Conn) error {
 	if err := validateLedger(ctx, conn, true); err != nil {
 		return err
 	}
+	return verifyStructure(ctx, conn, latestVersion)
+}
+
+func verifyStructure(ctx context.Context, conn *sql.Conn, version uint) error {
 	var expected string
 	if err := conn.QueryRowContext(ctx, `SELECT structure_sha256 FROM edge_schema_migrations
- WHERE version=? AND applied_at IS NOT NULL`, latestVersion).Scan(&expected); err != nil {
+ WHERE version=? AND applied_at IS NOT NULL`, version).Scan(&expected); err != nil {
 		return errors.New("incomplete migration, inspect the database and restore from a verified backup")
 	}
 	actual, err := fingerprint(ctx, conn)
@@ -234,6 +245,16 @@ func check(ctx context.Context, conn *sql.Conn) error {
 }
 
 func validateLedger(ctx context.Context, conn *sql.Conn, requireLatest bool) error {
+	sources := map[uint]string{baselineVersion: baselineSHA256}
+	for _, m := range pendingMigrations() {
+		if m.version != uint(len(sources))+1 || fmt.Sprintf("%x", sha256.Sum256([]byte(m.script))) != m.sha256 {
+			return fmt.Errorf("invalid embedded migration %d", m.version)
+		}
+		sources[m.version] = m.sha256
+	}
+	if len(sources) != latestVersion {
+		return errors.New("incomplete embedded migration chain")
+	}
 	rows, err := conn.QueryContext(ctx, `SELECT version,source_sha256,structure_sha256,applied_at
  FROM edge_schema_migrations ORDER BY version`)
 	if err != nil {
@@ -250,14 +271,7 @@ func validateLedger(ctx context.Context, conn *sql.Conn, requireLatest bool) err
 		if err := rows.Scan(&version, &source, &structure, &applied); err != nil {
 			return err
 		}
-		if version != expected || !applied.Valid || !structure.Valid ||
-			(version == baselineVersion && source != baselineSHA256) ||
-			(version == 2 && source != migration2SHA256) ||
-			(version == 3 && source != migration3SHA256) ||
-			(version == 4 && source != migration4SHA256) ||
-			(version == 5 && source != migration5SHA256) ||
-			(version == 6 && source != migration6SHA256) ||
-			(version == 7 && source != migration7SHA256) {
+		if version != expected || version > latestVersion || !applied.Valid || !structure.Valid || sources[version] != source {
 			return errors.New("schema version or migration checksum does not match this EdgeAPI release")
 		}
 		expected++
