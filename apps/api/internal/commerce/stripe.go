@@ -50,8 +50,11 @@ type stripeCheckoutSession struct {
 }
 
 type stripeRefund struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
+	PaymentIntent string `json:"payment_intent"`
+	Amount        int64  `json:"amount"`
+	Currency      string `json:"currency"`
+	ID            string `json:"id"`
+	Status        string `json:"status"`
 }
 
 type stripePaymentIntent struct {
@@ -175,22 +178,48 @@ func (p *stripeProvider) createCheckout(ctx context.Context, attempt Attempt) (s
 	return session, nil
 }
 
-func (p *stripeProvider) createRefund(ctx context.Context, paymentIntent string, amount int64, refundID string) (stripeRefund, error) {
+func stripeResourceID(value, prefix string) bool {
+	if !strings.HasPrefix(value, prefix) || len(value) <= len(prefix) || len(value) > 128 {
+		return false
+	}
+	for _, ch := range value[len(prefix):] {
+		if ch != '_' && (ch < 'a' || ch > 'z') && (ch < 'A' || ch > 'Z') && (ch < '0' || ch > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *stripeProvider) resolveRefund(ctx context.Context, paymentIntent string, amount int64, refundID, existing string) (stripeRefund, error) {
 	if !validExternalRef(paymentIntent) || amount <= 0 || !validID(refundID) {
 		return stripeRefund{}, ErrInvalid
 	}
-	form := url.Values{}
-	form.Set("payment_intent", paymentIntent)
-	form.Set("amount", strconv.FormatInt(amount, 10))
-	form.Set("metadata[refund_id]", refundID)
-	endpoint := p.baseURL.ResolveReference(&url.URL{Path: "/v1/refunds"})
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), strings.NewReader(form.Encode()))
+	path := "/v1/refunds"
+	method := http.MethodPost
+	var body io.Reader
+	if existing != "" {
+		if !stripeResourceID(existing, "re_") {
+			return stripeRefund{}, ErrConflict
+		}
+		method = http.MethodGet
+		path += "/" + existing
+	} else {
+		form := url.Values{}
+		form.Set("payment_intent", paymentIntent)
+		form.Set("amount", strconv.FormatInt(amount, 10))
+		form.Set("metadata[refund_id]", refundID)
+		body = strings.NewReader(form.Encode())
+	}
+	endpoint := p.baseURL.ResolveReference(&url.URL{Path: path})
+	request, err := http.NewRequestWithContext(ctx, method, endpoint.String(), body)
 	if err != nil {
 		return stripeRefund{}, err
 	}
 	request.Header.Set("Authorization", "Bearer "+string(p.secretKey))
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	request.Header.Set("Idempotency-Key", "edge-refund-"+refundID)
+	if method == http.MethodPost {
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.Header.Set("Idempotency-Key", "edge-refund-"+refundID)
+	}
 	response, err := p.client.Do(request)
 	if err != nil {
 		return stripeRefund{}, ErrConflict
@@ -201,11 +230,13 @@ func (p *stripeProvider) createRefund(ctx context.Context, paymentIntent string,
 		return stripeRefund{}, ErrConflict
 	}
 	var refund stripeRefund
-	if json.Unmarshal(raw, &refund) != nil || refund.ID == "" {
+	if json.Unmarshal(raw, &refund) != nil || !stripeResourceID(refund.ID, "re_") ||
+		existing != "" && refund.ID != existing || refund.PaymentIntent != paymentIntent || refund.Amount != amount ||
+		!strings.EqualFold(refund.Currency, "CNY") {
 		return stripeRefund{}, ErrConflict
 	}
 	switch refund.Status {
-	case "succeeded", "pending", "failed", "canceled":
+	case "succeeded", "pending", "failed", "canceled", "requires_action":
 	default:
 		return stripeRefund{}, ErrConflict
 	}

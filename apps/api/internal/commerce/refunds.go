@@ -142,7 +142,7 @@ func (s *Service) createRefundTx(ctx context.Context, tx *sql.Tx, actor string, 
 	}
 	var reserved uint64
 	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(amount_minor),0) FROM refunds
- WHERE payment_id=? AND state IN ('requested','approved','submitted','settled')`, payment).Scan(&reserved); err != nil {
+ WHERE payment_id=? AND state IN ('requested','approved','submitted','review','settled')`, payment).Scan(&reserved); err != nil {
 		return Refund{}, err
 	}
 	if reserved > paymentAmount || uint64(amount) > paymentAmount-reserved {
@@ -278,13 +278,13 @@ func (s *Service) ReviewRefund(ctx context.Context, actor, key, refundID, decisi
 }
 
 type refundSubmission struct {
-	id, refundID, idempotencyKey string
-	payment, order, org          []byte
-	amount                       int64
-	channelMethod, signingRef    string
-	paymentTransaction           string
-	paymentState, orderState     string
-	refundState                  string
+	refundID                  string
+	payment, order, org       []byte
+	amount                    int64
+	channelMethod, signingRef string
+	paymentTransaction        string
+	paymentState, orderState  string
+	refundState               string
 }
 
 func (s *Service) SubmitRefund(ctx context.Context, actor, refundID, key string) (Refund, error) {
@@ -301,14 +301,17 @@ func (s *Service) SubmitRefund(ctx context.Context, actor, refundID, key string)
 		return Refund{}, err
 	}
 	var submission refundSubmission
+	var existing string
+	var safeRetry bool
 	var amount uint64
 	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(r.id)),r.amount_minor,r.payment_id,
- p.order_id,o.org_id,r.state,p.state,o.state,p.transaction_id,c.method,CAST(c.signing_ref AS CHAR)
+ p.order_id,o.org_id,r.state,p.state,o.state,p.transaction_id,c.method,CAST(c.signing_ref AS CHAR),
+ COALESCE(r.channel_ref,''),COALESCE(r.submitted_at>UTC_TIMESTAMP(6)-INTERVAL 23 HOUR,FALSE)
  FROM refunds r JOIN payments p ON p.id=r.payment_id JOIN orders o ON o.id=p.order_id
  JOIN payment_channels c ON c.id=p.merchant_id WHERE r.id=UNHEX(?) FOR UPDATE`, refundID).Scan(
 		&refundID, &amount, &submission.payment, &submission.order, &submission.org, &submission.refundState,
 		&submission.paymentState, &submission.orderState, &submission.paymentTransaction,
-		&submission.channelMethod, &submission.signingRef)
+		&submission.channelMethod, &submission.signingRef, &existing, &safeRetry)
 	if errors.Is(err, sql.ErrNoRows) {
 		tx.Rollback()
 		return Refund{}, ErrNotFound
@@ -317,16 +320,24 @@ func (s *Service) SubmitRefund(ctx context.Context, actor, refundID, key string)
 		tx.Rollback()
 		return Refund{}, err
 	}
-	submission.id, submission.refundID, submission.amount = refundID, refundID, int64(amount)
-	submission.idempotencyKey = "edge-refund-" + refundID
+	submission.refundID, submission.amount = refundID, int64(amount)
 	switch submission.refundState {
 	case "approved":
-		if _, err = tx.ExecContext(ctx, "UPDATE refunds SET state='submitted' WHERE id=UNHEX(?) AND state='approved'", refundID); err != nil {
+		if _, err = tx.ExecContext(ctx, "UPDATE refunds SET state='submitted',submitted_at=UTC_TIMESTAMP(6) WHERE id=UNHEX(?) AND state='approved'", refundID); err != nil {
 			tx.Rollback()
 			return Refund{}, err
 		}
+	case "settled":
+		return loadRefundTx(ctx, tx, refundID)
 	case "submitted":
+		// Never send another untracked POST outside the provider replay window.
+		if submission.channelMethod == "stripe" && existing == "" && !safeRetry {
+			return Refund{}, ErrConflict
+		}
 	case "review":
+		if existing == "" {
+			return Refund{}, ErrConflict
+		}
 		if _, err = tx.ExecContext(ctx, "UPDATE refunds SET state='submitted' WHERE id=UNHEX(?) AND state='review'", refundID); err != nil {
 			tx.Rollback()
 			return Refund{}, err
@@ -349,7 +360,7 @@ func (s *Service) SubmitRefund(ctx context.Context, actor, refundID, key string)
 		}
 		defer clear(provider.secretKey)
 		defer clear(provider.webhookSecret)
-		providerRefund, err := provider.createRefund(ctx, submission.paymentTransaction, submission.amount, refundID)
+		providerRefund, err := provider.resolveRefund(ctx, submission.paymentTransaction, submission.amount, refundID, existing)
 		if err != nil {
 			return Refund{}, err
 		}
@@ -426,6 +437,9 @@ func settleRefundTx(ctx context.Context, tx *sql.Tx, submission refundSubmission
 	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(amount_minor),0) FROM refunds
  WHERE payment_id=? AND state='settled'`, submission.payment).Scan(&total); err != nil {
 		return err
+	}
+	if total > paymentAmount {
+		return ErrConflict
 	}
 	nextPayment := "partial_refund"
 	if total == paymentAmount {

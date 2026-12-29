@@ -117,7 +117,7 @@ func TestStripeCheckoutSessionAndWebhookSignature(t *testing.T) {
 
 func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
 	var sessionRequests atomic.Int32
-	var refundRequests atomic.Int32
+	var refundRequests, refundLookups atomic.Int32
 	stripeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/checkout/sessions":
@@ -131,7 +131,13 @@ func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
 				http.Error(w, "invalid refund", http.StatusBadRequest)
 				return
 			}
-			_, _ = io.WriteString(w, `{"id":"re_test_1","status":"succeeded"}`)
+			_, _ = io.WriteString(w, `{"id":"re_test_1","status":"pending","amount":2900,"payment_intent":"pi_test_1","currency":"cny"}`)
+		case "/v1/refunds/re_test_1":
+			if r.Method != http.MethodGet || r.Header.Get("Idempotency-Key") != "" {
+				t.Error("refund recovery must use GET")
+			}
+			refundLookups.Add(1)
+			_, _ = io.WriteString(w, `{"id":"re_test_1","status":"succeeded","payment_intent":"pi_test_1","amount":2900,"currency":"cny"}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -229,8 +235,21 @@ func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
 		t.Fatal(err)
 	}
 	refund, err = svc.SubmitRefund(ctx, staff, refund.ID, "stripe-submit")
-	if err != nil || refund.State != "settled" || refund.ChannelRef != "re_test_1" || refundRequests.Load() != 1 {
+	if err != nil || refund.State != "review" || refund.ChannelRef != "re_test_1" {
+		t.Fatalf("refund pending: %+v %v", refund, err)
+	}
+	if _, err = svc.RequestRefund(ctx, user, org, orderID, "excess-refund", 1, "already reserved"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("pending refund reservation: %v", err)
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE refunds SET submitted_at=UTC_TIMESTAMP(6)-INTERVAL 2 DAY"); err != nil {
+		t.Fatal(err)
+	}
+	refund, err = svc.SubmitRefund(ctx, staff, refund.ID, "stripe-submit")
+	if err != nil || refund.State != "settled" || refund.ChannelRef != "re_test_1" || refundRequests.Load() != 1 || refundLookups.Load() != 1 {
 		t.Fatalf("settled stripe refund = %+v, %v, requests=%d", refund, err, refundRequests.Load())
+	}
+	if replay, err := svc.SubmitRefund(ctx, staff, refund.ID, "stripe-submit"); err != nil || replay.State != "settled" || refundLookups.Load() != 1 || refundRequests.Load() != 1 {
+		t.Fatalf("refund replay: %+v %v", replay, err)
 	}
 	if err = db.QueryRowContext(ctx, "SELECT state FROM payments WHERE id=UNHEX(?)", paymentID).Scan(&state); err != nil || state != "refunded" {
 		t.Fatalf("payment state after refund = %q, %v", state, err)
