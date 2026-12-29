@@ -64,7 +64,14 @@ EDGE_RELEASE_SHA256=replace-with-trusted-digest \
   /opt/edge-node/current/upgrade.sh node /var/tmp/edge-node-linux-amd64.tar.gz NEW_VERSION
 ~~~
 
-The proxy stays loopback-origin mode unless its service environment explicitly
+When a machine operator assigns the first forward proxy in EdgeConsole,
+EdgeAPI initializes the loopback HTTP and SOCKS5 listener ports in the same
+transaction. The defaults are 18080 and 18081. Supply two different ports
+in the range 1024 to 65535 to override both. Leaving them empty on a
+replacement preserves the previous ports. Only one machine can hold the
+forward assignment.
+
+The proxy stays in loopback-origin mode unless its service environment explicitly
 contains `--public-egress`. Public egress validates literal and DNS
 destinations against global-unicast policy, rejects mixed public/private DNS
 answers, supports IPv4 and IPv6 source bindings and keeps the listener and

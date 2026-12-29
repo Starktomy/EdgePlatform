@@ -447,12 +447,15 @@ def exercise(stack, directory):
     print('OK  Both replicas leave readiness while the test database account is unavailable and recover')
 
     machines = '/api/v1/admin/machines'
-    machine = dict(name='edge-a', fault_domain='local-a')
+    machine = dict(name='edge-a', fault_domain='local-a', forward_proxy=True, http_port=18082, socks5_port=18083)
+    staff.request(a, machines, dict(machine, http_port=18083), want=400)
     staff.request(b, machines, machine, headers={'X-CSRF-Token': portal.csrf}, want=403)
     key = {'Idempotency-Key': secrets.token_hex(16)}
     machine_id = staff.request(b, machines, machine, headers=key)['resource_id']
     assert staff.request(a, machines, machine, headers=key)['resource_id'] == machine_id
-    other_id = staff.request(a, machines, dict(machine, name='edge-b'))['resource_id']
+    assert sql('SELECT http_port,socks_port FROM forward_control') == '18082\t18083'
+    staff.request(a, machines, dict(machine, name='edge-b'), want=409)
+    other_id = staff.request(a, machines, dict(name='edge-b', fault_domain='local-a'))['resource_id']
     page = staff.request(a, machines + '?limit=1')
     cursor = machines + '?limit=1&cursor=' + page['next_cursor']
     print('OK  Local TLS mail, registration, MFA, cross-replica CSRF, idempotency, no sandbox routes')

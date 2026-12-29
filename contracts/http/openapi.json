@@ -23860,6 +23860,18 @@
             "type": "boolean",
             "default": false,
             "description": "将本地正向代理分配给此节点。"
+          },
+          "http_port": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 65535,
+            "description": "仅正向代理节点可指定。两个端口需要同时提供且不同。省略时沿用已有配置或首次分配的默认端口。"
+          },
+          "socks5_port": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 65535,
+            "description": "仅正向代理节点可指定。两个端口需要同时提供且不同。省略时沿用已有配置或首次分配的默认端口。"
           }
         },
         "required": [

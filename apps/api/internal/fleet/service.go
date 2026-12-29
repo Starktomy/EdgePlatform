@@ -71,7 +71,9 @@ type Command struct {
 	Name, FaultDomain, PoolID string
 	ExpiresAt                 time.Time
 	Reason                    string
-	ForwardProxy              bool `json:",omitempty"`
+	ForwardProxy              bool   `json:",omitempty"`
+	HTTPPort                  uint16 `json:",omitempty"`
+	SOCKS5Port                uint16 `json:",omitempty"`
 }
 
 type Result struct {
@@ -160,6 +162,11 @@ func (c Command) apply(ctx context.Context, tx *sql.Tx, actor, key string, diges
 		if !validText(c.Name, 96) || !validText(c.FaultDomain, 96) || c.PoolID != "" && c.PoolID != pool {
 			return Result{}, ErrInvalid
 		}
+		if c.HTTPPort != 0 || c.SOCKS5Port != 0 {
+			if !c.ForwardProxy || c.HTTPPort < 1024 || c.SOCKS5Port < 1024 || c.HTTPPort == c.SOCKS5Port {
+				return Result{}, ErrInvalid
+			}
+		}
 		machine := id()
 		capabilities := "[]"
 		if c.ForwardProxy {
@@ -176,9 +183,18 @@ func (c Command) apply(ctx context.Context, tx *sql.Tx, actor, key string, diges
 			return Result{}, err
 		}
 		if c.ForwardProxy {
+			// An empty production database has no forward assignment. Only
+			// initialize the singleton on first use, retaining any configured
+			// ports when an operator replaces the old node without overrides.
+			_, err = tx.ExecContext(ctx, `INSERT INTO forward_control(id,http_port,socks_port)
+ VALUES(1,18080,18081) ON DUPLICATE KEY UPDATE id=id`)
+			if err != nil {
+				return Result{}, err
+			}
 			res, err := tx.ExecContext(ctx, `UPDATE forward_control
- SET machine_id=UNHEX(?),revision=revision+1,active_revision=0,ready_until=NULL
- WHERE id=1 AND machine_id IS NULL`, machine)
+ SET machine_id=UNHEX(?),revision=revision+1,active_revision=0,ready_until=NULL,
+ http_port=COALESCE(NULLIF(?,0),http_port),socks_port=COALESCE(NULLIF(?,0),socks_port)
+ WHERE id=1 AND machine_id IS NULL`, machine, c.HTTPPort, c.SOCKS5Port)
 			if err != nil {
 				return Result{}, err
 			}

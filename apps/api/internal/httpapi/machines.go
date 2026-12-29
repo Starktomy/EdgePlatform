@@ -32,15 +32,24 @@ func (s *server) command(r *request, cmd fleet.Command) (fleet.Result, error) {
 }
 func (s *server) createMachine(r *request) (any, error) {
 	var body struct {
-		Name         string `json:"name"`
-		FaultDomain  string `json:"fault_domain"`
-		PoolID       string `json:"pool_id"`
-		ForwardProxy bool   `json:"forward_proxy"`
+		Name         string  `json:"name"`
+		FaultDomain  string  `json:"fault_domain"`
+		PoolID       string  `json:"pool_id"`
+		ForwardProxy bool    `json:"forward_proxy"`
+		HTTPPort     *uint16 `json:"http_port"`
+		SOCKS5Port   *uint16 `json:"socks5_port"`
 	}
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	result, err := s.command(r, fleet.Command{Action: fleet.Create, Name: body.Name, FaultDomain: body.FaultDomain, PoolID: body.PoolID, ForwardProxy: body.ForwardProxy})
+	cmd := fleet.Command{Action: fleet.Create, Name: body.Name, FaultDomain: body.FaultDomain, PoolID: body.PoolID, ForwardProxy: body.ForwardProxy}
+	if body.HTTPPort != nil || body.SOCKS5Port != nil {
+		if body.HTTPPort == nil || body.SOCKS5Port == nil || *body.HTTPPort == 0 || *body.SOCKS5Port == 0 {
+			return nil, invalid
+		}
+		cmd.HTTPPort, cmd.SOCKS5Port = *body.HTTPPort, *body.SOCKS5Port
+	}
+	result, err := s.command(r, cmd)
 	return receipt(r, result.ID, "created"), err
 }
 

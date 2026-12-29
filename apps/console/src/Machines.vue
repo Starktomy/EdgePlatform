@@ -102,6 +102,8 @@ const { signal } = controller
 const name = ref('')
 const domain = ref('')
 const forwardProxy = ref(false)
+const httpPort = ref('')
+const socksPort = ref('')
 const assigned = computed(() => list.items.some(m => m.forward_proxy && m.lifecycle !== 'revoked'))
 const busy = ref(false)
 const error = ref('')
@@ -147,10 +149,17 @@ async function create() {
     error.value = '已有正向代理节点，请取消勾选或先撤销原节点。'
     return
   }
+  const ports = forwardProxy.value && (httpPort.value || socksPort.value)
+  if (ports && (!httpPort.value || !socksPort.value || Number(httpPort.value) === Number(socksPort.value))) {
+    error.value = '请同时填写两个不同的端口，或都留空。'
+    return
+  }
   await write<Receipt>('', {
-    name: name.value, fault_domain: domain.value, forward_proxy: forwardProxy.value
+    name: name.value, fault_domain: domain.value, forward_proxy: forwardProxy.value,
+    http_port: ports ? Number(httpPort.value) : undefined, socks5_port: ports ? Number(socksPort.value) : undefined
   })
   forwardProxy.value = false
+  httpPort.value = socksPort.value = ''
   notice.value = '已创建 ' + name.value + '，请签发注册令牌。'
   name.value = domain.value = ''
   await list.refresh()
@@ -222,6 +231,11 @@ function confirmRevoke() {
       <small class="muted">{{ assigned ? '已有代理节点，撤销后可重新分配。' : '仅一台节点可提供本机 HTTP / SOCKS5 入口。' }}</small>
     </label>
     <button :disabled="busy">创建节点</button>
+    <div class="row between ports" v-if="forwardProxy">
+      <label>HTTP 端口<input type="number" min="1024" max="65535" v-model="httpPort" :disabled="busy" placeholder="18080"/></label>
+      <label>SOCKS5 端口<input type="number" min="1024" max="65535" v-model="socksPort" :disabled="busy" placeholder="18081"/></label>
+      <small class="muted">留空沿用已有配置。首次分配默认使用 18080 和 18081，仅监听本机。</small>
+    </div>
   </form>
   <p v-if="notice" role="status" class="notice">{{ notice }}</p>
   <p v-if="error" role="alert" class="error">{{ error }}</p>
@@ -327,6 +341,9 @@ function confirmRevoke() {
 </template>
 
 <style scoped>
+.ports { grid-column: 1/-1; justify-content: flex-start; align-items: end; }
+.ports label { flex: 1; min-width: 105px; }
+.ports input { width: 100%; }
 .create { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; margin-top: 26px; }
 .create label { flex: 1 1 230px; min-width: 0; }
 .proxy-toggle span { gap: 8px; }

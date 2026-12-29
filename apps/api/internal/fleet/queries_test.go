@@ -215,3 +215,49 @@ func TestCDNMachinesFilterAndPage(t *testing.T) {
 		}
 	}
 }
+
+func TestFirstForwardMachineInitializesAndRetainsListenerPorts(t *testing.T) {
+	db, ctx := fleetTestDB(t), t.Context()
+	svc := New(db)
+	if err := svc.EnsureDefaultPool(ctx); err != nil {
+		t.Fatal(err)
+	}
+	actor := id()
+	if _, err := db.ExecContext(ctx, "INSERT INTO identities(id,audience,email_key,auth_epoch) VALUES(UNHEX(?),'staff','operator@example.test',1)", actor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO staff_roles(id,identity_id,audience,role_key,scope_id) VALUES(UNHEX(?),UNHEX(?),'staff','machine',UNHEX(REPEAT('00',16)))", id(), actor); err != nil {
+		t.Fatal(err)
+	}
+	create := Command{Action: Create, Name: "forward", FaultDomain: "dc", ForwardProxy: true}
+	run := func(cmd Command) Result {
+		t.Helper()
+		out, err := svc.Execute(ctx, actor, id(), id(), cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	testPorts := func(machine string, http, socks int) {
+		t.Helper()
+		var gotMachine string
+		var h, s int
+		if err := db.QueryRowContext(ctx, "SELECT LOWER(HEX(machine_id)),http_port,socks_port FROM forward_control WHERE id=1").Scan(&gotMachine, &h, &s); err != nil || gotMachine != machine || h != http || s != socks {
+			t.Fatalf("binding %s %d %d %v", gotMachine, h, s, err)
+		}
+	}
+	first := run(create)
+	testPorts(first.ID, 18080, 18081)
+	create.Name = "second"
+	create.HTTPPort, create.SOCKS5Port = 8081, 1080
+	if _, err := svc.Execute(ctx, actor, id(), id(), create); err != ErrConflict {
+		t.Fatalf("conflicting assignment: %v", err)
+	}
+	testPorts(first.ID, 18080, 18081)
+	run(Command{Action: Revoke, MachineID: first.ID, Reason: "replacement"})
+	second := run(create)
+	testPorts(second.ID, 8081, 1080)
+	run(Command{Action: Revoke, MachineID: second.ID, Reason: "replacement"})
+	create.Name, create.HTTPPort, create.SOCKS5Port = "third", 0, 0
+	testPorts(run(create).ID, 8081, 1080)
+}
