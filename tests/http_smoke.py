@@ -385,7 +385,7 @@ network_paths = [
     ("GET", "/admin/bgp/topology"), ("POST", "/admin/bgp/topology/preview"), ("GET", "/admin/bgp/changes"),
     ("GET", "/admin/bgp/health"), ("GET", "/admin/bgp/authorizations"),
     ("POST", "/admin/bgp/authorizations"), ("POST", "/admin/bgp/links"),
-    ("POST", "/admin/bgp/changes"),
+    ("POST", "/admin/bgp/anycast/preview"), ("POST", "/admin/bgp/changes"),
     ("POST", "/admin/bgp/changes/" + "0" * 32 + "/plans"),
     ("POST", "/admin/bgp/changes/" + "0" * 32 + "/approvals"),
     ("POST", "/admin/bgp/changes/" + "0" * 32 + "/releases"),

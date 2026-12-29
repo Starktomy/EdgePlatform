@@ -61,6 +61,19 @@ def exercise_routing(directory, console, browser, code):
     author.request(url, dict(request, transport="partial"), want=422)
     author.request(url, dict(request, reflectors=[routers[0]] * 2), want=400)
     assert not author.request(base + "/topology")["links"]
+    vips = [
+        dict(region="eu", prefix="2001:db8:101::/48", address="2001:db8:101::1",
+             announcers=routers[:2], ready=routers[:1]),
+        dict(region="am", prefix="2001:db8:202::/48", address="2001:db8:202::2",
+             announcers=routers[2:], ready=routers[2:])]
+    scenario = dict(provider="dnspod", geo_rules=[dict(region="eu", line="欧洲"), dict(region="am", line="北美洲")],
+                    fallback_order=["eu","am"], vips=vips)
+    target = base + "/anycast/preview"
+    result = admin.request(target,scenario)
+    assert result["simulation"] and result["unavailable"] == [vips[0]["address"]]
+    assert len(result["records"]) == 2 and all(r["values"] == [vips[1]["address"]] for r in result["records"])
+    vips[1].update(prefix=vips[0]["prefix"], address="2001:db8:101::2")
+    admin.request(target, scenario, want=422)
     left, right, standalone = changes
     link = author.request(base + "/links", {
         "left_plan": left["plan_id"], "right_plan": right["plan_id"],

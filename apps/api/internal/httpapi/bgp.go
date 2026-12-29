@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	"edge.local/platform/apps/api/internal/cdn"
 	"edge.local/platform/apps/api/internal/routing"
 )
 
@@ -241,4 +242,22 @@ func (s *server) bgpCreateLink(r *request) (any, error) {
 		LeftPort: body.LeftPort, RightPort: body.RightPort, LeftTunnel: body.LeftTunnel,
 		RightTunnel: body.RightTunnel, LeftAllowed: body.LeftAllowed, RightAllowed: body.RightAllowed, MTU: body.MTU,
 	})
+}
+
+func (s *server) bgpPreviewAnycast(r *request) (any, error) {
+	var input cdn.AnycastRequest
+	if err := decode(r, &input); err != nil {
+		return nil, err
+	}
+	items, err := s.Routing.ListRouterMachines(r.Context(), r.principal.ID)
+	if err != nil {
+		return nil, err
+	}
+	known := map[string]bool{}
+	for _, m := range items {
+		if m.Lifecycle != "draining" && m.Lifecycle != "retired" && m.Lifecycle != "revoked" {
+			known[m.ID] = true
+		}
+	}
+	return cdn.PreviewAnycast(input, known)
 }
