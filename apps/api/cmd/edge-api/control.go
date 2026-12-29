@@ -156,6 +156,17 @@ func (s *controlAPI) ReportCDNAccess(stream pb.MachineControl_ReportCDNAccessSer
 	}
 }
 
+// Preserve admission decisions and hide internal SQL and driver errors.
+func leaseRPCError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := status.FromError(err); ok {
+		return err
+	}
+	return status.Error(codes.Unavailable, "proxy admission storage unavailable")
+}
+
 func (s *controlAPI) AcquireConnectionLease(ctx context.Context, in *pb.ConnectionLeaseRequest) (*pb.ConnectionLease, error) {
 	cert, err := verifiedPeer(ctx)
 	if err != nil {
@@ -168,7 +179,8 @@ func (s *controlAPI) AcquireConnectionLease(ctx context.Context, in *pb.Connecti
 		return nil, err
 	}
 	digest := sha256.Sum256(cert.Raw)
-	return s.streams.AcquireConnectionLease(call, machine, digest[:], in)
+	reply, err := s.streams.AcquireConnectionLease(call, machine, digest[:], in)
+	return reply, leaseRPCError(err)
 }
 
 func (s *controlAPI) RenewConnectionLease(ctx context.Context, in *pb.ConnectionLeaseRenewal) (*pb.ConnectionLease, error) {
@@ -183,7 +195,8 @@ func (s *controlAPI) RenewConnectionLease(ctx context.Context, in *pb.Connection
 		return nil, err
 	}
 	digest := sha256.Sum256(cert.Raw)
-	return s.streams.RenewConnectionLease(call, machine, digest[:], in)
+	reply, err := s.streams.RenewConnectionLease(call, machine, digest[:], in)
+	return reply, leaseRPCError(err)
 }
 
 func (s *controlAPI) ReleaseConnectionLease(ctx context.Context, in *pb.ConnectionLeaseRelease) (*pb.ConnectionLeaseAck, error) {
@@ -198,7 +211,8 @@ func (s *controlAPI) ReleaseConnectionLease(ctx context.Context, in *pb.Connecti
 		return nil, err
 	}
 	digest := sha256.Sum256(cert.Raw)
-	return s.streams.ReleaseConnectionLease(call, machine, digest[:], in)
+	reply, err := s.streams.ReleaseConnectionLease(call, machine, digest[:], in)
+	return reply, leaseRPCError(err)
 }
 
 // ReportTelemetry attributes each sample to the authenticated machine.

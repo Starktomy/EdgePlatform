@@ -18,10 +18,17 @@ var (
 	ErrDeviceLimit     = errors.New("proxy device limit reached")
 )
 
+// Binding is copied from a verified proxy snapshot for each admission.
+type Binding struct {
+	Assignment, Grant, Policy, Endpoint [16]byte
+	Generation                          uint64
+}
+
 // Policy is an immutable snapshot of commercial proxy controls for one account.
 // Zero limits are unlimited. RateBPS is a per-connection byte-rate limit
 // expressed in bits per second.
 type Policy struct {
+	Binding        Binding
 	MaxConnections uint32
 	MaxDevices     uint32
 	RateBPS        uint64
@@ -29,7 +36,7 @@ type Policy struct {
 }
 
 func (p Policy) Equal(other Policy) bool {
-	return p.MaxConnections == other.MaxConnections && p.MaxDevices == other.MaxDevices &&
+	return p.Binding == other.Binding && p.MaxConnections == other.MaxConnections && p.MaxDevices == other.MaxDevices &&
 		p.RateBPS == other.RateBPS && slices.Equal(p.Sources, other.Sources)
 }
 
@@ -59,9 +66,9 @@ type Table struct {
 }
 
 // LeaseAcquirer reserves the same admission slot in the control database.
-// It is optional so unit tests and loopback-only deployments retain the
-// process-local behavior. The callback must return an idempotent release.
-type LeaseAcquirer func(owner string, source netip.Addr) (func(), error)
+// Workers install it before serving traffic. The callback must return an
+// idempotent release and close the data connection when the lease expires.
+type LeaseAcquirer func(owner string, source netip.Addr, binding Binding, expire func()) (func(), error)
 
 type accountState struct {
 	active  uint32
@@ -84,7 +91,7 @@ func (t *Table) SetLeaseAcquirer(acquirer LeaseAcquirer) {
 // Acquire reserves one connection for owner. The returned release function is
 // idempotent. A device is one distinct source IP while it has an active
 // connection; NATed clients therefore share one device identity.
-func (t *Table) Acquire(owner string, policy Policy, source netip.Addr) (func(), error) {
+func (t *Table) Acquire(owner string, policy Policy, source netip.Addr, expire func()) (func(), error) {
 	if t == nil || policy.MaxConnections == 0 && policy.MaxDevices == 0 && len(policy.Sources) == 0 {
 		return func() {}, nil
 	}
@@ -146,11 +153,11 @@ func (t *Table) Acquire(owner string, policy Policy, source netip.Addr) (func(),
 	t.remoteMu.RLock()
 	acquirer := t.remote
 	t.remoteMu.RUnlock()
-	if acquirer == nil {
+	if acquirer == nil || policy.MaxConnections == 0 && policy.MaxDevices == 0 {
 		var once sync.Once
 		return func() { once.Do(localRelease) }, nil
 	}
-	remoteRelease, err := acquirer(owner, source)
+	remoteRelease, err := acquirer(owner, source, policy.Binding, expire)
 	if err != nil {
 		localRelease()
 		return nil, err

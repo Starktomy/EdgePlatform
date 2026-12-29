@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"edge.local/platform/apps/api/internal/proxycontrol"
 	"edge.local/platform/contracts/device"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	pb "edge.local/platform/contracts/gen/control/v1"
@@ -232,6 +233,9 @@ func StageReleaseTx(ctx context.Context, tx *sql.Tx, input StageInput) (StagedRe
 	}
 	plan, err := BuildPlanTx(ctx, tx, input.Machine, input.Revision, now, expires, input.Secret)
 	if err != nil {
+		return StagedRelease{}, err
+	}
+	if err = proxycontrol.StageLeaseBindingsTx(ctx, tx, plan.Access); err != nil {
 		return StagedRelease{}, err
 	}
 	content, err := wires.Marshal(plan)

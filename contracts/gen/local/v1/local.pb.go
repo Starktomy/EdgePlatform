@@ -598,6 +598,7 @@ type LeaseAcquireRequest struct {
 	PrincipalId   []byte                 `protobuf:"bytes,1,opt,name=principal_id,json=principalId,proto3" json:"principal_id,omitempty"`
 	AssignmentId  []byte                 `protobuf:"bytes,2,opt,name=assignment_id,json=assignmentId,proto3" json:"assignment_id,omitempty"`
 	SourceDigest  []byte                 `protobuf:"bytes,3,opt,name=source_digest,json=sourceDigest,proto3" json:"source_digest,omitempty"`
+	BindingDigest []byte                 `protobuf:"bytes,4,opt,name=binding_digest,json=bindingDigest,proto3" json:"binding_digest,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -649,6 +650,13 @@ func (x *LeaseAcquireRequest) GetAssignmentId() []byte {
 func (x *LeaseAcquireRequest) GetSourceDigest() []byte {
 	if x != nil {
 		return x.SourceDigest
+	}
+	return nil
+}
+
+func (x *LeaseAcquireRequest) GetBindingDigest() []byte {
+	if x != nil {
+		return x.BindingDigest
 	}
 	return nil
 }
@@ -782,11 +790,12 @@ const file_local_proto_rawDesc = "" +
 	"\taccepting\x18\x01 \x01(\bR\taccepting\x123\n" +
 	"\x15remaining_connections\x18\x02 \x01(\x04R\x14remainingConnections\x12#\n" +
 	"\rusage_flushed\x18\x03 \x01(\bR\fusageFlushed\"\v\n" +
-	"\tHealthAck\"\x82\x01\n" +
+	"\tHealthAck\"\xa9\x01\n" +
 	"\x13LeaseAcquireRequest\x12!\n" +
 	"\fprincipal_id\x18\x01 \x01(\fR\vprincipalId\x12#\n" +
 	"\rassignment_id\x18\x02 \x01(\fR\fassignmentId\x12#\n" +
-	"\rsource_digest\x18\x03 \x01(\fR\fsourceDigest\".\n" +
+	"\rsource_digest\x18\x03 \x01(\fR\fsourceDigest\x12%\n" +
+	"\x0ebinding_digest\x18\x04 \x01(\fR\rbindingDigest\".\n" +
 	"\x11LeaseRenewRequest\x12\x19\n" +
 	"\blease_id\x18\x01 \x01(\fR\aleaseId\"0\n" +
 	"\x13LeaseReleaseRequest\x12\x19\n" +

@@ -109,17 +109,27 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 		if err != nil {
 			return authRejected
 		}
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		if w.config != cfg || w.stopped || !a.valid(time.Now()) || handshake.Err() != nil {
-			return authRejected
-		}
-		release, err := w.limitTable.Acquire(a.principal, a.policy, source)
+		admission := a.policy
+		admission.Binding.Endpoint = cfg.endpoints[protocol]
+		release, err := w.limitTable.Acquire(a.principal, admission, source, func() {
+			// Interrupt pending dials and downstream reads even during a reload.
+			c.cancel()
+			_ = c.client.Close()
+			w.mu.Lock()
+			c.close()
+			w.mu.Unlock()
+		})
 		if err != nil {
 			if errors.Is(err, limits.ErrSourceDenied) {
 				return authForbidden
 			}
 			return authLimited
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.config != cfg || w.stopped || !a.valid(time.Now()) || handshake.Err() != nil || w.protocol(c.listener) != protocol {
+			release()
+			return authRejected
 		}
 		c.account = a
 		c.release = release
@@ -451,6 +461,11 @@ func (w *Worker) serveUDP(ctx context.Context, c *connection, cfg *configuration
 		return
 	}
 	defer relay.Close()
+	stopRelay := context.AfterFunc(ctx, func() { _ = relay.Close() })
+	defer stopRelay()
+	w.mu.Lock()
+	quota := c.account.quota
+	w.mu.Unlock()
 	bound := relay.LocalAddr().(*net.UDPAddr)
 	bound.IP = append(net.IP(nil), local.IP...)
 	if !writeSOCKSBind(c.client, bound) {
@@ -493,13 +508,16 @@ func (w *Worker) serveUDP(ctx context.Context, c *connection, cfg *configuration
 			continue
 		}
 		_ = remote.SetDeadline(time.Now().Add(5 * time.Second))
-		counted := countingWriter{writer: remote, counter: c.meter, quota: c.account.quota, limiter: c.rate, ctx: ctx, upload: true}
+		stopRemote := context.AfterFunc(ctx, func() { _ = remote.Close() })
+		counted := countingWriter{writer: remote, counter: c.meter, quota: quota, limiter: c.rate, ctx: ctx, upload: true}
 		if _, err = counted.Write(payload); err != nil {
+			stopRemote()
 			remote.Close()
 			continue
 		}
 		reply := make([]byte, 64<<10)
 		received, err := remote.Read(reply)
+		stopRemote()
 		remoteAddr := remote.RemoteAddr()
 		remote.Close()
 		if err != nil || received == 0 {
@@ -524,7 +542,7 @@ func (w *Worker) serveUDP(ctx context.Context, c *connection, cfg *configuration
 		header = append(header, destination.AsSlice()...)
 		header = append(header, byte(port>>8), byte(port))
 		header = append(header, reply[:received]...)
-		if !writeUDPToClient(relay, source, header, c) {
+		if !writeUDPToClient(relay, source, header, c, quota) {
 			return
 		}
 		if ctx.Err() != nil {
@@ -546,21 +564,24 @@ func writeSOCKSBind(w io.Writer, addr *net.UDPAddr) bool {
 	return err == nil
 }
 
-func writeUDPToClient(relay *net.UDPConn, destination *net.UDPAddr, packet []byte, c *connection) bool {
-	if c.account.quota != nil && !c.account.quota.take(len(packet)) {
+func writeUDPToClient(relay *net.UDPConn, destination *net.UDPAddr, packet []byte, c *connection, quota *quotaLimit) bool {
+	if c.ctx.Err() != nil {
+		return false
+	}
+	if quota != nil && !quota.take(len(packet)) {
 		return false
 	}
 	if c.rate != nil {
 		if err := c.rate.Wait(c.ctx, len(packet)); err != nil {
-			if c.account.quota != nil {
-				c.account.quota.refund(len(packet))
+			if quota != nil {
+				quota.refund(len(packet))
 			}
 			return false
 		}
 	}
 	n, err := relay.WriteToUDP(packet, destination)
-	if n < len(packet) && c.account.quota != nil {
-		c.account.quota.refund(len(packet) - n)
+	if n < len(packet) && quota != nil {
+		quota.refund(len(packet) - n)
 	}
 	if c.rate != nil && n < len(packet) {
 		c.rate.Refund(len(packet) - n)

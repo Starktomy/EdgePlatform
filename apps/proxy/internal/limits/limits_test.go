@@ -17,24 +17,24 @@ func TestTableEnforcesConnectionAndDeviceLimits(t *testing.T) {
 	first := netip.MustParseAddr("192.0.2.10")
 	second := netip.MustParseAddr("192.0.2.11")
 
-	releaseOne, err := table.Acquire("account", policy, first)
+	releaseOne, err := table.Acquire("account", policy, first, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
-	releaseTwo, err := table.Acquire("account", policy, first)
+	releaseTwo, err := table.Acquire("account", policy, first, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = table.Acquire("account", policy, first); !errors.Is(err, ErrConnectionLimit) {
+	if _, err = table.Acquire("account", policy, first, func() {}); !errors.Is(err, ErrConnectionLimit) {
 		t.Fatalf("third connection error = %v", err)
 	}
 	releaseOne()
 	releaseOne()
-	if _, err = table.Acquire("account", policy, second); !errors.Is(err, ErrDeviceLimit) {
+	if _, err = table.Acquire("account", policy, second, func() {}); !errors.Is(err, ErrDeviceLimit) {
 		t.Fatalf("second device error = %v", err)
 	}
 	releaseTwo()
-	third, err := table.Acquire("account", policy, second)
+	third, err := table.Acquire("account", policy, second, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,10 +47,10 @@ func TestTableEnforcesConnectionAndDeviceLimits(t *testing.T) {
 func TestTableEnforcesSourcePrefixes(t *testing.T) {
 	table := NewTable()
 	policy := Policy{Sources: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}}
-	if _, err := table.Acquire("account", policy, netip.MustParseAddr("198.51.100.1")); !errors.Is(err, ErrSourceDenied) {
+	if _, err := table.Acquire("account", policy, netip.MustParseAddr("198.51.100.1"), func() {}); !errors.Is(err, ErrSourceDenied) {
 		t.Fatalf("outside source error = %v", err)
 	}
-	release, err := table.Acquire("account", policy, netip.MustParseAddr("203.0.113.9"))
+	release, err := table.Acquire("account", policy, netip.MustParseAddr("203.0.113.9"), func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,26 +61,28 @@ func TestTableCoordinatesRemoteLeaseAndRollsBackLocalAdmission(t *testing.T) {
 	table := NewTable()
 	policy := Policy{MaxConnections: 1}
 	var acquired, released int
-	table.SetLeaseAcquirer(func(string, netip.Addr) (func(), error) {
+	table.SetLeaseAcquirer(func(string, netip.Addr, Binding, func()) (func(), error) {
 		acquired++
 		return func() { released++ }, nil
 	})
-	closeLease, err := table.Acquire("account", policy, netip.MustParseAddr("192.0.2.10"))
+	closeLease, err := table.Acquire("account", policy, netip.MustParseAddr("192.0.2.10"), func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if acquired != 1 || table.Active("account") != 1 {
 		t.Fatalf("remote admission = %d, local active = %d", acquired, table.Active("account"))
 	}
-	if _, err = table.Acquire("account", policy, netip.MustParseAddr("192.0.2.10")); !errors.Is(err, ErrConnectionLimit) {
+	if _, err = table.Acquire("account", policy, netip.MustParseAddr("192.0.2.10"), func() {}); !errors.Is(err, ErrConnectionLimit) {
 		t.Fatalf("local limit was bypassed: %v", err)
 	}
 	closeLease()
 	if released != 1 || table.Active("account") != 0 {
 		t.Fatalf("release = %d, local active = %d", released, table.Active("account"))
 	}
-	table.SetLeaseAcquirer(func(string, netip.Addr) (func(), error) { return nil, errors.New("control unavailable") })
-	if _, err = table.Acquire("account", policy, netip.MustParseAddr("192.0.2.10")); err == nil || table.Active("account") != 0 {
+	table.SetLeaseAcquirer(func(string, netip.Addr, Binding, func()) (func(), error) {
+		return nil, errors.New("control unavailable")
+	})
+	if _, err = table.Acquire("account", policy, netip.MustParseAddr("192.0.2.10"), func() {}); err == nil || table.Active("account") != 0 {
 		t.Fatalf("failed remote admission left local slot: err=%v active=%d", err, table.Active("account"))
 	}
 }

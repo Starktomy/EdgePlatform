@@ -143,6 +143,9 @@ func compileProxyRelease(ctx context.Context, tx *sql.Tx, c *session, revision u
 	if err != nil {
 		return nil, err
 	}
+	if err = proxycontrol.StageLeaseBindingsTx(ctx, tx, plan.Access); err != nil {
+		return nil, err
+	}
 	content, err := proxyMarshal.Marshal(plan)
 	if err != nil {
 		return nil, err
@@ -428,6 +431,11 @@ func recordProxyReceipt(ctx context.Context, tx *sql.Tx, c *session, r *pb.Resul
 		_, err = tx.ExecContext(ctx, `UPDATE forward_control f JOIN forward_releases r ON r.operation_id=?
  SET f.active_revision=r.revision,f.ready_until=r.expires_at
  WHERE f.id=1 AND f.machine_id=r.machine_id AND f.active_revision<=r.revision`, r.OperationId)
+		if err == nil && revision == current {
+			_, err = tx.ExecContext(ctx, `UPDATE assignments SET active_rev=?,active_digest=?,state='active'
+ WHERE id=? AND machine_id=? AND resource_id=? AND module=4 AND desired_rev=? AND retired_at IS NULL`,
+				revision, instruction.Desired.ContentSha256, c.machine, c.machine, c.machine, revision)
+		}
 	} else {
 		_, err = tx.ExecContext(ctx, "UPDATE forward_control SET ready_until=NULL WHERE id=1 AND active_revision=?", revision)
 	}

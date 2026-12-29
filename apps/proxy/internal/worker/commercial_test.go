@@ -154,6 +154,7 @@ func TestForwardConnectionAndDeviceLimits(t *testing.T) {
 		plan.Access.Upsert[0].AccessPolicy = &access.AccessPolicy{MaxConnections: 1, MaxDevices: 1}
 		plan.Access.Upsert[0].AccessPolicyId = policyID
 		w := f.open()
+		w.limitTable.SetLeaseAcquirer(nil) // Isolate process-local policy enforcement.
 		result, err := w.Execute(context.Background(), f.request(plan))
 		must(t, err)
 		if result.State != control.ResultState_VERIFIED {
@@ -179,6 +180,7 @@ func TestForwardConnectionAndDeviceLimits(t *testing.T) {
 		plan.Access.Upsert[0].AccessPolicy = &access.AccessPolicy{MaxConnections: 2, MaxDevices: 1}
 		plan.Access.Upsert[0].AccessPolicyId = policyID
 		w := f.open()
+		w.limitTable.SetLeaseAcquirer(nil) // Isolate process-local policy enforcement.
 		_, err := w.Execute(context.Background(), f.request(plan))
 		must(t, err)
 		tunnel := f.requestHTTP("CONNECT", f.target, "device", http.StatusOK)
@@ -201,6 +203,7 @@ func TestForwardConnectionAndDeviceLimits(t *testing.T) {
 		plan.Access.Upsert[0].AccessPolicyId = policyID
 		plan.Access.Upsert[0].AccessPolicy = &access.AccessPolicy{MaxConnections: 1, MaxDevices: 1}
 		w := f.open()
+		w.limitTable.SetLeaseAcquirer(nil) // Isolate process-local policy enforcement.
 		result, err := w.Execute(context.Background(), f.request(plan))
 		must(t, err)
 		if result.State != control.ResultState_VERIFIED {
@@ -219,6 +222,7 @@ func TestPolicyUpdateClosesExistingForwardTunnels(t *testing.T) {
 	policyID := id()
 	writeWorkerSettings(t, f.dir, policyDocument(policyID, policyRecord{}))
 	w := f.open()
+	w.limitTable.SetLeaseAcquirer(nil) // Isolate process-local policy enforcement.
 	verifier := hash(t, "policy-update")
 	plan := f.plan(1, 1, verifier)
 	binding := plan.Access.Upsert[0]
@@ -254,6 +258,7 @@ func TestForwardConnectionRateLimit(t *testing.T) {
 	plan.Access.Upsert[0].AccessPolicy = &access.AccessPolicy{MaxConnections: 1, MaxDevices: 1, RateBps: 160000}
 	plan.Access.Upsert[0].AccessPolicyId = policyID
 	w := f.open()
+	w.limitTable.SetLeaseAcquirer(nil) // Isolate process-local policy enforcement.
 	_, err := w.Execute(context.Background(), f.request(plan))
 	must(t, err)
 

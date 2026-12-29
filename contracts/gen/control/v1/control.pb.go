@@ -2767,6 +2767,7 @@ type ConnectionLeaseRequest struct {
 	PrincipalId   []byte                 `protobuf:"bytes,2,opt,name=principal_id,json=principalId,proto3" json:"principal_id,omitempty"`
 	AssignmentId  []byte                 `protobuf:"bytes,3,opt,name=assignment_id,json=assignmentId,proto3" json:"assignment_id,omitempty"`
 	SourceDigest  []byte                 `protobuf:"bytes,4,opt,name=source_digest,json=sourceDigest,proto3" json:"source_digest,omitempty"`
+	BindingDigest []byte                 `protobuf:"bytes,5,opt,name=binding_digest,json=bindingDigest,proto3" json:"binding_digest,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2829,6 +2830,13 @@ func (x *ConnectionLeaseRequest) GetSourceDigest() []byte {
 	return nil
 }
 
+func (x *ConnectionLeaseRequest) GetBindingDigest() []byte {
+	if x != nil {
+		return x.BindingDigest
+	}
+	return nil
+}
+
 type ConnectionLeaseRenewal struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Session       *Session               `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
@@ -2885,6 +2893,7 @@ type ConnectionLease struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	LeaseId         []byte                 `protobuf:"bytes,1,opt,name=lease_id,json=leaseId,proto3" json:"lease_id,omitempty"`
 	ExpiresAtUnixMs int64                  `protobuf:"varint,2,opt,name=expires_at_unix_ms,json=expiresAtUnixMs,proto3" json:"expires_at_unix_ms,omitempty"`
+	ValidForMs      int64                  `protobuf:"varint,3,opt,name=valid_for_ms,json=validForMs,proto3" json:"valid_for_ms,omitempty"` // Database time remaining before the response is sent.
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -2929,6 +2938,13 @@ func (x *ConnectionLease) GetLeaseId() []byte {
 func (x *ConnectionLease) GetExpiresAtUnixMs() int64 {
 	if x != nil {
 		return x.ExpiresAtUnixMs
+	}
+	return 0
+}
+
+func (x *ConnectionLease) GetValidForMs() int64 {
+	if x != nil {
+		return x.ValidForMs
 	}
 	return 0
 }
@@ -3802,18 +3818,21 @@ const file_control_proto_rawDesc = "" +
 	"\x13CACHE_STATUS_BYPASS\x10\x03\"i\n" +
 	"\fCDNAccessAck\x12\x19\n" +
 	"\bbatch_id\x18\x01 \x01(\fR\abatchId\x12>\n" +
-	"\vdisposition\x18\x02 \x01(\x0e2\x1c.edge.control.v1.DispositionR\vdisposition\"\xb9\x01\n" +
+	"\vdisposition\x18\x02 \x01(\x0e2\x1c.edge.control.v1.DispositionR\vdisposition\"\xe0\x01\n" +
 	"\x16ConnectionLeaseRequest\x122\n" +
 	"\asession\x18\x01 \x01(\v2\x18.edge.control.v1.SessionR\asession\x12!\n" +
 	"\fprincipal_id\x18\x02 \x01(\fR\vprincipalId\x12#\n" +
 	"\rassignment_id\x18\x03 \x01(\fR\fassignmentId\x12#\n" +
-	"\rsource_digest\x18\x04 \x01(\fR\fsourceDigest\"g\n" +
+	"\rsource_digest\x18\x04 \x01(\fR\fsourceDigest\x12%\n" +
+	"\x0ebinding_digest\x18\x05 \x01(\fR\rbindingDigest\"g\n" +
 	"\x16ConnectionLeaseRenewal\x122\n" +
 	"\asession\x18\x01 \x01(\v2\x18.edge.control.v1.SessionR\asession\x12\x19\n" +
-	"\blease_id\x18\x02 \x01(\fR\aleaseId\"Y\n" +
+	"\blease_id\x18\x02 \x01(\fR\aleaseId\"{\n" +
 	"\x0fConnectionLease\x12\x19\n" +
 	"\blease_id\x18\x01 \x01(\fR\aleaseId\x12+\n" +
-	"\x12expires_at_unix_ms\x18\x02 \x01(\x03R\x0fexpiresAtUnixMs\"g\n" +
+	"\x12expires_at_unix_ms\x18\x02 \x01(\x03R\x0fexpiresAtUnixMs\x12 \n" +
+	"\fvalid_for_ms\x18\x03 \x01(\x03R\n" +
+	"validForMs\"g\n" +
 	"\x16ConnectionLeaseRelease\x122\n" +
 	"\asession\x18\x01 \x01(\v2\x18.edge.control.v1.SessionR\asession\x12\x19\n" +
 	"\blease_id\x18\x02 \x01(\fR\aleaseId\"0\n" +

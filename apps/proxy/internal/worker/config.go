@@ -55,6 +55,7 @@ func (a *account) same(b *account) bool {
 
 type configuration struct {
 	ports       map[string]string
+	endpoints   map[string][16]byte
 	users       map[string]*account
 	byPrincipal map[string]*account
 	singbox     *singbox.Config
@@ -75,11 +76,6 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		v.Revision == 0 || i.BaseRevision != 0 || len(r.LocalHandle) != 32 || !bytes.Equal(i.ArtifactSha256, r.LocalHandle) {
 		return nil, errInvalid
 	}
-	if len(t.AssignmentId) != 16 || !bytes.Equal(t.AssignmentId, t.ResourceId) ||
-		w.assignmentID != ([16]byte{}) && !bytes.Equal(w.assignmentID[:], t.AssignmentId) {
-		return nil, errInvalid
-	}
-	copy(w.assignmentID[:], t.AssignmentId)
 	if !restore && i.ExecuteBeforeUnix <= time.Now().Unix() {
 		return nil, errExpired
 	}
@@ -144,7 +140,9 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		for index := range cfg.Users {
 			policyID := cfg.Users[index].PolicyID
 			policy := embeddedPolicies[policyID]
-			cfg.Users[index].Policy = policy
+			u := &cfg.Users[index]
+			policy.Binding = limits.Binding{Assignment: [16]byte(t.AssignmentId), Policy: policyID, Grant: u.Grant, Generation: u.Generation}
+			u.Policy = policy
 		}
 		cfg.Connections = w.limitTable
 		return &configuration{singbox: cfg, egress: sources, quotaPlans: plans, until: cfg.Until}, nil
@@ -158,7 +156,7 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		len(a.Upsert) > policy.MaxForwardAccounts {
 		return nil, errInvalid
 	}
-	cfg := &configuration{ports: make(map[string]string), users: make(map[string]*account), byPrincipal: make(map[string]*account),
+	cfg := &configuration{endpoints: make(map[string][16]byte), ports: make(map[string]string), users: make(map[string]*account), byPrincipal: make(map[string]*account),
 		egress: sources, quotas: make(map[[16]byte]*quotaLimit),
 		until: time.UnixMilli(min(m.ExpiresAtMs, a.ExpiresAtMs))}
 	if !restore && !time.Now().Before(cfg.until) {
@@ -183,6 +181,7 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 			return nil, errInvalid
 		}
 		cfg.ports[addr.String()] = in.Protocol
+		cfg.endpoints[in.Protocol] = [16]byte(in.EndpointId)
 		endpoints[string(in.EndpointId)] = true
 		protocols[in.Protocol] = true
 	}
@@ -269,6 +268,7 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		if u.quota == nil {
 			continue
 		}
+		u.policy.Binding = limits.Binding{Assignment: [16]byte(t.AssignmentId), Policy: policyID, Grant: u.grant, Generation: u.generation}
 		if expires := expiries[u.grant]; expires.Before(u.until) {
 			u.until = expires
 		}

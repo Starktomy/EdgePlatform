@@ -103,15 +103,18 @@ func RunWithModules(ctx context.Context, dir, proxyDir, cdnDir, routingDir strin
 	s.leases = leases
 	ingestCtx, stopIngest := context.WithCancel(ctx)
 	var ingest sync.WaitGroup
-	for _, workerDir := range []string{proxyDir, cdnDir} {
-		if workerDir == "" {
+	for _, worker := range []struct {
+		dir    string
+		broker *leaseBroker
+	}{{proxyDir, leases}, {cdnDir, nil}} {
+		if worker.dir == "" {
 			continue
 		}
 		ingest.Add(1)
-		go func(dir string) {
+		go func() {
 			defer ingest.Done()
-			logUsageIngest(serveUsageIngest(ingestCtx, dir, usage, access, leases))
-		}(workerDir)
+			logUsageIngest(serveUsageIngest(ingestCtx, worker.dir, usage, access, worker.broker))
+		}()
 	}
 	defer func() {
 		stopIngest()

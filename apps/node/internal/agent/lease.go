@@ -2,7 +2,8 @@ package agent
 
 import (
 	"context"
-	"errors"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"sync"
 
 	control "edge.local/platform/contracts/gen/control/v1"
@@ -44,37 +45,38 @@ func (b *leaseBroker) snapshot() (control.MachineControlClient, *control.Session
 }
 
 func (b *leaseBroker) acquire(ctx context.Context, request *local.LeaseAcquireRequest) (*control.ConnectionLease, error) {
-	if request == nil || len(request.PrincipalId) != 16 || len(request.AssignmentId) != 16 || len(request.SourceDigest) != 32 {
-		return nil, errors.New("invalid lease request")
+	if request == nil || len(request.PrincipalId) != 16 || len(request.AssignmentId) != 16 || len(request.SourceDigest) != 32 || len(request.BindingDigest) != 32 {
+		return nil, status.Error(codes.InvalidArgument, "invalid lease request")
 	}
 	client, session := b.snapshot()
 	if client == nil {
-		return nil, errDisconnected
+		return nil, status.Error(codes.Unavailable, "control session unavailable")
 	}
 	return client.AcquireConnectionLease(ctx, &control.ConnectionLeaseRequest{
 		Session: session, PrincipalId: append([]byte(nil), request.PrincipalId...),
 		AssignmentId: append([]byte(nil), request.AssignmentId...), SourceDigest: append([]byte(nil), request.SourceDigest...),
+		BindingDigest: append([]byte(nil), request.BindingDigest...),
 	})
 }
 
 func (b *leaseBroker) renew(ctx context.Context, request *local.LeaseRenewRequest) (*control.ConnectionLease, error) {
 	if request == nil || len(request.LeaseId) != 16 {
-		return nil, errors.New("invalid lease renewal")
+		return nil, status.Error(codes.InvalidArgument, "invalid lease renewal")
 	}
 	client, session := b.snapshot()
 	if client == nil {
-		return nil, errDisconnected
+		return nil, status.Error(codes.Unavailable, "control session unavailable")
 	}
 	return client.RenewConnectionLease(ctx, &control.ConnectionLeaseRenewal{Session: session, LeaseId: append([]byte(nil), request.LeaseId...)})
 }
 
 func (b *leaseBroker) release(ctx context.Context, request *local.LeaseReleaseRequest) (*control.ConnectionLeaseAck, error) {
 	if request == nil || len(request.LeaseId) != 16 {
-		return nil, errors.New("invalid lease release")
+		return nil, status.Error(codes.InvalidArgument, "invalid lease release")
 	}
 	client, session := b.snapshot()
 	if client == nil {
-		return nil, errDisconnected
+		return nil, status.Error(codes.Unavailable, "control session unavailable")
 	}
 	return client.ReleaseConnectionLease(ctx, &control.ConnectionLeaseRelease{Session: session, LeaseId: append([]byte(nil), request.LeaseId...)})
 }

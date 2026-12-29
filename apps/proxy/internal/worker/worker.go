@@ -47,7 +47,7 @@ type Worker struct {
 	quotaLedger   *quotaLedger
 	quotas        map[[16]byte]*quotaLimit
 	limitTable    *limits.Table
-	assignmentID  [16]byte
+	leases        *leaseClient
 }
 
 func (w *Worker) stopLocked() {
@@ -69,6 +69,9 @@ func (w *Worker) Close() {
 	defer w.mu.Unlock()
 	_ = w.captureUsageLocked(time.Now())
 	w.stopLocked()
+	if w.leases != nil {
+		w.leases.conn.Close()
+	}
 	w.lock.Close()
 }
 

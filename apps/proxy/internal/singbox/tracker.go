@@ -2,8 +2,10 @@ package singbox
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -59,15 +61,17 @@ func (q *quotaLimit) refund(n int) {
 }
 
 type Tracker struct {
-	mu       sync.Mutex
-	users    map[string]*trackedUser
-	aliases  map[string]string
-	accounts map[string]string
-	policies map[string]limits.Policy
-	limits   map[string]*quotaLimit
-	slots    *limits.Table
-	tcp      map[*trackedTCP]struct{}
-	udp      map[*trackedUDP]struct{}
+	mu         sync.Mutex
+	revision   uint64
+	configured bool
+	users      map[string]*trackedUser
+	aliases    map[string]string
+	accounts   map[string]string
+	policies   map[string]limits.Policy
+	limits     map[string]*quotaLimit
+	slots      *limits.Table
+	tcp        map[*trackedTCP]struct{}
+	udp        map[*trackedUDP]struct{}
 }
 
 type trackedUser struct {
@@ -116,6 +120,7 @@ func NewTracker() *Tracker {
 func (t *Tracker) SetAliases(aliases map[string]string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.revision++
 	t.aliases = make(map[string]string, len(aliases))
 	for login, key := range aliases {
 		t.aliases[login] = key
@@ -134,6 +139,8 @@ func (t *Tracker) SetQuotaLimits(limits map[string]*quotaLimit) {
 func (t *Tracker) SetPolicies(policies map[string]limits.Policy, accounts map[string]string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.revision++
+	t.configured = true
 	t.policies = make(map[string]limits.Policy, len(policies))
 	for key, policy := range policies {
 		t.policies[key] = policy
@@ -166,15 +173,6 @@ func (t *Tracker) limitFor(owner string) *quotaLimit {
 	return limit
 }
 
-func (t *Tracker) canonical(login string) string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if key := t.aliases[login]; key != "" {
-		return key
-	}
-	return login
-}
-
 func (t *Tracker) user(name string) *trackedUser {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -186,59 +184,84 @@ func (t *Tracker) user(name string) *trackedUser {
 	return u
 }
 
-func (t *Tracker) admission(owner string) (string, limits.Policy) {
+// A policy reload can race a remote acquisition. Validate the same
+// revision under the tracker lock before exposing the new connection.
+func (t *Tracker) reserve(metadata adapter.InboundContext, expire func()) (string, limits.Policy, uint64, func(), error) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
+	owner := metadata.User
+	if alias := t.aliases[owner]; alias != "" {
+		owner = alias
+	}
 	account := t.accounts[owner]
 	if account == "" {
 		account = owner
 	}
-	return account, t.policies[owner]
+	p, ok := t.policies[owner]
+	rev, slots, configured := t.revision, t.slots, t.configured
+	t.mu.Unlock()
+	if !ok && configured {
+		return owner, p, rev, nil, limits.ErrSourceDenied
+	}
+	if ep, ok := strings.CutPrefix(metadata.Inbound, "singbox-"); ok {
+		if raw, err := hex.DecodeString(ep); err == nil && len(raw) == 16 {
+			p.Binding.Endpoint = [16]byte(raw)
+		}
+	}
+	release, err := slots.Acquire(account, p, metadata.Source.Addr, expire)
+	return owner, p, rev, release, err
 }
 
 func (t *Tracker) RoutedConnection(_ context.Context, conn net.Conn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {
-	owner := t.canonical(metadata.User)
-	account, policy := t.admission(owner)
-	var release func()
-	var err error
-	if t.slots != nil {
-		release, err = t.slots.Acquire(account, policy, metadata.Source.Addr)
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	owner, policy, rev, release, err := t.reserve(metadata, cancel)
 	if err != nil {
+		cancel()
 		_ = conn.Close()
 		return rejectedConn{Conn: conn, err: err}
 	}
 	u := t.user(owner)
-	u.active.Add(1)
-	ctx, cancel := context.WithCancel(context.Background())
-	c := &trackedTCP{Conn: conn, owner: owner, tra: t, stats: u, release: release,
-		rate: limits.NewRateLimiter(policy.RateBPS), ctx: ctx, cancel: cancel}
+	c := &trackedTCP{Conn: conn, owner: owner, tra: t, stats: u, release: release, rate: limits.NewRateLimiter(policy.RateBPS), ctx: ctx, cancel: cancel}
 	t.mu.Lock()
+	if rev != t.revision || ctx.Err() != nil {
+		t.mu.Unlock()
+		cancel()
+		release()
+		_ = conn.Close()
+		return rejectedConn{Conn: conn, err: limits.ErrSourceDenied}
+	}
+	u.active.Add(1)
 	t.tcp[c] = struct{}{}
 	t.mu.Unlock()
+	if policy.MaxConnections != 0 || policy.MaxDevices != 0 {
+		context.AfterFunc(ctx, func() { _ = c.Close() })
+	}
 	return c
 }
 
 func (t *Tracker) RoutedPacketConnection(_ context.Context, conn N.PacketConn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) N.PacketConn {
-	owner := t.canonical(metadata.User)
-	account, policy := t.admission(owner)
-	var release func()
-	var err error
-	if t.slots != nil {
-		release, err = t.slots.Acquire(account, policy, metadata.Source.Addr)
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	owner, policy, rev, release, err := t.reserve(metadata, cancel)
 	if err != nil {
+		cancel()
 		_ = conn.Close()
 		return rejectedPacketConn{PacketConn: conn, err: err}
 	}
 	u := t.user(owner)
-	u.active.Add(1)
-	ctx, cancel := context.WithCancel(context.Background())
-	c := &trackedUDP{PacketConn: conn, owner: owner, tra: t, stats: u, release: release,
-		rate: limits.NewRateLimiter(policy.RateBPS), ctx: ctx, cancel: cancel}
+	c := &trackedUDP{PacketConn: conn, owner: owner, tra: t, stats: u, release: release, rate: limits.NewRateLimiter(policy.RateBPS), ctx: ctx, cancel: cancel}
 	t.mu.Lock()
+	if rev != t.revision || ctx.Err() != nil {
+		t.mu.Unlock()
+		cancel()
+		release()
+		_ = conn.Close()
+		return rejectedPacketConn{PacketConn: conn, err: limits.ErrSourceDenied}
+	}
+	u.active.Add(1)
 	t.udp[c] = struct{}{}
 	t.mu.Unlock()
+	if policy.MaxConnections != 0 || policy.MaxDevices != 0 {
+		context.AfterFunc(ctx, func() { _ = c.Close() })
+	}
 	return c
 }
 
@@ -328,8 +351,9 @@ func (c *trackedTCP) Close() error {
 		delete(c.tra.tcp, c)
 		c.tra.mu.Unlock()
 		c.stats.active.Add(-1)
+		return c.Conn.Close()
 	}
-	return c.Conn.Close()
+	return nil
 }
 
 func (c *trackedUDP) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
@@ -400,8 +424,9 @@ func (c *trackedUDP) Close() error {
 		delete(c.tra.udp, c)
 		c.tra.mu.Unlock()
 		c.stats.active.Add(-1)
+		return c.PacketConn.Close()
 	}
-	return c.PacketConn.Close()
+	return nil
 }
 
 func (t *Tracker) CloseUser(user string) int {

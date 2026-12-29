@@ -262,6 +262,7 @@ message ConnectionLeaseRequest {
   bytes principal_id = 2;
   bytes assignment_id = 3;
   bytes source_digest = 4;
+  bytes binding_digest = 5;
 }
 message ConnectionLeaseRenewal {
   Session session = 1;
@@ -270,6 +271,7 @@ message ConnectionLeaseRenewal {
 message ConnectionLease {
   bytes lease_id = 1;
   int64 expires_at_unix_ms = 2;
+  int64 valid_for_ms = 3; // Database time remaining before the response is sent.
 }
 message ConnectionLeaseRelease {
   Session session = 1;
