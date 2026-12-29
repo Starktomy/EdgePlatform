@@ -127,3 +127,62 @@ if upgrade "$archive" offline 2>/dev/null; then exit 1; fi
 [[ $(readlink "$prefix/current") == "$prefix/releases/first" ]]
 if grep -Eq '^(restart|stop) edge-bird.service' "$work/actions"; then exit 1; fi
 echo 'OK  Per-host worker selection, BIRD bootstrap, failed proxy and missing CDN socket recovery'
+
+# Validate an actual signed update, the pinned component and the replay guard.
+prefix="$EDGE_SYSTEM_ROOT/opt/edge-api"
+mkdir -p "$prefix" "$EDGE_SYSTEM_ROOT/etc/edge-api" "$work/channel"
+ln -s "$work/edge-api/current" "$prefix/current"
+openssl genpkey -algorithm ED25519 -out "$work/private.pem"
+openssl pkey -in "$work/private.pem" -pubout -out "$EDGE_SYSTEM_ROOT/etc/edge-api/update.pub"
+export EDGE_UPDATE_URL=https://releases.test EDGE_UPDATE_CHANNEL=canary EDGE_UPDATE_MIN_SERIAL=7 EDGE_READY_URL=https://replica.test/readyz
+arch=$(go env GOARCH)
+archive="$PWD/dist/edge-api-linux-$arch.tar.gz"
+digest=$(sha256sum < "$archive" | cut -d' ' -f1)
+manifest="$work/channel/edge-api-linux-$arch.release"
+expires=$(( $(date +%s) + 600 ))
+cat >"$work/bin/curl" <<'SH'
+#!/usr/bin/env bash
+if [[ ${!#} == "$EDGE_READY_URL" ]]; then echo 200; exit; fi
+while [[ $1 != --output ]]; do shift; done
+[[ $4 == "https://releases.test/canary/"* ]] || exit 1
+cp "$work/channel/${4##*/}" "$2" || exit 1
+echo 200
+SH
+sign_release() {
+    echo "edge-v1 $1 $arch canary $2 $3 $digest" >"$manifest"
+    openssl pkeyutl -sign -inkey "$work/private.pem" -rawin -in "$manifest" -out "$manifest.sig"
+}
+auto_update() { "$prefix/current/auto-update.sh" api; }
+reject_update() {
+    if auto_update >/dev/null 2>&1; then echo 'accepted invalid release' >&2; exit 1; fi
+}
+cp "$archive" "$work/channel/$digest.tar.gz"
+sign_release node 7 "$expires"
+reject_update
+sign_release api 6 "$expires"
+reject_update
+sign_release api 7 1700000000
+reject_update
+sign_release api 7 "$expires"
+echo corrupt >>"$manifest.sig"
+reject_update
+sign_release api 7 "$expires"
+echo corrupt >>"$work/channel/$digest.tar.gz"
+reject_update
+[[ ! -f $prefix/.update-serial ]]
+cp "$archive" "$work/channel/$digest.tar.gz"
+auto_update
+[[ $(readlink "$prefix/current") == "$prefix/releases/auto-7" ]]
+sign_release api 8 "$expires"
+touch "$work/fail-edge-api.service"
+reject_update
+[[ $(readlink "$prefix/current") == "$prefix/releases/auto-7" ]]
+: >"$work/actions"
+auto_update
+sign_release api 7 "$expires"
+auto_update
+[[ ! -s $work/actions && $(<"$prefix/.update-serial") == 8 ]]
+sed "s|/opt/edge-%i/current|$prefix/current|" "$prefix/current/edge-update@.service" >"$work/edge-update@.service"
+cp "$prefix/current/edge-update@.timer" "$work"
+systemd-analyze verify --man=no "$work/edge-update@api.service" "$work/edge-update@api.timer"
+echo 'OK  Ed25519 signature, expiry, wrong audience, tamper rejection and replay after rollback'

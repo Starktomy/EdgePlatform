@@ -21,7 +21,7 @@ def unpack(work):
             path = Path(entry.name)
             assert path.parts[0] == name and '..' not in path.parts
             assert entry.isdir() or entry.isfile()
-            assert entry.mode == (0o755 if entry.isdir() or path.name in {'edge-api', 'keys.sh', 'install.sh', 'upgrade.sh', 'rotate-keys.sh'} else 0o644)
+            assert entry.mode == (0o755 if entry.isdir() or path.name in {'edge-api', 'keys.sh', 'install.sh', 'upgrade.sh', 'auto-update.sh', 'rotate-keys.sh'} else 0o644)
             assert path.suffix not in {'.pem', '.key', '.cnf', '.env', '.token'}
         package.extractall(work, filter='data')
     release = work / name

@@ -162,6 +162,8 @@ systemctl status edge-api.service
   /opt/edge-api https://portal.example.net/readyz
 ~~~
 
+可选的[签名自动升级](updates.md)使用独立 Ed25519 发布公钥、带期限的通道清单和本机递增序号。默认不启用定时器。
+
 密钥轮换分为 `stage`、`commit`、`retire` 三个阶段。数据库只在 `platform_key_versions` 保存 purpose、revision、SHA-256 digest 和状态，不保存密钥本身；副本通过 `platform_key_observations` 报告当前观察。命令和脚本只输出 purpose、revision、state 或 digest，不输出密钥内容。
 
 1. 先备份数据库、当前主密钥和设备 CA。在受控环境执行一次 `rotate-keys.sh` 生成待提交材料；不要在每台副本分别执行，否则会生成不同密钥。脚本使用临时文件、精确权限 `0400`、同步和不覆盖发布生成 `.next` 文件。

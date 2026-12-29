@@ -137,7 +137,7 @@ tar --no-same-owner -xzf "$stage/package" --strip-components=1 -C "$stage/unpack
 (
     cd "$stage/unpacked"
     [[ -f SHA256SUMS && -s SHA256SUMS ]] || die 'missing release inventory'
-    LC_ALL=C awk '!/^[0-9a-f]+  [a-zA-Z0-9_.\/-]+$/ || length($1)!=64 || $2 ~ /(^\/|(^|\/)\.\.?($|\/))/ {exit 1}' SHA256SUMS || die 'invalid release inventory'
+    LC_ALL=C awk '!/^[0-9a-f]+  [a-zA-Z0-9_@.\/-]+$/ || length($1)!=64 || $2 ~ /(^\/|(^|\/)\.\.?($|\/))/ {exit 1}' SHA256SUMS || die 'invalid release inventory'
     diff -u <(cut -c67- SHA256SUMS | LC_ALL=C sort) <(find . -type f ! -path ./SHA256SUMS -printf '%P\n' | LC_ALL=C sort)
     sha256sum --strict --quiet -c SHA256SUMS
 )
@@ -178,6 +178,18 @@ if [[ -v active[edge-bird] ]]; then
     runuser -u edge-node -- "$root/usr/sbin/bird" -p -c "$state/bird/edge.conf"
 fi
 
+# Recheck under the same lock used by manual upgrades. Remember attempts
+# before restarting anything so a bad release cannot repeatedly flap units.
+if [[ -n ${EDGE_UPDATE_SERIAL:-} ]]; then
+    [[ $mode == upgrade && -n ${EDGE_RELEASE_SHA256:-} && $EDGE_UPDATE_SERIAL =~ ^[1-9][0-9]{0,16}$ && ${EDGE_UPDATE_EXPIRES:-} =~ ^[1-9][0-9]{9,11}$ ]] || die 'invalid automatic update'
+    (( EDGE_UPDATE_EXPIRES > $(date +%s) )) || die 'release expired while staging'
+    if [[ -e $prefix/.update-serial ]]; then
+        last=$(<"$prefix/.update-serial")
+        [[ $last =~ ^[1-9][0-9]{0,16}$ ]] && (( EDGE_UPDATE_SERIAL > last )) || die 'stale automatic update'
+    fi
+    printf '%s\n' "$EDGE_UPDATE_SERIAL" >"$stage/serial"
+    mv -Tf "$stage/serial" "$prefix/.update-serial"
+fi
 mv -T "$stage/unpacked" "$release"
 rollback=1
 if (( new_env )); then

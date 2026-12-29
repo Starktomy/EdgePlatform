@@ -72,6 +72,8 @@ restores the previous link and unit files. This does not restore external
 configuration, node state or database changes. Confirm the new control
 session and peer state in EdgeConsole before upgrading the next host.
 
+For scheduled checks see [signed systemd updates](updates.md).
+
 ## Machine CA rotation
 
 Before EdgeAPI activates a new machine CA, stop the node and install a public

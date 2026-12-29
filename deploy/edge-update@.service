@@ -1,0 +1,15 @@
+[Unit]
+Description=Check signed EdgePlatform releases for %i
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/edge-%i/update.env
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/edge-%i/update.env
+ExecStart=/opt/edge-%i/current/auto-update.sh %i
+TimeoutStartSec=15min
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+UMask=0077
