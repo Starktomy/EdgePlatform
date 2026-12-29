@@ -43,8 +43,13 @@ func TestAccessQueuePersistsDeduplicatesAndQuarantines(t *testing.T) {
 	mustUsage(t, err)
 	pending, err := reopened.pending()
 	mustUsage(t, err)
-	if len(pending) != 1 || !bytes.Equal(pending[0].BatchId, batch.BatchId) || !bytes.Equal(pending[0].Payload, batch.Payload) {
+	if len(pending) != 1 || pending[0] != accessFileName(batch.BatchId) {
 		t.Fatalf("pending after reopen = %v", pending)
+	}
+	loaded, err := reopened.load(pending[0])
+	mustUsage(t, err)
+	if !bytes.Equal(loaded.BatchId, batch.BatchId) || !bytes.Equal(loaded.Payload, batch.Payload) {
+		t.Fatal("batch content changed after restart")
 	}
 	mustUsage(t, reopened.complete(batch, control.Disposition_STORED))
 	pending, err = reopened.pending()
@@ -77,6 +82,8 @@ func TestAccessBatchValidationRejectsAmbiguousOrUnsafeRecords(t *testing.T) {
 	cases := map[string]func(*control.CDNAccessBatch){
 		"bad hash":             func(b *control.CDNAccessBatch) { b.PayloadSha256[0] ^= 1 },
 		"zero policy revision": func(b *control.CDNAccessBatch) { b.PolicyRevision = 0 },
+		"zero ID":              func(b *control.CDNAccessBatch) { b.BatchId = make([]byte, 16) },
+		"overlong window":      func(b *control.CDNAccessBatch) { b.ToUnixMs += 86_400_001 },
 		"missing site":         func(b *control.CDNAccessBatch) { b.SiteId = nil },
 	}
 	for name, mutate := range cases {
@@ -101,6 +108,7 @@ func TestAccessBatchValidationRejectsAmbiguousOrUnsafeRecords(t *testing.T) {
 			t.Fatal("unsafe access line accepted")
 		}
 	}
+	invalidLine(func(line *control.CDNAccessLine) { line.Path = "/test?token=redacted" })
 	invalidLine(func(line *control.CDNAccessLine) { line.Method = "GET /bad" })
 	invalidLine(func(line *control.CDNAccessLine) { line.Path = "/bad\nheader" })
 	invalidLine(func(line *control.CDNAccessLine) { line.Cache = control.CDNAccessLine_CACHE_STATUS_UNSPECIFIED })

@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -55,19 +54,6 @@ func (q *accessQueue) store(batch *control.CDNAccessBatch) (control.Disposition,
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	entries, err := os.ReadDir(q.dir)
-	if err != nil {
-		return control.Disposition_RETRY, err
-	}
-	pending := 0
-	for _, entry := range entries {
-		if !entry.IsDir() && filepath.Ext(entry.Name()) == ".batch" {
-			pending++
-		}
-	}
-	if pending >= maxPendingAccess {
-		return control.Disposition_RETRY, errDisconnected
-	}
 	name := accessFileName(batch.BatchId)
 	path := filepath.Join(q.dir, name)
 	if _, err = os.Lstat(path); err == nil {
@@ -81,6 +67,19 @@ func (q *accessQueue) store(batch *control.CDNAccessBatch) (control.Disposition,
 		return control.Disposition_QUARANTINE, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return control.Disposition_RETRY, err
+	}
+	entries, err := os.ReadDir(q.dir)
+	if err != nil {
+		return control.Disposition_RETRY, err
+	}
+	pending := 0
+	for _, entry := range entries {
+		if !entry.IsDir() && filepath.Ext(entry.Name()) == ".batch" {
+			pending++
+		}
+	}
+	if pending >= maxPendingAccess {
+		return control.Disposition_RETRY, errDisconnected
 	}
 	dir, err := os.Open(q.dir)
 	if err != nil {
@@ -111,39 +110,36 @@ func readAccessFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-func (q *accessQueue) pending() ([]*control.CDNAccessBatch, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
+// Snapshot filenames only. The API accepts independent sequences out of
+// order, so a disconnected node can drain its backlog one payload at a time.
+func (q *accessQueue) pending() ([]string, error) {
 	entries, err := os.ReadDir(q.dir)
 	if err != nil {
 		return nil, err
 	}
-	batches := make([]*control.CDNAccessBatch, 0)
+	var names []string
 	for _, entry := range entries {
-		if entry.IsDir() || entry.Name() == accessQuarantine ||
-			len(entry.Name()) != 32+len(".batch") || filepath.Ext(entry.Name()) != ".batch" {
-			continue
+		name := entry.Name()
+		if !entry.IsDir() && len(name) == 32+len(".batch") && filepath.Ext(name) == ".batch" {
+			names = append(names, name)
 		}
-		raw, err := readAccessFile(filepath.Join(q.dir, entry.Name()))
-		if err != nil {
-			return nil, errWorker
-		}
-		batch := new(control.CDNAccessBatch)
-		if proto.Unmarshal(raw, batch) != nil || accessFileName(batch.BatchId) != entry.Name() || !validAccessBatch(batch) {
-			return nil, errWorker
-		}
-		batches = append(batches, batch)
 	}
-	sort.Slice(batches, func(i, j int) bool {
-		if batches[i].Sequence != batches[j].Sequence {
-			return batches[i].Sequence < batches[j].Sequence
-		}
-		if comparison := bytes.Compare(batches[i].SiteId, batches[j].SiteId); comparison != 0 {
-			return comparison < 0
-		}
-		return bytes.Compare(batches[i].BatchId, batches[j].BatchId) < 0
-	})
-	return batches, nil
+	return names, nil
+}
+
+func (q *accessQueue) load(name string) (*control.CDNAccessBatch, error) {
+	if filepath.Base(name) != name || len(name) != 32+len(".batch") || filepath.Ext(name) != ".batch" {
+		return nil, errWorkerPath
+	}
+	raw, err := readAccessFile(filepath.Join(q.dir, name))
+	if err != nil {
+		return nil, err
+	}
+	batch := new(control.CDNAccessBatch)
+	if proto.Unmarshal(raw, batch) != nil || accessFileName(batch.BatchId) != name || !validAccessBatch(batch) {
+		return nil, errWorker
+	}
+	return batch, nil
 }
 
 func (q *accessQueue) complete(batch *control.CDNAccessBatch, disposition control.Disposition) error {
@@ -165,10 +161,14 @@ func (q *accessQueue) complete(batch *control.CDNAccessBatch, disposition contro
 	}
 }
 
+func validAccessID(value []byte) bool {
+	return len(value) == 16 && [16]byte(value) != [16]byte{}
+}
+
 func validAccessBatch(batch *control.CDNAccessBatch) bool {
-	if batch == nil || len(batch.BatchId) != 16 || len(batch.AssignmentId) != 16 ||
-		len(batch.SiteId) != 16 || batch.Sequence == 0 || batch.PolicyRevision == 0 ||
-		batch.FromUnixMs <= 0 || batch.ToUnixMs < batch.FromUnixMs ||
+	if batch == nil || !validAccessID(batch.BatchId) || !validAccessID(batch.AssignmentId) ||
+		!validAccessID(batch.SiteId) || batch.Sequence == 0 || batch.PolicyRevision == 0 ||
+		batch.FromUnixMs <= 0 || batch.ToUnixMs < batch.FromUnixMs || batch.ToUnixMs-batch.FromUnixMs > 86_400_000 ||
 		len(batch.Payload) == 0 || len(batch.Payload) > maxAccessBatchBytes ||
 		len(batch.PayloadSha256) != sha256.Size || len(batch.ProtoReflect().GetUnknown()) != 0 {
 		return false
@@ -197,11 +197,11 @@ func validAccessBatch(batch *control.CDNAccessBatch) bool {
 }
 
 func validAccessLine(line *control.CDNAccessLine, from, to int64) bool {
-	if line == nil || len(line.RequestId) != 16 || line.SampledAtUnixMs < from || line.SampledAtUnixMs > to ||
+	if line == nil || !validAccessID(line.RequestId) || line.SampledAtUnixMs < from || line.SampledAtUnixMs > to ||
 		line.Status < 100 || line.Status > 599 || line.DurationMs > 86_400_000 ||
 		!validAccessMethod(line.Method) ||
 		len(line.Path) == 0 || len(line.Path) > maxAccessPath || !utf8.ValidString(line.Path) ||
-		!strings.HasPrefix(line.Path, "/") || strings.IndexFunc(line.Path, isAccessControl) >= 0 ||
+		!strings.HasPrefix(line.Path, "/") || strings.ContainsAny(line.Path, "?#") || strings.IndexFunc(line.Path, isAccessControl) >= 0 ||
 		len(line.ProtoReflect().GetUnknown()) != 0 {
 		return false
 	}
@@ -266,11 +266,23 @@ func uploadAccessOnce(ctx context.Context, client control.MachineControlClient, 
 	if len(pending) == 0 {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	stream, err := client.ReportCDNAccess(ctx)
 	if err != nil {
 		return err
 	}
-	for _, batch := range pending {
+	var readErr error
+	for _, name := range pending {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		batch, err := queue.load(name)
+		if err != nil {
+			// Keep the unreadable file for diagnosis and drain healthy ones.
+			readErr = err
+			continue
+		}
 		if err = stream.Send(batch); err != nil {
 			if errors.Is(err, io.EOF) {
 				_, err = stream.Recv()
@@ -289,5 +301,5 @@ func uploadAccessOnce(ctx context.Context, client control.MachineControlClient, 
 		}
 	}
 	_ = stream.CloseSend()
-	return nil
+	return readErr
 }
