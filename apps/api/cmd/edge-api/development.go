@@ -20,6 +20,7 @@ import (
 	"edge.local/platform/apps/api/internal/commerce"
 	"edge.local/platform/apps/api/internal/fleet"
 	"edge.local/platform/apps/api/internal/identity"
+	"edge.local/platform/apps/api/internal/migrations"
 	"github.com/go-sql-driver/mysql"
 )
 
@@ -98,6 +99,15 @@ func runDevelopment(ctx context.Context, args []string) error {
 	}
 	if len(args) != 1 || (args[0] != "dev" && args[0] != "dev-ha") {
 		return errors.New("invalid development invocation")
+	}
+	// Only the parent initializes the disposable database. Both child
+	// replicas then exercise exactly the schema installed by edge-api migrate.
+	if err = migrations.Apply(ctx, db, "db/schema.sql"); err != nil {
+		return fmt.Errorf("migrate development database: %w", err)
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO forward_control(id,http_port,socks_port) VALUES (1,?,?)",
+		os.Getenv("EDGE_FORWARD_HTTP_PORT"), os.Getenv("EDGE_FORWARD_SOCKS_PORT")); err != nil {
+		return fmt.Errorf("configure development ports: %w", err)
 	}
 	if err = seedDevelopment(ctx, db, dir); err != nil {
 		return err

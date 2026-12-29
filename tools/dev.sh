@@ -66,8 +66,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
     -out "$dir/cert.pem" -keyout "$dir/key.pem" 2>/dev/null
 "${client[@]}" -e "CREATE DATABASE $EDGE_DEV_DB"
 created=yes
-"${client[@]}" "$EDGE_DEV_DB" < db/schema.sql
-"${client[@]}" "$EDGE_DEV_DB" -e "INSERT INTO forward_control(id,http_port,socks_port) VALUES (1,$forward_http,$forward_socks)"
+export EDGE_FORWARD_HTTP_PORT="$forward_http" EDGE_FORWARD_SOCKS_PORT="$forward_socks"
 if [[ -z "${EDGE_CONTROL_SECRET:-}" ]]; then
     EDGE_CONTROL_SECRET="$(openssl rand -base64 48 | tr '+/' '-_' | tr -d '\n')"
     export EDGE_CONTROL_SECRET
