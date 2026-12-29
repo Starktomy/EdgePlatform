@@ -6,6 +6,7 @@ import OrderTable from '../../../packages/ui/OrderTable.vue'
 import Machines from './Machines.vue'
 import CDNAdmin from './CDNAdmin.vue'
 import RoutingAdmin from './RoutingAdmin.vue'
+import CatalogAdmin from './CatalogAdmin.vue'
 import FinanceAdmin from './FinanceAdmin.vue'
 import Publications from './Publications.vue'
 import CustomerAdmin from './CustomerAdmin.vue'
@@ -16,7 +17,7 @@ import { type Order } from '../../../packages/ui/format'
 import { collection } from '../../../packages/ui/pager'
 
 type Profile = { email: string; csrf_token: string; session_id: string; roles: string[] }
-type RoleView = 'machine' | 'cdn' | 'network' | 'finance' | 'support' | 'customers' | 'publications'
+type RoleView = 'machine' | 'cdn' | 'network' | 'finance' | 'catalog' | 'support' | 'customers' | 'publications'
 const profile = ref<Profile>()
 const view = ref<RoleView>()
 const canReadOrders = computed(() => profile.value?.roles.includes('finance'))
@@ -26,6 +27,7 @@ const views = computed<{ key: RoleView; label: string }[]>(() => {
   if (roles.includes('machine')) available.push({ key: 'machine', label: '边缘节点' })
   if (roles.includes('cdn')) available.push({ key: 'cdn', label: 'CDN 管理' })
   if (roles.includes('network')) available.push({ key: 'network', label: 'BGP 与 WireGuard' })
+  if (roles.includes('catalog')) available.push({ key: 'catalog', label: '商品与定价' })
   if (roles.includes('finance')) available.push({ key: 'finance', label: '财务订单' })
   if (roles.includes('customers')) available.push({ key: 'customers', label: '客户管理' })
   if (roles.includes('support') || roles.includes('ops')) {
@@ -162,6 +164,7 @@ async function logout() {
           <FinanceAdmin :csrf="profile.csrf_token" @expired="expired"/>
         </template>
       </template>
+      <CatalogAdmin v-else-if="view === 'catalog'" :csrf="profile.csrf_token" @expired="expired"/>
       <Publications v-else-if="view === 'publications'" :csrf="profile.csrf_token" @expired="expired"/>
       <CustomerAdmin v-else-if="view === 'customers'" :csrf="profile.csrf_token" @expired="expired"/>
       <SupportTickets v-else-if="view === 'support'" :csrf="profile.csrf_token" @expired="expired"/>

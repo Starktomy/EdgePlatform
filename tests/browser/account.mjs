@@ -4,6 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 
 export async function exerciseAccount({ customer, browser, portal, user, credentials, click, code, capture }) {
   const password = randomBytes(16).toString('hex')
+  await customer.bringToFront()
   await click(customer, '忘记密码')
   await credentials(customer, user, password)
   await click(customer, '获取验证码')
@@ -26,6 +27,7 @@ export async function exerciseAccount({ customer, browser, portal, user, credent
     await credentials(other, user, password)
     await click(other, '登录')
     await other.getByRole('button', { name: '账户安全' }).waitFor()
+    await customer.bringToFront()
     await click(customer, '账户安全')
     await customer.getByText('当前会话').waitFor()
     await customer.getByLabel('显示名称').fill('Test Customer')
@@ -51,6 +53,7 @@ export async function exerciseAccount({ customer, browser, portal, user, credent
   await credentials(customer, user, next)
   await click(customer, '登录')
   for (const [action, label] of [['enable', '开启'], ['disable', '关闭']]) {
+    await customer.bringToFront()
     await click(customer, '账户安全')
     const factor = customer.getByRole('region', { name: '登录二次验证' })
     await click(factor, label + '二次验证')

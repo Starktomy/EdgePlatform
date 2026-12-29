@@ -17,6 +17,7 @@ type Contract = {
   project_id: string
   order_id: string
   plan_version: string
+  plan_name?: string
   state: string
   expires_at?: string
   auto_renew: boolean
@@ -458,7 +459,7 @@ async function disableAutoRenew(contract: Contract) {
       <tbody>
         <tr v-for="contract in contracts.items" :key="contract.id">
           <td data-label="套餐与合同编号">
-            <div>{{ planNames[contract.plan_version] ?? contract.plan_version }}<br><code>{{ contract.id }}</code></div>
+            <div>{{ contract.plan_name ?? planNames[contract.plan_version] ?? contract.plan_version }}<br><code>{{ contract.id }}</code></div>
           </td>
           <td data-label="项目与关联订单">
             <div>{{ projectNames[contract.project_id] ?? contract.project_id }}<br><code>{{ contract.order_id }}</code></div>

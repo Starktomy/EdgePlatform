@@ -9,7 +9,7 @@ import { money } from '../../../packages/ui/format'
 type Scope = { id: string; name: string }
 type Organization = Scope & { role_key: string }
 type Price = { id: string; period_key: string; currency: string; amount_minor: string }
-type Plan = Scope & { products: string[]; prices: Price[] }
+type Plan = Scope & { summary?: string; products: string[]; prices: Price[] }
 type Quote = { id: string; currency: string; amount_minor: string; expires_at: string; breakdown: string[] }
 const periods: Record<string, string> = { month: '月', quarter: '季度', year: '年', once: '次' }
 const categories: Record<string, string> = { subscription: '订阅', forward: '正向代理', cdn: '内容分发' }
@@ -23,7 +23,7 @@ const projects = ref<Scope[]>([])
 const projectNames = computed(() => Object.fromEntries(projects.value.map(p => [p.id, p.name])))
 const org = ref('')
 const project = ref('')
-const offers = ref<{ name: string; category: string; price: Price }[]>([])
+const offers = ref<{ name: string; summary?: string; category: string; price: Price }[]>([])
 const priceID = ref('')
 const quantity = ref(1)
 const offer = computed(() => offers.value.find(v => v.price.id === priceID.value))
@@ -57,7 +57,7 @@ async function init() {
     organizations.value = orgs
     planNames.value = Object.fromEntries(plans.map(p => [p.id, p.name]))
     offers.value = plans.flatMap(plan => plan.prices.map(price => ({
-      name: plan.name, category: plan.products.map(p => categories[p] ?? p).join(' · '), price
+      name: plan.name, summary: plan.summary, category: plan.products.map(p => categories[p] ?? p).join(' · '), price
     })))
     priceID.value = offers.value[0]?.price.id ?? ''
     org.value = orgs[0]?.id ?? ''
@@ -150,13 +150,14 @@ async function submit() {
       <p v-if="!offers.length" class="empty">暂无在售套餐。</p>
       <form v-else @submit.prevent="submit">
         <div class="offers" role="radiogroup" aria-label="服务套餐">
-          <label v-for="{ name, category, price } in offers" :key="price.id"
+          <label v-for="{ name, summary, category, price } in offers" :key="price.id"
             class="offer panel" :class="{ selected: priceID === price.id }">
             <span class="row between">
               <span class="category">{{ category }}</span>
               <input v-model="priceID" type="radio" name="price" :value="price.id" :disabled="busy"/>
             </span>
             <strong>{{ name }}</strong>
+            <span v-if="summary" class="muted">{{ summary }}</span>
             <span class="muted"><b>{{ money(price.amount_minor, price.currency) }}</b> / {{ periods[price.period_key] ?? price.period_key }}</span>
           </label>
         </div>

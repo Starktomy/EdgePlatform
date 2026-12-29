@@ -35,6 +35,7 @@ export async function exercisePublications({ browser, employee, customer, portal
   await history.getByText('开始使用新版', { exact: true }).waitFor()
   await capture(employee, 'EdgePublications')
 
+  await customer.bringToFront()
   await click(customer, '消息与帮助')
   const inbox = customer.getByRole('region', { name: '消息中心' })
   await inbox.getByText('账户专属消息').waitFor()
@@ -58,14 +59,17 @@ export async function exercisePublications({ browser, employee, customer, portal
     await guest.getByText(text, { exact: true }).waitFor()
     assert.equal(await guest.locator('details strong').count(), 0)
     assert.equal(await guest.getByText('账户专属消息').count(), 0)
+    await employee.bringToFront()
     await click(history, '撤回')
     await click(history, '确认撤回')
     await employee.getByText('内容已撤回。').waitFor()
+    await guest.bringToFront()
     await click(guest, '刷新文章')
     await guest.getByText('暂无文章').waitFor()
   } finally {
     await guest.close()
   }
+  await employee.bringToFront()
   await click(employee, '退出登录')
   await employee.getByText('员工登录', { exact: true }).waitFor()
   console.log('OK  Chromium public knowledge, revision, withdrawal, literal markup, private inbox and preferences')

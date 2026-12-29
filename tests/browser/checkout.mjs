@@ -8,6 +8,7 @@ import { exerciseSubscriptions } from './subscription.mjs'
 import { exerciseMachines } from './machines.mjs'
 import { exerciseAccount, exerciseCustomers } from './account.mjs'
 import { exercisePublications } from './publications.mjs'
+import { exerciseCatalog } from './catalog.mjs'
 
 const read = name => readFileSync(join(process.argv[2], name), 'utf8').trim()
 const [, portal, consoleURL] = read('api.log').match(
@@ -38,6 +39,7 @@ try {
   }
   const click = (page, name) => page.getByRole('button', { name, exact: true }).click()
   async function credentials(page, email, password) {
+    await page.bringToFront()
     await page.locator('input[name=email]').fill(email)
     await page.locator('input[name=password]').fill(password)
   }
@@ -178,6 +180,7 @@ try {
   await capture(employee, 'EdgeConsole')
   await click(employee, '退出登录')
   await employee.getByText('员工登录', { exact: true }).waitFor()
+  await exerciseCatalog({ employee, customer, credentials, click, read, code, capture })
   await buyForward(customer, click)
   await exerciseSubscriptions(customer, click, capture)
   await exerciseMachines({ open, consoleURL, credentials, click, read, capture, code, customer })
