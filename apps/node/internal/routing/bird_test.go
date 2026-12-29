@@ -167,3 +167,23 @@ func TestRenderRPKIAndECMPAreExplicit(t *testing.T) {
 		}
 	}
 }
+
+func TestBFDRecoveryOnlyTunesInternalSessions(t *testing.T) {
+	cfg := Config{RouterID: netip.MustParseAddr("192.0.2.1"), LocalASN: 64512, FibMode: "full"}
+	for _, tc := range []struct {
+		asn  uint32
+		bfd  bool
+		fast bool
+	}{{64512, true, true}, {64512, false, false}, {64513, true, false}} {
+		cfg.Peers = []Peer{{LocalIP: cfg.RouterID, RemoteIP: netip.MustParseAddr("192.0.2.2"), RemoteASN: tc.asn, BFD: tc.bfd, MaxPrefixes: 8, Multihop: 1}}
+		data, err := Render(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, option := range []string{"error wait time 1, 5;", "connect delay time 1;", "connect retry time 5;"} {
+			if strings.Contains(string(data), option) != tc.fast {
+				t.Fatalf("unexpected %s for %+v", option, tc)
+			}
+		}
+	}
+}

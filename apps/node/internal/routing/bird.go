@@ -131,6 +131,13 @@ func render(cfg Config, site []byte) ([]byte, error) {
 		}
 		if peer.BFD {
 			fmt.Fprintln(&out, "  bfd on;")
+			if peer.RemoteASN == cfg.LocalASN {
+				// Bound the recovery delay for private links after BFD fires.
+				// Keep the normal error backoff toward external providers.
+				fmt.Fprintln(&out, "  connect delay time 1;")
+				fmt.Fprintln(&out, "  connect retry time 5;")
+				fmt.Fprintln(&out, "  error wait time 1, 5;")
+			}
 		}
 		if len(site) > 0 && peer.RemoteASN != cfg.LocalASN && peer.ImportFullTable {
 			fmt.Fprintln(&out, "  enforce first as on;")
