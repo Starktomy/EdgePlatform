@@ -3,16 +3,17 @@ package commerce
 import "context"
 
 type ForwardLogin struct {
-	ID            string   `json:"id"`
-	EntitlementID string   `json:"entitlement_id"`
-	Username      string   `json:"username"`
-	Protocols     []string `json:"protocols"`
-	Region        string   `json:"region"`
-	State         string   `json:"state"`
-	Generation    string   `json:"generation"`
-	ExpiresAt     string   `json:"expires_at"`
-	HTTPAddress   string   `json:"http_address"`
-	SOCKS5Address string   `json:"socks5_address"`
+	ID              string   `json:"id"`
+	EntitlementID   string   `json:"entitlement_id"`
+	Username        string   `json:"username"`
+	Protocols       []string `json:"protocols"`
+	Region          string   `json:"region"`
+	State           string   `json:"state"`
+	Generation      string   `json:"generation"`
+	ExpiresAt       string   `json:"expires_at"`
+	FollowsContract bool     `json:"follows_contract"`
+	HTTPAddress     string   `json:"http_address"`
+	SOCKS5Address   string   `json:"socks5_address"`
 }
 
 // Read the newest credential generation and its deployment state from the
@@ -26,7 +27,7 @@ func (s *Service) ForwardLoginsPage(ctx context.Context, actor, project, after s
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(p.id)),LOWER(HEX(p.entitlement_id)),p.login_key,v.generation,
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(p.id)),LOWER(HEX(p.entitlement_id)),p.login_key,v.generation,p.follows_contract,
  DATE_FORMAT(LEAST(v.valid_until,COALESCE(c.valid_until,v.valid_until)),'%Y-%m-%dT%H:%i:%s.%fZ'),
  CONCAT('127.0.0.1:',f.http_port),CONCAT('127.0.0.1:',f.socks_port),
  CASE WHEN v.revoked_at IS NOT NULL OR e.state='revoked' THEN 'revoked'
@@ -49,6 +50,6 @@ func (s *Service) ForwardLoginsPage(ctx context.Context, actor, project, after s
 	return collectRows(rows, err, func(v *ForwardLogin) []any {
 		v.Protocols = []string{"http", "socks5"}
 		v.Region = "local"
-		return []any{&v.ID, &v.EntitlementID, &v.Username, &v.Generation, &v.ExpiresAt, &v.HTTPAddress, &v.SOCKS5Address, &v.State}
+		return []any{&v.ID, &v.EntitlementID, &v.Username, &v.Generation, &v.FollowsContract, &v.ExpiresAt, &v.HTTPAddress, &v.SOCKS5Address, &v.State}
 	})
 }

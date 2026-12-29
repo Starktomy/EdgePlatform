@@ -20,8 +20,8 @@ const pendingPayment = ` FROM event_outbox WHERE destination='fulfillment' AND e
  AND (claim_until IS NULL OR claim_until<=UTC_TIMESTAMP(6))`
 
 // FulfillNext processes at most one local order.paid event. The bool indicates
-// whether a row was claimed, even if processing failed. This simulation only
-// grants database entitlements. It neither schedules nor contacts any device.
+// whether a row was claimed, even if processing failed. Renewals update the
+// desired proxy revisions transactionally. Devices are never contacted here.
 func (s *Service) FulfillNext(ctx context.Context) (bool, error) {
 	// Avoid opening and rolling back transactions four times per second on
 	// each idle replica. The claim below still rechecks eligibility under lock.
@@ -267,6 +267,9 @@ func (ev paidEvent) deliverRenewals(ctx context.Context, tx *sql.Tx, project, or
  after_digest=UNHEX(SHA2(CONCAT('renewed/',LOWER(HEX(id))),256)) WHERE id=?`, item.extension, item.change); err != nil {
 			return err
 		}
+	}
+	if err := syncProxyTerms(ctx, tx, order); err != nil {
+		return err
 	}
 	result, err = tx.ExecContext(ctx, `UPDATE orders SET state='completed'
  WHERE project_id=UNHEX(?) AND id=UNHEX(?) AND state='fulfilling'`, project, order)

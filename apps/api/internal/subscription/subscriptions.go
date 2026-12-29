@@ -8,6 +8,8 @@ import (
 	"errors"
 	"strconv"
 	"time"
+
+	"edge.local/platform/apps/api/internal/proxycontrol"
 )
 
 func encodeID(value string) []byte {
@@ -85,9 +87,9 @@ func (s *Service) CreateSubscription(ctx context.Context, actor, project, key st
 		return Issued{}, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO proxy_principals
- (id,project_id,entitlement_id,kind,realm_id,login_key,policy,label,format_key)
- VALUES(UNHEX(?),UNHEX(?),UNHEX(?),'subscription',UNHEX(?),NULL,'{}',?,?)`,
-		principal, project, input.EntitlementID, SubscriptionRealmID, input.Name, input.Format)
+ (id,project_id,entitlement_id,kind,realm_id,login_key,policy,label,format_key,follows_contract)
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),'subscription',UNHEX(?),NULL,'{}',?,?,?)`,
+		principal, project, input.EntitlementID, SubscriptionRealmID, input.Name, input.Format, input.ExpiresAt == nil)
 	if err != nil {
 		if isDuplicate(err) {
 			return Issued{}, ErrConflict
@@ -110,7 +112,7 @@ func (s *Service) CreateSubscription(ctx context.Context, actor, project, key st
 		}
 		return Issued{}, err
 	}
-	if err := invalidateSingboxEntitlement(ctx, tx, input.EntitlementID); err != nil {
+	if err := proxycontrol.RefreshEntitlementTx(ctx, tx, input.EntitlementID); err != nil {
 		return Issued{}, err
 	}
 	if err := saveIdempotency(ctx, tx, actor, project, "subscription.create", key, digest, encodeID(principal)); err != nil {
@@ -132,12 +134,12 @@ func (s *Service) loadSubscriptionStatus(ctx context.Context, tx *sql.Tx, id, pr
 	var entitlementState, contractState string
 	var contractActive bool
 	err := tx.QueryRowContext(ctx, `SELECT p.label,p.format_key,LOWER(HEX(p.entitlement_id)),
- e.state,c.state,c.valid_until>UTC_TIMESTAMP(6)
+ e.state,c.state,c.valid_until>UTC_TIMESTAMP(6),p.follows_contract
  FROM proxy_principals p
  JOIN entitlements e ON e.id=p.entitlement_id AND e.project_id=p.project_id AND e.kind='subscription'
  JOIN contracts c ON c.id=e.contract_id AND c.project_id=e.project_id
  WHERE p.id=UNHEX(?) AND p.project_id=UNHEX(?) AND p.kind='subscription'`, id, project).
-		Scan(&item.Name, &item.Format, &entitlement, &entitlementState, &contractState, &contractActive)
+		Scan(&item.Name, &item.Format, &entitlement, &entitlementState, &contractState, &contractActive, &item.FollowsContract)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Subscription{}, ErrNotFound
 	}
@@ -338,7 +340,7 @@ func (s *Service) RotateSubscription(ctx context.Context, actor, project, key, i
 		return Issued{}, err
 	}
 	if rotateIdentity {
-		if err := invalidateSingboxEntitlement(ctx, tx, entitlement); err != nil {
+		if err := proxycontrol.RefreshEntitlementTx(ctx, tx, entitlement); err != nil {
 			return Issued{}, err
 		}
 	}
@@ -421,7 +423,7 @@ func (s *Service) RevokeSubscription(ctx context.Context, actor, project, key, i
  WHERE principal_id=UNHEX(?) AND revoked_at IS NULL`, id); err != nil {
 		return err
 	}
-	if err := invalidateSingboxEntitlement(ctx, tx, entitlement); err != nil {
+	if err := proxycontrol.RefreshEntitlementTx(ctx, tx, entitlement); err != nil {
 		return err
 	}
 	if err := saveIdempotency(ctx, tx, actor, project, "subscription.revoke", key, digest, encodeID(id)); err != nil {

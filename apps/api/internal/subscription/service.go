@@ -56,6 +56,7 @@ type Subscription struct {
 	State                string `json:"state"`
 	CredentialGeneration string `json:"credential_generation"`
 	ReadyEndpoints       int    `json:"ready_endpoints"`
+	FollowsContract      bool   `json:"follows_contract"`
 }
 
 type CreateInput struct {
@@ -193,60 +194,6 @@ func contractUntil(ctx context.Context, tx *sql.Tx, entitlement, project string,
 		return 0, ErrExpired
 	}
 	return until, nil
-}
-
-// invalidateSingboxEntitlement advances affected machine releases so a newly
-// created, rotated, or revoked subscription is compiled on the next control
-// poll. The assignment version moves with the control version, preventing the
-// subscription renderer from advertising a plan the worker has not confirmed.
-func invalidateSingboxEntitlement(ctx context.Context, tx *sql.Tx, entitlement string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT sc.machine_id
- FROM singbox_controls sc
- JOIN proxy_endpoint_placements pl ON pl.machine_id=sc.machine_id AND pl.enabled=TRUE
- JOIN proxy_group_members gm ON gm.endpoint_id=pl.endpoint_id
- JOIN proxy_group_rights gr ON gr.group_id=gm.group_id
- WHERE gr.entitlement_id=UNHEX(?) ORDER BY sc.machine_id FOR UPDATE`, entitlement)
-	if err != nil {
-		return err
-	}
-	var machines [][]byte
-	for rows.Next() {
-		var machine []byte
-		if err := rows.Scan(&machine); err != nil {
-			rows.Close()
-			return err
-		}
-		machines = append(machines, append([]byte(nil), machine...))
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, machine := range machines {
-		var revision uint64
-		if err := tx.QueryRowContext(ctx, `SELECT revision FROM singbox_controls
- WHERE machine_id=? FOR UPDATE`, machine).Scan(&revision); errors.Is(err, sql.ErrNoRows) {
-			continue
-		} else if err != nil {
-			return err
-		}
-		if revision == ^uint64(0) {
-			return ErrConflict
-		}
-		revision++
-		if _, err := tx.ExecContext(ctx, `UPDATE singbox_controls SET revision=?,updated_at=UTC_TIMESTAMP(6)
- WHERE machine_id=?`, revision, machine); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE assignments
- SET desired_rev=?,state=IF(active_rev=0,'preparing',IF(state='failed','preparing','degraded'))
- WHERE id=? AND machine_id=? AND module=4 AND retired_at IS NULL`, revision, machine, machine); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (s *Service) ensureRealm(ctx context.Context, tx *sql.Tx) error {

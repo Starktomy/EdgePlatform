@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"net/netip"
+
+	"edge.local/platform/apps/api/internal/proxycontrol"
 )
 
 type EgressPool struct {
@@ -297,7 +299,7 @@ func (s *Service) SelectEgressPool(ctx context.Context, actor, key, machine, mem
 		if _, err = tx.ExecContext(ctx, `UPDATE forward_control SET revision=revision+1,ready_until=NULL WHERE machine_id=UNHEX(?)`, machine); err != nil {
 			return "", err
 		}
-		if err = invalidateSubscriptionMachine(ctx, tx, mustDecode(machine)); err != nil {
+		if err = proxycontrol.RefreshSubscriptionMachineTx(ctx, tx, mustDecode(machine)); err != nil {
 			return "", err
 		}
 		return machine, nil

@@ -91,10 +91,11 @@ type CreateGroupInput struct {
 }
 
 type GroupRightRecord struct {
-	ID            string    `json:"id"`
-	EntitlementID string    `json:"entitlement_id"`
-	GroupID       string    `json:"group_id"`
-	ValidUntil    time.Time `json:"valid_until"`
+	ID              string    `json:"id"`
+	EntitlementID   string    `json:"entitlement_id"`
+	GroupID         string    `json:"group_id"`
+	ValidUntil      time.Time `json:"valid_until"`
+	FollowsContract bool      `json:"follows_contract"`
 }
 
 type GrantRightInput struct {
@@ -957,7 +958,13 @@ func (s *Service) GrantRight(ctx context.Context, actor, entitlementID, key stri
 			return GroupRightRecord{}, ErrInvalid
 		}
 	}
-	digest, err := digestJSON("proxy.entitlement.grant", entitlementID, input.GroupID, untilMs)
+	// The default term follows renewals. Its idempotency key is independent
+	// of the end date at the time of a retry.
+	requestedUntil := int64(0)
+	if input.ValidUntil != nil {
+		requestedUntil = untilMs
+	}
+	digest, err := digestJSON("proxy.entitlement.grant", entitlementID, input.GroupID, requestedUntil)
 	if err != nil {
 		return GroupRightRecord{}, err
 	}
@@ -979,8 +986,8 @@ func (s *Service) GrantRight(ctx context.Context, actor, entitlementID, key stri
 	if err != nil {
 		return GroupRightRecord{}, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO proxy_group_rights(id,entitlement_id,group_id,valid_until)
- VALUES(UNHEX(?),UNHEX(?),UNHEX(?),?)`, rightID, entitlementID, input.GroupID, time.UnixMilli(untilMs).UTC())
+	_, err = tx.ExecContext(ctx, `INSERT INTO proxy_group_rights(id,entitlement_id,group_id,valid_until,follows_contract)
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),?,?)`, rightID, entitlementID, input.GroupID, time.UnixMilli(untilMs).UTC(), input.ValidUntil == nil)
 	if isDuplicate(err) {
 		return GroupRightRecord{}, ErrConflict
 	}
@@ -1006,69 +1013,13 @@ func (s *Service) GrantRight(ctx context.Context, actor, entitlementID, key stri
 	return record, nil
 }
 
-func invalidateGroupMachinesTx(ctx context.Context, tx *sql.Tx, groupID string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT sc.machine_id
- FROM singbox_controls sc
- JOIN proxy_endpoint_placements pl ON pl.machine_id=sc.machine_id AND pl.enabled=TRUE
- JOIN proxy_group_members gm ON gm.endpoint_id=pl.endpoint_id
- WHERE gm.group_id=UNHEX(?) ORDER BY sc.machine_id FOR UPDATE`, groupID)
-	if err != nil {
-		return err
-	}
-	var machines [][]byte
-	for rows.Next() {
-		var machine []byte
-		if err := rows.Scan(&machine); err != nil {
-			rows.Close()
-			return err
-		}
-		machines = append(machines, append([]byte(nil), machine...))
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, machine := range machines {
-		if err := invalidateSubscriptionMachine(ctx, tx, machine); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func invalidateSubscriptionMachine(ctx context.Context, tx *sql.Tx, machine []byte) error {
-	var revision uint64
-	if err := tx.QueryRowContext(ctx, `SELECT revision FROM singbox_controls
- WHERE machine_id=? FOR UPDATE`, machine).Scan(&revision); errors.Is(err, sql.ErrNoRows) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	if revision == ^uint64(0) {
-		return ErrConflict
-	}
-	revision++
-	if _, err := tx.ExecContext(ctx, `UPDATE singbox_controls SET revision=?,updated_at=UTC_TIMESTAMP(6)
- WHERE machine_id=?`, revision, machine); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE assignments
- SET desired_rev=?,state=IF(active_rev=0,'preparing',IF(state='failed','preparing','degraded'))
- WHERE id=? AND machine_id=? AND module=4 AND retired_at IS NULL`, revision, machine, machine); err != nil {
-		return err
-	}
-	return nil
-}
-
 func loadGroupRightTx(ctx context.Context, tx *sql.Tx, rightID string) (GroupRightRecord, error) {
 	var record GroupRightRecord
 	var untilMs int64
 	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(entitlement_id)),LOWER(HEX(group_id)),
- TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',valid_until) DIV 1000
+ TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',valid_until) DIV 1000,follows_contract
  FROM proxy_group_rights WHERE id=UNHEX(?)`, rightID).
-		Scan(&record.ID, &record.EntitlementID, &record.GroupID, &untilMs)
+		Scan(&record.ID, &record.EntitlementID, &record.GroupID, &untilMs, &record.FollowsContract)
 	if errors.Is(err, sql.ErrNoRows) {
 		return GroupRightRecord{}, ErrNotFound
 	}

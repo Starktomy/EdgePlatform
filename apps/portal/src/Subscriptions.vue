@@ -12,6 +12,7 @@ type Subscription = {
   state?: 'active' | 'pending' | 'expired' | 'revoked'
   credential_generation?: string
   ready_endpoints?: number
+  follows_contract?: boolean
 }
 type Issued = { id: string; value: string; expires_at?: string }
 type IssuedLink = { id: string; name: string; link: string; expiresAt?: string }
@@ -338,7 +339,7 @@ onScopeDispose(() => {
         <button type="submit" :disabled="busy || !selectedEntitlement || !name.trim()">创建订阅</button>
       </div>
       <p id="subscription-expiry-hint" class="muted">
-        客户端格式固定为 sing-box。留空时沿用权益到期时间；不能晚于所选权益到期时间。
+        客户端格式固定为 sing-box。留空时随合同付费续费调整。指定时间后保持固定期限，不能晚于所选权益到期时间。
       </p>
     </form>
     <p v-else-if="!loading && !readError && !availableRights.length" class="empty">
@@ -365,7 +366,7 @@ onScopeDispose(() => {
             </td>
             <td data-label="身份版本">v{{ item.credential_generation || '—' }}</td>
             <td data-label="可用线路">{{ item.ready_endpoints ?? 0 }} 条</td>
-            <td data-label="到期时间">{{ localTime(item.expires_at ?? null) }}</td>
+            <td data-label="到期时间"><div>{{ localTime(item.expires_at ?? null) }}<small v-if="item.follows_contract">随合同续费</small></div></td>
             <td data-label="操作">
               <div v-if="item.state === 'active'" class="row actions">
                 <button class="quiet" type="button" :disabled="busy || !!readError" @click="ask('rotate-token', item)">换链接</button>

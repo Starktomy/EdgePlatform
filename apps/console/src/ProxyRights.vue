@@ -6,7 +6,7 @@ import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
 import { proxyActions, proxyBase, proxyOptions, type ProxyGroup } from './proxy'
 
 type Entitlement = { id: string; project_id: string; organization_id: string; product: string; valid_until: string }
-type Right = { id: string; group_id: string; valid_until: string }
+type Right = { id: string; group_id: string; valid_until: string; follows_contract: boolean }
 
 const props = defineProps<{ csrf: string }>()
 const emit = defineEmits<{ expired: [] }>()
@@ -108,13 +108,13 @@ function submit() {
         <option value="" disabled>选择线路组</option>
         <option v-for="g in available" :value="g.id" :key="g.id">{{ groupName(g.id) }} · {{ g.endpoint_ids.length }} 个入口</option>
       </select></label>
-      <label>截止时间（本地时间，可留空）<input type="datetime-local" v-model="until" :disabled="locked"/></label>
+      <label>指定截止时间（本地时间）<input type="datetime-local" v-model="until" :disabled="locked"/></label>
       <button :disabled="locked || !group">添加授权</button>
     </form>
     <p v-if="!groups.length" class="muted">请在订阅线路页创建线路组。</p>
-    <p v-else-if="available.length" class="muted">留空时授权至本期合同结束，续费后请核对授权期限。</p>
+    <p v-else-if="available.length" class="muted">留空时随合同付费续费及对应续费退款调整。填写时间后保持该截止时间。</p>
     <article class="row between" v-for="r in rights" :key="r.id">
-      <div><b>{{ groupName(r.group_id) }}</b><p class="muted">授权至 {{ localTime(r.valid_until) }}</p></div>
+      <div><b>{{ groupName(r.group_id) }}</b><p class="muted">授权至 {{ localTime(r.valid_until) }} · {{ r.follows_contract ? '随合同调整' : '固定期限' }}</p></div>
       <button class="quiet" :disabled="locked" @click="review(r)">撤销授权</button>
     </article>
   </section>
@@ -135,7 +135,8 @@ function submit() {
       <p>{{ selected.product }} · {{ groupName(withdrawal?.group_id ?? group) }}</p>
       <p class="muted">权益 <code>{{ selected.id }}</code></p>
       <p v-if="withdrawal">客户订阅将移除此线路组。节点收到新版本后停止对应授权，其他线路组的授权仍有效。</p>
-      <p v-else>授权至 {{ localTime(until || selected.valid_until) }}</p>
+      <p v-else-if="until">固定授权至 {{ localTime(until) }}</p>
+      <p v-else>随合同付费续费和对应续费退款调整，当前至 {{ localTime(selected.valid_until) }}</p>
       <p role="alert" v-if="error" class="error">{{ error }}</p>
       <div class="row between">
         <button class="quiet" :disabled="busy" @click="close">取消</button>

@@ -32,6 +32,7 @@ import (
 	"edge.local/platform/apps/api/internal/identity"
 	"edge.local/platform/apps/api/internal/metering"
 	"edge.local/platform/apps/api/internal/provision"
+	"edge.local/platform/apps/api/internal/proxycontrol"
 	"edge.local/platform/apps/api/internal/routing"
 	"edge.local/platform/apps/api/internal/strictjson"
 	"edge.local/platform/apps/api/internal/subscription"
@@ -432,7 +433,7 @@ func classify(err error) problem {
 		return problem{409, "linked_rollback_required", "回滚涉及 WireGuard 链路，请创建双端草案并重新审批"}
 	case errors.Is(err, cdn.ErrConflict), errors.Is(err, routing.ErrConflict):
 		return problem{409, "conflict", "记录已存在或请求冲突"}
-	case errors.Is(err, subscription.ErrConflict), errors.Is(err, provision.ErrConflict), errors.Is(err, tenancy.ErrConflict), errors.Is(err, support.ErrConflict):
+	case errors.Is(err, proxycontrol.ErrRevisionExhausted), errors.Is(err, subscription.ErrConflict), errors.Is(err, provision.ErrConflict), errors.Is(err, tenancy.ErrConflict), errors.Is(err, support.ErrConflict):
 		return problem{409, "conflict", "记录已存在或请求冲突"}
 	case errors.Is(err, subscription.ErrExpired):
 		return problem{410, "subscription_expired", "订阅已过期"}

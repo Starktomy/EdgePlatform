@@ -20106,12 +20106,17 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 1000000
+          },
+          "follows_contract": {
+            "type": "boolean",
+            "description": "生效期间随合同续费和续费退款调整截止时间。"
           }
         },
         "required": [
           "id",
           "name",
-          "format"
+          "format",
+          "follows_contract"
         ]
       },
       "ProxyLogin": {
@@ -20166,6 +20171,10 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 256
+          },
+          "follows_contract": {
+            "type": "boolean",
+            "description": "生效期间随合同续费和续费退款调整截止时间。"
           }
         },
         "required": [
@@ -20177,7 +20186,8 @@
           "entitlement_id",
           "generation",
           "http_address",
-          "socks5_address"
+          "socks5_address",
+          "follows_contract"
         ]
       },
       "SessionView": {
@@ -27989,13 +27999,18 @@
           "valid_until": {
             "type": "string",
             "format": "date-time"
+          },
+          "follows_contract": {
+            "type": "boolean",
+            "description": "生效期间随合同续费和续费退款调整截止时间。"
           }
         },
         "required": [
           "id",
           "entitlement_id",
           "group_id",
-          "valid_until"
+          "valid_until",
+          "follows_contract"
         ],
         "additionalProperties": false
       },

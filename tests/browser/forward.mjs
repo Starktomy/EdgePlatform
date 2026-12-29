@@ -38,6 +38,7 @@ export async function exerciseForward(customer, click, capture) {
   await checkPassword()
   await row.getByText('密码版本 1', { exact: true }).waitFor()
   await row.getByText('可用', { exact: true }).waitFor({ timeout: 30000 })
+  await row.getByText('随合同续费', { exact: true }).waitFor()
   await row.getByText(/^HTTP 127\.0\.0\.1:\d+$/).waitFor()
   await row.getByText(/^SOCKS5 127\.0\.0\.1:\d+$/).waitFor()
   assert.equal(await region.locator('[name=proxy_username]').count(), 0)

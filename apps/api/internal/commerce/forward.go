@@ -255,7 +255,7 @@ func createPrincipal(ctx context.Context, tx *sql.Tx, id, project, entitlement, 
 		return err
 	}
 	// A revoked username remains reserved. A new account gets a new identity.
-	return forwardWrite(ctx, tx, `INSERT INTO proxy_principals(id,project_id,entitlement_id,kind,realm_id,login_key,policy)
- SELECT UNHEX(?),UNHEX(?),UNHEX(?),'forward',id,?,'{}' FROM proxy_realms
+	return forwardWrite(ctx, tx, `INSERT INTO proxy_principals(id,project_id,entitlement_id,kind,realm_id,login_key,policy,follows_contract)
+ SELECT UNHEX(?),UNHEX(?),UNHEX(?),'forward',id,?,'{}',TRUE FROM proxy_realms
  WHERE id=UNHEX(?) AND name='edge-local-forward'`, id, project, entitlement, username, ForwardRealmID)
 }

@@ -538,6 +538,9 @@ func settleRefundTx(ctx context.Context, tx *sql.Tx, submission refundSubmission
  SET c.state='cancelled' WHERE i.order_id=UNHEX(?) AND c.state IN ('active','suspended')`, orderID); err != nil {
 			return err
 		}
+		if err := syncProxyTerms(ctx, tx, orderID); err != nil {
+			return err
+		}
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO platform_audit
  (id,org_id,principal,action,resource_id,request_id,after_digest,recorded_at)

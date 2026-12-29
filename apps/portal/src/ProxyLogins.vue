@@ -11,6 +11,7 @@ type Login = {
   state: 'revoked' | 'expired' | 'offline' | 'pending' | 'active'
   generation: string
   expires_at: string
+  follows_contract: boolean
   http_address: string
   socks5_address: string
 }
@@ -191,7 +192,7 @@ function confirmRevoke() {
               <code>HTTP {{ login.http_address }}</code>
               <code>SOCKS5 {{ login.socks5_address }}</code>
             </div></td>
-            <td data-label="到期时间">{{ localTime(login.expires_at) }}</td>
+            <td data-label="到期时间"><div>{{ localTime(login.expires_at) }}<small v-if="login.follows_contract">随合同续费</small></div></td>
             <td data-label="操作">
               <div v-if="active(login)" class="row actions">
                 <button class="quiet" :disabled="saving || !!readError" @click="change('rotate', login)">换密</button>

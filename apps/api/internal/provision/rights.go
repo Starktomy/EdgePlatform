@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"edge.local/platform/apps/api/internal/proxycontrol"
 )
 
 // Operators can locate a subscription by its published identifiers without
@@ -57,7 +59,7 @@ func (s *Service) GroupRights(ctx context.Context, actor, entitlement, after str
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(r.id)),LOWER(HEX(r.group_id)),LEAST(r.valid_until,c.valid_until)
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(r.id)),LOWER(HEX(r.group_id)),LEAST(r.valid_until,c.valid_until),r.follows_contract
  FROM proxy_group_rights r JOIN entitlements e ON e.id=r.entitlement_id
  JOIN contracts c ON c.id=e.contract_id AND c.project_id=e.project_id
  WHERE e.id=UNHEX(?) AND e.kind='subscription' AND e.state='active' AND c.state='active'
@@ -70,7 +72,7 @@ func (s *Service) GroupRights(ctx context.Context, actor, entitlement, after str
 	out := make([]GroupRightRecord, 0, limit+1)
 	for rows.Next() {
 		r := GroupRightRecord{EntitlementID: entitlement}
-		if err = rows.Scan(&r.ID, &r.GroupID, &r.ValidUntil); err != nil {
+		if err = rows.Scan(&r.ID, &r.GroupID, &r.ValidUntil, &r.FollowsContract); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -115,5 +117,5 @@ func changeGroupAccess(ctx context.Context, tx *sql.Tx, entitlement, group strin
 	if _, err := tx.ExecContext(ctx, "UPDATE entitlements SET revision=revision+1 WHERE id=UNHEX(?)", entitlement); err != nil {
 		return err
 	}
-	return invalidateGroupMachinesTx(ctx, tx, group)
+	return proxycontrol.RefreshGroupTx(ctx, tx, group)
 }

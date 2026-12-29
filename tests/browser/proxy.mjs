@@ -73,6 +73,7 @@ async function exerciseLines({ page, customer, click, capture, port }) {
   await click(subscription, '创建订阅')
   await click(subscription, '我已保存')
   const userRow = subscription.locator('tbody tr').filter({ hasText: 'browser_lines' })
+  await userRow.getByText('随合同续费', { exact: true }).waitFor()
   await userRow.getByText('0 条', { exact: true }).waitFor()
 
   await page.bringToFront()
@@ -112,6 +113,7 @@ async function exerciseLines({ page, customer, click, capture, port }) {
   await click(rights, '添加授权')
   await click(dialog, '确认授权')
   await rights.getByRole('button', { name: '撤销授权' }).waitFor()
+  await rights.getByText(/随合同调整/).waitFor()
   await capture(page, 'EdgeProxyRights')
   await click(page, '订阅线路')
   await click(releases, '发布配置')
