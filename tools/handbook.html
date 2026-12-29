@@ -20,6 +20,7 @@ button,select,input{font:inherit;font-size:14px;border:1px solid #c5d3de;border-
 input{flex:1;min-width:150px}
 button,select,summary{cursor:pointer}
 h1,h2,h3{line-height:1.4;color:#102c48}
+article :is(h1,h2,h3,h4,h5,h6){scroll-margin-top:64px}
 h1{font-size:clamp(26px,3.5vw,40px);letter-spacing:-1px;margin:25px 0 21px}
 h2{font-size:22px;margin:40px 0 16px;padding-top:24px;border-top:1px solid #dbe5ed}
 h3{font-size:18px;margin:26px 0 14px}
@@ -70,13 +71,16 @@ const routes=Object.entries(api.paths).flatMap(([path,methods])=>Object.entries(
 for(const a of links)by('mobile').add(new Option(a.textContent,a.hash));
 by('mobile').onchange=()=>location.hash=by('mobile').value;
 function navigate(){
- let page=pages.find(p=>p.id===location.hash.slice(1))||pages[0];
+ let id=location.hash.slice(1);
+ try{id=decodeURIComponent(id)}catch{id=''}
+ const target=by(id),page=target?.closest('article')||pages[0];
  for(const p of pages)p.hidden=p!==page;
  for(const a of links)a.classList.toggle('active',a.hash==='#'+page.id);
  by('mobile').value='#'+page.id;
  const nav=document.querySelector('nav'),a=nav.querySelector('.active');
  if(a.offsetTop>nav.scrollTop+nav.clientHeight-50||a.offsetTop<nav.scrollTop)nav.scrollTop=Math.max(0,a.offsetTop-90);
- window.scrollTo(0,0);
+ if(target && target!==page && page.contains(target))target.scrollIntoView();
+ else window.scrollTo(0,0);
 }
 window.addEventListener('hashchange',navigate);
 navigate();

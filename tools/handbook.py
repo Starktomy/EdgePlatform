@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import markdown
+from markdown.extensions.toc import TocExtension, slugify_unicode
 
 root = Path(__file__).resolve().parents[1]
 pages = []
@@ -79,7 +80,8 @@ for file in sorted((root/'contracts/proto').glob('*.proto')):
 for file in ['apps/proxy/internal/engine/engine.go','contracts/policy/proxy.go','db/schema.sql','docs/reference/proxybench/results.csv','docs/reference/proxybench/run.sh']:
     key = 'proxy-policy' if file == 'contracts/policy/proxy.go' else Path(file).stem
     add(key,Path(file).name,'# '+Path(file).name+'\n\n~~~\n'+(root/file).read_text()+'\n~~~','附录',file)
-if len({page[0] for page in pages}) != len(pages):
+chapters = {page[0] for page in pages}
+if len(chapters) != len(pages):
     raise ValueError('duplicate handbook chapter ID')
 parts=[]
 nav=[]
@@ -89,21 +91,32 @@ for key,title,content,kind,path in pages:
         nav.append('<small>'+kind+'</small>')
         last=kind
     nav.append(f'<a href="#{key}">{html.escape(title)}</a>')
-    rendered=markdown.markdown(content,extensions=['tables','fenced_code'])
+    # Scope Markdown heading anchors to their chapter in the single-file reader.
+    headings = TocExtension(slugify=lambda text, sep: key + '--' + slugify_unicode(text, sep))
+    rendered=markdown.markdown(content,extensions=['tables','fenced_code',headings])
     if path:
         def rewrite(m):
-            target = (root/path).parent / m[1].split('#', 1)[0]
+            file, _, fragment = html.unescape(m[1]).partition('#')
+            if not file and fragment in chapters:
+                return m[0]
+            target = (root/path).parent / file if file else root/path
             relative = target.resolve(strict=True).relative_to(root).as_posix()
             if relative in links:
-                return 'href="#' + links[relative] + '"'
+                chapter = links[relative] if file else key
+                anchor = chapter + ('--' + fragment if fragment else '')
+                return 'href="#' + html.escape(anchor, quote=True) + '"'
             # Source files and directories in the development index are
             # available beside the generated handbook in the checkout.
             return 'href="../' + html.escape(relative, quote=True) + '"'
-        rendered=re.sub(r'href="((?!https?://|#)[^"]+)"',rewrite,rendered)
+        rendered=re.sub(r'href="((?!https?://)[^"]+)"',rewrite,rendered)
     rendered=rendered.replace('<table>','<div class="table"><table>').replace('</table>','</table></div>')
     if key=='http':
         rendered+='''<div class="tools"><select id="role" aria-label="受众"><option value="">全部受众</option></select><input type="search" id="find" placeholder="搜索操作或权限" aria-label="搜索操作或权限"></div><p id="total" aria-live="polite"></p><div id="ops"></div>'''
     parts.append(f'<article hidden id="{key}">{rendered}</article>')
+body = ''.join(parts)
+missing = set(re.findall(r'href="#([^"]+)"',body)) - set(re.findall(r'\bid="([^"]+)"',body))
+if missing:
+    raise ValueError(f'unknown handbook anchors: {sorted(missing)}')
 tpl=(root/'tools/handbook.html').read_text()
 doc=json.loads((root/'contracts/http/openapi.json').read_text())
 counts = {
@@ -112,7 +125,7 @@ counts = {
     '>{{NUM_HTTP}}</strong>': sum(len(v) for v in doc['paths'].values()),
     '>{{NUM_STATES}}</strong>': len(graph),
 }
-s=tpl.replace('{{NAV}}',''.join(nav)).replace('{{PAGES}}',''.join(parts)).replace('{{API}}',json.dumps(doc,ensure_ascii=False).replace('<',r'\u003c'))
+s=tpl.replace('{{NAV}}',''.join(nav)).replace('{{PAGES}}',body).replace('{{API}}',json.dumps(doc,ensure_ascii=False).replace('<',r'\u003c'))
 for token,count in counts.items():
     s=s.replace(token,f'>{count:,}</strong>')
 (root/'dist').mkdir(exist_ok=True)
