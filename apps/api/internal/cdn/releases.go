@@ -75,8 +75,8 @@ func loadReleaseStatusTx(ctx context.Context, tx *sql.Tx, machine []byte, revisi
 	status.Revision = strconv.FormatUint(value, 10)
 	status.AssignmentID = assignment
 	status.ExpiresAt, status.ReceivedAt, status.Expired = expiresAt, receivedAt, expired
-	status.Verified = verified.Valid && verified.Bool
-	status.Pending = !verified.Valid && !expired
+	status.Verified = verified.Valid && verified.Bool && status.ErrorCode == ""
+	status.Pending = !verified.Valid && !expired && status.ErrorCode == ""
 	switch {
 	case status.Pending:
 		status.State = "pending"

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
+	"edge.local/platform/contracts/policy"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -603,7 +604,7 @@ func readySteeringEndpoints(ctx context.Context, db steeringQueryer, site string
 			return steeringEndpoints{}, err
 		}
 		var manifest artifact.Manifest
-		if proto.Unmarshal(raw, &manifest) != nil || manifest.GetCdn() == nil || !bytes.Equal(manifest.GetDesired().GetContentSha256(), activeDigest) {
+		if proto.Unmarshal(raw, &manifest) != nil || !policy.ValidCDNOrigins(manifest.GetCdn()) || !bytes.Equal(manifest.GetDesired().GetContentSha256(), activeDigest) {
 			continue
 		}
 		for _, configured := range manifest.GetCdn().Sites {

@@ -180,18 +180,40 @@ func PublishDevelopmentCDN(ctx context.Context, db *sql.DB, machine []byte, base
 const cdnCandidate = ` FROM cdn_releases r
            JOIN assignments a ON a.id=r.assignment_id AND a.desired_rev=r.revision AND a.retired_at IS NULL
            WHERE r.machine_id=? AND r.revision>? AND r.cdn_manifest IS NOT NULL AND r.expires_at>UTC_TIMESTAMP(6)
-           AND (r.verified IS NULL OR r.verified=1)`
+           AND (r.verified IS NULL OR r.verified=1) AND COALESCE(r.error_code,'')=''`
+
+// Check before dispatch as well as on download. Older agents interpret a
+// rejected Fetch as a transport outage and would keep reconnecting, disrupting
+// unrelated modules. Keep historical receipts intact. Only an already verified
+// lease can authorize a filtered successor through the normal renewal path.
+func validStoredCDN(data []byte) bool {
+	var manifest artifact.Manifest
+	return len(data) <= 4<<20 && proto.Unmarshal(data, &manifest) == nil && policy.ValidCDNOrigins(manifest.GetCdn())
+}
 
 func (s *Service) nextCDNRelease(ctx context.Context, c *session) (*pb.Instruction, error) {
 	var i pb.Instruction
 	err := s.active(ctx, c, false, func(tx *sql.Tx) error {
-		var raw []byte
-		err := tx.QueryRowContext(ctx, `SELECT r.instruction`+cdnCandidate+` ORDER BY r.revision DESC LIMIT 1 FOR UPDATE`, c.machine, c.cdnRevision).Scan(&raw)
+		var raw, data, assignment, operation []byte
+		var revision uint64
+		err := tx.QueryRowContext(ctx, `SELECT r.instruction,r.cdn_manifest,r.assignment_id,r.operation_id,r.revision`+cdnCandidate+
+			` ORDER BY r.revision DESC LIMIT 1 FOR UPDATE`, c.machine, c.cdnRevision).Scan(&raw, &data, &assignment, &operation, &revision)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+		if !validStoredCDN(data) {
+			if _, err := tx.ExecContext(ctx, `UPDATE cdn_releases SET error_code='cdn_origin_blocked',
+ renew_at=IF(verified=1 AND renew_seconds>0,UTC_TIMESTAMP(6),NULL) WHERE operation_id=?`, operation); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE assignments SET state=IF(active_rev=0,'failed','degraded')
+ WHERE id=? AND machine_id=? AND desired_rev=?`, assignment, c.machine, revision); err != nil {
+				return err
+			}
+			return settleCacheJobs(ctx, tx, assignment, revision, false)
 		}
 		if err = proto.Unmarshal(raw, &i); err != nil {
 			return err
@@ -237,8 +259,7 @@ func (s *Service) CDNArtifact(ctx context.Context, machine, cert []byte, r *pb.A
 	}
 	// Stored manifests can predate the current origin policy. Revalidate on
 	// fetch as well, including during a mixed-version node upgrade.
-	var manifest artifact.Manifest
-	if proto.Unmarshal(data, &manifest) != nil || !policy.ValidCDNOrigins(manifest.GetCdn()) {
+	if !validStoredCDN(data) {
 		return nil, status.Error(codes.FailedPrecondition, "CDN artifact unavailable")
 	}
 	return data, nil
@@ -282,7 +303,9 @@ func (s *Service) cdnReceipt(ctx context.Context, c *session, r *pb.Result) (*pb
 			}
 			return nil
 		}
-		if len(manifestRaw) == 0 {
+		// A receipt replayed after an upgrade cannot reactivate a snapshot
+		// that has since lost permission to reach its origins.
+		if len(manifestRaw) == 0 || !validStoredCDN(manifestRaw) {
 			ack.Disposition = pb.Disposition_SUPERSEDED
 			return nil
 		}

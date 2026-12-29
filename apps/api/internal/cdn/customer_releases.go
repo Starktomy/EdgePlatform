@@ -372,7 +372,7 @@ func (s *Service) customerReleaseJobStateTx(ctx context.Context, tx *sql.Tx, job
 				return ReleaseJob{}, err
 			}
 			switch {
-			case verified.Valid && !verified.Bool:
+			case errorCode != "" || verified.Valid && !verified.Bool:
 				job.State, job.ErrorCode = "failed", errorCode
 			case expired:
 				if job.State != "failed" {
@@ -420,7 +420,7 @@ func (s *Service) customerReleaseJobStateTx(ctx context.Context, tx *sql.Tx, job
 		if err = rows.Scan(&namespace, &certificate, &ttl, &pathsRaw, &verified, &errorCode, &expired, &raw); err != nil {
 			return ReleaseJob{}, err
 		}
-		if verified.Valid && !verified.Bool {
+		if errorCode != "" || verified.Valid && !verified.Bool {
 			job.State, job.ErrorCode = "failed", errorCode
 			continue
 		}

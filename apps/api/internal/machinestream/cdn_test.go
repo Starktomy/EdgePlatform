@@ -123,3 +123,78 @@ func TestPrefetchReceiptMustCoverThePublishedManifest(t *testing.T) {
 		t.Fatal("receipt reported a job outside the manifest")
 	}
 }
+
+func TestBlockedCDNReplayDoesNotInterruptMachineSession(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		name := "pending"
+		if active {
+			name = "verified"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			s := New(f.db, random(16), nil, 2*time.Second, 30*time.Second)
+			plan := &artifact.CDNPlan{Listeners: []*artifact.Listener{{Address: []byte{127, 0, 0, 1}, Port: 443, Transport: artifact.Listener_TCP}}}
+			_, err := PublishCDNRelease(f.ctx, f.db, f.machine, 0, plan, time.Now().Add(time.Hour))
+			must(t, err)
+			c, err := s.acquire(f.ctx, f.machine, f.cert)
+			must(t, err)
+			c.cdn = true
+			first, err := s.nextCDNRelease(f.ctx, c)
+			must(t, err)
+			receipt := &pb.Result{ReceiptId: random(16), OperationId: first.OperationId,
+				Requested: first.Desired, Active: first.Desired, State: pb.ResultState_VERIFIED,
+				EvidenceSha256: first.Desired.ContentSha256, ExecutedUnderEpoch: c.wire.Epoch, CoordinatorEpoch: first.CoordinatorEpoch}
+			if active {
+				ack, err := s.cdnReceipt(f.ctx, c, receipt)
+				must(t, err)
+				if ack.GetReceiptAck().Disposition != pb.Disposition_STORED {
+					t.Fatal("missing initial receipt")
+				}
+			}
+			// Restore a legacy manifest before a node reconnects to an updated API.
+			legacy := proto.Clone(plan).(*artifact.CDNPlan)
+			legacy.Sites = []*artifact.Site{{Origins: []*artifact.CDNOrigin{{Address: []byte{10, 0, 0, 1}, Port: 443, Host: "origin.example"}}}}
+			raw, err := proto.Marshal(&artifact.Manifest{Payload: &artifact.Manifest_Cdn{Cdn: legacy}})
+			must(t, err)
+			f.exec("UPDATE cdn_releases SET cdn_manifest=?,renew_seconds=300,renew_at=UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE", raw)
+			req := &pb.ArtifactRequest{ArtifactId: first.ArtifactId, Session: c.wire, Target: first.Desired.Target}
+			if _, err := s.CDNArtifact(f.ctx, f.machine, f.cert, req); status.Code(err) != codes.FailedPrecondition {
+				t.Fatalf("unsafe download: %v", err)
+			}
+			c, err = s.acquire(f.ctx, f.machine, f.cert)
+			must(t, err)
+			c.cdn = true
+			f.queue()
+			frame, err := s.nextTask(f.ctx, c)
+			must(t, err)
+			if frame.GetLinkProbe() == nil || c.cdnPending != nil {
+				t.Fatal("blocked CDN snapshot interfered with probe dispatch")
+			}
+			f.count(1, "SELECT COUNT(*) FROM cdn_releases WHERE error_code='cdn_origin_blocked'")
+			if active {
+				f.count(1, "SELECT COUNT(*) FROM assignments WHERE state='degraded' AND active_rev=1")
+				f.count(1, "SELECT COUNT(*) FROM cdn_releases WHERE verified=1 AND renew_at<=UTC_TIMESTAMP(6) AND receipt_id=?", receipt.ReceiptId)
+			} else {
+				f.count(1, "SELECT COUNT(*) FROM assignments WHERE state='failed' AND active_rev=0")
+				f.count(1, "SELECT COUNT(*) FROM cdn_releases WHERE verified IS NULL AND renew_at IS NULL")
+				ack, err := s.cdnReceipt(f.ctx, c, receipt)
+				must(t, err)
+				if ack.GetReceiptAck().Disposition != pb.Disposition_SUPERSEDED {
+					t.Fatal("late receipt reactivated a prohibited snapshot")
+				}
+			}
+			work, err := s.pendingTasks(f.ctx, c)
+			must(t, err)
+			if work.cdn {
+				t.Fatal("quarantined revision still eligible for dispatch")
+			}
+			_, err = PublishCDNRelease(f.ctx, f.db, f.machine, 1, plan, time.Now().Add(time.Hour))
+			must(t, err)
+			frame, err = s.nextTask(f.ctx, c)
+			must(t, err)
+			if frame.GetInstruction().GetDesired().GetRevision() != 2 {
+				t.Fatal("safe successor not sent on the existing session")
+			}
+		})
+	}
+}

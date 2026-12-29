@@ -109,7 +109,7 @@ func siteDeploymentStatusTx(ctx context.Context, tx *sql.Tx, site Site) (SiteDep
 			return SiteDeploymentStatus{}, err
 		}
 		switch {
-		case verified.Valid && !verified.Bool:
+		case code != "" || verified.Valid && !verified.Bool:
 			item.State = "failed"
 			item.ErrorCode = code
 		case expired:

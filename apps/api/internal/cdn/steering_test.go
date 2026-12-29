@@ -445,3 +445,40 @@ func TestManualAddressChangesExcludeAutomaticSteering(t *testing.T) {
 		t.Fatal("provider changed")
 	}
 }
+
+func TestSteeringIgnoresUnsafeReleaseBeforeAgentReconnect(t *testing.T) {
+	f, _, site, _ := steeringFixture(t)
+	machine := liveSteeringMachine(t, f, site.Site.ID, "legacy-steering", "192.0.2.51:443", f.certificate("legacy-cert"))
+	check := func(want int) {
+		t.Helper()
+		ready, err := readySteeringEndpoints(f.ctx, f.db, site.Site.ID)
+		if err != nil || len(ready.byHost) != want {
+			t.Fatalf("ready host count = %d, want %d: %v", len(ready.byHost), want, err)
+		}
+	}
+	check(1)
+	var data []byte
+	if err := f.db.QueryRowContext(f.ctx, "SELECT cdn_manifest FROM cdn_releases WHERE machine_id=UNHEX(?)", machine).Scan(&data); err != nil {
+		t.Fatal(err)
+	}
+	var manifest artifact.Manifest
+	if err := proto.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	manifest.GetCdn().Sites[0].Origins[0].Address = []byte{10, 0, 0, 1}
+	raw, err := proto.Marshal(&manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec("UPDATE cdn_releases SET cdn_manifest=? WHERE machine_id=UNHEX(?)", raw, machine)
+	check(0)
+	f.exec("UPDATE cdn_releases SET error_code='cdn_origin_blocked' WHERE machine_id=UNHEX(?)", machine)
+	release, err := f.svc.LatestRelease(f.ctx, f.staff, machine)
+	if err != nil || release.Verified || release.Pending || release.State != "failed" || release.ErrorCode != "cdn_origin_blocked" {
+		t.Fatalf("blocked machine release = %+v, %v", release, err)
+	}
+	view, err := f.svc.SiteDeploymentStatus(f.ctx, f.actor, f.project, site.Site.ID)
+	if err != nil || view.State != "failed" || view.ErrorCode != "cdn_origin_blocked" {
+		t.Fatalf("blocked site deployment = %+v, %v", view, err)
+	}
+}

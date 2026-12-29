@@ -397,7 +397,7 @@ func replicaAtTx(ctx context.Context, tx *sql.Tx, siteID, machineID string, revi
 	var expires string
 	var expired bool
 	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(p.id)),LOWER(HEX(p.machine_id)),m.fault_domain,
- COALESCE(r.revision,0),r.verified,COALESCE(DATE_FORMAT(LEAST(r.expires_at,COALESCE(rs.serve_until,r.expires_at)),'%Y-%m-%dT%H:%i:%s.%fZ'),''),
+ COALESCE(r.revision,0),IF(COALESCE(r.error_code,'')='',r.verified,FALSE),COALESCE(DATE_FORMAT(LEAST(r.expires_at,COALESCE(rs.serve_until,r.expires_at)),'%Y-%m-%dT%H:%i:%s.%fZ'),''),
  COALESCE(LEAST(r.expires_at,COALESCE(rs.serve_until,r.expires_at))<=UTC_TIMESTAMP(6),FALSE),COALESCE(r.renew_seconds>0,FALSE)
  FROM cdn_placements p JOIN machines m ON m.id=p.machine_id
  LEFT JOIN cdn_releases r ON r.machine_id=p.machine_id AND r.revision=COALESCE(NULLIF(?,0),(SELECT MAX(x.revision) FROM cdn_releases x WHERE x.machine_id=p.machine_id))
