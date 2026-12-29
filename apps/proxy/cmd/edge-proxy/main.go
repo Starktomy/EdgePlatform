@@ -1,4 +1,4 @@
-// edge-proxy runs the development-only, loopback forward worker.
+// edge-proxy runs the authenticated proxy worker.
 package main
 
 import (
@@ -15,12 +15,19 @@ import (
 func main() {
 	dir := flag.String("state", "", "private worker state directory")
 	target := flag.String("allow-target", "", "one allowed literal 127.0.0.1:PORT destination")
+	public := flag.Bool("public-egress", false, "allow verified public IPv4 and IPv6 destinations")
 	flag.Parse()
-	if flag.NArg() != 0 {
+	if flag.NArg() != 0 || (*public && *target != "") || (!*public && *target == "") {
 		flag.Usage()
 		os.Exit(2)
 	}
-	w, err := worker.Open(*dir, *target)
+	var w *worker.Worker
+	var err error
+	if *public {
+		w, err = worker.OpenPublic(*dir)
+	} else {
+		w, err = worker.Open(*dir, *target)
+	}
 	if err != nil {
 		log.Fatal(err)
 	}

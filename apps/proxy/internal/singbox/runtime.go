@@ -117,12 +117,15 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]b
 	active := activeUsers(cfg, now)
 	ctx, cancel := newContext()
 	directOutbound := map[string]any{"type": "direct", "tag": "direct"}
-	if cfg.EgressBind.IsValid() {
-		field := "inet4_bind_address"
-		if cfg.EgressBind.Is6() {
-			field = "inet6_bind_address"
-		}
-		directOutbound[field] = cfg.EgressBind.String()
+	bind4, bind6 := cfg.EgressBind, cfg.EgressBind6
+	if bind4.Is6() && !bind6.IsValid() {
+		bind6, bind4 = bind4, netip.Addr{}
+	}
+	if bind4.IsValid() && bind4.Is4() {
+		directOutbound["inet4_bind_address"] = bind4.String()
+	}
+	if bind6.IsValid() && bind6.Is6() {
+		directOutbound["inet6_bind_address"] = bind6.String()
 	}
 	options := rawOptions{
 		Log:      map[string]any{"disabled": true},
@@ -132,11 +135,29 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]b
 			{"type": "block", "tag": "block"},
 		},
 		Route: map[string]any{
-			"rules": []map[string]any{
-				{"network": []string{"udp"}, "outbound": "block"},
-				{"ip_cidr": []string{target.Addr().String() + "/32"}, "port": []uint16{target.Port()}, "outbound": "direct"},
-			},
-			"final": "block",
+			"rules": func() []map[string]any {
+				if cfg.PublicEgress {
+					return []map[string]any{
+						{"ip_is_private": true, "outbound": "block"},
+						{"ip_cidr": []string{
+							"0.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "192.0.0.0/24",
+							"192.0.2.0/24", "192.31.196.0/24", "192.52.193.0/24", "192.88.99.0/24",
+							"192.175.48.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24",
+							"240.0.0.0/4", "2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20",
+						}, "outbound": "block"},
+					}
+				}
+				return []map[string]any{
+					{"network": []string{"udp"}, "outbound": "block"},
+					{"ip_cidr": []string{target.Addr().String() + "/32"}, "port": []uint16{target.Port()}, "outbound": "direct"},
+				}
+			}(),
+			"final": func() string {
+				if cfg.PublicEgress {
+					return "direct"
+				}
+				return "block"
+			}(),
 		},
 	}
 	for _, entry := range cfg.Inbounds {

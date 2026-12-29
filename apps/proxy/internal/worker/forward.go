@@ -10,10 +10,12 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"edge.local/platform/apps/proxy/internal/egress"
 	"edge.local/platform/apps/proxy/internal/limits"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -28,6 +30,7 @@ type connection struct {
 	meter    *usageCounter
 	timer    *time.Timer
 	cancel   context.CancelFunc
+	ctx      context.Context
 	rate     *limits.RateLimiter
 	release  func()
 	once     sync.Once
@@ -62,7 +65,7 @@ func (w *Worker) accept(l net.Listener) {
 			continue
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		c := &connection{client: client, listener: l, cancel: cancel}
+		c := &connection{client: client, listener: l, cancel: cancel, ctx: ctx}
 		w.connections[c] = struct{}{}
 		w.mu.Unlock()
 		go w.serve(ctx, c)
@@ -128,6 +131,7 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 		return authAccepted
 	}
 	var request *http.Request
+	var destination string
 	switch protocol {
 	case "http":
 		var ok bool
@@ -135,10 +139,20 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 		if !ok {
 			return
 		}
+		destination = request.URL.Host
+		if request.Method != "CONNECT" && request.URL.Port() == "" {
+			destination = net.JoinHostPort(request.URL.Hostname(), "80")
+		}
 	case "socks5":
-		if !w.socksHandshake(reader, c.client, login) {
+		target, udp, ok := w.socksHandshake(reader, c.client, login)
+		if !ok {
 			return
 		}
+		if udp {
+			w.serveUDP(ctx, c, cfg)
+			return
+		}
+		destination = target
 	default:
 		return
 	}
@@ -147,16 +161,27 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 	}
 	cancel()
 	input.N = 1<<63 - 1
-	// Never resolve, dial or follow redirects to a client-provided authority.
-	d := net.Dialer{Timeout: 5 * time.Second}
-	if cfg.egress.IsValid() {
-		d.LocalAddr = &net.TCPAddr{IP: net.IP(cfg.egress.AsSlice())}
+	var up net.Conn
+	var err error
+	if w.public {
+		up, err = cfg.egress.Dial(ctx, "tcp", destination)
+	} else {
+		d := net.Dialer{Timeout: 5 * time.Second}
+		if cfg.egress.IPv4.IsValid() {
+			d.LocalAddr = &net.TCPAddr{IP: net.IP(cfg.egress.IPv4.AsSlice())}
+		}
+		up, err = d.DialContext(ctx, "tcp4", w.target.String())
 	}
-	up, err := d.DialContext(ctx, "tcp4", w.target.String())
 	if err != nil {
-		if protocol == "http" {
+		denied := errors.Is(err, egress.ErrDenied)
+		switch {
+		case protocol == "http" && denied:
+			refuse(c.client, "403 Forbidden")
+		case protocol == "http":
 			refuse(c.client, "502 Bad Gateway")
-		} else {
+		case denied:
+			socksReply(c.client, 2)
+		default:
 			socksReply(c.client, 5)
 		}
 		return
@@ -263,10 +288,11 @@ func (w *Worker) httpHandshake(r *bufio.Reader, out io.Writer, login authenticat
 		refuse(out, "407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"edge-local\"")
 		return nil, false
 	}
-	target := w.target.String()
-	valid := req.URL.User == nil && req.Host == target && req.URL.Host == target && req.URL.Opaque == ""
+	target := req.URL.Host
+	valid := target != "" && !strings.HasSuffix(target, ":") && req.URL.User == nil && req.Host == target &&
+		req.URL.Opaque == "" && (w.public || target == w.target.String())
 	if req.Method == "CONNECT" {
-		valid = valid && req.RequestURI == target && req.ContentLength == 0 && len(req.TransferEncoding) == 0
+		valid = valid && req.URL.Port() != "" && req.RequestURI == target && req.ContentLength == 0 && len(req.TransferEncoding) == 0
 	} else {
 		valid = valid && req.URL.Scheme == "http" && req.ContentLength >= 0 && len(req.TransferEncoding) == 0 && len(req.Trailer) == 0 && req.Header.Get("Expect") == "" && req.Header.Get("Upgrade") == ""
 	}
@@ -291,7 +317,7 @@ func socksReply(w io.Writer, code byte) bool {
 	return err == nil
 }
 
-func (w *Worker) socksHandshake(r io.Reader, out io.Writer, login authenticator) bool {
+func (w *Worker) socksHandshake(r io.Reader, out io.Writer, login authenticator) (string, bool, bool) {
 	read := func(n int) []byte {
 		b := make([]byte, n)
 		if _, err := io.ReadFull(r, b); err != nil {
@@ -308,7 +334,7 @@ func (w *Worker) socksHandshake(r io.Reader, out io.Writer, login authenticator)
 	}
 	h := read(2)
 	if h == nil || h[0] != 5 {
-		return false
+		return "", false, false
 	}
 	password := false
 	for _, m := range read(int(h[1])) {
@@ -316,22 +342,22 @@ func (w *Worker) socksHandshake(r io.Reader, out io.Writer, login authenticator)
 	}
 	if !password {
 		_, _ = out.Write([]byte{5, 255})
-		return false
+		return "", false, false
 	}
 	if _, err := out.Write([]byte{5, 2}); err != nil {
-		return false
+		return "", false, false
 	}
 	if v := read(1); v == nil || v[0] != 1 {
-		return false
+		return "", false, false
 	}
 	username, passwordText := field(), field()
 	decision := login(username, passwordText)
 	if decision == authRejected {
 		_, _ = out.Write([]byte{1, 1})
-		return false
+		return "", false, false
 	}
 	if _, err := out.Write([]byte{1, 0}); err != nil {
-		return false
+		return "", false, false
 	}
 	if decision != authAccepted {
 		if head := read(4); head != nil && head[0] == 5 {
@@ -347,29 +373,245 @@ func (w *Worker) socksHandshake(r io.Reader, out io.Writer, login authenticator)
 			}
 		}
 		socksReply(out, 2)
-		return false
+		return "", false, false
 	}
 	req := read(4)
 	if req == nil || req[0] != 5 || req[2] != 0 {
-		return false
+		return "", false, false
 	}
-	if req[1] != 1 {
+	if req[1] != 1 && !(w.public && req[1] == 3) {
 		socksReply(out, 7)
-		return false
+		return "", false, false
 	}
-	if req[3] != 1 {
+	if req[1] == 3 {
+		return "", true, true
+	}
+	if !w.public && req[3] != 1 {
 		socksReply(out, 8)
-		return false
+		return "", false, false
 	}
-	addr := read(6)
-	if addr == nil {
-		return false
+	target, err := readSOCKSAddress(r, req[3])
+	if err != nil {
+		socksReply(out, 8)
+		return "", false, false
 	}
-	if [4]byte(addr[:4]) != w.target.Addr().As4() || binary.BigEndian.Uint16(addr[4:]) != w.target.Port() {
+	if !w.public && target != w.target.String() {
 		socksReply(out, 2)
+		return "", false, false
+	}
+	return target, false, true
+}
+
+func readSOCKSAddress(r io.Reader, kind byte) (string, error) {
+	var raw [255]byte
+	var host string
+	switch kind {
+	case 1, 4:
+		n := 4
+		if kind == 4 {
+			n = 16
+		}
+		if _, err := io.ReadFull(r, raw[:n]); err != nil {
+			return "", err
+		}
+		ip, _ := netip.AddrFromSlice(raw[:n])
+		host = ip.String()
+	case 3:
+		if _, err := io.ReadFull(r, raw[:1]); err != nil || raw[0] == 0 {
+			return "", egress.ErrDenied
+		}
+		n := int(raw[0])
+		if _, err := io.ReadFull(r, raw[:n]); err != nil {
+			return "", err
+		}
+		host = string(raw[:n])
+		if strings.ContainsAny(host, "[]:%") {
+			return "", egress.ErrDenied
+		}
+	default:
+		return "", egress.ErrDenied
+	}
+	if _, err := io.ReadFull(r, raw[:2]); err != nil {
+		return "", err
+	}
+	return net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(raw[:2])))), nil
+}
+
+func (w *Worker) serveUDP(ctx context.Context, c *connection, cfg *configuration) {
+	peer, ok := c.client.RemoteAddr().(*net.TCPAddr)
+	if !ok || peer.IP == nil {
+		return
+	}
+	local, ok := c.client.LocalAddr().(*net.TCPAddr)
+	if !ok || local.IP == nil {
+		return
+	}
+	relay, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	if err != nil {
+		return
+	}
+	defer relay.Close()
+	bound := relay.LocalAddr().(*net.UDPAddr)
+	bound.IP = append(net.IP(nil), local.IP...)
+	if !writeSOCKSBind(c.client, bound) {
+		return
+	}
+	_ = c.client.SetDeadline(time.Time{})
+	tcpClosed := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, c.client)
+		close(tcpClosed)
+	}()
+	buffer := make([]byte, 64<<10)
+	for {
+		if err := relay.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			return
+		}
+		select {
+		case <-tcpClosed:
+			return
+		default:
+		}
+		n, source, err := relay.ReadFromUDP(buffer)
+		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				if ctx.Err() == nil {
+					continue
+				}
+			}
+			return
+		}
+		if source == nil || !source.IP.Equal(peer.IP) {
+			continue
+		}
+		host, payload, err := parseSOCKSUDP(buffer[:n])
+		if err != nil {
+			continue
+		}
+		remote, err := cfg.egress.Dial(ctx, "udp", host)
+		if err != nil {
+			continue
+		}
+		_ = remote.SetDeadline(time.Now().Add(5 * time.Second))
+		counted := countingWriter{writer: remote, counter: c.meter, quota: c.account.quota, limiter: c.rate, ctx: ctx, upload: true}
+		if _, err = counted.Write(payload); err != nil {
+			remote.Close()
+			continue
+		}
+		reply := make([]byte, 64<<10)
+		received, err := remote.Read(reply)
+		remoteAddr := remote.RemoteAddr()
+		remote.Close()
+		if err != nil || received == 0 {
+			continue
+		}
+		var destination netip.Addr
+		if addr, _, splitErr := net.SplitHostPort(host); splitErr == nil {
+			destination, _ = netip.ParseAddr(addr)
+		}
+		if !destination.IsValid() {
+			if udpAddr, ok := remoteAddr.(*net.UDPAddr); ok {
+				destination, _ = netip.AddrFromSlice(udpAddr.IP)
+			}
+		}
+		if !destination.IsValid() {
+			continue
+		}
+		_, portText, _ := net.SplitHostPort(host)
+		port, _ := strconv.ParseUint(portText, 10, 16)
+		header := make([]byte, 0, 4+18+received)
+		header = append(header, 0, 0, 0, 1)
+		header = append(header, destination.AsSlice()...)
+		header = append(header, byte(port>>8), byte(port))
+		header = append(header, reply[:received]...)
+		if !writeUDPToClient(relay, source, header, c) {
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+func writeSOCKSBind(w io.Writer, addr *net.UDPAddr) bool {
+	ip, ok := netip.AddrFromSlice(addr.IP)
+	if !ok || !ip.Is4() {
 		return false
 	}
-	return true
+	reply := []byte{5, 0, 0, 1}
+	ip4 := ip.As4()
+	reply = append(reply, ip4[:]...)
+	reply = append(reply, byte(addr.Port>>8), byte(addr.Port))
+	_, err := w.Write(reply)
+	return err == nil
+}
+
+func writeUDPToClient(relay *net.UDPConn, destination *net.UDPAddr, packet []byte, c *connection) bool {
+	if c.account.quota != nil && !c.account.quota.take(len(packet)) {
+		return false
+	}
+	if c.rate != nil {
+		if err := c.rate.Wait(c.ctx, len(packet)); err != nil {
+			if c.account.quota != nil {
+				c.account.quota.refund(len(packet))
+			}
+			return false
+		}
+	}
+	n, err := relay.WriteToUDP(packet, destination)
+	if n < len(packet) && c.account.quota != nil {
+		c.account.quota.refund(len(packet) - n)
+	}
+	if c.rate != nil && n < len(packet) {
+		c.rate.Refund(len(packet) - n)
+	}
+	if err == nil && c.meter != nil {
+		c.meter.addDownload(n)
+	}
+	return err == nil && n == len(packet)
+}
+
+func parseSOCKSUDP(raw []byte) (string, []byte, error) {
+	if len(raw) < 10 || raw[0] != 0 || raw[1] != 0 || raw[2] != 0 {
+		return "", nil, egress.ErrDenied
+	}
+	offset := 4
+	var host string
+	switch raw[3] {
+	case 1:
+		if len(raw) < offset+6 {
+			return "", nil, egress.ErrDenied
+		}
+		ip, _ := netip.AddrFromSlice(raw[offset : offset+4])
+		host = ip.String()
+		offset += 4
+	case 4:
+		if len(raw) < offset+18 {
+			return "", nil, egress.ErrDenied
+		}
+		ip, _ := netip.AddrFromSlice(raw[offset : offset+16])
+		host = ip.String()
+		offset += 16
+	case 3:
+		if len(raw) < offset+1 {
+			return "", nil, egress.ErrDenied
+		}
+		size := int(raw[offset])
+		offset++
+		if size == 0 || len(raw) < offset+size+2 {
+			return "", nil, egress.ErrDenied
+		}
+		host = string(raw[offset : offset+size])
+		offset += size
+	default:
+		return "", nil, egress.ErrDenied
+	}
+	port := int(raw[offset])<<8 | int(raw[offset+1])
+	offset += 2
+	if port == 0 {
+		return "", nil, egress.ErrDenied
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port)), raw[offset:], nil
 }
 
 func connectionSource(conn net.Conn) netip.Addr {

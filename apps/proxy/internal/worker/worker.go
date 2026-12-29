@@ -1,4 +1,4 @@
-// Package worker implements the local-only, single-origin forward proxy.
+// Package worker implements the authenticated forward proxy and embedded sing-box runtime.
 package worker
 
 import (
@@ -27,6 +27,7 @@ type Worker struct {
 	local.UnimplementedWorkloadServer
 	dir           string
 	target        netip.AddrPort
+	public        bool
 	lock          *os.File
 	mu            sync.Mutex
 	stopped       bool
@@ -135,9 +136,16 @@ func (w *Worker) activate(cfg *configuration, listeners map[string]net.Listener)
 }
 
 func (w *Worker) Describe(context.Context, *local.DescribeRequest) (*local.Capabilities, error) {
-	features := []string{"http", "socks5", "tcp", "loopback_only", "disconnect", "singbox_v1"}
+	features := []string{"http", "socks5", "tcp", "disconnect", "singbox_v1"}
+	buildID := build.ID
+	if w.public {
+		features = append(features, "public_egress", "ipv6")
+		buildID = "forward-public-v1"
+	} else {
+		features = append(features, "loopback_only")
+	}
 	features = append(features, singbox.SupportedProtocols()...)
-	return &local.Capabilities{Module: control.Module_PROXY, BuildId: build.ID, SchemaVersions: []uint32{1}, Features: features}, nil
+	return &local.Capabilities{Module: control.Module_PROXY, BuildId: buildID, SchemaVersions: []uint32{1}, Features: features}, nil
 }
 
 func (w *Worker) Status(_ context.Context, q *local.StatusRequest) (*local.StatusResponse, error) {

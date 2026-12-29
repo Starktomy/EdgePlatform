@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"maps"
 	"net"
+	"net/netip"
 	"time"
 
 	"edge.local/platform/apps/proxy/internal/singbox"
@@ -85,7 +86,11 @@ func (w *Worker) executeSingbox(ctx context.Context, req *local.ExecuteRequest, 
 			}
 			w.listeners = make(map[string]net.Listener)
 		}
-		runtime, err := singbox.New(cfg.singbox, w.target, now)
+		target := w.target
+		if !target.IsValid() {
+			target = netip.MustParseAddrPort("127.0.0.1:1")
+		}
+		runtime, err := singbox.New(cfg.singbox, target, now)
 		if err != nil {
 			if oldForward != nil {
 				if listeners, prepareErr := w.prepare(oldForward); prepareErr == nil {
@@ -100,7 +105,11 @@ func (w *Worker) executeSingbox(ctx context.Context, req *local.ExecuteRequest, 
 		w.singbox = runtime
 	} else {
 		var err error
-		changes, err = w.singbox.Apply(cfg.singbox, w.target, now)
+		target := w.target
+		if !target.IsValid() {
+			target = netip.MustParseAddrPort("127.0.0.1:1")
+		}
+		changes, err = w.singbox.Apply(cfg.singbox, target, now)
 		if err != nil {
 			// Apply can already have restored the previous listener set.
 			// Preserve it when it still serves the last committed revision.

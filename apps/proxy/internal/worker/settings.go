@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 
+	"edge.local/platform/apps/proxy/internal/egress"
 	"edge.local/platform/apps/proxy/internal/limits"
 	access "edge.local/platform/contracts/gen/access/v1"
 	contract "edge.local/platform/contracts/policy"
@@ -21,24 +22,8 @@ const (
 	maxSettingsEntries  = 4096
 )
 
-type egressSource struct {
-	ipv4 netip.Addr
-	ipv6 netip.Addr
-}
-
-func (s egressSource) forTarget(target netip.Addr) (netip.Addr, bool) {
-	target = target.Unmap()
-	if target.Is4() && s.ipv4.IsValid() {
-		return s.ipv4, true
-	}
-	if target.Is6() && s.ipv6.IsValid() {
-		return s.ipv6, true
-	}
-	return netip.Addr{}, false
-}
-
 type settings struct {
-	egress map[[16]byte]egressSource
+	egress map[[16]byte]egress.Sources
 }
 
 // Local configuration supplies interface addresses only. The legacy
@@ -64,7 +49,7 @@ type egressRecord struct {
 func loadSettings(dir string) (*settings, error) {
 	raw, err := readPrivate(dir, settingsFile)
 	if errors.Is(err, os.ErrNotExist) {
-		return &settings{egress: make(map[[16]byte]egressSource)}, nil
+		return &settings{egress: make(map[[16]byte]egress.Sources)}, nil
 	}
 	if err != nil || len(raw) == 0 || len(raw) > maxSettingsFileSize {
 		return nil, errInvalid
@@ -76,26 +61,26 @@ func loadSettings(dir string) (*settings, error) {
 		len(document.Policies) > maxSettingsEntries || len(document.Egress) > maxSettingsEntries {
 		return nil, errInvalid
 	}
-	out := &settings{egress: make(map[[16]byte]egressSource, len(document.Egress))}
+	out := &settings{egress: make(map[[16]byte]egress.Sources, len(document.Egress))}
 	for rawID, record := range document.Egress {
 		id, ok := settingsID(rawID)
 		if !ok || id == ([16]byte{}) {
 			return nil, errInvalid
 		}
-		source := egressSource{}
+		source := egress.Sources{}
 		if record.IPv4 != "" {
-			source.ipv4, err = configuredSource(record.IPv4, true)
+			source.IPv4, err = configuredSource(record.IPv4, true)
 			if err != nil {
 				return nil, errInvalid
 			}
 		}
 		if record.IPv6 != "" {
-			source.ipv6, err = configuredSource(record.IPv6, false)
+			source.IPv6, err = configuredSource(record.IPv6, false)
 			if err != nil {
 				return nil, errInvalid
 			}
 		}
-		if !source.ipv4.IsValid() && !source.ipv6.IsValid() {
+		if !source.IPv4.IsValid() && !source.IPv6.IsValid() {
 			return nil, errInvalid
 		}
 		out.egress[id] = source
@@ -169,20 +154,26 @@ func signedPolicies(bindings []*access.Binding) (map[[16]byte]limits.Policy, err
 	return out, nil
 }
 
-func (s *settings) egressFor(ref []byte, target netip.Addr) (netip.Addr, error) {
+func (s *settings) sources(ref []byte) (egress.Sources, error) {
 	if len(ref) == 0 {
-		return netip.Addr{}, nil
+		return egress.Sources{}, nil
 	}
 	if len(ref) != 16 || s == nil {
-		return netip.Addr{}, errInvalid
+		return egress.Sources{}, errInvalid
 	}
-	var id [16]byte
-	copy(id[:], ref)
-	source, ok := s.egress[id]
+	source, ok := s.egress[[16]byte(ref)]
 	if !ok {
-		return netip.Addr{}, errInvalid
+		return egress.Sources{}, errInvalid
 	}
-	addr, ok := source.forTarget(target)
+	return source, nil
+}
+
+func (s *settings) egressFor(ref []byte, target netip.Addr) (netip.Addr, error) {
+	source, err := s.sources(ref)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	addr, ok := source.ForTarget(target.Unmap())
 	if !ok {
 		return netip.Addr{}, errInvalid
 	}

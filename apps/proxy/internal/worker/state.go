@@ -210,6 +210,19 @@ func Open(dir, target string) (*Worker, error) {
 	if err != nil || addr.Addr() != loopback || addr.Port() == 0 || addr.String() != target || dir == "" {
 		return nil, errors.New("expected a private state directory and a literal 127.0.0.1:PORT origin")
 	}
+	return openWorker(dir, addr, false)
+}
+
+// OpenPublic authorizes public destinations locally. A control snapshot alone
+// cannot change this boundary or expose a non-loopback listener.
+func OpenPublic(dir string) (*Worker, error) {
+	if dir == "" {
+		return nil, errors.New("expected a private state directory")
+	}
+	return openWorker(dir, netip.AddrPort{}, true)
+}
+
+func openWorker(dir string, addr netip.AddrPort, public bool) (*Worker, error) {
 	if err := ensurePrivateDir(dir); err != nil {
 		return nil, err
 	}
@@ -239,7 +252,7 @@ func Open(dir, target string) (*Worker, error) {
 		lock.Close()
 		return nil, err
 	}
-	w := &Worker{dir: dir, lock: lock, target: addr, listeners: make(map[string]net.Listener), hashing: make(chan struct{}, 4), changed: make(chan struct{}, 1),
+	w := &Worker{dir: dir, lock: lock, target: addr, public: public, listeners: make(map[string]net.Listener), hashing: make(chan struct{}, 4), changed: make(chan struct{}, 1),
 		connections: make(map[*connection]struct{}), generations: make(map[string]uint64), sbGenerations: make(map[string]uint64),
 		sbRevocations: make(map[string]uint64), usage: usage, settings: ownerSettings, quotaLedger: quotaState,
 		quotas: make(map[[16]byte]*quotaLimit), limitTable: limits.NewTable()}

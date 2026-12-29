@@ -113,3 +113,16 @@ func TestParseConfigRejectsMalformedCommercialReferences(t *testing.T) {
 		t.Fatal("accepted malformed access policy reference")
 	}
 }
+
+func TestPublicRuntimeBuildsDualStackDirectRoute(t *testing.T) {
+	dir := t.TempDir()
+	cfg, _, _ := testConfig(t, dir, freePort(t), true)
+	cfg.PublicEgress = true
+	cfg.EgressBind = netip.MustParseAddr("192.0.2.10")
+	cfg.EgressBind6 = netip.MustParseAddr("2001:db8::10")
+	runtime, err := New(cfg, netip.MustParseAddrPort("127.0.0.1:1"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.Close()
+}

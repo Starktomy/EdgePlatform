@@ -41,7 +41,7 @@ device-only configuration. Existing BIRD configuration is checked in place.
 | Selected module | Local settings under `/etc/edge-node` |
 | --- | --- |
 | `router` | Optional `router.env` with `EDGE_ROUTER_ARGS=--bird-site /etc/edge-node/site.conf` for trusted local policy |
-| `proxy` | `proxy.env` with `EDGE_PROXY_ARGS=--allow-target 127.0.0.1:18080` for the isolated test origin |
+| `proxy` | `proxy.env` with `EDGE_PROXY_ARGS=--allow-target 127.0.0.1:18080` for an isolated origin. Use `EDGE_PROXY_ARGS=--public-egress` only on an approved outbound node |
 | `cdn` | `cdn.env` with `EDGE_CDN_ARGS=--machine MACHINE_HEX --listen 192.0.2.10:443 --allow-origin 192.0.2.20:80`. Replace both addresses and the machine ID |
 
 Set the initial comma-separated worker list, for example `router` or
@@ -63,6 +63,14 @@ Verify a new archive independently and use a new version identifier.
 EDGE_RELEASE_SHA256=replace-with-trusted-digest \
   /opt/edge-node/current/upgrade.sh node /var/tmp/edge-node-linux-amd64.tar.gz NEW_VERSION
 ~~~
+
+The proxy stays loopback-origin mode unless its service environment explicitly
+contains `--public-egress`. Public egress validates literal and DNS
+destinations against global-unicast policy, rejects mixed public/private DNS
+answers, supports IPv4 and IPv6 source bindings and keeps the listener and
+control socket private. SOCKS5 UDP associations are tied to the authenticated
+TCP peer and close with it. A `proxy.json` egress map is host-owned and must
+contain only addresses assigned to this machine.
 
 The script reads the worker list from `node.env`, checks package contents,
 replaces the selected units and switches the `current` link. BIRD stays up

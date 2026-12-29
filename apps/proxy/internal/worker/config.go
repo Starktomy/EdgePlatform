@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"edge.local/platform/apps/proxy/internal/egress"
 	"edge.local/platform/apps/proxy/internal/engine"
 	"edge.local/platform/apps/proxy/internal/limits"
 	"edge.local/platform/apps/proxy/internal/singbox"
@@ -57,7 +58,7 @@ type configuration struct {
 	users       map[string]*account
 	byPrincipal map[string]*account
 	singbox     *singbox.Config
-	egress      netip.Addr
+	egress      egress.Sources
 	quotaPlans  []quotaGrantPlan
 	quotas      map[[16]byte]*quotaLimit
 	until       time.Time
@@ -97,13 +98,22 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 	if err != nil || !bytes.Equal(hash[:], v.ContentSha256) {
 		return nil, errInvalid
 	}
-	egress, err := w.settings.egressFor(p.EgressPolicyRef, w.target.Addr())
+	sources, err := w.settings.sources(p.EgressPolicyRef)
 	if err != nil {
 		return nil, errInvalid
 	}
+	if !w.public {
+		if _, ok := sources.ForTarget(w.target.Addr()); !ok {
+			return nil, errInvalid
+		}
+	}
 	if singbox.Handles(p) {
+		target := w.target
+		if !target.IsValid() {
+			target = netip.MustParseAddrPort("127.0.0.1:1")
+		}
 		cfg, err := singbox.ParseConfig(p, t.ResourceId, v.Revision, m.ExpiresAtMs,
-			time.Unix(i.ExecuteBeforeUnix, 0), w.dir, w.target, time.Now())
+			time.Unix(i.ExecuteBeforeUnix, 0), w.dir, target, time.Now())
 		if err != nil {
 			return nil, errInvalid
 		}
@@ -115,7 +125,9 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 			return nil, err
 		}
 		plans = w.clampQuotaPlansLocked(plans)
-		cfg.EgressBind = egress
+		cfg.EgressBind = sources.IPv4
+		cfg.EgressBind6 = sources.IPv6
+		cfg.PublicEgress = w.public
 		cfg.QuotaFloors = make(map[[16]byte]uint64, len(plans))
 		for _, plan := range plans {
 			cfg.QuotaFloors[plan.id] = plan.remaining
@@ -130,7 +142,7 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 			cfg.Users[index].Policy = policy
 		}
 		cfg.Connections = w.limitTable
-		return &configuration{singbox: cfg, egress: egress, quotaPlans: plans, until: cfg.Until}, nil
+		return &configuration{singbox: cfg, egress: sources, quotaPlans: plans, until: cfg.Until}, nil
 	}
 	if len(p.Inbounds) != 2 {
 		return nil, errInvalid
@@ -142,7 +154,7 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		return nil, errInvalid
 	}
 	cfg := &configuration{ports: make(map[string]string), users: make(map[string]*account), byPrincipal: make(map[string]*account),
-		egress: egress, quotas: make(map[[16]byte]*quotaLimit),
+		egress: sources, quotas: make(map[[16]byte]*quotaLimit),
 		until: time.UnixMilli(min(m.ExpiresAtMs, a.ExpiresAtMs))}
 	if !restore && !time.Now().Before(cfg.until) {
 		return nil, errExpired

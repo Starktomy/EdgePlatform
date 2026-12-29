@@ -133,15 +133,17 @@ type Quota struct {
 }
 
 type Config struct {
-	Inbounds    []Inbound
-	Users       []User
-	Quotas      []Quota
-	Revoked     map[string]uint64
-	EgressRef   [16]byte
-	EgressBind  netip.Addr
-	QuotaFloors map[[16]byte]uint64
-	Connections *limits.Table
-	Until       time.Time
+	Inbounds     []Inbound
+	Users        []User
+	Quotas       []Quota
+	Revoked      map[string]uint64
+	EgressRef    [16]byte
+	EgressBind   netip.Addr // legacy IPv4 or single-family binding
+	EgressBind6  netip.Addr
+	PublicEgress bool
+	QuotaFloors  map[[16]byte]uint64
+	Connections  *limits.Table
+	Until        time.Time
 }
 
 func (c *Config) ActiveUsers(now time.Time) []User {
@@ -466,9 +468,16 @@ func SpecHash(cfg *Config, target netip.AddrPort) [32]byte {
 	h.Write([]byte("edge-singbox-v1\n"))
 	h.Write(target.Addr().AsSlice())
 	h.Write([]byte{byte(target.Port() >> 8), byte(target.Port())})
-	if cfg.EgressBind.IsValid() {
+	for _, bind := range []netip.Addr{cfg.EgressBind, cfg.EgressBind6} {
+		if bind.IsValid() {
+			h.Write([]byte{1})
+			h.Write(bind.AsSlice())
+		} else {
+			h.Write([]byte{0})
+		}
+	}
+	if cfg.PublicEgress {
 		h.Write([]byte{1})
-		h.Write(cfg.EgressBind.AsSlice())
 	} else {
 		h.Write([]byte{0})
 	}
