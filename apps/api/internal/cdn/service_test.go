@@ -34,19 +34,27 @@ func TestNormalization(t *testing.T) {
 		}
 	}
 	origins, err := normalizeOrigins([]OriginInput{
-		{Scheme: "http", Host: "127.0.0.1", Port: 8080, Weight: 2},
-		{Scheme: "https", Host: "Origin.Example.", Port: 443, Weight: 1},
+		{Scheme: "http", Host: "93.184.216.2", Port: 8080, Weight: 2},
+		{Scheme: "https", Host: "2606:2800:220:1::2", HostHeader: "Origin.Example.", TLSName: "Origin.Example.", Port: 443, Weight: 1},
 	})
-	if err != nil || len(origins) != 2 || origins[0].Host != "127.0.0.1" || origins[1].Host != "origin.example" || origins[1].TLSName != "origin.example" {
+	if err != nil || len(origins) != 2 || origins[0].Host != "93.184.216.2" || origins[1].Host != "2606:2800:220:1::2" || origins[1].HostHeader != "origin.example" || origins[1].TLSName != "origin.example" {
 		t.Fatalf("origins: %+v %v", origins, err)
 	}
+	for _, address := range []string{"localhost", "origin.example", "127.0.0.1", "10.0.0.1", "169.254.169.254",
+		"100.100.100.200", "127.1", "::1", "::ffff:127.0.0.1", "fd00::1", "fe80::1%eth0", "2606:2800::1%eth0"} {
+		if _, err := normalizeOrigins(append(origin(80), OriginInput{Scheme: "http", Host: address, Port: 81, HostHeader: "origin.example"})); !errors.Is(err, ErrInvalid) {
+			t.Errorf("accepted unsafe secondary origin %q", address)
+		}
+	}
 	for _, bad := range [][]OriginInput{
-		{{Scheme: "ftp", Host: "origin.example", Port: 80}},
-		{{Scheme: "http", Host: "origin.example", Port: 0}},
+		{{Scheme: "http", Host: "93.184.216.2", Port: 80, HostHeader: "localhost"}},
+		{{Scheme: "https", Host: "93.184.216.2", Port: 443, TLSName: "metadata.google.internal"}},
+		{{Scheme: "ftp", Host: "93.184.216.2", Port: 80}},
+		{{Scheme: "http", Host: "93.184.216.2", Port: 0}},
 		{{Scheme: "http", Host: "origin.example/private", Port: 80}},
-		{{Scheme: "http", Host: "origin.example", Port: 80, TLSName: "origin.example"}},
-		{{Scheme: "https", Host: "127.0.0.1", Port: 443}},
-		{{Scheme: "https", Host: "origin.example", Port: 443}, {Scheme: "https", Host: "origin.example", Port: 443}},
+		{{Scheme: "http", Host: "93.184.216.2", Port: 80, TLSName: "origin.example"}},
+		{{Scheme: "https", Host: "93.184.216.2", Port: 443}},
+		{{Scheme: "https", Host: "93.184.216.2", Port: 443, TLSName: "origin.example"}, {Scheme: "https", Host: "93.184.216.2", Port: 443, TLSName: "origin.example"}},
 	} {
 		if _, err := normalizeOrigins(bad); err == nil {
 			t.Errorf("accepted invalid origins %+v", bad)
@@ -261,7 +269,7 @@ func (f *fixture) createSite(key, domain string) SiteCreated {
 	f.t.Helper()
 	created, err := f.svc.CreateSite(WithRequestID(f.ctx, mustID(f.t)), f.actor, f.project, key, CreateSiteInput{
 		EntitlementID: f.cdnRight, Domain: domain,
-		Origins: []OriginInput{{Scheme: "http", Host: "127.0.0.1", Port: 18092, Weight: 1}},
+		Origins: []OriginInput{{Scheme: "http", Host: "93.184.216.2", Port: 18092, Weight: 1}},
 	})
 	if err != nil {
 		f.t.Fatal(err)
@@ -286,26 +294,26 @@ func TestSiteLifecycleAndVersioning(t *testing.T) {
 
 	replay, err := f.svc.CreateSite(f.ctx, f.actor, f.project, "site-1", CreateSiteInput{
 		EntitlementID: f.cdnRight, Domain: "example.test",
-		Origins: []OriginInput{{Scheme: "http", Host: "127.0.0.1", Port: 18092, Weight: 1}},
+		Origins: []OriginInput{{Scheme: "http", Host: "93.184.216.2", Port: 18092, Weight: 1}},
 	})
 	if err != nil || replay.Site.ID != site.ID || replay.Challenge != nil {
 		t.Fatalf("idempotent create: %+v %v", replay, err)
 	}
 	if _, err := f.svc.CreateSite(f.ctx, f.actor, f.project, "site-1", CreateSiteInput{
 		EntitlementID: f.cdnRight, Domain: "changed.example",
-		Origins: []OriginInput{{Scheme: "http", Host: "127.0.0.1", Port: 18092, Weight: 1}},
+		Origins: []OriginInput{{Scheme: "http", Host: "93.184.216.2", Port: 18092, Weight: 1}},
 	}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("different request under same key: %v", err)
 	}
 	if _, err := f.svc.CreateSite(f.ctx, f.actor, f.project, "bad-right", CreateSiteInput{
 		EntitlementID: f.otherRight, Domain: "right.example",
-		Origins: []OriginInput{{Scheme: "http", Host: "127.0.0.1", Port: 18092, Weight: 1}},
+		Origins: []OriginInput{{Scheme: "http", Host: "93.184.216.2", Port: 18092, Weight: 1}},
 	}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("foreign entitlement: %v", err)
 	}
 	if _, err := f.svc.CreateSite(f.ctx, f.actor, f.project, "duplicate-domain", CreateSiteInput{
 		EntitlementID: f.cdnRight, Domain: "example.test",
-		Origins: []OriginInput{{Scheme: "http", Host: "127.0.0.1", Port: 18092, Weight: 1}},
+		Origins: []OriginInput{{Scheme: "http", Host: "93.184.216.2", Port: 18092, Weight: 1}},
 	}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("duplicate domain: %v", err)
 	}
@@ -332,7 +340,7 @@ func TestSiteLifecycleAndVersioning(t *testing.T) {
 	f.count(2, "SELECT COUNT(*) FROM site_versions WHERE site_id=UNHEX(?)", site.ID)
 
 	if _, err := f.svc.UpdateOrigins(f.ctx, f.actor, f.project, site.ID, "origin-change-1", "2", []OriginInput{
-		{Scheme: "https", Host: "Origin.Example.", Port: 443, Weight: 2},
+		{Scheme: "https", Host: "2606:2800:220:1::2", HostHeader: "Origin.Example.", TLSName: "Origin.Example.", Port: 443, Weight: 2},
 	}); err != nil {
 		t.Fatalf("update origins: %v", err)
 	}
@@ -421,7 +429,7 @@ func TestDomainChallengeAndVerification(t *testing.T) {
 	// A second tenant cannot take a live reservation.
 	if _, err := f.svc.CreateSite(f.ctx, f.otherActor, f.otherProj, "steal-domain", CreateSiteInput{
 		EntitlementID: f.otherRight, Domain: "second.example",
-		Origins: []OriginInput{{Scheme: "http", Host: "127.0.0.1", Port: 18093, Weight: 1}},
+		Origins: []OriginInput{{Scheme: "http", Host: "93.184.216.2", Port: 18093, Weight: 1}},
 	}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stolen live domain: %v", err)
 	}
@@ -438,7 +446,7 @@ func TestExpiredClaimAndPoolAdministration(t *testing.T) {
 	f.count(1, "SELECT COUNT(*) FROM domain_claims WHERE id=UNHEX(?) AND released_at IS NOT NULL", created.Challenge.ClaimID)
 	replacement, err := f.svc.CreateSite(f.ctx, f.otherActor, f.otherProj, "replacement", CreateSiteInput{
 		EntitlementID: f.otherRight, Domain: "expire.example",
-		Origins: []OriginInput{{Scheme: "http", Host: "127.0.0.1", Port: 18094, Weight: 1}},
+		Origins: []OriginInput{{Scheme: "http", Host: "93.184.216.2", Port: 18094, Weight: 1}},
 	})
 	if err != nil || replacement.Site.Domain != "expire.example" {
 		t.Fatalf("replacement claim: %+v %v", replacement, err)
@@ -485,7 +493,7 @@ func TestConcurrentSiteCreation(t *testing.T) {
 			defer wg.Done()
 			created, err := f.svc.CreateSite(f.ctx, f.actor, f.project, "same-key", CreateSiteInput{
 				EntitlementID: f.cdnRight, Domain: "concurrent.example",
-				Origins: []OriginInput{{Scheme: "http", Host: "127.0.0.1", Port: 18092, Weight: 1}},
+				Origins: []OriginInput{{Scheme: "http", Host: "93.184.216.2", Port: 18092, Weight: 1}},
 			})
 			ids[i], errs[i] = created.Site.ID, err
 		}()
@@ -505,14 +513,14 @@ func TestConcurrentSiteCreation(t *testing.T) {
 		defer wg.Done()
 		_, results[0] = f.svc.CreateSite(f.ctx, f.actor, f.project, "tenant-one", CreateSiteInput{
 			EntitlementID: f.cdnRight, Domain: "race.example",
-			Origins: []OriginInput{{Scheme: "http", Host: "127.0.0.1", Port: 18092, Weight: 1}},
+			Origins: []OriginInput{{Scheme: "http", Host: "93.184.216.2", Port: 18092, Weight: 1}},
 		})
 	}()
 	go func() {
 		defer wg.Done()
 		_, results[1] = f.svc.CreateSite(f.ctx, f.otherActor, f.otherProj, "tenant-two", CreateSiteInput{
 			EntitlementID: f.otherRight, Domain: "race.example",
-			Origins: []OriginInput{{Scheme: "http", Host: "127.0.0.1", Port: 18093, Weight: 1}},
+			Origins: []OriginInput{{Scheme: "http", Host: "93.184.216.2", Port: 18093, Weight: 1}},
 		})
 	}()
 	wg.Wait()

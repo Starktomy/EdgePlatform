@@ -11,6 +11,20 @@ import threading
 from time import monotonic, sleep
 
 
+ORIGIN_IP = '93.184.216.2'
+
+
+def isolated_origin():
+    # Only the new server socket belongs to the origin network. Restore
+    # this thread's namespace before any other work, even on bind failure.
+    with open('/proc/thread-self/ns/net', 'rb') as edge, open(os.environ['EDGE_TEST_ORIGIN_NS'], 'rb') as origin:
+        os.setns(origin.fileno(), os.CLONE_NEWNET)
+        try:
+            return ThreadingHTTPServer((ORIGIN_IP, 0), Origin)
+        finally:
+            os.setns(edge.fileno(), os.CLONE_NEWNET)
+
+
 class Origin(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -74,7 +88,7 @@ class CDN:
             self.port = listener.getsockname()[1]
             self.listen = '127.0.0.1:' + str(self.port)
             for letter in ['alpha', 'beta', 'new']:
-                origin = ThreadingHTTPServer(('127.0.0.1', 0), Origin)
+                origin = isolated_origin()
                 origin.label = letter
                 if letter == 'new':
                     origin.socket = upstream_tls.wrap_socket(origin.socket, server_side=True)
@@ -89,7 +103,7 @@ class CDN:
         ]
 
     def address(self, i):
-        return '127.0.0.1:' + str(self.origins[i].server_port)
+        return f'{ORIGIN_IP}:{self.origins[i].server_port}'
 
     def start(self):
         args = [os.environ['EDGE_CDN_BIN'], '--state', self.state, '--listen', self.listen,
@@ -214,7 +228,7 @@ class CDN:
         bad = dict(self.sites[0], certificate_sha256=self.keys['b.test'])
         self.publish([bad, self.sites[1]], False)
         assert self.get()[0] == b'new/'
-        self.publish([dict(self.sites[0], origin='127.0.0.1:1')], False)
+        self.publish([dict(self.sites[0], origin=f'{ORIGIN_IP}:1')], False)
         assert self.get('b.test')[0] == b'beta/'
         self.stop()
         self.start()

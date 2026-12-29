@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"edge.local/platform/contracts/netpolicy"
 	"golang.org/x/net/idna"
 )
 
@@ -386,21 +388,18 @@ func normalizeDomain(value string) (string, error) {
 	return normalizeHostname(value, true)
 }
 
-func normalizeOriginHost(value string) (string, error) {
-	if strings.TrimSpace(value) != value || value == "" || len(value) > 253 || strings.ContainsAny(value, " \t\r\n/\\?#@") {
+// A Host or SNI value is protocol metadata. Never resolve it to choose a
+// destination. Only the separately pinned public IP may be dialled.
+func normalizeOriginName(value string) (string, error) {
+	name, err := normalizeHostname(value, true)
+	if err != nil || !netpolicy.DNSName(name) {
 		return "", ErrInvalid
 	}
-	if ip := net.ParseIP(value); ip != nil {
-		return ip.String(), nil
-	}
-	if strings.EqualFold(value, "localhost") {
-		return "localhost", nil
-	}
-	return normalizeHostname(value, false)
+	return name, nil
 }
 
 func normalizeOrigins(input []OriginInput) ([]Origin, error) {
-	if len(input) == 0 || len(input) > 512 {
+	if len(input) == 0 || len(input) > 8 {
 		return nil, ErrInvalid
 	}
 	seen := make(map[string]bool, len(input))
@@ -412,34 +411,26 @@ func normalizeOrigins(input []OriginInput) ([]Origin, error) {
 		if item.Scheme != "http" && item.Scheme != "https" || item.Port == 0 || item.Port > 65535 || item.Weight > 1000 {
 			return nil, ErrInvalid
 		}
-		host, err := normalizeOriginHost(item.Host)
-		if err != nil {
-			return nil, err
+		ip, err := netip.ParseAddr(item.Host)
+		if err != nil || !netpolicy.PublicIP(ip) {
+			return nil, ErrInvalid
 		}
+		host := ip.String()
 		hostHeader := item.HostHeader
-		if hostHeader == "" && net.ParseIP(host) == nil {
-			hostHeader = host
-		}
 		if hostHeader != "" {
-			hostHeader, err = normalizeHostname(hostHeader, false)
-			if err != nil || net.ParseIP(hostHeader) != nil {
-				return nil, ErrInvalid
+			hostHeader, err = normalizeOriginName(hostHeader)
+			if err != nil {
+				return nil, err
 			}
 		}
 		tlsName := ""
-		if item.Scheme == "http" {
-			if item.TLSName != "" {
-				return nil, ErrInvalid
+		if item.Scheme == "https" {
+			tlsName, err = normalizeOriginName(item.TLSName)
+			if err != nil {
+				return nil, err
 			}
-		} else {
-			if item.TLSName == "" && net.ParseIP(host) == nil {
-				tlsName = host
-			} else {
-				tlsName, err = normalizeHostname(item.TLSName, false)
-				if err != nil {
-					return nil, ErrInvalid
-				}
-			}
+		} else if item.TLSName != "" {
+			return nil, ErrInvalid
 		}
 		key := fmt.Sprintf("%s|%s|%s|%d", item.Scheme, host, hostHeader, item.Port)
 		if seen[key] {

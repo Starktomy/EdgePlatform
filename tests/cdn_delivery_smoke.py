@@ -1,7 +1,6 @@
 """Optional end-to-end CDN delivery through the real control plane and Rust worker."""
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
-from http.server import ThreadingHTTPServer
 import os
 from pathlib import Path
 import secrets
@@ -12,7 +11,7 @@ import threading
 from time import monotonic, sleep
 
 from cdn_service_smoke import _dev_db_execute
-from cdn_smoke import Origin, provision
+from cdn_smoke import ORIGIN_IP, isolated_origin, provision
 
 
 def _wait_for(label, read, done, timeout=30):
@@ -58,7 +57,7 @@ def _live_control_endpoint(directory):
 
 
 def _origin(stack, label):
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Origin)
+    server = isolated_origin()
     server.label = label
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -88,7 +87,7 @@ class _RustWorker:
             "--cache-dir", str(self.state / "cache"), "--cache-bytes", str(1024 * 1024),
         ]
         for origin in self.origins:
-            args.extend(["--allow-origin", f"127.0.0.1:{origin.server_port}"])
+            args.extend(["--allow-origin", f"{ORIGIN_IP}:{origin.server_port}"])
         self.process = subprocess.Popen(args)
         deadline = monotonic() + 10
         while monotonic() < deadline:
@@ -142,7 +141,7 @@ def _create_site(customer, grants, origin_port, suffix):
     base = f"/projects/{customer.project}/cdn/sites"
     domain = f"delivery-{suffix}.test"
     origin = {
-        "scheme": "http", "host": "127.0.0.1", "host_header": "origin.test",
+        "scheme": "http", "host": ORIGIN_IP, "host_header": "origin.test",
         "port": origin_port, "weight": 1,
     }
     created = customer.request(base, {
@@ -352,7 +351,7 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         assert warm[0] in cdn_staff.request(admin_site + "/access-logs")["items"]
         print("OK  Customer prefetch warms the first hit and both sites report only the external request")
         changed_origin = {
-            "scheme": "http", "host": "127.0.0.1", "host_header": "origin.test",
+            "scheme": "http", "host": ORIGIN_IP, "host_header": "origin.test",
             "port": beta.server_port, "weight": 1,
         }
         changed = customer.request(site_path + "/origins", {"origins": [changed_origin]}, method="PUT",

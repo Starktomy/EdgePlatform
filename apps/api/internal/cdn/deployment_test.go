@@ -57,7 +57,7 @@ func (f *fixture) verifiedSite(key, domain string, origins []OriginInput) SiteCr
 }
 
 func origin(port uint32) []OriginInput {
-	return []OriginInput{{Scheme: "http", Host: "127.0.0.1", HostHeader: "origin.test", Port: port, Weight: 1}}
+	return []OriginInput{{Scheme: "http", Host: "93.184.216.2", HostHeader: "origin.test", Port: port, Weight: 1}}
 }
 
 func requireRule(t *testing.T, err error, code string) {
@@ -248,7 +248,7 @@ func TestPublishReleaseSnapshotsAndStatus(t *testing.T) {
 	}
 	site := plan.Sites[0]
 	backend := site.GetHttpOrigin()
-	if backend == nil || !net.IP(backend.Address).Equal(net.ParseIP("127.0.0.1")) || backend.Port != 18092 ||
+	if backend == nil || !net.IP(backend.Address).Equal(net.ParseIP("93.184.216.2")) || backend.Port != 18092 ||
 		backend.Host != "origin.test" || len(site.CertificateSha256) != sha256.Size || len(site.CacheNamespace) != 16 ||
 		site.Revision != 2 || site.GetVerifiedHosts()[0] != "one.example" || site.GetDeniedPaths()[0] != "/private" ||
 		site.GetProjectId() == nil || site.GetEntitlementId() == nil {
@@ -338,8 +338,8 @@ func TestPublishReleaseSnapshotsAndStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.UpdateOrigins(f.ctx, f.actor, f.project, site1.Site.ID, "multi-origin", current1.Revision, []OriginInput{
-		{Scheme: "http", Host: "127.0.0.1", HostHeader: "origin.test", Port: 18092, Weight: 1},
-		{Scheme: "http", Host: "127.0.0.1", HostHeader: "origin.test", Port: 18093, Weight: 1},
+		{Scheme: "http", Host: "93.184.216.2", HostHeader: "origin.test", Port: 18092, Weight: 1},
+		{Scheme: "http", Host: "93.184.216.2", HostHeader: "origin.test", Port: 18093, Weight: 1},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -394,21 +394,26 @@ func TestPublishRejectsOriginShapesAndConcurrentReleases(t *testing.T) {
 	f := newFixture(t)
 	certificate := f.certificate("shape")
 	machine := f.machine("cdn-shape", "online", `["cdn_https_v1"]`)
-	site := f.verifiedSite("no-host-header", "no-header.example", []OriginInput{{Scheme: "http", Host: "127.0.0.1", Port: 18092}})
+	site := f.verifiedSite("no-host-header", "no-header.example", []OriginInput{{Scheme: "http", Host: "93.184.216.2", Port: 18092}})
 	f.place("shape-place", site.Site.ID, machine, certificate.SHA256, "0")
 	_, err := f.svc.PublishRelease(f.ctx, f.staff, machine, "shape-release", ReleaseInput{Listen: "127.0.0.1:443", ExpiresInSeconds: 300})
 	requireRule(t, err, "origin_host_header_required")
 	f.exec("DELETE FROM cdn_placements WHERE site_id=UNHEX(?)", site.Site.ID)
 
-	hostnameSite := f.verifiedSite("hostname-origin", "hostname.example", []OriginInput{{Scheme: "http", Host: "origin.example", Port: 18092}})
+	hostnameSite := f.verifiedSite("hostname-origin", "hostname.example", origin(18092))
 	f.place("hostname-place", hostnameSite.Site.ID, machine, certificate.SHA256, "0")
-	_, err = f.svc.PublishRelease(f.ctx, f.staff, machine, "hostname-release", ReleaseInput{Listen: "127.0.0.1:443", ExpiresInSeconds: 300})
-	requireRule(t, err, "origin_address_required")
+	// Simulate revisions written by a pre-policy API. Compilation must
+	// revalidate the database even when input validation was bypassed.
+	for _, host := range []string{"origin.example", "127.0.0.1", "172.16.1.2", "::ffff:10.0.0.1"} {
+		f.exec("UPDATE origins SET host=? WHERE version_id=(SELECT config_ref FROM cdn_sites WHERE id=UNHEX(?))", host, hostnameSite.Site.ID)
+		_, err = f.svc.PublishRelease(f.ctx, f.staff, machine, "hostname-release", ReleaseInput{Listen: "127.0.0.1:443", ExpiresInSeconds: 300})
+		requireRule(t, err, "origin_address_required")
+	}
 	f.exec("DELETE FROM cdn_placements WHERE site_id=UNHEX(?)", hostnameSite.Site.ID)
 
-	conflictSite := f.verifiedSite("listener-origin", "listener.example", []OriginInput{{Scheme: "http", Host: "127.0.0.1", HostHeader: "origin.test", Port: 443}})
+	conflictSite := f.verifiedSite("listener-origin", "listener.example", []OriginInput{{Scheme: "http", Host: "93.184.216.2", HostHeader: "origin.test", Port: 443}})
 	f.place("listener-place", conflictSite.Site.ID, machine, certificate.SHA256, "0")
-	_, err = f.svc.PublishRelease(f.ctx, f.staff, machine, "listener-release", ReleaseInput{Listen: "127.0.0.1:443", ExpiresInSeconds: 300})
+	_, err = f.svc.PublishRelease(f.ctx, f.staff, machine, "listener-release", ReleaseInput{Listen: "93.184.216.2:8443", ExpiresInSeconds: 300})
 	requireRule(t, err, "origin_listener_conflict")
 	f.exec("DELETE FROM cdn_placements WHERE site_id=UNHEX(?)", conflictSite.Site.ID)
 

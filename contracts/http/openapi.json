@@ -21544,6 +21544,7 @@
             ]
           },
           "host": {
+            "description": "Fixed public IPv4 or IPv6 literal. DNS names are accepted only in host_header and tls_name.",
             "type": "string",
             "minLength": 1,
             "maxLength": 256
@@ -21556,7 +21557,7 @@
           "weight": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 4294967295
+            "maximum": 1000
           },
           "tls_name": {
             "type": "string",
@@ -23140,7 +23141,7 @@
           "origins": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 512,
+            "maxItems": 8,
             "items": {
               "$ref": "#/components/schemas/OriginInput"
             }
@@ -23201,7 +23202,7 @@
           "origins": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 512,
+            "maxItems": 8,
             "items": {
               "$ref": "#/components/schemas/OriginInput"
             }

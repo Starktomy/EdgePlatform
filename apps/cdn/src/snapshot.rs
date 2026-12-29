@@ -558,6 +558,7 @@ pub struct Runtime {
 
 fn load_route(
     cfg: &Config,
+    local: &HashSet<IpAddr>,
     s: &artifact::Site,
     previous: Option<&Snapshot>,
     recovered: Option<&NamespaceMap>,
@@ -649,6 +650,9 @@ fn load_route(
             None => Vec::new(),
         }
     } else {
+        if let Some(Backend::HttpOrigin(legacy)) = &s.backend {
+            ensure!(legacy == &s.origins[0], "conflicting primary origin");
+        }
         s.origins.iter().collect()
     };
     ensure!(
@@ -660,8 +664,9 @@ fn load_route(
         let address = addr(&o.address, o.port)?;
         ensure!(
             cfg.origins.contains(&address)
-                && dns_name(&o.host)
-                && (o.tls_name.is_empty() || dns_name(&o.tls_name))
+                && crate::origin::allowed(address, cfg.listen, local)
+                && crate::origin::valid_name(&o.host)
+                && (o.tls_name.is_empty() || crate::origin::valid_name(&o.tls_name))
                 && o.weight <= 1000,
             "origin not allowed"
         );
@@ -931,6 +936,7 @@ impl Runtime {
         let mut names = HashSet::new();
         let mut routes = HashMap::new();
         let mut degraded = false;
+        let local = crate::origin::local_addresses()?;
         for s in &plan.sites {
             // Check ownership across the entire manifest, even for sites that
             // will be unavailable after a cold restart.
@@ -941,7 +947,7 @@ impl Runtime {
                     "duplicate host or limit exceeded"
                 );
             }
-            let route = match load_route(cfg, s, previous, recovered) {
+            let route = match load_route(cfg, &local, s, previous, recovered) {
                 Ok(route) => Arc::new(route),
                 Err(_) if recover => {
                     degraded = true;
@@ -1037,7 +1043,7 @@ mod tests {
             dir: state.0.clone(),
             machine: MACHINE.to_vec(),
             listen: "127.0.0.1:18443".parse().unwrap(),
-            origins: ["127.0.0.1:18092", "127.0.0.1:18093"]
+            origins: ["93.184.216.2:18092", "93.184.216.2:18093"]
                 .into_iter()
                 .map(|origin| origin.parse().unwrap())
                 .collect(),
@@ -1106,9 +1112,8 @@ mod tests {
         cache_namespace: [u8; 16],
         origin_port: u32,
     ) -> local::ExecuteRequest {
-        let address = vec![127, 0, 0, 1];
         let listener = artifact::Listener {
-            address: address.clone(),
+            address: vec![127, 0, 0, 1],
             port: 18443,
             transport: artifact::listener::Transport::Tcp as i32,
             ipv6_only: false,
@@ -1121,7 +1126,7 @@ mod tests {
             cache_namespace: cache_namespace.to_vec(),
             project_id: PROJECT.to_vec(),
             backend: Some(artifact::site::Backend::HttpOrigin(artifact::CdnOrigin {
-                address,
+                address: vec![93, 184, 216, 2],
                 port: origin_port,
                 host: "origin.test".to_owned(),
                 tls_name: String::new(),
@@ -1220,19 +1225,25 @@ mod tests {
             panic!("missing CDN plan")
         };
         let site = &mut plan.sites[0];
-        let certificate_end = load_route(&cfg, site, None, None).unwrap().expires;
+        let certificate_end = load_route(&cfg, &HashSet::new(), site, None, None)
+            .unwrap()
+            .expires;
         site.serve_until_ms = now_ms() + 15000;
         assert_eq!(
-            load_route(&cfg, site, None, None).unwrap().expires,
+            load_route(&cfg, &HashSet::new(), site, None, None)
+                .unwrap()
+                .expires,
             site.serve_until_ms
         );
         site.serve_until_ms = certificate_end + 10000;
         assert_eq!(
-            load_route(&cfg, site, None, None).unwrap().expires,
+            load_route(&cfg, &HashSet::new(), site, None, None)
+                .unwrap()
+                .expires,
             certificate_end
         );
         site.serve_until_ms = now_ms() - 1;
-        assert!(load_route(&cfg, site, None, None).is_err());
+        assert!(load_route(&cfg, &HashSet::new(), site, None, None).is_err());
     }
 
     #[test]
@@ -1463,10 +1474,10 @@ mod tests {
             paths: vec!["/index.html".into()],
             deadline_unix_ms: now_ms() + 60_000,
         }];
-        let route = load_route(&cfg, site, None, None).unwrap();
+        let route = load_route(&cfg, &HashSet::new(), site, None, None).unwrap();
         assert_eq!(route.prefetches.len(), 1);
         assert_eq!(route.prefetches[0].paths, ["/index.html"]);
         site.prefetches[0].paths = vec!["/assets/*".into()];
-        assert!(load_route(&cfg, site, None, None).is_err());
+        assert!(load_route(&cfg, &HashSet::new(), site, None, None).is_err());
     }
 }

@@ -13,7 +13,9 @@ bytes = "1"
 hex = "0.4"
 http = "1"
 httpdate = "1"
+ipnet = "2"
 lru = "0.18"
+nix = { version = "0.31", features = ["net"] }
 openssl = "0.10"
 percent-encoding = "2.3"
 pingora = { version = "0.9.1", features = ["openssl", "proxy"] }

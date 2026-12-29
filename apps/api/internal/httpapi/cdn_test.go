@@ -222,7 +222,10 @@ func TestCDNCustomerHTTPFlow(t *testing.T) {
 		return w
 	}
 	base := "/api/v1/projects/" + project + "/cdn/sites"
-	body := `{"entitlement_id":"` + right + `","domain":"site.example","origins":[{"scheme":"http","host":"127.0.0.1","port":18092,"weight":1}]}`
+	body := `{"entitlement_id":"` + right + `","domain":"site.example","origins":[{"scheme":"http","host":"93.184.216.2","host_header":"origin.example","port":18092,"weight":1}]}`
+	if w := do("POST", base, strings.Replace(body, "93.184.216.2", "127.0.0.1", 1), login.CSRFToken, "create-site", ""); w.Code != 400 {
+		t.Fatalf("loopback create: %d", w.Code)
+	}
 	w := do("POST", base, body, login.CSRFToken, "create-site", "")
 	if w.Code != 200 {
 		t.Fatalf("create site: %d %s", w.Code, w.Body.String())
@@ -243,7 +246,10 @@ func TestCDNCustomerHTTPFlow(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &receipt); err != nil || receipt["revision"] != "2" {
 		t.Fatalf("patch receipt: %s (%v)", w.Body.String(), err)
 	}
-	w = do("PUT", base+"/"+siteID+"/origins", `{"origins":[{"scheme":"https","host":"origin.example","port":443,"weight":2}]}`,
+	if w := do("PUT", base+"/"+siteID+"/origins", `{"origins":[{"scheme":"http","host":"169.254.169.254","host_header":"origin.example","port":80,"weight":1}]}`, login.CSRFToken, "origins-site", `"2"`); w.Code != 400 {
+		t.Fatalf("link-local update: %d", w.Code)
+	}
+	w = do("PUT", base+"/"+siteID+"/origins", `{"origins":[{"scheme":"https","host":"93.184.216.2","tls_name":"origin.example","host_header":"origin.example","port":443,"weight":2}]}`,
 		login.CSRFToken, "origins-site", `"2"`)
 	if w.Code != 200 {
 		t.Fatalf("put origins: %d %s", w.Code, w.Body.String())

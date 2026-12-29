@@ -23,7 +23,7 @@ def exercise_cdn(customer, other, grants, staff, finance, machine_operator):
     suffix = secrets.token_hex(4)
     domain = f"site-{suffix}.example.test"
     second = f"alt-{suffix}.example.test"
-    origin = {"scheme": "http", "host": "127.0.0.1", "host_header": "origin.test",
+    origin = {"scheme": "http", "host": "93.184.216.2", "host_header": "origin.test",
               "port": 18090, "weight": 1}
 
     create = {"entitlement_id": right["id"], "domain": domain, "origins": [origin]}

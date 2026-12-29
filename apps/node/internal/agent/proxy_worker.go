@@ -19,6 +19,7 @@ import (
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	pb "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
+	"edge.local/platform/contracts/policy"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/proto"
@@ -210,7 +211,7 @@ func validateManifest(data, machine []byte, i *pb.Instruction, now time.Time) (t
 	}
 	if i.Desired.Target.Module == pb.Module_CDN {
 		plan := m.GetCdn()
-		if plan == nil || m.ExpiresAtMs <= now.UnixMilli() || i.ExecuteBeforeUnix <= now.Unix() {
+		if !policy.ValidCDNOrigins(plan) || m.ExpiresAtMs <= now.UnixMilli() || i.ExecuteBeforeUnix <= now.Unix() {
 			return time.Time{}, errArtifact
 		}
 		raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(plan)

@@ -6,13 +6,13 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"net"
 	"net/netip"
 	"strconv"
 	"time"
 
 	"edge.local/platform/apps/api/internal/machinestream"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
+	"edge.local/platform/contracts/netpolicy"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -122,8 +122,8 @@ func validOriginHostHeader(origin Origin) bool {
 	if origin.HostHeader == "" {
 		return false
 	}
-	header, err := normalizeHostname(origin.HostHeader, false)
-	return err == nil && header == origin.HostHeader && net.ParseIP(header) == nil
+	header, err := normalizeOriginName(origin.HostHeader)
+	return err == nil && header == origin.HostHeader
 }
 
 // buildPlanTx expects the caller to hold the machine lock. It locks all
@@ -271,27 +271,20 @@ func (s *Service) compileSiteForMachineTx(ctx context.Context, tx *sql.Tx, machi
 		if !validOriginHostHeader(origin) {
 			return nil, ruleError("origin_host_header_required", "部署到节点时源站必须同时提供合法的 host_header", ErrConflict)
 		}
-		originIP := net.ParseIP(origin.Host)
-		if originIP == nil {
-			return nil, ruleError("origin_address_required", "部署到节点时源站地址必须是固定 IP，可另外填写 host_header", ErrConflict)
+		originAddr, err := netip.ParseAddr(origin.Host)
+		if err != nil || !netpolicy.PublicIP(originAddr) {
+			return nil, ruleError("origin_address_required", "源站地址必须是固定公网 IP", ErrConflict)
 		}
-		if originIP.IsUnspecified() || originIP.IsMulticast() {
-			return nil, ruleError("invalid_origin", "源站地址必须是具体单播地址", ErrConflict)
+		if originAddr == listen.Addr().Unmap() {
+			return nil, ruleError("origin_listener_conflict", "回源地址不能使用 CDN 监听 IP", ErrConflict)
 		}
-		address := originIP.To4()
-		if address == nil {
-			address = originIP.To16()
-		}
-		if len(address) != 4 && len(address) != 16 || origin.Port == 0 || origin.Port > 65535 || origin.Weight == 0 || origin.Weight > 1000 {
-			return nil, ErrInvalid
-		}
-		originPort := uint16(origin.Port)
-		originAddr, ok := netip.AddrFromSlice(address)
-		if !ok || (originAddr.Unmap() == listen.Addr().Unmap() && originPort == listen.Port()) {
-			return nil, ruleError("origin_listener_conflict", "回源地址不能等于 CDN 监听地址", ErrConflict)
+		if (origin.Scheme == "https") != (origin.TLSName != "") ||
+			(origin.TLSName != "" && !netpolicy.DNSName(origin.TLSName)) ||
+			origin.Port == 0 || origin.Port > 65535 || origin.Weight == 0 || origin.Weight > 1000 {
+			return nil, ruleError("invalid_origin", "源站端口、权重或 TLS 主机名无效", ErrConflict)
 		}
 		origins = append(origins, &artifact.CDNOrigin{
-			Address: address, Port: uint32(originPort), Host: origin.HostHeader,
+			Address: originAddr.AsSlice(), Port: origin.Port, Host: origin.HostHeader,
 			TlsName: origin.TLSName, Weight: origin.Weight,
 		})
 	}

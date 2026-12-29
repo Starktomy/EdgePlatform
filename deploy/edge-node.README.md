@@ -43,7 +43,7 @@ device-only configuration. Existing BIRD configuration is checked in place.
 | --- | --- |
 | `router` | Optional `router.env` with `EDGE_ROUTER_ARGS=--bird-site /etc/edge-node/site.conf` for trusted local policy |
 | `proxy` | `proxy.env` with `EDGE_PROXY_ARGS=--allow-target 127.0.0.1:18080` for an isolated origin. Use `EDGE_PROXY_ARGS=--public-egress` only on an approved outbound node |
-| `cdn` | `cdn.env` with `EDGE_CDN_ARGS=--machine MACHINE_HEX --listen 192.0.2.10:443 --allow-origin 192.0.2.20:80`. Replace both addresses and the machine ID |
+| `cdn` | `cdn.env` with `EDGE_CDN_ARGS=--machine MACHINE_HEX --listen 192.0.2.10:443 --allow-origin YOUR_PUBLIC_ORIGIN_IP:80`. Replace both addresses and the machine ID. Only use approved public origins on other hosts. Private, local, mapped and special-purpose addresses prevent worker startup |
 
 Set the initial comma-separated worker list, for example `router` or
 `proxy,cdn`. Omit it for a controller alone. The installer writes

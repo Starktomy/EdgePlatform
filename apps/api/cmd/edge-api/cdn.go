@@ -15,6 +15,7 @@ import (
 
 	"edge.local/platform/apps/api/internal/machinestream"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
+	"edge.local/platform/contracts/policy"
 )
 
 // This operator-only development input is deliberately separate from customer
@@ -74,6 +75,9 @@ func (in cdnInput) plan() (*artifact.CDNPlan, error) {
 		}
 		site.Backend = &artifact.Site_HttpOrigin{HttpOrigin: &artifact.CDNOrigin{Address: origin.Addr().AsSlice(), Port: uint32(origin.Port()), Host: item.Host, TlsName: item.TLS}}
 		plan.Sites = append(plan.Sites, site)
+	}
+	if !policy.ValidCDNOrigins(plan) {
+		return nil, errors.New("invalid CDN origin policy")
 	}
 	return plan, nil
 }

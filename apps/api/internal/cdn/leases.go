@@ -12,6 +12,7 @@ import (
 
 	"edge.local/platform/apps/api/internal/machinestream"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
+	"edge.local/platform/contracts/policy"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -75,8 +76,17 @@ func publishLeasedTx(ctx context.Context, tx *sql.Tx, machine []byte, base uint6
 // hosts and placements require a separate operator publication. Losing
 // authority removes just that site.
 func (s *Service) retainAuthorizedTx(ctx context.Context, tx *sql.Tx, machine []byte, plan *artifact.CDNPlan, renew bool) error {
+	listen, err := listenerFromPlan(plan)
+	if err != nil {
+		return err
+	}
 	retained := plan.Sites[:0]
 	for _, site := range plan.Sites {
+		// Old approvals cannot extend a prohibited destination. Withhold
+		// only the affected site so other tenants can still renew.
+		if !policy.ValidSiteOrigins(site, listen.Addr()) {
+			continue
+		}
 		if site.ServeUntilMs != 0 && site.ServeUntilMs <= time.Now().UnixMilli() {
 			continue
 		}

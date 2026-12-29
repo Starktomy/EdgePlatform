@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -189,5 +190,40 @@ func TestLeasesIsolateTenantsOnSharedListener(t *testing.T) {
 	next := sitesByHost(f.manifest(machine, 3))
 	if len(next) != 1 || !proto.Equal(next["tenant-two.example"], plan["tenant-two.example"]) {
 		t.Fatal("revocation leaked across tenants")
+	}
+}
+
+func TestRenewalDropsOnlyLegacyPrivateOrigin(t *testing.T) {
+	f := newFixture(t)
+	machine := f.onlineMachine("legacy-origin")
+	for i, name := range []string{"legacy", "public"} {
+		site := f.verifiedSite(name, name+".example", origin(uint32(18092+i)))
+		f.place("place-"+name, site.Site.ID, machine, f.certificate(name).SHA256, "0")
+	}
+	if _, err := f.svc.PublishRelease(f.ctx, f.staff, machine, "publish", ReleaseInput{Listen: "127.0.0.1:443", ExpiresInSeconds: 300, AutoRenew: true}); err != nil {
+		t.Fatal(err)
+	}
+	var data []byte
+	if err := f.db.QueryRowContext(f.ctx, "SELECT cdn_manifest FROM cdn_releases WHERE revision=1").Scan(&data); err != nil {
+		t.Fatal(err)
+	}
+	var manifest artifact.Manifest
+	if err := proto.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	sites := sitesByHost(manifest.GetCdn())
+	sites["legacy.example"].Origins[0].Address = []byte{10, 0, 0, 1}
+	raw, err := proto.Marshal(&manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec("UPDATE assignments SET active_rev=desired_rev,state='active'")
+	f.exec("UPDATE cdn_releases SET cdn_manifest=?,verified=1,renew_at=UTC_TIMESTAMP(6)", raw)
+	if err := f.svc.renewDueLeases(f.ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	next := sitesByHost(f.manifest(machine, 2))
+	if len(next) != 1 || !proto.Equal(next["public.example"], sites["public.example"]) {
+		t.Fatal("renewed a blocked origin or changed the unaffected site")
 	}
 }

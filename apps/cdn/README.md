@@ -4,7 +4,7 @@
 
 ## 一条命令验收
 
-在仓库根运行。构建需要 Linux、Rust 和 Cargo 1.93 或更新版本、C 编译环境、Perl、Make、CMake、pkg-config、OpenSSL 和 protoc。缺少 protoc 时可使用仓库的 Python 依赖。检查另需 rustfmt、Clippy。集成验收还需 Go 1.27.5、Python 3.11+、Node.js 22.12+、支持 HTTP/2 的 curl、MariaDB 客户端和隔离的 MariaDB 测试实例。
+在仓库根运行。构建需要 Linux、Rust 和 Cargo 1.93 或更新版本、C 编译环境、Perl、Make、CMake、pkg-config、OpenSSL 和 protoc。缺少 protoc 时可使用仓库的 Python 依赖。检查另需 rustfmt、Clippy。集成验收还需 Linux 网络命名空间权限、iproute2、unshare、nsenter、Go 1.27.5、Python 3.12+、Node.js 22.12+、支持 HTTP/2 的 curl、MariaDB 客户端和隔离的 MariaDB 测试实例。
 
 ~~~bash
 python3 -m venv .venv
@@ -19,11 +19,11 @@ make cdn-smoke
 
 - `make cdn` 单独构建开发程序，默认输出 `apps/cdn/target/debug/edge-cdn`。设置了 `CARGO_TARGET_DIR` 时使用该目录。优化构建可运行 `cargo build --locked --release --manifest-path apps/cdn/Cargo.toml`。
 - `make cdn-check` 运行格式、Clippy 和 Rust 单测。Rust 类型从仓库的共享 proto 生成。修改契约后同时运行 `make proto` 更新 Go 代码。
-- `make cdn-smoke` 建立临时库、两个完整的 EdgeAPI 副本、真实注册节点和回环源站。自动验证同端口两套 TLS 证书、HTTP/2、跨站拒绝、缓存隔离、HTTP 切换到 HTTPS 源站、私钥权限、候选拒绝、重启恢复、控制副本切换、缓存换代、空清单下线，以及离线到期后重启仍拒绝访问。结束时清理本次临时资源。测试账户须能创建和删除测试库。
+- `make cdn-smoke` 建立临时库、两个完整的 EdgeAPI 副本、真实注册节点和独立网络命名空间中的测试源站。两个命名空间通过 veth 相连，均无默认路由。自动验证同端口两套 TLS 证书、HTTP/2、跨站拒绝、缓存隔离、HTTP 切换到 HTTPS 源站、私钥权限、候选拒绝、重启恢复、控制副本切换、缓存换代、空清单下线，以及离线到期后重启仍拒绝访问。结束时清理本次临时资源。测试账户须能创建和删除测试库。
 
 ## 手动启动
 
-先按[本地接入步骤](../../docs/development.md)运行 `make dev` 并完成节点注册。保留开发栈和注册状态目录，同一目录只运行一个 EdgeNode。以下命令在仓库根、同一 Bash 终端执行，使用和开发栈相同的测试数据库 socket 与用户。将下方示例值替换为本次实际值。设置 `DEV_DIR`、`EDGE_DEV_DB` 为日志中 `Local test files` 与 `Development database` 的值。`MACHINE` 使用注册输出的 32 位十六进制编号，`STATE` 指向已经注册的节点状态目录。
+先按[本地接入步骤](../../docs/development.md)运行 `make dev` 并完成节点注册。保留开发栈和注册状态目录，同一目录只运行一个 EdgeNode。准备一台独立且受你控制的公网测试源站，配置好 Host 和 HTTP 端口。只需本机验收时直接运行 `make cdn-smoke`。以下命令在仓库根、同一 Bash 终端执行，使用和开发栈相同的测试数据库 socket 与用户。将下方示例值替换为本次实际值。设置 `DEV_DIR`、`EDGE_DEV_DB` 为日志中 `Local test files` 与 `Development database` 的值。`MACHINE` 使用注册输出的 32 位十六进制编号，`STATE` 指向已经注册的节点状态目录。
 
 ~~~bash
 export EDGE_DEV_DIR="$DEV_DIR"
@@ -33,8 +33,9 @@ MACHINE=0123456789abcdef0123456789abcdef
 STATE=/path/to/enrolled-node
 make cdn
 CDN_STATE="$(mktemp -d)"
-mkdir -m 700 "$CDN_STATE/certs" "$CDN_STATE/www"
-printf '%s\n' 'hello from origin' > "$CDN_STATE/www/index.html"
+mkdir -m 700 "$CDN_STATE/certs"
+ORIGIN="REPLACE_WITH_YOUR_PUBLIC_IPV4:18092"
+ORIGIN_HOST=origin.example.com
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=site.test \
   -addext subjectAltName=DNS:site.test \
   -out "$CDN_STATE/leaf.crt" -keyout "$CDN_STATE/leaf.key"
@@ -42,17 +43,17 @@ FP="$(openssl x509 -in "$CDN_STATE/leaf.crt" -outform DER | sha256sum | cut -d' 
 chmod 600 "$CDN_STATE/leaf.crt" "$CDN_STATE/leaf.key"
 mv "$CDN_STATE/leaf.crt" "$CDN_STATE/certs/$FP.crt"
 mv "$CDN_STATE/leaf.key" "$CDN_STATE/certs/$FP.key"
-python3 -m http.server 18092 --bind 127.0.0.1 --directory "$CDN_STATE/www" &
-ORIGIN_PID=$!
 "${CARGO_TARGET_DIR:-apps/cdn/target}/debug/edge-cdn" --state "$CDN_STATE" \
-  --machine "$MACHINE" --listen 127.0.0.1:18443 --allow-origin 127.0.0.1:18092 \
+  --machine "$MACHINE" --listen 127.0.0.1:18443 --allow-origin "$ORIGIN" \
   --cache-dir "$CDN_STATE/cache" --cache-bytes 268435456 &
 CDN_PID=$!
 "$DEV_DIR/edge-node" run --state "$STATE" --cdn-state "$CDN_STATE" &
 NODE_PID=$!
 ~~~
 
-开发版要求两个进程以同一个本地用户运行并互验 Unix 对端 UID。私有目录为 0700，socket、清单和密钥为 0600。证书链使用 PEM，叶子排第一，文件名取叶子 DER 的 SHA-256 小写十六进制值。示例预置 PEM 私钥并只发布指纹。托管证书走另一条路径，控制服务按机器身份加密封装证书链和私钥，EdgeNode 校验指纹、私钥、SAN、时间及链签名后写入私有证书目录。这里用的自签证书仅供回环测试。源站只开放示例的 `www` 目录。
+开发版要求两个进程以同一个本地用户运行并互验 Unix 对端 UID。私有目录为 0700，socket、清单和密钥为 0600。证书链使用 PEM，叶子排第一，文件名取叶子 DER 的 SHA-256 小写十六进制值。示例预置 PEM 私钥并只发布指纹。托管证书走另一条路径，控制服务按机器身份加密封装证书链和私钥，EdgeNode 校验指纹、私钥、SAN、时间及链签名后写入私有证书目录。这里用的自签证书仅供回环测试。
+
+**仅支持固定公网源站。** API 在创建、更新、发布和制品分发时校验，EdgeNode 和 Rust 进程分别复核。禁止回环、私网、共享地址、链路本地、云平台保留地址、文档网段、IPv4 映射 IPv6 等特殊地址。完整规则见[共享排除表](../../contracts/netpolicy/excluded.cidr)，IPv6 仅接受 `2000::/3` 内的非排除地址。工作进程在启动和加载快照时还会排除本机接口地址，接口地址变化后应重新加载配置。运营方应通过出口防火墙限制可访问目标，禁止将管理服务、节点公网地址及转发到内网的网关加入列表。不同租户如果需要不同授权范围，请使用独立的节点池。
 
 可以重复传入 `--allow-origin IP:PORT`。监听和回源地址均须明确指定，变更清单无法扩大该列表。加 `--access-log` 可在 stderr 打印站点编号、响应码、发送字节和缓存命中标记，默认关闭。代理共机时另外传入 `edge-node run` 的 `--proxy-state`，各模块使用独立目录和独立发布队列。
 
@@ -77,8 +78,8 @@ cat > "$CDN_STATE/plan.json" <<JSON
     "entitlement": "03030303030303030303030303030303",
     "hosts": ["site.test"],
     "certificate_sha256": "$FP",
-    "origin": "127.0.0.1:18092",
-    "host": "origin.test",
+    "origin": "$ORIGIN",
+    "host": "$ORIGIN_HOST",
     "cache_namespace": "04040404040404040404040404040404",
     "public_cache_ttl_seconds": 60,
     "denied_paths": ["/private"]
@@ -94,10 +95,10 @@ JSON
 ~~~bash
 curl --noproxy '*' --http2 --cacert "$CDN_STATE/certs/$FP.crt" \
   --resolve site.test:18443:127.0.0.1 -i https://site.test:18443/
-kill -TERM "$NODE_PID" "$CDN_PID" "$ORIGIN_PID"
+kill -TERM "$NODE_PID" "$CDN_PID"
 ~~~
 
-应看到 `hello from origin`。示例 Python 静态源站没有声明可共享缓存，返回 `X-Edge-Cache: BYPASS`。使用 `make cdn-smoke` 验证 MISS 和 HIT。停止测试后妥善清理本次临时目录和测试私钥。
+应看到你配置的源站响应。源站未声明可共享缓存时，返回 `X-Edge-Cache: BYPASS`。使用 `make cdn-smoke` 验证 MISS 和 HIT。停止测试后妥善清理本次临时目录和测试私钥。
 
 ## 版本与请求约束
 
@@ -106,7 +107,7 @@ kill -TERM "$NODE_PID" "$CDN_PID" "$ORIGIN_PID"
 | 完整快照 | 一机一个 CDN 实例和一个 HTTPS 监听，至多 128 站、256 个精确域名、每站 16 个域名。清单最大 4 MiB。每次发布提交完整站点集合。首次基线为 0，之后用状态中的最新 `revision`，包括失败版本。回滚也发布更高版本 |
 | 有效时间 | `expires_at` 为 RFC 3339，提交时须在未来 15 秒至 24 小时内。开发命令使用固定期限。员工 API 和控制台可选自动续期。到期后拒绝新请求。节点失联期间无法即时撤权。一次 CDN 拉取和执行最多等待 20 秒，结果不明时重连核对 |
 | 证书与恢复 | 配置预检核对私钥、证书指纹、精确 DNS SAN、有效期和所供链的相邻签名。允许测试自签证书。握手与请求分别核对主机名、项目、站点和权益。预检失败整份拒绝。切换后的本机 TLS 探测失败会回退，探测期间可能短暂对外提供候选。重启校验上次成功的清单，单站密钥损坏时跳过该站，健康状态降级 |
-| 回源和路径 | `origin` 为准许的固定 IP 和端口，`host` 为回源 Host。指定 `tls_name` 时启用 HTTPS 并验证源站证书和主机名。拒绝 CONNECT、TRACE 和 Upgrade。访问控制、WAF 和路径清理使用同一解码路径，缓存对象键和回源保留原始 URI。拒绝歧义路径或让它们绕过缓存 |
+| 回源和路径 | `origin` 为准许的固定公网 IP 和端口，`host` 为回源 Host。指定 `tls_name` 时启用 HTTPS 并验证源站证书和主机名。拒绝 CONNECT、TRACE 和 Upgrade。访问控制、WAF 和路径清理使用同一解码路径，缓存对象键和回源保留原始 URI。拒绝歧义路径或让它们绕过缓存 |
 | 缓存 | 默认禁用，站点 TTL 上限 3600 秒。限明确声明 public 和 max-age 的完整 GET 200 小对象。带身份、Cookie、Range、Vary 或不支持的头时旁路。内存至多 512 条、每对象 64 KiB、64 个并发填充。指定 `--cache-dir` 后额外使用有上限的磁盘层，文件按含站点随机 namespace 的摘要寻址，切源、缓存换代和回滚不会读出旧内容；重启后仍保留未过期对象。磁盘故障不影响回源 |
 | 持久状态 | `current.pb` 记录最后一次成功执行，`namespaces.bin` 绑定并保存该快照的站点缓存分区，`artifacts/` 按摘要保存清单；映射文件为 `0600` 并以私有临时文件原子替换。内存缓存重启后为空，启用的磁盘缓存按上限保留并验证文件。旧发布制品和缓存尚无独立的手动清理命令。设备身份越权边界见 EdgeNode，开发版仍需依靠本机用户信任 |
 

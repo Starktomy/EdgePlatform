@@ -88,7 +88,7 @@ cdn-check:
 	cargo clippy --locked --manifest-path $(CDN_MANIFEST) --all-targets -- -D warnings
 	cargo test --locked --manifest-path $(CDN_MANIFEST)
 cdn-smoke: cdn web
-	EDGE_CDN_BIN="$(abspath $(CDN_TARGET))/debug/edge-cdn" bash tools/dev.sh smoke
+	EDGE_CDN_BIN="$(abspath $(CDN_TARGET))/debug/edge-cdn" bash tests/cdn_netns.sh
 
 .PHONY: proxy-egress-integration
 proxy-egress-integration:

@@ -6,6 +6,7 @@ mod control;
 mod disk;
 mod health;
 mod metering;
+mod origin;
 mod proxy;
 mod snapshot;
 mod waf;
@@ -110,13 +111,10 @@ fn config() -> Result<Config> {
             && !listen.ip().is_multicast(),
         "invalid machine or listener"
     );
+    let local = origin::local_addresses()?;
     ensure!(
-        !origins.is_empty()
-            && origins.iter().all(|a| a.port() != 0
-                && !a.ip().is_unspecified()
-                && !a.ip().is_multicast()
-                && *a != listen),
-        "provide an explicit origin allowlist"
+        !origins.is_empty() && origins.iter().all(|a| origin::allowed(*a, listen, &local)),
+        "provide an explicit allowlist of non-local public origin IPs and ports"
     );
     ensure!(
         cache_bytes.is_none() || cache_dir.is_some(),

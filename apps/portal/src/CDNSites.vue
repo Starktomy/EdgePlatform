@@ -107,7 +107,7 @@ function originBody(row: OriginRow) {
     scheme: row.scheme, host: row.host.trim(), port: Number(row.port), weight: Number(row.weight)
   }
   const tlsName = row.tls_name.trim()
-  if (tlsName) value.tls_name = tlsName
+  if (row.scheme === 'https' && tlsName) value.tls_name = tlsName
   const hostHeader = row.host_header.trim()
   if (hostHeader) value.host_header = hostHeader
   return value
@@ -473,8 +473,8 @@ defineExpose({ refresh: () => refresh(false) })
             <option value="http">HTTP</option><option value="https">HTTPS</option>
           </select>
         </label>
-        <label>回源主机
-          <input v-model.trim="createForm.host" name="cdn_origin_host" required maxlength="253" placeholder="203.0.113.10 或 origin.example.com" :disabled="busy"/>
+        <label>源站公网 IP
+          <input v-model.trim="createForm.host" name="cdn_origin_host" required maxlength="253" placeholder="固定公网 IPv4 或 IPv6" :disabled="busy"/>
         </label>
         <label>回源 Host
           <input v-model.trim="createForm.host_header" name="cdn_origin_host_header" maxlength="253" placeholder="部署到节点时必填，例如 origin.example.com" :disabled="busy"/>
@@ -483,7 +483,7 @@ defineExpose({ refresh: () => refresh(false) })
           <input v-model.number="createForm.port" name="cdn_origin_port" type="number" min="1" max="65535" required :disabled="busy"/>
         </label>
         <label v-if="createForm.scheme === 'https'">源站证书主机名
-          <input v-model.trim="createForm.tls_name" name="cdn_tls_name" maxlength="253" placeholder="留空则使用回源主机" :disabled="busy"/>
+          <input v-model.trim="createForm.tls_name" name="cdn_tls_name" required maxlength="253" placeholder="origin.example.com" :disabled="busy"/>
         </label>
       </div>
       <button type="submit" :disabled="busy || !createForm.entitlement_id || !createForm.domain || !createForm.host">创建站点</button>
@@ -559,15 +559,15 @@ defineExpose({ refresh: () => refresh(false) })
         <h4>源站</h4>
         <div v-for="(origin, index) in originRows" :key="index" class="origin-row">
           <label>协议<select v-model="origin.scheme" :disabled="busy"><option value="http">HTTP</option><option value="https">HTTPS</option></select></label>
-          <label>回源主机<input v-model.trim="origin.host" required maxlength="253" placeholder="203.0.113.10" :disabled="busy"/></label>
+          <label>源站公网 IP<input v-model.trim="origin.host" required maxlength="253" placeholder="固定公网 IPv4 或 IPv6" :disabled="busy"/></label>
           <label>回源 Host<input v-model.trim="origin.host_header" maxlength="253" placeholder="origin.example.com" :disabled="busy"/></label>
           <label>端口<input v-model.number="origin.port" type="number" min="1" max="65535" required :disabled="busy"/></label>
           <label>权重<input v-model.number="origin.weight" type="number" min="0" required :disabled="busy"/></label>
-          <label v-if="origin.scheme === 'https'">证书主机名<input v-model.trim="origin.tls_name" maxlength="253" placeholder="留空使用主机" :disabled="busy"/></label>
+          <label v-if="origin.scheme === 'https'">证书主机名<input v-model.trim="origin.tls_name" required maxlength="253" placeholder="origin.example.com" :disabled="busy"/></label>
           <button class="quiet danger" type="button" :disabled="busy || originRows.length === 1" @click="removeOrigin(index)">移除</button>
         </div>
         <div class="row between">
-          <button class="quiet" type="button" :disabled="busy || originRows.length >= 512" @click="addOrigin">添加源站</button>
+          <button class="quiet" type="button" :disabled="busy || originRows.length >= 8" @click="addOrigin">添加源站</button>
           <button type="button" :disabled="busy" @click="saveOrigins">保存源站</button>
         </div>
       </div>

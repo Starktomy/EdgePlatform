@@ -36,7 +36,7 @@ type PublishedCDN struct {
 // calling this function and commit the transaction together with any audit or
 // idempotency records.
 func PublishCDNPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, base uint64, plan *artifact.CDNPlan, expires time.Time) (PublishedCDN, error) {
-	if len(machine) != 16 || plan == nil || !expires.After(time.Now()) || base == ^uint64(0) {
+	if len(machine) != 16 || !policy.ValidCDNOrigins(plan) || !expires.After(time.Now()) || base == ^uint64(0) {
 		return PublishedCDN{}, ErrCDNInvalid
 	}
 	// The Go encoder emits oneof fields last, while prost emits them by
@@ -44,9 +44,6 @@ func PublishCDNPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, base uint
 	// with prefetch jobs (tag 21). Both runtimes must hash identical bytes.
 	jobs := 0
 	for _, site := range plan.Sites {
-		if site == nil {
-			return PublishedCDN{}, ErrCDNInvalid
-		}
 		if len(site.Prefetches) == 0 {
 			continue
 		}
@@ -237,6 +234,12 @@ func (s *Service) CDNArtifact(ctx context.Context, machine, cert []byte, r *pb.A
 	}
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, "CDN artifact unavailable")
+	}
+	// Stored manifests can predate the current origin policy. Revalidate on
+	// fetch as well, including during a mixed-version node upgrade.
+	var manifest artifact.Manifest
+	if proto.Unmarshal(data, &manifest) != nil || !policy.ValidCDNOrigins(manifest.GetCdn()) {
+		return nil, status.Error(codes.FailedPrecondition, "CDN artifact unavailable")
 	}
 	return data, nil
 }
