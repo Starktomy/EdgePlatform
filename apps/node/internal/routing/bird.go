@@ -20,6 +20,10 @@ type Peer struct {
 	Import          []netip.Prefix
 	Export          []netip.Prefix
 	BFD             bool
+	// RRClient belongs only on the reflector. Reflect is an independent
+	// exact allow-list for routes learned on other authorized iBGP peers.
+	RRClient bool
+	Reflect  []netip.Prefix
 }
 
 type Config struct {
@@ -113,10 +117,15 @@ func render(cfg Config, site []byte) ([]byte, error) {
 		if len(site) > 0 && family == "ipv6" {
 			condition += `proto = "edge_origin6" && edge_site_export6() && `
 		}
-		writeFilter(&out, exportName, condition, peer.Export)
+		if err := writePeerExport(&out, cfg, peer, exportName, condition); err != nil {
+			return nil, fmt.Errorf("peer %d: %w", i, err)
+		}
 		fmt.Fprintf(&out, "protocol bgp %s {\n", name)
 		fmt.Fprintf(&out, "  local %s as %d;\n", peer.LocalIP, cfg.LocalASN)
 		fmt.Fprintf(&out, "  neighbor %s as %d;\n", peer.RemoteIP, peer.RemoteASN)
+		if peer.RRClient {
+			fmt.Fprintf(&out, "  rr client;\n  rr cluster id %s;\n", cfg.RouterID)
+		}
 		if peer.Multihop > 1 {
 			fmt.Fprintf(&out, "  multihop %d;\n", peer.Multihop)
 		} else {
@@ -314,4 +323,48 @@ func writeFilter(out *bytes.Buffer, name, condition string, prefixes []netip.Pre
 		fmt.Fprint(out, prefix)
 	}
 	fmt.Fprintln(out, "] then accept; reject; }")
+}
+
+// Reflection does not reuse the local origination filter. Only exact
+// prefixes imported from explicitly configured iBGP neighbors qualify.
+func writePeerExport(out *bytes.Buffer, cfg Config, dst Peer, name, localCondition string) error {
+	if (dst.RRClient || len(dst.Reflect) > 0) && (dst.RemoteASN != cfg.LocalASN || dst.ImportFullTable || !cfg.BGPEnabled) {
+		return fmt.Errorf("reflection requires enabled iBGP with explicit imports")
+	}
+	if len(dst.Reflect) == 0 {
+		writeFilter(out, name, localCondition, dst.Export)
+		return nil
+	}
+	if len(dst.Reflect) > 4096 || validatePrefixes(dst.Reflect, dst.RemoteIP.Is6(), false) != nil {
+		return fmt.Errorf("invalid reflection allow-list")
+	}
+	sources := []string{}
+	permitted := map[netip.Prefix]bool{}
+	for _, src := range cfg.Peers {
+		if src.RemoteIP == dst.RemoteIP || src.RemoteASN != cfg.LocalASN || src.RemoteIP.Is4() != dst.RemoteIP.Is4() ||
+			src.ImportFullTable || len(src.Import) == 0 || !src.RRClient && !dst.RRClient {
+			continue
+		}
+		for _, p := range src.Import {
+			permitted[p] = true
+		}
+		sources = append(sources, fmt.Sprintf(`proto = "%s"`, birdPeerName(src.RemoteIP)))
+	}
+	reflected := make([]string, len(dst.Reflect))
+	for i, p := range dst.Reflect {
+		if !permitted[p] || slices.Contains(cfg.Origin, p) {
+			return fmt.Errorf("missing iBGP source or conflicting local origin")
+		}
+		reflected[i] = p.String()
+	}
+	fmt.Fprintf(out, "filter %s {\n", name)
+	if len(dst.Export) > 0 {
+		prefixes := make([]string, len(dst.Export))
+		for i, p := range dst.Export {
+			prefixes[i] = p.String()
+		}
+		fmt.Fprintf(out, "  if %snet ~ [%s] then accept;\n", localCondition, strings.Join(prefixes, ", "))
+	}
+	fmt.Fprintf(out, "  if source = RTS_BGP && (%s) && net ~ [%s] then accept;\n  reject;\n}\n", strings.Join(sources, " || "), strings.Join(reflected, ", "))
+	return nil
 }

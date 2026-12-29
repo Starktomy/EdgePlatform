@@ -24,72 +24,10 @@ func TestIsolatedLinuxECMPKernelFIB(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	self, err := os.Readlink("/proc/self/ns/net")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if os.Getenv("EDGE_PARENT_NET") == "" {
-		cmd := exec.CommandContext(ctx, "unshare", "--net", os.Args[0], "-test.run=^TestIsolatedLinuxECMPKernelFIB$", "-test.v")
-		cmd.Env = append(os.Environ(), "EDGE_PARENT_NET="+self)
-		if output, runErr := cmd.CombinedOutput(); runErr != nil {
-			t.Fatalf("ECMP namespace test: %v\n%s", runErr, output)
-		}
+	namespaces, start, _ := isolatedBridge(t, ctx, 2)
+	if namespaces == nil {
 		return
 	}
-	if self == os.Getenv("EDGE_PARENT_NET") {
-		t.Fatal("expected a private network")
-	}
-	requirePrivateNetwork(t)
-	start := func(args ...string) *exec.Cmd {
-		t.Helper()
-		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-		cmd.Stderr = os.Stderr
-		if runErr := cmd.Start(); runErr != nil {
-			t.Fatal(runErr)
-		}
-		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-		return cmd
-	}
-	run := func(args ...string) string {
-		t.Helper()
-		output, runErr := exec.CommandContext(ctx, args[0], args[1:]...).CombinedOutput()
-		if runErr != nil {
-			t.Fatalf("%s: %v %s", args[0], runErr, output)
-		}
-		return string(output)
-	}
-	run("ip", "link", "set", "lo", "up")
-	var peers []*exec.Cmd
-	var namespaces [][]string
-	for index := 0; index < 2; index++ {
-		peer := start("unshare", "--net", "sleep", "80")
-		peers = append(peers, peer)
-		pid := strconv.Itoa(peer.Process.Pid)
-		for deadline := time.Now().Add(3 * time.Second); ; {
-			ns, readErr := os.Readlink("/proc/" + pid + "/ns/net")
-			if readErr == nil && ns != self {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("peer namespace unavailable")
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		namespaces = append(namespaces, []string{"nsenter", "--target", pid, "--net"})
-	}
-	run("ip", "link", "add", "edge-br0", "type", "bridge")
-	run("ip", "link", "set", "edge-br0", "up")
-	for index, prefix := range namespaces {
-		hostLink, peerLink := "edge-h"+strconv.Itoa(index), "edge-p"+strconv.Itoa(index)
-		run("ip", "link", "add", hostLink, "type", "veth", "peer", "name", peerLink)
-		run("ip", "link", "set", peerLink, "netns", strconv.Itoa(peers[index].Process.Pid))
-		run("ip", "link", "set", hostLink, "master", "edge-br0")
-		run("ip", "link", "set", hostLink, "up")
-		run(append(prefix, "ip", "link", "set", "lo", "up")...)
-		run(append(prefix, "ip", "link", "set", peerLink, "up")...)
-		run(append(prefix, "ip", "addr", "add", fmt.Sprintf("192.0.2.%d/24", index+2), "dev", peerLink)...)
-	}
-	run("ip", "addr", "add", "192.0.2.1/24", "dev", "edge-br0")
 	dir := t.TempDir()
 	origin := netip.MustParsePrefix("198.51.100.0/24")
 	invalid := netip.MustParsePrefix("203.0.113.0/24")
@@ -168,4 +106,77 @@ func TestIsolatedLinuxECMPKernelFIB(t *testing.T) {
 	if observation.KernelRoutes != 1 || observation.MultipathRoutes != 1 {
 		t.Fatalf("kernel FIB observation = %+v", observation)
 	}
+}
+
+// Build a private LAN shared by the parent test and peerCount additional
+// isolated network namespaces. The outer test never touches host interfaces.
+func isolatedBridge(t *testing.T, ctx context.Context, peerCount int) ([][]string, func(...string) *exec.Cmd, func(...string) string) {
+	t.Helper()
+	self, err := os.Readlink("/proc/self/ns/net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("EDGE_PARENT_NET") == "" {
+		cmd := exec.CommandContext(ctx, "unshare", "--net", os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
+		cmd.Env = append(os.Environ(), "EDGE_PARENT_NET="+self)
+		if output, runErr := cmd.CombinedOutput(); runErr != nil {
+			t.Fatalf("routing namespace test: %v\n%s", runErr, output)
+		}
+		return nil, nil, nil
+	}
+	if self == os.Getenv("EDGE_PARENT_NET") {
+		t.Fatal("expected a private network")
+	}
+	requirePrivateNetwork(t)
+	start := func(args ...string) *exec.Cmd {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+		cmd.Stderr = os.Stderr
+		if runErr := cmd.Start(); runErr != nil {
+			t.Fatal(runErr)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		return cmd
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		output, runErr := exec.CommandContext(ctx, args[0], args[1:]...).CombinedOutput()
+		if runErr != nil {
+			t.Fatalf("%s: %v %s", args[0], runErr, output)
+		}
+		return string(output)
+	}
+	run("ip", "link", "set", "lo", "up")
+	var peers []*exec.Cmd
+	var namespaces [][]string
+	for index := 0; index < peerCount; index++ {
+		peer := start("unshare", "--net", "sleep", "80")
+		peers = append(peers, peer)
+		pid := strconv.Itoa(peer.Process.Pid)
+		for deadline := time.Now().Add(3 * time.Second); ; {
+			ns, readErr := os.Readlink("/proc/" + pid + "/ns/net")
+			if readErr == nil && ns != self {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("peer namespace unavailable")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		namespaces = append(namespaces, []string{"nsenter", "--target", pid, "--net"})
+	}
+	run("ip", "link", "add", "edge-br0", "type", "bridge")
+	run("ip", "link", "set", "edge-br0", "up")
+	for index, prefix := range namespaces {
+		hostLink, peerLink := "edge-h"+strconv.Itoa(index), "edge-p"+strconv.Itoa(index)
+		run("ip", "link", "add", hostLink, "type", "veth", "peer", "name", peerLink)
+		run("ip", "link", "set", peerLink, "netns", strconv.Itoa(peers[index].Process.Pid))
+		run("ip", "link", "set", hostLink, "master", "edge-br0")
+		run("ip", "link", "set", hostLink, "up")
+		run(append(prefix, "ip", "link", "set", "lo", "up")...)
+		run(append(prefix, "ip", "link", "set", peerLink, "up")...)
+		run(append(prefix, "ip", "addr", "add", fmt.Sprintf("192.0.2.%d/24", index+2), "dev", peerLink)...)
+	}
+	run("ip", "addr", "add", "192.0.2.1/24", "dev", "edge-br0")
+	return namespaces, start, run
 }
