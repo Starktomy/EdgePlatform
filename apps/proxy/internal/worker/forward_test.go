@@ -22,14 +22,14 @@ func TestParseSOCKSUDPPublicDestination(t *testing.T) {
 func TestPublicSocksHandshakeAcceptsUDPAssociation(t *testing.T) {
 	w := &Worker{public: true}
 	var out bytes.Buffer
-	raw := []byte{5, 2, 0, 2, 1, 4, 'u', 's', 'e', 'r', 3, 'p', 'a', 's', 5, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	raw := []byte{5, 2, 0, 2, 1, 4, 'u', 's', 'e', 'r', 3, 'p', 'a', 's', 5, 3, 0, 1, 0, 0, 0, 0, 0, 0}
 	target, udp, ok := w.socksHandshake(bytes.NewReader(raw), &out, func(user, pass string) authDecision {
 		if user != "user" || pass != "pas" {
 			t.Fatalf("credentials %q %q", user, pass)
 		}
 		return authAccepted
 	})
-	if !ok || !udp || target != "" {
+	if !ok || !udp || target != "0.0.0.0:0" {
 		t.Fatalf("UDP association = %q, %v, %v", target, udp, ok)
 	}
 	if !bytes.Equal(out.Bytes(), []byte{5, 2, 1, 0}) {

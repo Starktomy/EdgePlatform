@@ -159,7 +159,7 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 			return
 		}
 		if udp {
-			w.serveUDP(ctx, c, cfg)
+			w.serveUDP(ctx, c, cfg.egress.Dial, target)
 			return
 		}
 		destination = target
@@ -394,7 +394,12 @@ func (w *Worker) socksHandshake(r io.Reader, out io.Writer, login authenticator)
 		return "", false, false
 	}
 	if req[1] == 3 {
-		return "", true, true
+		source, err := readSOCKSAddress(r, req[3])
+		if err != nil {
+			socksReply(out, 8)
+			return "", false, false
+		}
+		return source, true, true
 	}
 	if !w.public && req[3] != 1 {
 		socksReply(out, 8)
@@ -447,113 +452,9 @@ func readSOCKSAddress(r io.Reader, kind byte) (string, error) {
 	return net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(raw[:2])))), nil
 }
 
-func (w *Worker) serveUDP(ctx context.Context, c *connection, cfg *configuration) {
-	peer, ok := c.client.RemoteAddr().(*net.TCPAddr)
-	if !ok || peer.IP == nil {
-		return
-	}
-	local, ok := c.client.LocalAddr().(*net.TCPAddr)
-	if !ok || local.IP == nil {
-		return
-	}
-	relay, err := net.ListenUDP("udp4", &net.UDPAddr{})
-	if err != nil {
-		return
-	}
-	defer relay.Close()
-	stopRelay := context.AfterFunc(ctx, func() { _ = relay.Close() })
-	defer stopRelay()
-	w.mu.Lock()
-	quota := c.account.quota
-	w.mu.Unlock()
-	bound := relay.LocalAddr().(*net.UDPAddr)
-	bound.IP = append(net.IP(nil), local.IP...)
-	if !writeSOCKSBind(c.client, bound) {
-		return
-	}
-	_ = c.client.SetDeadline(time.Time{})
-	tcpClosed := make(chan struct{})
-	go func() {
-		_, _ = io.Copy(io.Discard, c.client)
-		close(tcpClosed)
-	}()
-	buffer := make([]byte, 64<<10)
-	for {
-		if err := relay.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-			return
-		}
-		select {
-		case <-tcpClosed:
-			return
-		default:
-		}
-		n, source, err := relay.ReadFromUDP(buffer)
-		if err != nil {
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
-				if ctx.Err() == nil {
-					continue
-				}
-			}
-			return
-		}
-		if source == nil || !source.IP.Equal(peer.IP) {
-			continue
-		}
-		host, payload, err := parseSOCKSUDP(buffer[:n])
-		if err != nil {
-			continue
-		}
-		remote, err := cfg.egress.Dial(ctx, "udp", host)
-		if err != nil {
-			continue
-		}
-		_ = remote.SetDeadline(time.Now().Add(5 * time.Second))
-		stopRemote := context.AfterFunc(ctx, func() { _ = remote.Close() })
-		counted := countingWriter{writer: remote, counter: c.meter, quota: quota, limiter: c.rate, ctx: ctx, upload: true}
-		if _, err = counted.Write(payload); err != nil {
-			stopRemote()
-			remote.Close()
-			continue
-		}
-		reply := make([]byte, 64<<10)
-		received, err := remote.Read(reply)
-		stopRemote()
-		remoteAddr := remote.RemoteAddr()
-		remote.Close()
-		if err != nil || received == 0 {
-			continue
-		}
-		var destination netip.Addr
-		if addr, _, splitErr := net.SplitHostPort(host); splitErr == nil {
-			destination, _ = netip.ParseAddr(addr)
-		}
-		if !destination.IsValid() {
-			if udpAddr, ok := remoteAddr.(*net.UDPAddr); ok {
-				destination, _ = netip.AddrFromSlice(udpAddr.IP)
-			}
-		}
-		if !destination.IsValid() {
-			continue
-		}
-		_, portText, _ := net.SplitHostPort(host)
-		port, _ := strconv.ParseUint(portText, 10, 16)
-		header := make([]byte, 0, 4+18+received)
-		header = append(header, 0, 0, 0, 1)
-		header = append(header, destination.AsSlice()...)
-		header = append(header, byte(port>>8), byte(port))
-		header = append(header, reply[:received]...)
-		if !writeUDPToClient(relay, source, header, c, quota) {
-			return
-		}
-		if ctx.Err() != nil {
-			return
-		}
-	}
-}
-
 func writeSOCKSBind(w io.Writer, addr *net.UDPAddr) bool {
 	ip, ok := netip.AddrFromSlice(addr.IP)
-	if !ok || !ip.Is4() {
+	if !ok || !ip.Unmap().Is4() {
 		return false
 	}
 	reply := []byte{5, 0, 0, 1}
@@ -593,7 +494,7 @@ func writeUDPToClient(relay *net.UDPConn, destination *net.UDPAddr, packet []byt
 }
 
 func parseSOCKSUDP(raw []byte) (string, []byte, error) {
-	if len(raw) < 10 || raw[0] != 0 || raw[1] != 0 || raw[2] != 0 {
+	if len(raw) < 4 || raw[0] != 0 || raw[1] != 0 || raw[2] != 0 {
 		return "", nil, egress.ErrDenied
 	}
 	offset := 4
@@ -623,6 +524,9 @@ func parseSOCKSUDP(raw []byte) (string, []byte, error) {
 			return "", nil, egress.ErrDenied
 		}
 		host = string(raw[offset : offset+size])
+		if strings.ContainsAny(host, "[]:%") {
+			return "", nil, egress.ErrDenied
+		}
 		offset += size
 	default:
 		return "", nil, egress.ErrDenied
