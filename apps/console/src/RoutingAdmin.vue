@@ -51,11 +51,15 @@ type RollbackState = {
   primary: Change; peer?: LinkLeg; primaryRevision: string; peerRevision: string; reason: string
 }
 
-const props = defineProps<{ csrf: string }>()
+type ApprovalPolicy = { required: boolean; revision: string; can_manage: boolean; can_publish_directly: boolean }
+const props = defineProps<{ csrf: string; actor: string }>()
 const emit = defineEmits<{ expired: [] }>()
 const base = '/api/v1/admin/bgp'
 const controller = new AbortController()
-let topologyWarning = false
+const policy = ref<ApprovalPolicy>()
+const pendingReview = ref(true)
+const direct = computed(() => policy.value?.can_publish_directly === true)
+const nextStep = computed(() => direct.value ? '核对摘要后可直接发布。' : '请由提交人以外的两名员工审批。')
 
 function expired() { emit('expired') }
 const health = collection<Health>(() => base + '/health', expired)
@@ -90,7 +94,27 @@ const authorization = reactive({ prefix: '', origin_asn: 64512, max_len: 48, pur
 const readyNodes = computed(() => health.items.filter(item => item.worker_ready).length)
 const mismatchedNodes = computed(() => health.items.filter(item => item.fib_mismatch).length)
 const multipathRoutes = computed(() => health.items.reduce((total, item) => total + item.multipath_route_count, 0))
-const linkableChanges = computed(() => changes.items.filter(item => item.state === 'planned' && item.config.enabled && item.config.bgp_enabled))
+const linkableChanges = computed(() => changes.items.filter(item => item.state === 'planned' &&
+  !item.approval_count && (item.author_id === props.actor || policy.value?.can_manage) && item.config.enabled && item.config.bgp_enabled))
+
+function canPublish(change: Change) {
+  if (!policy.value) return false
+  if (direct.value) return ['planned', 'approved'].includes(change.state)
+  return change.state === 'approved' && change.author_id !== props.actor
+}
+
+async function savePolicy() {
+  const current = policy.value
+  if (!current?.can_manage || pendingReview.value === current.required) return
+  await perform(async () => {
+    const updated = await request<ApprovalPolicy>(base + '/approval-policy', {
+      method: 'PUT', csrf: props.csrf, ifMatch: '"' + current.revision + '"', signal: controller.signal,
+      body: { required: pendingReview.value }
+    })
+    policy.value = updated
+    return updated.required ? '双人审批已开启，未发布的计划也需审批。' : '双人审批已关闭，网络管理员可直接发布。'
+  })
+}
 
 onScopeDispose(() => controller.abort())
 onMounted(async () => { await loadAuxiliary() })
@@ -107,6 +131,7 @@ function lines(value: string) {
 }
 
 function stateName(value: string) {
+  if (value === 'planned' && direct.value) return '待发布'
   return ({ planned: '待审批', approved: '已批准', released: '待执行', committed: '已生效', failed: '失败', expired: '已过期', rejected: '已拒绝' } as Record<string, string>)[value] ?? value
 }
 
@@ -135,18 +160,20 @@ function peerLegs(change: Change) {
 async function loadAuxiliary() {
   error.value = ''
   try {
-    const [linkData, routeData] = await Promise.all([
+    const [linkData, routeData, current] = await Promise.all([
       request<LinkResponse>(base + '/topology', { signal: controller.signal }),
-      request<RouteResponse>(base + '/routes', { signal: controller.signal })
+      request<RouteResponse>(base + '/routes', { signal: controller.signal }),
+      request<ApprovalPolicy>(base + '/approval-policy', { signal: controller.signal })
     ])
     topology.value = linkData.links ?? []
     announcements.value = routeData.announcements ?? []
-    topologyWarning = false
+    policy.value = current
+    pendingReview.value = current.required
+    return true
   } catch (err) {
-    if (!controller.signal.aborted && !topologyWarning) {
-      topologyWarning = true
-      error.value = handle(err)
-    }
+    policy.value = undefined
+    if (!controller.signal.aborted) error.value = handle(err)
+    return false
   }
 }
 
@@ -194,7 +221,7 @@ async function createPlan() {
     })
     plan.origin_prefixes = ''
     plan.peers = [emptyPeer()]
-    return `已创建计划 ${created.id.slice(0, 12)}，请预览并由两名独立审核人批准。`
+    return `已创建计划 ${created.id.slice(0, 12)}，${nextStep.value}`
   })
 }
 
@@ -211,22 +238,25 @@ async function preview(change: Change) {
 async function decide(change: Change, decision: 'approve' | 'reject') {
   await perform(async () => {
     const reason = approvalReason.value.trim() || (decision === 'approve' ? '运营网络复核通过' : '运营网络复核拒绝')
-    await request(`${base}/changes/${change.id}/approvals`, {
+    const updated = await request<Change>(`${base}/changes/${change.id}/approvals`, {
       method: 'POST', csrf: props.csrf, key: crypto.randomUUID(), signal: controller.signal,
       body: { digest: change.digest, decision, reason }
     })
-    return decision === 'approve' ? '审批已记录；仍需另一位独立审核人批准后才能发布。' : '计划已拒绝。'
+    if (decision === 'reject') return '计划已拒绝。'
+    return updated.state === 'approved' ? '两名审核人均已批准，可以发布。' : '审批已记录，还需要一名独立审核人批准。'
   })
 }
 
 async function publish(change: Change) {
   await perform(async () => {
-    await loadAuxiliary()
+    const revision = policy.value?.revision
+    if (!await loadAuxiliary()) throw new Error(error.value)
+    if (revision !== policy.value?.revision || !canPublish(change)) throw new Error('发布权限或审批设置已变更，请重新核对。')
     const linked = peerLegs(change)
     const peerDigests: Record<string, string> = {}
     for (const leg of linked) {
-      if (leg.change_state !== 'approved') {
-        throw new Error(`对端计划 ${leg.change_id.slice(0, 12)} 当前为“${stateName(leg.change_state)}”，需先完成独立审批。`)
+      if (leg.change_state !== 'approved' && !(direct.value && leg.change_state === 'planned')) {
+        throw new Error(`对端计划 ${leg.change_id.slice(0, 12)} 当前为“${stateName(leg.change_state)}”，暂时无法协同发布。`)
       }
       peerDigests[leg.change_id] = leg.digest
     }
@@ -241,7 +271,7 @@ async function publish(change: Change) {
 
 async function openRollback(change: Change) {
   if (busy.value) return
-  await loadAuxiliary()
+  if (!await loadAuxiliary()) return
   const peers = peerLegs(change)
   if (peers.length > 1) {
     error.value = '此拓扑涉及多个对端。双端回滚会遗漏其他链路，请为全部节点创建新计划。'
@@ -270,7 +300,7 @@ async function submitRollback() {
       method: 'POST', csrf: props.csrf, key: crypto.randomUUID(), signal: controller.signal, body
     })
     rollback.value = undefined
-    return selected.peer ? '已创建双端回滚草案并重新绑定 WireGuard 链路，需完成全部审批后协同发布。' : '已创建回滚草案，需完成复核与审批。'
+    return (selected.peer ? '已创建双端回滚草案并重新绑定 WireGuard 链路。' : '已创建回滚草案。') + nextStep.value
   })
 }
 
@@ -286,7 +316,7 @@ async function createLink() {
         left_allowed_prefixes: lines(link.left_allowed), right_allowed_prefixes: lines(link.right_allowed), mtu: Number(link.mtu) }
     })
     Object.assign(link, { left_plan: '', right_plan: '', left_endpoint_ip: '', right_endpoint_ip: '', left_tunnel: '', right_tunnel: '', left_allowed: '', right_allowed: '' })
-    return `已创建 WireGuard 链路 ${created.id.slice(0, 12)}，两端计划的审批摘要已刷新，需要重新审批。`
+    return `已创建 WireGuard 链路 ${created.id.slice(0, 12)}，两端摘要已刷新。${nextStep.value}`
   })
 }
 
@@ -307,9 +337,32 @@ async function authorizePrefix() {
   <div class="routing-admin">
     <div class="eyebrow">运营网络</div>
     <h1>BGP 与 WireGuard</h1>
-    <p class="muted">计划、前缀授权和链路均经过摘要复核与双人审批。ECMP 仅在等价路由间分摊流量，RPKI 拒绝来源无效的 ROA 路由。</p>
+    <p class="muted">发布时校验计划摘要与前缀授权。WireGuard 关联的计划一起发布。ECMP 仅在等价路由间分摊流量，RPKI 拒绝来源无效的 ROA 路由。</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+
+    <section class="panel form-panel approval-policy" aria-label="网络审批设置">
+      <div class="row between">
+        <h2>网络变更审批</h2>
+        <button type="button" class="quiet" :disabled="busy" @click="refreshAll">刷新设置</button>
+      </div>
+      <template v-if="policy">
+        <div class="switch-row">
+          <span class="tag" :class="policy.required ? 'ready' : 'approved'">{{ policy.required ? '双人审批已开启' : '双人审批已关闭' }}</span>
+          <span v-if="policy.can_manage" class="muted">超级管理员可以直接发布，无需关闭审批。</span>
+        </div>
+        <p class="muted">{{ policy.required ? '网络管理员提交计划后，由其他两名员工分别审批，再由提交人以外的网络管理员发布。' : '网络管理员可直接发布自己或他人提交的计划。' }}</p>
+        <form v-if="policy.can_manage" class="switch-row" @submit.prevent="savePolicy">
+          <label class="check"><input v-model="pendingReview" role="switch" type="checkbox" :disabled="busy"/>要求双人审批</label>
+          <template v-if="pendingReview !== policy.required">
+            <span :class="pendingReview ? 'muted' : 'danger'">{{ pendingReview ? '现有草案也将按双人审批规则发布。' : '全平台网络管理员将能直接发布，包含当前未发布的草案。' }}</span>
+            <button type="submit" :disabled="busy">{{ pendingReview ? '确认开启' : '确认关闭' }}</button>
+            <button class="quiet" type="button" :disabled="busy" @click="pendingReview = policy.required">取消</button>
+          </template>
+        </form>
+      </template>
+      <p v-else class="muted">审批设置尚未加载，发布暂不可用。</p>
+    </section>
 
     <section class="summary-grid" aria-label="网络概览">
       <div class="panel metric"><b>{{ peers.items.length }}</b><span>BGP 邻居配置</span></div>
@@ -333,7 +386,7 @@ async function authorizePrefix() {
     </RecordsPanel>
 
     <section class="panel form-panel" aria-label="创建 BGP 计划">
-      <div class="row between wrap"><div><h2>创建 BGP 路由计划</h2><p class="muted">整份配置生成候选制品，先校验再进入独立审批。</p></div><span class="tag">{{ plan.ecmp ? 'ECMP 已启用' : '单路径' }}</span></div>
+      <div class="row between wrap"><div><h2>创建 BGP 路由计划</h2><p class="muted">提交后生成完整候选配置。{{ nextStep }}</p></div><span class="tag">{{ plan.ecmp ? 'ECMP 已启用' : '单路径' }}</span></div>
       <form class="plan-form" @submit.prevent="createPlan">
         <div class="form-grid four">
           <label>目标机器<select v-model="plan.machine_id" required :disabled="busy || !machines.items.length">
@@ -375,19 +428,27 @@ async function authorizePrefix() {
             </div>
           </div>
         </div>
-        <div class="form-actions"><button type="submit" :disabled="busy || !plan.machine_id">{{ busy ? '正在保存…' : '创建待审批计划' }}</button></div>
+        <div class="form-actions"><button type="submit" :disabled="busy || !plan.machine_id">{{ busy ? '正在保存…' : '创建路由计划' }}</button></div>
       </form>
     </section>
 
     <RecordsPanel :list="changes" title="计划、审批与发布" name="路由计划">
-      <template #notice><label class="inline-field">审批说明<input v-model.trim="approvalReason" maxlength="256" :disabled="busy"/></label></template>
+      <template #notice><label v-if="policy?.required" class="inline-field">审批说明<input v-model.trim="approvalReason" maxlength="256" :disabled="busy"/></label></template>
       <table><thead><tr><th>计划</th><th>机器与配置</th><th>状态</th><th>摘要</th><th>操作</th></tr></thead>
         <tbody><tr v-for="change in changes.items" :key="change.id">
           <td data-label="计划"><code>{{ change.id.slice(0, 12) }}</code><small>版本 {{ change.revision }} · 到期 {{ localTime(change.expires_at) }}</small></td>
           <td data-label="机器与配置"><b>{{ machineName(change.machine_id) }}</b><small>AS {{ change.config.local_asn }} · {{ change.config.router_id }} · {{ change.config.fib_mode }}</small><span class="config-tags"><span v-if="change.config.ecmp" class="tag">ECMP {{ change.config.ecmp_max_paths }}</span><span v-if="change.config.rpki_enabled" class="tag">RPKI</span><span v-if="linksForPlan(change.plan_id).length" class="tag">WG {{ linksForPlan(change.plan_id).length }}</span></span></td>
-          <td data-label="状态"><span class="tag" :class="change.state">{{ stateName(change.state) }}</span><small>批准 {{ change.approval_count }}/2</small></td>
+          <td data-label="状态"><span class="tag" :class="change.state">{{ stateName(change.state) }}</span><small v-if="policy?.required && ['planned','approved'].includes(change.state)">批准 {{ change.approval_count }}/2</small><small v-if="change.author_id === actor">由我提交</small></td>
           <td data-label="摘要"><code class="digest">{{ change.digest.slice(0, 16) }}</code></td>
-          <td data-label="操作" class="actions"><button v-if="['planned','approved'].includes(change.state)" class="quiet" type="button" :disabled="busy" @click="preview(change)">预览</button><button v-if="change.state === 'planned'" type="button" :disabled="busy" @click="decide(change, 'approve')">批准</button><button v-if="change.state === 'planned'" class="quiet danger" type="button" :disabled="busy" @click="decide(change, 'reject')">拒绝</button><button v-if="change.state === 'approved'" type="button" :disabled="busy" @click="publish(change)">发布</button><button v-if="change.state === 'committed'" class="quiet" type="button" :disabled="busy" @click="openRollback(change)">回滚</button></td>
+          <td data-label="操作" class="actions">
+            <button v-if="['planned','approved'].includes(change.state)" class="quiet" type="button" :disabled="busy" @click="preview(change)">预览</button>
+            <template v-if="policy?.required && change.state === 'planned' && change.author_id !== actor">
+              <button type="button" :disabled="busy" @click="decide(change, 'approve')">批准</button>
+              <button class="quiet danger" type="button" :disabled="busy" @click="decide(change, 'reject')">拒绝</button>
+            </template>
+            <button v-if="canPublish(change)" type="button" :disabled="busy" @click="publish(change)">{{ direct ? '直接发布' : '发布' }}</button>
+            <button v-if="change.state === 'committed'" class="quiet" type="button" :disabled="busy" @click="openRollback(change)">回滚</button>
+          </td>
         </tr></tbody>
       </table>
     </RecordsPanel>
@@ -404,7 +465,7 @@ async function authorizePrefix() {
     </section>
 
     <section class="panel form-panel" aria-label="创建 WireGuard 链路">
-      <div class="row between wrap"><div><h2>创建 WireGuard 骨干链路</h2><p class="muted">选择两份尚未审批的双端计划。链路会同时成为两端批准摘要的一部分。</p></div><span class="tag">{{ linkableChanges.length }} 份候选计划</span></div>
+      <div class="row between wrap"><div><h2>创建 WireGuard 骨干链路</h2><p class="muted">选择两份尚未审批的计划。绑定后会同时更新两端的计划摘要。</p></div><span class="tag">{{ linkableChanges.length }} 份候选计划</span></div>
       <form class="link-form" @submit.prevent="createLink">
         <div class="form-grid two">
           <label>左端计划<select v-model="link.left_plan" required :disabled="busy"><option value="" disabled>选择计划</option><option v-for="item in linkableChanges" :key="item.id" :value="item.plan_id">{{ machineName(item.machine_id) }} · v{{ item.revision }} · {{ item.id.slice(0, 8) }}</option></select></label>
@@ -419,7 +480,7 @@ async function authorizePrefix() {
           <label>右端允许前缀<textarea v-model="link.right_allowed" rows="2" required placeholder="通过隧道允许访问的前缀" :disabled="busy"/></label>
           <label>MTU<input v-model.number="link.mtu" type="number" min="1280" max="9000" required :disabled="busy"/></label>
         </div>
-        <div class="form-actions"><button type="submit" :disabled="busy || !link.left_plan || !link.right_plan || link.left_plan === link.right_plan">绑定并刷新审批摘要</button></div>
+        <div class="form-actions"><button type="submit" :disabled="busy || !link.left_plan || !link.right_plan || link.left_plan === link.right_plan">绑定并刷新计划摘要</button></div>
       </form>
     </section>
 

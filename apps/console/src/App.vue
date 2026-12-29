@@ -19,7 +19,7 @@ import { request, message, RequestError } from '../../../packages/ui/http'
 import { type Order } from '../../../packages/ui/format'
 import { collection } from '../../../packages/ui/pager'
 
-type Profile = { email: string; csrf_token: string; session_id: string; roles: string[] }
+type Profile = { id: string; email: string; csrf_token: string; session_id: string; roles: string[] }
 type RoleView = 'proxyLines' | 'proxyRights' | 'proxy' | 'machine' | 'cdn' | 'network' | 'finance' | 'catalog' | 'support' | 'customers' | 'publications'
 const profile = ref<Profile>()
 const view = ref<RoleView>()
@@ -34,7 +34,7 @@ const views = computed<{ key: RoleView; label: string }[]>(() => {
     { key: 'proxyRights', label: '线路授权' }
   )
   if (roles.includes('cdn')) available.push({ key: 'cdn', label: 'CDN 管理' })
-  if (roles.includes('network')) available.push({ key: 'network', label: 'BGP 与 WireGuard' })
+  if (roles.includes('network') || roles.includes('superadmin')) available.push({ key: 'network', label: 'BGP 与 WireGuard' })
   if (roles.includes('catalog')) available.push({ key: 'catalog', label: '商品与定价' })
   if (roles.includes('finance')) available.push({ key: 'finance', label: '财务订单' })
   if (roles.includes('customers')) available.push({ key: 'customers', label: '客户管理' })
@@ -163,7 +163,7 @@ async function logout() {
       <ProxyRights v-else-if="view === 'proxyRights'" :csrf="profile.csrf_token" @expired="expired"/>
       <ProxyEgress v-else-if="view === 'proxy'" :csrf="profile.csrf_token" @expired="expired"/>
       <CDNAdmin v-else-if="view === 'cdn'" :csrf="profile.csrf_token" @expired="expired"/>
-      <RoutingAdmin v-else-if="view === 'network'" :csrf="profile.csrf_token" @expired="expired"/>
+      <RoutingAdmin v-else-if="view === 'network'" :actor="profile.id" :csrf="profile.csrf_token" @expired="expired"/>
       <template v-else-if="view === 'finance'">
         <div class="eyebrow">财务管理</div>
         <h1>平台订单</h1>

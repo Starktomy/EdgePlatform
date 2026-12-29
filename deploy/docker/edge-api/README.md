@@ -32,7 +32,7 @@ docker compose run --rm --no-deps -v /etc/edge-migrations:/etc/edge-migrations:r
   edge-api migrate --config /etc/edge-migrations/migrate.json --schema /opt/edge-api/current/schema.sql
 ```
 
-首次部署还需创建员工。密码文件遵循相同的 UID 和权限要求，每个操作员使用独立账号。网络发布需要一名提交人和另外两名审批人。
+首次部署还需创建员工。密码文件遵循相同的 UID 和权限要求，每个操作员使用独立账号。普通网络管理员默认需要另外两人审批。使用 `--role superadmin` 创建的超级管理员可直接发布网络计划，也可在员工站设置是否要求双人审批。
 
 ```bash
 docker compose run --rm --no-deps -v /run/edge-staff:/run/edge-staff:ro \

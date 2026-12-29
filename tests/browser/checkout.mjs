@@ -9,6 +9,7 @@ import { exerciseMachines } from './machines.mjs'
 import { exerciseAccount, exerciseCustomers } from './account.mjs'
 import { exercisePublications } from './publications.mjs'
 import { exerciseCatalog } from './catalog.mjs'
+import { exerciseRouting } from './routing.mjs'
 
 const read = name => readFileSync(join(process.argv[2], name), 'utf8').trim()
 const [, portal, consoleURL] = read('api.log').match(
@@ -214,6 +215,7 @@ try {
   await capture(employee, 'EdgeConsole')
   await click(employee, '退出登录')
   await employee.getByText('员工登录', { exact: true }).waitFor()
+  await exerciseRouting({ employee, credentials, click, read, code, capture })
   await exerciseCatalog({ employee, customer, credentials, click, read, code, capture })
   await buyForward(customer, click)
   await exerciseSubscriptions(customer, click, capture)
