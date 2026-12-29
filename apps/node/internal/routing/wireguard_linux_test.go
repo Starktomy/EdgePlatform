@@ -121,6 +121,28 @@ func TestIsolatedKernelWireGuardAndBIRD(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	a.LocalAddress = netip.MustParsePrefix("fd12:beef::1/128")
+	a.PeerTunnel = netip.MustParseAddr("fd12:beef::2")
+	a.AllowedPrefixes = []netip.Prefix{netip.PrefixFrom(a.PeerTunnel, 128)}
+	for range 2 {
+		if err = k.Apply(a); err != nil {
+			t.Fatal(err)
+		}
+		device, err := netlink.LinkByName(a.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		routes, err = netlink.RouteGet(a.PeerTunnel.AsSlice())
+		if err != nil || len(routes) != 1 || routes[0].LinkIndex != device.Attrs().Index || len(routes[0].Gw) > 0 {
+			t.Fatal("IPv6 next hop missing", routes, err)
+		}
+	}
+	if err = k.Remove(a.Name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = netlink.RouteGet(a.PeerTunnel.AsSlice()); err == nil {
+		t.Fatal("stale IPv6 route")
+	}
 	if err = k.Remove("lo"); err == nil {
 		t.Fatal("unmanaged device deletion accepted")
 	}

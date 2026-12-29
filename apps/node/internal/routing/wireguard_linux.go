@@ -81,7 +81,28 @@ func (KernelWireGuard) Apply(link WireGuardLink) error {
 	if err = netlink.AddrReplace(netlinkLink, address); err != nil {
 		return err
 	}
-	return netlink.LinkSetUp(netlinkLink)
+	if err = netlink.LinkSetUp(netlinkLink); err != nil || !link.PeerTunnel.Is6() {
+		return err
+	}
+	// IPv6 point-to-point /128 addresses may only install a route to
+	// the local address. Never replace a route owned by another interface.
+	index := netlinkLink.Attrs().Index
+	reachable := func() bool {
+		routes, err := netlink.RouteGet(address.Peer.IP)
+		return err == nil && len(routes) == 1 && routes[0].LinkIndex == index && len(routes[0].Gw) == 0
+	}
+	if reachable() {
+		return nil
+	}
+	route := &netlink.Route{LinkIndex: index, Dst: address.Peer, Protocol: unix.RTPROT_STATIC}
+	if err = netlink.RouteAdd(route); err != nil {
+		return fmt.Errorf("add WireGuard IPv6 peer route: %w", err)
+	}
+	if !reachable() {
+		_ = netlink.RouteDel(route)
+		return fmt.Errorf("WireGuard IPv6 peer resolves through another interface")
+	}
+	return nil
 }
 
 func (KernelWireGuard) Remove(name string) error {
