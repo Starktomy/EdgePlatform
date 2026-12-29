@@ -21,16 +21,19 @@ import (
 const maxSteeringBatch = 64
 
 type SteeringConfig struct {
-	ConnectionID string `json:"connection_id"`
-	TTLSeconds   uint32 `json:"ttl_seconds"`
+	GeoRules     []GeoRule `json:"geo_rules,omitempty"`
+	ConnectionID string    `json:"connection_id"`
+	TTLSeconds   uint32    `json:"ttl_seconds"`
 }
 
 type SteeringRecord struct {
+	Rule   *GeoRule `json:"geo_rule,omitempty"`
 	Type   string   `json:"type"`
 	Values []string `json:"values"`
 }
 
 type SteeringClaim struct {
+	GeoRules   []GeoRule        `json:"geo_rules,omitempty"`
 	ClaimID    string           `json:"claim_id"`
 	Domain     string           `json:"domain"`
 	Connection string           `json:"connection_id,omitempty"`
@@ -50,12 +53,15 @@ type SteeringView struct {
 }
 
 type steeringEndpoints struct {
-	addresses []string
-	regions   []string
-	byHost    map[string][]string
+	byRegion map[string]map[string][]string
+	regions  []string
+	byHost   map[string][]string
 }
 
 type steeringPolicy struct {
+	staged                                        bool
+	rules, managed                                []GeoRule
+	version                                       uint64
 	claim, domain, site, project, org, connection string
 	zone, provider, connectionState               string
 	ttl                                           uint32
@@ -95,11 +101,12 @@ func (s *Service) ConfigureSteering(ctx context.Context, actor, project, site, c
 	}
 	ctx = WithRequestID(ctx, auditRequestID(ctx))
 	digestInput, _ := json.Marshal(struct {
-		Site       string `json:"site"`
-		Claim      string `json:"claim"`
-		Connection string `json:"connection"`
-		TTL        uint32 `json:"ttl"`
-	}{site, claim, input.ConnectionID, input.TTLSeconds})
+		Site       string    `json:"site"`
+		Claim      string    `json:"claim"`
+		Connection string    `json:"connection"`
+		TTL        uint32    `json:"ttl"`
+		Rules      []GeoRule `json:"geo_rules,omitempty"`
+	}{site, claim, input.ConnectionID, input.TTLSeconds, input.GeoRules})
 	digest := sha256.Sum256(append([]byte("cdn.steering.configure|"), digestInput...))
 	tx, err := s.begin(ctx, true)
 	if err != nil {
@@ -138,9 +145,9 @@ func (s *Service) ConfigureSteering(ctx context.Context, actor, project, site, c
 	if err != nil {
 		return "", err
 	}
-	var zone, state string
-	err = tx.QueryRowContext(ctx, `SELECT zone,state FROM dns_connections
- WHERE id=UNHEX(?) AND project_id=UNHEX(?) FOR UPDATE`, input.ConnectionID, project).Scan(&zone, &state)
+	var zone, state, provider string
+	err = tx.QueryRowContext(ctx, `SELECT zone,state,provider FROM dns_connections
+ WHERE id=UNHEX(?) AND project_id=UNHEX(?) FOR UPDATE`, input.ConnectionID, project).Scan(&zone, &state, &provider)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -149,6 +156,16 @@ func (s *Service) ConfigureSteering(ctx context.Context, actor, project, site, c
 	}
 	if state != "valid" || !withinDNSZone(domain, zone) {
 		return "", ruleError("dns_connection_ineligible", "DNS 区域不包含该域名或连接不可用", ErrConflict)
+	}
+	if err = validateGeoRules(provider, input.GeoRules); err != nil {
+		return "", err
+	}
+	if err = checkGeoRegions(ctx, tx, site, input.GeoRules); err != nil {
+		return "", err
+	}
+	rulesJSON, err := json.Marshal(input.GeoRules)
+	if err != nil {
+		return "", ErrInvalid
 	}
 	var busy bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM dns_changes WHERE claim_id=UNHEX(?)
@@ -172,11 +189,12 @@ func (s *Service) ConfigureSteering(ctx context.Context, actor, project, site, c
 		return "", ruleError("steering_disabling", "请先完成当前 DNS 清理，再重新启用自动调度", ErrConflict)
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO cdn_steering_policies
- (claim_id,connection_id,ttl_seconds,state,created_at,updated_at)
- VALUES(UNHEX(?),UNHEX(?),?,'pending',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))
+ (claim_id,connection_id,ttl_seconds,geo_rules,state,created_at,updated_at)
+ VALUES(UNHEX(?),UNHEX(?),?,?,'pending',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))
  ON DUPLICATE KEY UPDATE connection_id=VALUES(connection_id),ttl_seconds=VALUES(ttl_seconds),
+ geo_rules=VALUES(geo_rules),config_version=config_version+1,
  state='pending',error_code=NULL,
- updated_at=UTC_TIMESTAMP(6)`, claim, input.ConnectionID, input.TTLSeconds)
+ updated_at=UTC_TIMESTAMP(6)`, claim, input.ConnectionID, input.TTLSeconds, rulesJSON)
 	if err != nil {
 		return "", err
 	}
@@ -373,57 +391,75 @@ func (s *Service) reconcileSteeringConn(ctx context.Context, conn *sql.Conn, cla
 		return "", err
 	}
 	if policy.connectionState != "valid" || !withinDNSZone(policy.domain, policy.zone) {
-		return "", s.failSteering(ctx, conn, claim, "dns_connection_ineligible")
+		return "", s.failSteering(ctx, conn, policy, "dns_connection_ineligible")
 	}
 	if policy.deleting {
 		return "", s.finishSteeringRemoval(ctx, conn, policy)
 	}
 	endpoints, err := readySteeringEndpoints(ctx, conn, policy.site)
 	if err != nil {
-		return "", s.failSteering(ctx, conn, claim, "health_unavailable")
+		return "", s.failSteering(ctx, conn, policy, "health_unavailable")
 	}
-	endpoints.addresses = endpoints.byHost[policy.domain]
-	digest, err := steeringDigest(policy, endpoints)
+	records := geographicRecords(policy.domain, policy.rules, endpoints)
+	digest, err := steeringDigest(policy, records)
 	if err != nil {
-		return "", s.failSteering(ctx, conn, claim, "invalid_plan")
+		return "", s.failSteering(ctx, conn, policy, "invalid_plan")
 	}
 	state := "active"
-	if len(endpoints.addresses) == 0 {
+	if len(endpoints.byHost[policy.domain]) == 0 {
 		state = "degraded"
+	}
+	for _, rule := range policy.rules {
+		if len(endpoints.byRegion[policy.domain][rule.Region]) == 0 {
+			state = "degraded"
+		}
 	}
 	if bytes.Equal(policy.digest, digest[:]) {
 		_, err = conn.ExecContext(ctx, `UPDATE cdn_steering_policies SET state=?,error_code=NULL,
- checked_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?)`, state, claim)
+ checked_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?) AND config_version=?`, state, claim, policy.version)
 		return state, err
 	}
 	provider, err := s.steeringProvider(policy)
 	if err != nil {
-		return "", s.failSteering(ctx, conn, claim, "provider_unavailable")
+		return "", s.failSteering(ctx, conn, policy, "provider_unavailable")
 	}
-	// The two address families are independent provider calls. If the process
-	// exits between them, even a return to the previous desired state needs
-	// both sets rewritten on the next pass.
-	if _, err = conn.ExecContext(ctx, `UPDATE cdn_steering_policies
- SET desired_digest=NULL,state='pending',updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?)`, claim); err != nil {
+	// Remember every possibly published selector before the first provider
+	// call. A competing configuration must not lose the cleanup list.
+	managed := mergeGeoRules(policy.rules, policy.managed)
+	if len(managed) > 4*maxGeoRules {
+		return "", s.failSteering(ctx, conn, policy, "cleanup_required")
+	}
+	managedJSON, err := json.Marshal(managed)
+	if err != nil {
 		return "", err
 	}
-	records := steeringRecords(endpoints.addresses)
+	res, err := conn.ExecContext(ctx, `UPDATE cdn_steering_policies
+ SET desired_digest=NULL,managed_rules=?,state='pending',updated_at=UTC_TIMESTAMP(6)
+ WHERE claim_id=UNHEX(?) AND config_version=?`, managedJSON, claim, policy.version)
+	if err != nil {
+		return "", err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return "", ErrConflict
+	}
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	for _, record := range records {
-		if err = provider.Replace(callCtx, policy.domain, record.Type, record.Values, policy.ttl); err != nil {
-			return "", s.failSteering(ctx, conn, claim, "dns_update_failed")
-		}
+	err = applySteering(callCtx, provider, policy, records)
+	cancel()
+	if err != nil {
+		return "", s.failSteering(ctx, conn, policy, "dns_update_failed")
 	}
 	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `UPDATE cdn_steering_policies SET desired_digest=?,state=?,error_code=NULL,
- checked_at=UTC_TIMESTAMP(6),applied_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?)`,
-		digest[:], state, claim); err != nil {
+	if res, err = tx.ExecContext(ctx, `UPDATE cdn_steering_policies SET desired_digest=?,managed_rules=geo_rules,state=?,error_code=NULL,
+ checked_at=UTC_TIMESTAMP(6),applied_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?) AND config_version=?`,
+		digest[:], state, claim, policy.version); err != nil {
 		return "", err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return "", ErrConflict
 	}
 	if err = recordSystemAudit(ctx, tx, policy.org, "cdn.steering.apply", claim, digest[:]); err != nil {
 		return "", err
@@ -432,8 +468,10 @@ func (s *Service) reconcileSteeringConn(ctx context.Context, conn *sql.Conn, cla
 }
 
 func (s *Service) finishSteeringRemoval(ctx context.Context, conn *sql.Conn, policy steeringPolicy) error {
-	if err := s.replaceSteeringRecords(ctx, conn, policy, steeringEndpoints{}); err != nil {
-		return err
+	if policy.staged {
+		if err := s.withdrawSteeringRecords(ctx, conn, policy); err != nil {
+			return err
+		}
 	}
 	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -463,9 +501,9 @@ func (s *Service) steeringProvider(policy steeringPolicy) (dnsProvider, error) {
 	return s.providers(policy.provider, policy.zone, credentials)
 }
 
-func (s *Service) failSteering(ctx context.Context, conn *sql.Conn, claim, code string) error {
+func (s *Service) failSteering(ctx context.Context, conn *sql.Conn, policy steeringPolicy, code string) error {
 	_, updateErr := conn.ExecContext(ctx, `UPDATE cdn_steering_policies SET desired_digest=NULL,state='failed',error_code=?,
- checked_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?)`, code, claim)
+ checked_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?) AND config_version=?`, code, policy.claim, policy.version)
 	return errors.Join(ruleError(code, "CDN DNS 调度更新失败，将自动重试", ErrConflict), updateErr)
 }
 
@@ -481,39 +519,53 @@ func recordSystemAudit(ctx context.Context, tx *sql.Tx, org, action, resource st
 	return err
 }
 
-func (s *Service) replaceSteeringRecords(ctx context.Context, conn *sql.Conn, policy steeringPolicy, endpoints steeringEndpoints) error {
+func (s *Service) withdrawSteeringRecords(ctx context.Context, conn *sql.Conn, policy steeringPolicy) error {
 	provider, err := s.steeringProvider(policy)
 	if err != nil {
-		_ = s.failSteering(ctx, conn, policy.claim, "provider_unavailable")
+		_ = s.failSteering(ctx, conn, policy, "provider_unavailable")
 		return ErrConflict
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	for _, record := range steeringRecords(endpoints.addresses) {
-		if err = provider.Replace(callCtx, policy.domain, record.Type, record.Values, policy.ttl); err != nil {
-			_ = s.failSteering(ctx, conn, policy.claim, "dns_update_failed")
-			return ruleError("dns_update_failed", "停止自动调度前需要清理 DNS 记录，请稍后重试", ErrConflict)
-		}
+	// Only remove scopes that were actually staged for this domain.
+	policy.rules = policy.managed
+	if err = applySteering(callCtx, provider, policy, geographicRecords(policy.domain, policy.rules, steeringEndpoints{})); err != nil {
+		_ = s.failSteering(ctx, conn, policy, "dns_update_failed")
+		return ruleError("dns_update_failed", "停止自动调度前需要清理 DNS 记录，请稍后重试", ErrConflict)
 	}
 	return nil
 }
 
 func loadSteeringPolicy(ctx context.Context, db steeringQueryer, claim string) (steeringPolicy, error) {
 	var policy steeringPolicy
-	var sealed, digest []byte
+	var sealed, digest, rawRules, rawManaged []byte
 	err := db.QueryRowContext(ctx, `SELECT LOWER(HEX(p.claim_id)),CAST(d.canonical_name AS CHAR),LOWER(HEX(d.site_id)),
  LOWER(HEX(s.project_id)),LOWER(HEX(pr.org_id)),LOWER(HEX(p.connection_id)),c.zone,c.provider,c.state,p.ttl_seconds,c.credential_ref,
-	p.desired_digest,p.deleting,p.state,COALESCE(p.error_code,''),
+	p.geo_rules,p.managed_rules,p.config_version,p.desired_digest,p.deleting,p.state,COALESCE(p.error_code,''),
  COALESCE(DATE_FORMAT(p.checked_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
  COALESCE(DATE_FORMAT(p.applied_at,'%Y-%m-%dT%H:%i:%s.%fZ'),'')
  FROM cdn_steering_policies p JOIN domain_claims d ON d.id=p.claim_id JOIN cdn_sites s ON s.id=d.site_id
  JOIN projects pr ON pr.id=s.project_id JOIN dns_connections c ON c.id=p.connection_id AND c.project_id=s.project_id
  WHERE p.claim_id=UNHEX(?) AND d.verified_at IS NOT NULL AND d.released_at IS NULL`, claim).
 		Scan(&policy.claim, &policy.domain, &policy.site, &policy.project, &policy.org, &policy.connection,
-			&policy.zone, &policy.provider, &policy.connectionState, &policy.ttl, &sealed, &digest, &policy.deleting, &policy.state,
+			&policy.zone, &policy.provider, &policy.connectionState, &policy.ttl, &sealed, &rawRules, &rawManaged, &policy.version, &digest, &policy.deleting, &policy.state,
 			&policy.errorCode, &policy.checkedAt, &policy.appliedAt)
 	if err == nil {
 		policy.sealed, policy.digest = sealed, digest
+		policy.staged = len(rawManaged) > 0 || policy.appliedAt != ""
+		policy.rules, err = decodeGeoRules(rawRules)
+		if err != nil || validateGeoRules(policy.provider, policy.rules) != nil {
+			return policy, ErrInvalid
+		}
+		policy.managed, err = decodeGeoRules(rawManaged)
+		if err != nil {
+			return policy, ErrInvalid
+		}
+		for _, r := range policy.managed {
+			if validateGeoRules(policy.provider, []GeoRule{r}) != nil {
+				return policy, ErrInvalid
+			}
+		}
 	}
 	return policy, err
 }
@@ -542,6 +594,7 @@ func readySteeringEndpoints(ctx context.Context, db steeringQueryer, site string
 	}
 	defer rows.Close()
 	byHost := make(map[string][]string)
+	byRegion := make(map[string]map[string][]string)
 	regions := make(map[string]bool)
 	for rows.Next() {
 		var region string
@@ -565,6 +618,11 @@ func readySteeringEndpoints(ctx context.Context, db steeringQueryer, site string
 				if ok && publicDNSAddress(address) {
 					for _, host := range configured.VerifiedHosts {
 						byHost[host] = append(byHost[host], address.String())
+						if byRegion[host] == nil {
+							byRegion[host] = map[string][]string{}
+						}
+						region = strings.TrimSpace(region)
+						byRegion[host][region] = append(byRegion[host][region], address.String())
 					}
 					if strings.TrimSpace(region) != "" {
 						regions[strings.TrimSpace(region)] = true
@@ -579,13 +637,17 @@ func readySteeringEndpoints(ctx context.Context, db steeringQueryer, site string
 	for host, addresses := range byHost {
 		sort.Strings(addresses)
 		byHost[host] = uniqueSorted(addresses)
+		for region, values := range byRegion[host] {
+			sort.Strings(values)
+			byRegion[host][region] = uniqueSorted(values)
+		}
 	}
 	ready := make([]string, 0, len(regions))
 	for region := range regions {
 		ready = append(ready, region)
 	}
 	sort.Strings(ready)
-	return steeringEndpoints{byHost: byHost, regions: ready}, nil
+	return steeringEndpoints{byHost: byHost, byRegion: byRegion, regions: ready}, nil
 }
 
 func addressFromBytes(raw []byte) (netip.Addr, bool) {
@@ -626,13 +688,13 @@ func steeringRecords(addresses []string) []SteeringRecord {
 	return out
 }
 
-func steeringDigest(policy steeringPolicy, endpoints steeringEndpoints) ([32]byte, error) {
+func steeringDigest(policy steeringPolicy, records []SteeringRecord) ([32]byte, error) {
 	payload, err := json.Marshal(struct {
 		Domain     string           `json:"domain"`
 		TTL        uint32           `json:"ttl"`
 		Connection string           `json:"connection"`
 		Records    []SteeringRecord `json:"records"`
-	}{policy.domain, policy.ttl, policy.connection, steeringRecords(endpoints.addresses)})
+	}{policy.domain, policy.ttl, policy.connection, records})
 	if err != nil {
 		return [32]byte{}, err
 	}
@@ -645,7 +707,7 @@ func steeringView(ctx context.Context, db steeringQueryer, site string) (Steerin
 		return SteeringView{}, err
 	}
 	rows, err := db.QueryContext(ctx, `SELECT LOWER(HEX(d.id)),CAST(d.canonical_name AS CHAR),
- COALESCE(LOWER(HEX(c.connection_id)),''),COALESCE(c.ttl_seconds,0),
+ COALESCE(LOWER(HEX(c.connection_id)),''),COALESCE(c.ttl_seconds,0),c.geo_rules,
  CASE WHEN COALESCE(c.deleting,FALSE) THEN 'disabling' ELSE COALESCE(c.state,'unconfigured') END,
  COALESCE(c.error_code,''),COALESCE(DATE_FORMAT(c.checked_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
  COALESCE(DATE_FORMAT(c.applied_at,'%Y-%m-%dT%H:%i:%s.%fZ'),'')
@@ -658,17 +720,16 @@ func steeringView(ctx context.Context, db steeringQueryer, site string) (Steerin
 	view := SteeringView{SiteID: site, ReadyRegions: endpoints.regions, GeneratedAt: time.Now().UTC().Format(time.RFC3339), Claims: []SteeringClaim{}}
 	for rows.Next() {
 		var claim SteeringClaim
-		if err = rows.Scan(&claim.ClaimID, &claim.Domain, &claim.Connection, &claim.TTLSeconds, &claim.State,
+		var rawRules []byte
+		if err = rows.Scan(&claim.ClaimID, &claim.Domain, &claim.Connection, &claim.TTLSeconds, &rawRules, &claim.State,
 			&claim.ErrorCode, &claim.CheckedAt, &claim.AppliedAt); err != nil {
 			return SteeringView{}, err
 		}
-		desired := steeringRecords(endpoints.byHost[claim.Domain])
-		claim.Desired = make([]SteeringRecord, 0, len(desired))
-		for _, record := range desired {
-			if len(record.Values) > 0 {
-				claim.Desired = append(claim.Desired, SteeringRecord{Type: record.Type, Values: append([]string{}, record.Values...)})
-			}
+		claim.GeoRules, err = decodeGeoRules(rawRules)
+		if err != nil {
+			return SteeringView{}, err
 		}
+		claim.Desired = visibleRecords(claim.Domain, claim.GeoRules, endpoints)
 		view.Claims = append(view.Claims, claim)
 	}
 	return view, rows.Err()
@@ -690,10 +751,7 @@ func (s *Service) steeringClaim(ctx context.Context, db steeringQueryer, claimID
 	claim := SteeringClaim{ClaimID: loaded.claim, Domain: loaded.domain, Connection: loaded.connection,
 		TTLSeconds: loaded.ttl, State: state, ErrorCode: loaded.errorCode,
 		CheckedAt: loaded.checkedAt, AppliedAt: loaded.appliedAt, Desired: []SteeringRecord{}}
-	for _, record := range steeringRecords(endpoints.byHost[loaded.domain]) {
-		if len(record.Values) > 0 {
-			claim.Desired = append(claim.Desired, record)
-		}
-	}
+	claim.GeoRules = loaded.rules
+	claim.Desired = visibleRecords(loaded.domain, loaded.rules, endpoints)
 	return claim, nil
 }

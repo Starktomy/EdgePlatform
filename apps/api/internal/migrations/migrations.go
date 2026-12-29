@@ -18,18 +18,19 @@ import (
 // Pin the exact v1 artifact shipped with this binary. Every later upgrade has
 // its own numbered, embedded migration and preserves the complete ledger.
 const (
-	baselineVersion  = 1
-	latestVersion    = 9
-	baselineSHA256   = "c7c90e805c7b6c811a9309f3b87c054e5494faf054e2ee9df5ec53de8c1fc17a"
-	baselineTables   = 170
-	migration2SHA256 = "4ca3fa3a3ff48115050459be7e6933fe324af7dac8eb5121514b1a7ce1de236d"
-	migration3SHA256 = "259c70577d8c6014883282b2ba2de5d27f6e8e86704dd8ce67fd4ab15bbdef7c"
-	migration4SHA256 = "7d1fce7b741296ef4c4e1931e962a2fe9389feba5dd797b8eab93b267d476144"
-	migration5SHA256 = "79ef79334be00703f3e1d36fe23e91ee4765d891b1cce755b6371c0335659ca4"
-	migration6SHA256 = "14c01a4eaf184c04d35df9fb1b1d30249737f964396b58bda137e9ae835f060c"
-	migration7SHA256 = "7d376d45a05a255edcfdb033f8e99f2a1f5d2264c59a6848858cc4edfd7a025a"
-	migration8SHA256 = "b989bc511167f1bdcc8468795366350864f429572d6c554dca8c19ae5b73743f"
-	migration9SHA256 = "ba89fe134066eb3cac0479578c9ec8f27b1cb1fc17abb91aa83bcfd0696aa06e"
+	baselineVersion   = 1
+	latestVersion     = 10
+	baselineSHA256    = "c7c90e805c7b6c811a9309f3b87c054e5494faf054e2ee9df5ec53de8c1fc17a"
+	baselineTables    = 170
+	migration2SHA256  = "4ca3fa3a3ff48115050459be7e6933fe324af7dac8eb5121514b1a7ce1de236d"
+	migration3SHA256  = "259c70577d8c6014883282b2ba2de5d27f6e8e86704dd8ce67fd4ab15bbdef7c"
+	migration4SHA256  = "7d1fce7b741296ef4c4e1931e962a2fe9389feba5dd797b8eab93b267d476144"
+	migration5SHA256  = "79ef79334be00703f3e1d36fe23e91ee4765d891b1cce755b6371c0335659ca4"
+	migration6SHA256  = "14c01a4eaf184c04d35df9fb1b1d30249737f964396b58bda137e9ae835f060c"
+	migration7SHA256  = "7d376d45a05a255edcfdb033f8e99f2a1f5d2264c59a6848858cc4edfd7a025a"
+	migration8SHA256  = "b989bc511167f1bdcc8468795366350864f429572d6c554dca8c19ae5b73743f"
+	migration9SHA256  = "ba89fe134066eb3cac0479578c9ec8f27b1cb1fc17abb91aa83bcfd0696aa06e"
+	migration10SHA256 = "21ce48100eb9d04fa6a97fb757fe15de6c8039c3d4f84758ed57f4a6c730e9d5"
 )
 
 //go:embed sql/002_operational_controls.sql
@@ -55,6 +56,9 @@ var migration8 []byte
 
 //go:embed sql/009_proxy_lease_bindings.sql
 var migration9 []byte
+
+//go:embed sql/010_cdn_geo_rules.sql
+var migration10 []byte
 
 // The lock is scoped to the selected database on a single writable primary.
 const acquireLock = `SELECT GET_LOCK(CONCAT('edge:schema:', LEFT(SHA2(DATABASE(),256),48)),30)`
@@ -111,6 +115,7 @@ func pendingMigrations() []migration {
 		{version: 7, sha256: migration7SHA256, script: string(migration7)},
 		{version: 8, sha256: migration8SHA256, script: string(migration8)},
 		{version: 9, sha256: migration9SHA256, script: string(migration9)},
+		{version: 10, sha256: migration10SHA256, script: string(migration10)},
 	}
 }
 

@@ -253,7 +253,9 @@ edge-node run --state /var/lib/edge-node
 
 ## 滚动更新与回退
 
-**当前数据库版本为 009。** 迁移 `009_proxy_lease_bindings.sql` 将代理连接租约绑定到已发布的入口、凭据代次、策略和配额。同步升级 EdgeAPI、EdgeNode 和 edge-proxy 后重新发布受限的代理配置，确认节点回执通过。旧租约保留到期，不能续期。
+**当前数据库版本为 010。** 迁移 `010_cdn_geo_rules.sql` 保存 GeoDNS 配置、需要清理的服务商线路和配置代次。既有策略继续发布普通 A 和 AAAA 记录。
+
+ 迁移 `009_proxy_lease_bindings.sql` 将代理连接租约绑定到已发布的入口、凭据代次、策略和配额。同步升级 EdgeAPI、EdgeNode 和 edge-proxy 后重新发布受限的代理配置，确认节点回执通过。旧租约保留到期，不能续期。
 
 008 的 SQL 位于 `apps/api/internal/migrations/sql/008_payment_recovery.sql`，由 `edge-api migrate` 按顺序执行。它为账期和渠道支付号添加唯一约束，记录重试时间、退款提交时间和续费实际延长时长。`schema.sql` 仍是初始化基线。先备份并在隔离库验证升级。旧二进制启动时可能拒绝新版迁移记录，跨版本更新需要先安排兼容性演练或维护窗口。`upgrade.sh` 只回退应用版本，不回退数据库。
 

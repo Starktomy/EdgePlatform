@@ -60,12 +60,14 @@ type externalRecord struct {
 	id, kind, value string
 	ttl             uint32
 	protected       bool
+	scope           dnsScope
 }
 
 type externalRecords struct {
 	records []externalRecord
+	rule    *GeoRule
 	// An empty ID adds a record. An empty value removes the specified ID.
-	write func(ctx context.Context, id, kind, value string, ttl uint32) error
+	write func(ctx context.Context, rule *GeoRule, id, kind, value string, ttl uint32) error
 }
 
 func (r externalRecords) lookup(name string) []storedDNSRecord {
@@ -101,7 +103,7 @@ func (r externalRecords) replace(ctx context.Context, kind string, values []stri
 		if rr.kind != kind {
 			continue
 		}
-		if rr.protected {
+		if rr.protected || rr.scope != r.rule.scope() {
 			return ErrConflict
 		}
 		key := recordKey(kind, rr.value)
@@ -115,7 +117,7 @@ func (r externalRecords) replace(ctx context.Context, kind string, values []stri
 		}
 	}
 	for _, rr := range refresh {
-		if err := r.write(ctx, rr.id, kind, rr.value, ttl); err != nil {
+		if err := r.write(ctx, r.rule, rr.id, kind, rr.value, ttl); err != nil {
 			return err
 		}
 	}
@@ -130,12 +132,12 @@ func (r externalRecords) replace(ctx context.Context, kind string, values []stri
 			id = spare[0].id
 			spare = spare[1:]
 		}
-		if err := r.write(ctx, id, kind, v, ttl); err != nil {
+		if err := r.write(ctx, r.rule, id, kind, v, ttl); err != nil {
 			return err
 		}
 	}
 	for _, rr := range spare {
-		if err := r.write(ctx, rr.id, kind, "", 0); err != nil {
+		if err := r.write(ctx, r.rule, rr.id, kind, "", 0); err != nil {
 			return err
 		}
 	}
@@ -149,18 +151,18 @@ func (r externalRecords) challenge(ctx context.Context, value string, ttl uint32
 		return ErrInvalid
 	}
 	for _, rr := range r.records {
-		if rr.kind != "TXT" || rr.value != value || rr.protected {
+		if rr.kind != "TXT" || rr.value != value || rr.protected || rr.scope != (dnsScope{}) {
 			continue
 		}
 		if add {
 			return nil
 		}
-		if err := r.write(ctx, rr.id, "TXT", "", 0); err != nil {
+		if err := r.write(ctx, r.rule, rr.id, "TXT", "", 0); err != nil {
 			return err
 		}
 	}
 	if add {
-		return r.write(ctx, "", "TXT", value, ttl)
+		return r.write(ctx, r.rule, "", "TXT", value, ttl)
 	}
 	return nil
 }

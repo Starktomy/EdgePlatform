@@ -19,13 +19,14 @@ type bunnyDNS struct {
 
 type bunnyEnvelope struct {
 	Items []struct {
-		ID                                     int64 `json:"Id"`
-		Type                                   *int
-		TTL                                    uint32 `json:"Ttl"`
-		Value                                  string
-		Name                                   *string
-		Disabled, Accelerated, AutoSslIssuance bool
-		SmartRoutingType, MonitorType          int
+		ID                                        int64 `json:"Id"`
+		Type                                      *int
+		TTL                                       uint32 `json:"Ttl"`
+		Value                                     string
+		Name                                      *string
+		Disabled, Accelerated, AutoSslIssuance    bool
+		SmartRoutingType, MonitorType             int
+		GeolocationLatitude, GeolocationLongitude *float64
 	}
 	CurrentPage  int
 	TotalItems   *int
@@ -97,8 +98,19 @@ func (b *bunnyDNS) records(ctx context.Context, name string) (externalRecords, e
 				if id != *rr.Type {
 					continue
 				}
-				special := rr.Disabled || rr.Accelerated || rr.AutoSslIssuance || rr.SmartRoutingType != 0 || rr.MonitorType != 0
-				set.records = append(set.records, externalRecord{id: strconv.FormatInt(rr.ID, 10), kind: kind, ttl: rr.TTL, value: rr.Value, protected: special})
+				scope := dnsScope{}
+				special := rr.Disabled || rr.Accelerated || rr.AutoSslIssuance || rr.MonitorType != 0
+				switch rr.SmartRoutingType {
+				case 0:
+				case 2:
+					if rr.GeolocationLatitude == nil || rr.GeolocationLongitude == nil {
+						return set, errDNSResponse
+					}
+					scope = geoScope(*rr.GeolocationLatitude, *rr.GeolocationLongitude)
+				default:
+					special = true
+				}
+				set.records = append(set.records, externalRecord{id: strconv.FormatInt(rr.ID, 10), kind: kind, ttl: rr.TTL, value: rr.Value, scope: scope, protected: special})
 			}
 		}
 		if !*result.HasMoreItems && len(seen) == total {
@@ -108,11 +120,16 @@ func (b *bunnyDNS) records(ctx context.Context, name string) (externalRecords, e
 			return set, errDNSResponse
 		}
 	}
-	set.write = func(ctx context.Context, id, kind, value string, ttl uint32) error {
+	set.write = func(ctx context.Context, rule *GeoRule, id, kind, value string, ttl uint32) error {
 		if value == "" {
 			return b.api(ctx, http.MethodDelete, base+"/"+id, nil, nil)
 		}
 		payload := map[string]any{"Type": bunnyTypes[kind], "Name": relative, "Value": value, "Ttl": ttl}
+		if rule != nil {
+			payload["SmartRoutingType"] = 2
+			payload["GeolocationLatitude"] = rule.Latitude
+			payload["GeolocationLongitude"] = rule.Longitude
+		}
 		if id == "" {
 			return b.api(ctx, http.MethodPut, base, payload, nil)
 		}

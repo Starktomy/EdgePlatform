@@ -140,8 +140,12 @@ func (d *dnspodDNS) records(ctx context.Context, name string) (externalRecords, 
 			if err != nil {
 				return set, errDNSResponse
 			}
-			special := (!strings.EqualFold(rr.Line, "Default") && rr.Line != "默认") || rr.Enabled == "0" || strings.EqualFold(rr.Status, "disabled")
-			set.records = append(set.records, externalRecord{id: rr.ID.String(), kind: strings.ToUpper(rr.Type), value: rr.Value, ttl: uint32(ttl), protected: special})
+			scope := dnsScope{}
+			if !strings.EqualFold(rr.Line, "Default") && rr.Line != "默认" {
+				scope.line = strings.ToLower(rr.Line)
+			}
+			special := rr.Line == "" || rr.Enabled == "0" || strings.EqualFold(rr.Status, "disabled")
+			set.records = append(set.records, externalRecord{id: rr.ID.String(), kind: strings.ToUpper(rr.Type), value: rr.Value, ttl: uint32(ttl), scope: scope, protected: special})
 		}
 		offset += len(result.Records)
 		if int64(offset) == total {
@@ -151,11 +155,15 @@ func (d *dnspodDNS) records(ctx context.Context, name string) (externalRecords, 
 			return set, errDNSResponse
 		}
 	}
-	set.write = func(ctx context.Context, id, kind, value string, ttl uint32) error {
+	set.write = func(ctx context.Context, rule *GeoRule, id, kind, value string, ttl uint32) error {
 		if value == "" {
 			return d.api(ctx, "Record.Remove", url.Values{"domain_id": {zone}, "record_id": {id}}, nil)
 		}
-		params := url.Values{"domain_id": {zone}, "sub_domain": {relative}, "record_type": {kind}, "record_line": {"Default"}, "value": {value}, "ttl": {strconv.FormatUint(uint64(ttl), 10)}}
+		line := "default"
+		if rule != nil {
+			line = rule.Line
+		}
+		params := url.Values{"domain_id": {zone}, "sub_domain": {relative}, "record_type": {kind}, "record_line": {line}, "value": {value}, "ttl": {strconv.FormatUint(uint64(ttl), 10)}}
 		if id == "" {
 			return d.api(ctx, "Record.Create", params, nil)
 		}

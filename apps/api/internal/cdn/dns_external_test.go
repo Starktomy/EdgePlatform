@@ -16,10 +16,11 @@ import (
 )
 
 type dnsFixture struct {
-	mu      sync.Mutex
-	entries []map[string]any
-	writes  []string
-	n       int
+	mu           sync.Mutex
+	entries      []map[string]any
+	writes       []string
+	n            int
+	failMutation bool
 }
 
 func (f *dnsFixture) provider(t *testing.T, kind string) dnsProvider {
@@ -62,8 +63,8 @@ func (f *dnsFixture) provider(t *testing.T, kind string) dnsProvider {
 			}
 			id = p.Get("record_id")
 			action = map[string]string{"/Record.Create": "add", "/Record.Modify": "update", "/Record.Remove": "delete"}[r.URL.Path]
-			if action != "delete" && p.Get("record_line") != "Default" {
-				t.Error("non-default DNSPod line")
+			if action != "delete" && p.Get("record_line") == "" {
+				t.Error("missing DNSPod line")
 			}
 			next = map[string]any{"name": p.Get("sub_domain"), "line": p.Get("record_line"), "value": p.Get("value"), "type": p.Get("record_type"), "ttl": p.Get("ttl")}
 		case "bunny":
@@ -95,6 +96,10 @@ func (f *dnsFixture) provider(t *testing.T, kind string) dnsProvider {
 				w.WriteHeader(400)
 				return
 			}
+		}
+		if f.failMutation {
+			w.WriteHeader(503)
+			return
 		}
 		idKey := "id"
 		if kind == "bunny" {
@@ -167,6 +172,8 @@ func TestExternalDNSReconcilesByID(t *testing.T) {
 				f.entries[0]["line"] = "Europe"
 			} else {
 				f.entries[0]["SmartRoutingType"] = 2
+				f.entries[0]["GeolocationLatitude"] = 40
+				f.entries[0]["GeolocationLongitude"] = -80
 			}
 			if err = p.Replace(ctx, "www.example.com", "A", nil, 60); !errors.Is(err, ErrConflict) {
 				t.Fatalf("special record changed %v", err)
