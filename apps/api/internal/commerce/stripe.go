@@ -58,8 +58,12 @@ type stripeRefund struct {
 }
 
 type stripePaymentIntent struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
+	ID       string            `json:"id"`
+	Status   string            `json:"status"`
+	Amount   int64             `json:"amount"`
+	Currency string            `json:"currency"`
+	Customer string            `json:"customer"`
+	Metadata map[string]string `json:"metadata"`
 }
 
 type stripeCustomer struct {
@@ -277,40 +281,75 @@ func (p *stripeProvider) createRecurringCustomer(ctx context.Context, paymentMet
 	return customer.ID, nil
 }
 
-func (p *stripeProvider) chargeOffSession(ctx context.Context, customer, paymentMethod, amountMinor, currency, attemptID, orderID string) (stripePaymentIntent, error) {
+func (p *stripeProvider) resolveOffSession(ctx context.Context, customer, paymentMethod, amountMinor, currency, attemptID, orderID, existing string) (stripePaymentIntent, error) {
 	amount, err := paymentAmount(amountMinor)
 	if err != nil || !validExternalRef(customer) || !validExternalRef(paymentMethod) || !validID(attemptID) ||
 		!validID(orderID) || currency != "CNY" {
 		return stripePaymentIntent{}, ErrInvalid
 	}
-	form := url.Values{}
-	form.Set("amount", strconv.FormatInt(amount, 10))
-	form.Set("currency", strings.ToLower(currency))
-	form.Set("customer", customer)
-	form.Set("payment_method", paymentMethod)
-	form.Set("off_session", "true")
-	form.Set("confirm", "true")
-	form.Set("metadata[attempt_id]", attemptID)
-	form.Set("metadata[order_id]", orderID)
-	endpoint := p.baseURL.ResolveReference(&url.URL{Path: "/v1/payment_intents"})
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), strings.NewReader(form.Encode()))
+	var request *http.Request
+	if existing == "" {
+		form := url.Values{}
+		form.Set("amount", strconv.FormatInt(amount, 10))
+		form.Set("currency", strings.ToLower(currency))
+		form.Set("customer", customer)
+		form.Set("payment_method", paymentMethod)
+		form.Set("off_session", "true")
+		form.Set("confirm", "true")
+		form.Set("metadata[attempt_id]", attemptID)
+		form.Set("metadata[order_id]", orderID)
+
+		endpoint := p.baseURL.ResolveReference(&url.URL{Path: "/v1/payment_intents"})
+		request, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), strings.NewReader(form.Encode()))
+	} else {
+		if !stripeResourceID(existing, "pi_") {
+			return stripePaymentIntent{}, ErrInvalid
+		}
+		endpoint := p.baseURL.ResolveReference(&url.URL{Path: "/v1/payment_intents/" + existing})
+		request, err = http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	}
 	if err != nil {
 		return stripePaymentIntent{}, err
 	}
 	request.Header.Set("Authorization", "Bearer "+string(p.secretKey))
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	request.Header.Set("Idempotency-Key", "edge-renew-"+attemptID)
+	if existing == "" {
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.Header.Set("Idempotency-Key", "edge-renew-"+attemptID)
+	}
 	response, err := p.client.Do(request)
 	if err != nil {
 		return stripePaymentIntent{}, ErrConflict
 	}
 	defer response.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxPaymentHTTPBody+1))
-	if err != nil || len(raw) > maxPaymentHTTPBody || response.StatusCode != http.StatusOK {
+	if err != nil || len(raw) > maxPaymentHTTPBody {
 		return stripePaymentIntent{}, ErrConflict
 	}
 	var intent stripePaymentIntent
-	if json.Unmarshal(raw, &intent) != nil || !validExternalRef(intent.ID) || intent.Status == "" {
+	switch response.StatusCode {
+	case http.StatusOK:
+		if json.Unmarshal(raw, &intent) != nil {
+			return stripePaymentIntent{}, ErrConflict
+		}
+	case http.StatusPaymentRequired:
+		var failure struct {
+			Error struct {
+				Intent stripePaymentIntent `json:"payment_intent"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(raw, &failure) != nil {
+			return stripePaymentIntent{}, ErrConflict
+		}
+		intent = failure.Error.Intent
+		if intent.Status != "requires_payment_method" && intent.Status != "requires_action" {
+			return stripePaymentIntent{}, ErrConflict
+		}
+	default:
+		return stripePaymentIntent{}, ErrConflict
+	}
+	if !stripeResourceID(intent.ID, "pi_") || existing != "" && existing != intent.ID ||
+		intent.Customer != customer || intent.Amount != amount || intent.Currency != strings.ToLower(currency) ||
+		intent.Metadata["attempt_id"] != attemptID || intent.Metadata["order_id"] != orderID || intent.Status == "" {
 		return stripePaymentIntent{}, ErrConflict
 	}
 	return intent, nil

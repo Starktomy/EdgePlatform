@@ -264,7 +264,14 @@ func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
 }
 
 func TestStripeAutoRenewalChargesOffSessionOnce(t *testing.T) {
-	var customers, intents atomic.Int32
+	for _, scenario := range []string{"immediate", "processing", "declined", "revoked", "lost-response"} {
+		t.Run(scenario, func(t *testing.T) { runAutoRenewal(t, scenario) })
+	}
+}
+
+func runAutoRenewal(t *testing.T, scenario string) {
+	var customers, intents, lookups atomic.Int32
+	var captured atomic.Pointer[stripePaymentIntent]
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/customers":
@@ -285,7 +292,34 @@ func TestStripeAutoRenewalChargesOffSessionOnce(t *testing.T) {
 				http.Error(w, "bad intent", http.StatusBadRequest)
 				return
 			}
-			_, _ = io.WriteString(w, `{"id":"pi_renew_test","status":"succeeded"}`)
+			amount, _ := strconv.ParseInt(r.Form.Get("amount"), 10, 64)
+			intent := stripePaymentIntent{ID: "pi_renew_test", Status: "succeeded", Amount: amount, Currency: "cny", Customer: "cus_renew_test",
+				Metadata: map[string]string{"attempt_id": r.Form.Get("metadata[attempt_id]"), "order_id": r.Form.Get("metadata[order_id]")}}
+			if old := captured.Load(); old != nil && old.Metadata["attempt_id"] != intent.Metadata["attempt_id"] {
+				t.Error("retry changed the provider idempotency key")
+			}
+			captured.Store(&intent)
+			if scenario == "lost-response" && intents.Load() == 1 {
+				http.Error(w, "unavailable", http.StatusBadGateway)
+				return
+			}
+			result := intent
+			if scenario == "processing" {
+				result.Status = "processing"
+			}
+			if scenario == "declined" {
+				result.Status = "requires_payment_method"
+				w.WriteHeader(http.StatusPaymentRequired)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"payment_intent": result}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(result)
+		case "/v1/payment_intents/pi_renew_test":
+			if r.Method != http.MethodGet || r.Header.Get("Idempotency-Key") != "" {
+				t.Error("expected an authenticated retrieval")
+			}
+			lookups.Add(1)
+			_ = json.NewEncoder(w).Encode(captured.Load())
 		default:
 			http.NotFound(w, r)
 		}
@@ -365,9 +399,71 @@ func TestStripeAutoRenewalChargesOffSessionOnce(t *testing.T) {
 		t.Fatalf("mandate = %+v, %v, customers=%d", mandate, err, customers.Load())
 	}
 	exec("UPDATE renewal_mandates SET next_due_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE id=UNHEX(?)", mandate.ID)
-	processed, err := svc.ProcessRenewals(ctx, 1)
-	if err != nil || processed != 1 || intents.Load() != 1 {
+	var item dueRenewal
+	item.id, item.contractID = mandate.ID, contractID
+	if err = db.QueryRowContext(ctx, `SELECT DATE_FORMAT(next_due_at,'%Y-%m-%d %H:%i:%s.%f'),payment_ref FROM renewal_mandates`).Scan(&item.due, &item.raw); err != nil {
+		t.Fatal(err)
+	}
+	if scenario == "revoked" {
+		if _, err = svc.SetAutoRenew(ctx, user, org, contractID, false, "", newID()); err != nil {
+			t.Fatal(err)
+		}
+		if err = svc.renewMandate(ctx, item); !errors.Is(err, ErrConflict) || intents.Load() != 0 {
+			t.Fatalf("stale queued mandate: %v, requests=%d", err, intents.Load())
+		}
+		return
+	}
+	wantRequests := int32(1)
+	type result struct {
+		n   int
+		err error
+	}
+	results := make(chan result, 2)
+	for range 2 {
+		go func() { n, err := New(db).ProcessRenewals(ctx, 1); results <- result{n, err} }()
+	}
+	first, second := <-results, <-results
+	processed, err := first.n+second.n, errors.Join(first.err, second.err)
+	if scenario == "lost-response" {
+		if err == nil || processed != 0 || intents.Load() != 1 {
+			t.Fatalf("missing response: processed=%d, %v, requests=%d", processed, err, intents.Load())
+		}
+		exec("UPDATE renewal_mandates SET retry_at=NULL")
+		processed, err = svc.ProcessRenewals(ctx, 1)
+		wantRequests = 2
+	}
+	if err != nil || processed != 1 || intents.Load() != wantRequests {
 		t.Fatalf("renewal processing = %d, %v, intents=%d", processed, err, intents.Load())
+	}
+	if scenario == "declined" {
+		var cancelled int
+		if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM orders o JOIN renewal_mandates rm ON rm.id=o.renewal_mandate_id
+ WHERE o.state='cancelled' AND rm.revoked_at IS NOT NULL`).Scan(&cancelled); err != nil || cancelled != 1 {
+			t.Fatalf("declined order: %v, count=%d", err, cancelled)
+		}
+		return
+	}
+	if scenario == "processing" {
+		var autoID string
+		if err = db.QueryRowContext(ctx, `SELECT LOWER(HEX(o.id)) FROM orders o JOIN renewal_mandates rm ON rm.id=o.renewal_mandate_id
+ WHERE o.state='pending' AND rm.next_due_at=o.renewal_due_at AND rm.retry_at>UTC_TIMESTAMP(6)`).Scan(&autoID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.StartCheckout(ctx, user, org, autoID, channel.ID, newID()); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("hosted checkout on an automatic order: %v", err)
+		}
+		if _, err := svc.bookProviderPayment(ctx, PaymentEvent{MethodID: channel.ID, AttemptID: captured.Load().Metadata["attempt_id"], OrderID: autoID,
+			EventID: "evt_wrong_intent", TransactionID: "pi_other", AmountMinor: quote.AmountMinor, Currency: "CNY"}, "stripe"); !errors.Is(err, ErrConflict) {
+			t.Fatalf("receipt for another intent: %v", err)
+		}
+		exec("UPDATE renewal_mandates SET retry_at=NULL")
+		exec("UPDATE quotes SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 2 DAY")
+		exec("UPDATE payment_attempts SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 2 DAY")
+		exec("DELETE FROM memberships WHERE user_id=UNHEX(?)", user)
+		processed, err = svc.ProcessRenewals(ctx, 1)
+		if err != nil || processed != 1 || intents.Load() != 1 || lookups.Load() != 1 {
+			t.Fatalf("processing retry: %d %v, POST=%d, GET=%d", processed, err, intents.Load(), lookups.Load())
+		}
 	}
 	var secondsAfter int64
 	if err = db.QueryRowContext(ctx, `SELECT TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(6),valid_until) FROM contracts WHERE id=UNHEX(?)`, contractID).
@@ -375,7 +471,7 @@ func TestStripeAutoRenewalChargesOffSessionOnce(t *testing.T) {
 		t.Fatalf("renewal expiry before=%d after=%d err=%v", secondsBefore, secondsAfter, err)
 	}
 	processed, err = svc.ProcessRenewals(ctx, 1)
-	if err != nil || processed != 0 || intents.Load() != 1 {
+	if err != nil || processed != 0 || intents.Load() != wantRequests {
 		t.Fatalf("duplicate renewal processing = %d, %v, intents=%d", processed, err, intents.Load())
 	}
 	var paymentCount int

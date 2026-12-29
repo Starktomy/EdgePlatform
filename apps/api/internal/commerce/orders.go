@@ -13,6 +13,10 @@ import (
 )
 
 func (s *Service) Place(ctx context.Context, userID, orgID, key, quoteID string) (string, error) {
+	return s.place(ctx, userID, orgID, key, quoteID, nil)
+}
+
+func (s *Service) place(ctx context.Context, userID, orgID, key, quoteID string, auto *dueRenewal) (string, error) {
 	if !validKey(key) || !validID(quoteID) {
 		return "", ErrInvalid
 	}
@@ -25,6 +29,9 @@ func (s *Service) Place(ctx context.Context, userID, orgID, key, quoteID string)
 	// The order index is per organization. Scope the client key to its actor as
 	// well, so two authorized users may generate identical local keys safely.
 	scoped := sha256.Sum256([]byte("order.place/" + userID + "/" + key))
+	if auto != nil {
+		scoped = sha256.Sum256([]byte("order.automatic/" + auto.id + "/" + auto.due))
+	}
 	digest := sha256.Sum256([]byte(quoteID))
 	var id string
 	var stored []byte
@@ -134,6 +141,11 @@ func (s *Service) Place(ctx context.Context, userID, orgID, key, quoteID string)
 					return "", e
 				}
 			}
+		}
+	}
+	if auto != nil {
+		if err := auto.bindOrder(ctx, tx, id, q, snap); err != nil {
+			return "", err
 		}
 	}
 	_, e = tx.ExecContext(ctx, `INSERT INTO platform_audit
