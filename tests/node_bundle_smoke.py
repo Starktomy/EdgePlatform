@@ -43,6 +43,12 @@ def exercise():
             content = (release / unit.name).read_text().replace("/opt/edge-node/current", str(release))
             if role != "node":
                 assert "edge-node.service" not in content, "workers must survive a controller restart"
+                assert "TemporaryFileSystem=/var/lib/edge-node:ro" in content
+                if role in ("proxy", "cdn"):
+                    assert f"BindPaths=/var/lib/edge-node/{role}\n" in content
+                    assert "TemporaryFileSystem=/run/edge-bird:ro" in content
+                if role == "bird":
+                    assert "BindReadOnlyPaths=/var/lib/edge-node/bird" in content
             else:
                 assert all(f"edge-{name}.service" not in content for name in ("bird", "router", "proxy", "cdn"))
             if role == "bird":

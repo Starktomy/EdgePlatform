@@ -56,6 +56,21 @@ EDGE_NODE_MODULES=router EDGE_ROUTER_ID=192.0.2.10 \
 rm -rf -- "$STAGE"
 ~~~
 
+## Worker state isolation
+
+Worker units mount a read-only temporary view of `/var/lib/edge-node` and
+bind only their own state back into that view. The router can also write
+the BIRD configuration directory. BIRD sees the configuration read-only.
+The proxy and CDN have no direct view of the BIRD runtime, controller
+state or sibling data directories. Their environment files are read by
+systemd. Put runtime material inside the corresponding worker directory.
+All processes still share a Unix account for local RPC. Use separate
+machines for mutually untrusted workloads.
+
+Apply the new unit files in a full node upgrade. Existing BIRD processes
+keep their current mount namespace until their next planned restart.
+Do not restart BIRD just to restart the controller.
+
 ## Upgrade
 
 The controller owns the EdgeAPI session and configuration delivery. Each
