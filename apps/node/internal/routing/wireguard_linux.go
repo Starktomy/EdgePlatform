@@ -17,11 +17,17 @@ type KernelWireGuard struct{}
 
 const wireGuardOwner = "EdgePlatform/edge-router"
 
-func ownedLink(link netlink.Link) bool {
-	return link.Type() == "wireguard" && link.Attrs().Alias == wireGuardOwner
+const attachmentOwner = "EdgePlatform/edge-node/attachment"
+
+func ownedLink(link netlink.Link, owner string) bool {
+	return link.Type() == "wireguard" && link.Attrs().Alias == owner
 }
 
 func (KernelWireGuard) Apply(link WireGuardLink) error {
+	return applyTunnel(link, wireGuardOwner)
+}
+
+func applyTunnel(link WireGuardLink, owner string) error {
 	private, err := wgtypes.ParseKey(link.PrivateKey)
 	if err != nil {
 		return fmt.Errorf("invalid WireGuard private key")
@@ -35,17 +41,17 @@ func (KernelWireGuard) Apply(link WireGuardLink) error {
 		if _, ok := err.(netlink.LinkNotFoundError); !ok {
 			return err
 		}
-		netlinkLink = &netlink.Wireguard{LinkAttrs: netlink.LinkAttrs{Name: link.Name, Alias: wireGuardOwner}}
+		netlinkLink = &netlink.Wireguard{LinkAttrs: netlink.LinkAttrs{Name: link.Name, Alias: owner}}
 		if err = netlink.LinkAdd(netlinkLink); err != nil {
 			return err
 		}
-		if err = netlink.LinkSetAlias(netlinkLink, wireGuardOwner); err != nil {
+		if err = netlink.LinkSetAlias(netlinkLink, owner); err != nil {
 			_ = netlink.LinkDel(netlinkLink)
 			return err
 		}
 	}
-	if !ownedLink(netlinkLink) {
-		return fmt.Errorf("interface is not managed by edge-router")
+	if !ownedLink(netlinkLink, owner) {
+		return fmt.Errorf("interface has a different owner")
 	}
 	if err = netlink.LinkSetMTU(netlinkLink, link.MTU); err != nil {
 		return err
@@ -106,6 +112,10 @@ func (KernelWireGuard) Apply(link WireGuardLink) error {
 }
 
 func (KernelWireGuard) Remove(name string) error {
+	return removeTunnel(name, wireGuardOwner)
+}
+
+func removeTunnel(name, owner string) error {
 	link, err := netlink.LinkByName(name)
 	if err != nil {
 		if _, ok := err.(netlink.LinkNotFoundError); ok {
@@ -113,7 +123,7 @@ func (KernelWireGuard) Remove(name string) error {
 		}
 		return err
 	}
-	if !ownedLink(link) {
+	if !ownedLink(link, owner) {
 		return fmt.Errorf("refusing to remove unmanaged interface")
 	}
 	return netlink.LinkDel(link)
