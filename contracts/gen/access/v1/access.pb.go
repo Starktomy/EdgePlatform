@@ -148,8 +148,11 @@ type Binding struct {
 	Identity       isBinding_Identity `protobuf_oneof:"identity"`
 	AccessPolicyId []byte             `protobuf:"bytes,11,opt,name=access_policy_id,json=accessPolicyId,proto3" json:"access_policy_id,omitempty"`
 	AccessPolicy   *AccessPolicy      `protobuf:"bytes,12,opt,name=access_policy,json=accessPolicy,proto3" json:"access_policy,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Subscription group grants can change independently of the identity.
+	// Zero retains the legacy generation-only admission rules.
+	EntitlementRevision uint64 `protobuf:"varint,13,opt,name=entitlement_revision,json=entitlementRevision,proto3" json:"entitlement_revision,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *Binding) Reset() {
@@ -275,6 +278,13 @@ func (x *Binding) GetAccessPolicy() *AccessPolicy {
 		return x.AccessPolicy
 	}
 	return nil
+}
+
+func (x *Binding) GetEntitlementRevision() uint64 {
+	if x != nil {
+		return x.EntitlementRevision
+	}
+	return 0
 }
 
 type isBinding_Identity interface {
@@ -847,7 +857,7 @@ const file_access_proto_rawDesc = "" +
 	"\x06upsert\x18\x06 \x03(\v2\x17.edge.access.v1.BindingR\x06upsert\x122\n" +
 	"\x06revoke\x18\a \x03(\v2\x1a.edge.access.v1.RevocationR\x06revoke\x12-\n" +
 	"\x06grants\x18\b \x03(\v2\x15.edge.access.v1.GrantR\x06grants\x12#\n" +
-	"\rpolicy_digest\x18\t \x01(\fR\fpolicyDigest\"\x8f\x04\n" +
+	"\rpolicy_digest\x18\t \x01(\fR\fpolicyDigest\"\xc2\x04\n" +
 	"\aBinding\x12!\n" +
 	"\fprincipal_id\x18\x01 \x01(\fR\vprincipalId\x12#\n" +
 	"\rcredential_id\x18\x02 \x01(\fR\fcredentialId\x12\x1e\n" +
@@ -863,7 +873,8 @@ const file_access_proto_rawDesc = "" +
 	"\x05login\x18\n" +
 	" \x01(\v2\x1c.edge.access.v1.ForwardLoginH\x00R\x05login\x12(\n" +
 	"\x10access_policy_id\x18\v \x01(\fR\x0eaccessPolicyId\x12A\n" +
-	"\raccess_policy\x18\f \x01(\v2\x1c.edge.access.v1.AccessPolicyR\faccessPolicyB\n" +
+	"\raccess_policy\x18\f \x01(\v2\x1c.edge.access.v1.AccessPolicyR\faccessPolicy\x121\n" +
+	"\x14entitlement_revision\x18\r \x01(\x04R\x13entitlementRevisionB\n" +
 	"\n" +
 	"\bidentity\"\x8d\x01\n" +
 	"\fAccessPolicy\x12'\n" +

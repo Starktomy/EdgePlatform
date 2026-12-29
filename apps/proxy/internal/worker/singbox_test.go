@@ -303,3 +303,45 @@ func mustPort(t *testing.T, address string) uint16 {
 	}
 	return port
 }
+
+func TestSubscriptionScopeRestoresRightsWithoutRevivingCredentials(t *testing.T) {
+	target, stopEcho := sbEcho(t)
+	defer stopEcho()
+	f := newFixture(t, target)
+	port := sbFreePort(t)
+	const first = "11111111-1111-4111-8111-111111111111"
+	const changed = "22222222-2222-4222-8222-222222222222"
+	w := f.open()
+	apply := func(version, revision uint64, uuid string, revoke bool, want control.ResultState) {
+		t.Helper()
+		plan := sbPlan(f, version, 1, port, uuid)
+		plan.Access.Upsert[0].EntitlementRevision = revision
+		if uuid == "" {
+			plan.Access.Upsert = nil
+			plan.Access.Grants = nil
+		}
+		if revoke {
+			plan.Access.Revoke = []*access.Revocation{{CredentialId: f.principal, DenyThroughGeneration: 1, CloseExisting: true}}
+		}
+		r := applySnapshot(t, w, f.request(plan), want)
+		if want == control.ResultState_FAILED && r.ErrorCode != "stale_revision" {
+			t.Fatalf("unexpected failure %q", r.ErrorCode)
+		}
+	}
+	const ok, denied = control.ResultState_VERIFIED, control.ResultState_FAILED
+	apply(1, 0, "", false, ok)
+	w.Close()
+	w = f.open()
+	apply(2, 2, first, false, ok)
+	apply(3, 0, "", false, ok)
+	w.Close()
+	w = f.open()
+	apply(4, 2, first, false, denied)
+	apply(5, 3, changed, false, denied)
+	apply(6, 4, first, false, ok)
+	apply(7, 3, first, false, denied)
+	apply(8, 0, "", true, ok)
+	w.Close()
+	w = f.open()
+	apply(9, 6, first, false, denied)
+}

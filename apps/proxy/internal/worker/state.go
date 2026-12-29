@@ -25,11 +25,12 @@ import (
 const stateFile = "active.json"
 
 type checkpoint struct {
-	Request            []byte            `json:"execute"`
-	Result             []byte            `json:"result"`
-	Generations        map[string]uint64 `json:"generations"`
-	SingboxGenerations map[string]uint64 `json:"singbox_generations,omitempty"`
-	Revocations        map[string]uint64 `json:"revocations,omitempty"`
+	Request            []byte                       `json:"execute"`
+	Result             []byte                       `json:"result"`
+	Generations        map[string]uint64            `json:"generations"`
+	SingboxGenerations map[string]uint64            `json:"singbox_generations,omitempty"`
+	SingboxGrants      map[string]subscriptionScope `json:"singbox_grants,omitempty"`
+	Revocations        map[string]uint64            `json:"revocations,omitempty"`
 }
 
 func private(info os.FileInfo) bool {
@@ -152,13 +153,18 @@ func (w *Worker) restore() error {
 			return errInvalid
 		}
 	}
+	w.sbGrants = cp.SingboxGrants
+	w.generations = cp.Generations
 	if cfg.singbox != nil {
+		// An initial deny-all snapshot serializes an empty map as absent.
 		if cp.SingboxGenerations == nil {
-			return errInvalid
+			cp.SingboxGenerations = make(map[string]uint64)
 		}
 		for _, user := range cfg.singbox.Users {
 			key := hex.EncodeToString(user.Principal[:])
-			if cp.SingboxGenerations[key] != user.Generation {
+			scope := cp.SingboxGrants[key]
+			if cp.SingboxGenerations[key] != user.Generation || scope.Revision != user.EntitlementRevision ||
+				scope.Revision != 0 && (!scope.matches(user) || scope.Materials[user.Protocol] != materialDigest(user)) {
 				return errInvalid
 			}
 			if user.Generation <= cp.Revocations[hex.EncodeToString(user.Credential[:])] {
@@ -188,7 +194,7 @@ func (w *Worker) restore() error {
 			return errInvalid
 		}
 	}
-	w.request, w.result, w.generations = req, result, cp.Generations
+	w.request, w.result = req, result
 	w.config = cfg
 	if cp.SingboxGenerations != nil {
 		w.sbGenerations = cp.SingboxGenerations

@@ -3,6 +3,7 @@ package worker
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"maps"
 	"net"
@@ -16,50 +17,102 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func sameSingboxUser(a, b singbox.User) bool {
-	if a.Principal != b.Principal || a.Credential != b.Credential || a.Generation != b.Generation ||
-		!bytes.Equal(a.Material, b.Material) || len(a.Endpoints) != len(b.Endpoints) {
-		return false
-	}
-	for key := range a.Endpoints {
-		if _, ok := b.Endpoints[key]; !ok {
-			return false
-		}
-	}
-	return true
+// Keep credential material bound to its generation, even when an entitlement
+// temporarily loses every endpoint. New group grants can then restore access
+// without rotating the credentials in an already downloaded subscription.
+type subscriptionScope struct {
+	Revision    uint64            `json:"revision"`
+	Credential  string            `json:"credential"`
+	Entitlement string            `json:"entitlement"`
+	Materials   map[string]string `json:"materials"`
+}
+
+func (s subscriptionScope) matches(u singbox.User) bool {
+	return s.Credential == hex.EncodeToString(u.Credential[:]) && s.Entitlement == hex.EncodeToString(u.Entitlement[:])
+}
+
+func materialDigest(u singbox.User) string {
+	sum := sha256.Sum256(u.Material)
+	return hex.EncodeToString(sum[:])
 }
 
 func (w *Worker) checkSingboxVersion(next *singbox.Config) error {
+	current := make(map[string]singbox.User)
+	if w.config != nil && w.config.singbox != nil {
+		for _, user := range w.config.singbox.Users {
+			current[user.Key] = user
+		}
+	}
+	seen := make(map[[16]byte]singbox.User)
 	for _, user := range next.Users {
-		principal := hex.EncodeToString(user.Principal[:])
-		highest := w.sbGenerations[principal]
-		if user.Generation < highest {
+		if prior, ok := seen[user.Principal]; ok && (prior.Generation != user.Generation ||
+			prior.Credential != user.Credential || prior.Entitlement != user.Entitlement ||
+			prior.EntitlementRevision != user.EntitlementRevision) {
 			return errStale
 		}
-		if user.Generation == highest {
-			var current *singbox.User
-			if w.config != nil && w.config.singbox != nil {
-				for i := range w.config.singbox.Users {
-					entry := &w.config.singbox.Users[i]
-					if entry.Key == user.Key {
-						current = entry
-						break
-					}
-				}
-			}
-			if current == nil || !sameSingboxUser(*current, user) {
+		seen[user.Principal] = user
+		principal := hex.EncodeToString(user.Principal[:])
+		highest := w.sbGenerations[principal]
+		scope := w.sbGrants[principal]
+		if user.Generation < highest || user.EntitlementRevision < scope.Revision ||
+			user.Generation <= w.sbRevocations[hex.EncodeToString(user.Credential[:])] {
+			return errStale
+		}
+		if user.Generation > highest {
+			continue
+		}
+		old, active := current[user.Key]
+		if active && (old.Credential != user.Credential || old.Entitlement != user.Entitlement ||
+			!bytes.Equal(old.Material, user.Material)) {
+			return errStale
+		}
+		if scope.Revision != 0 {
+			digest := scope.Materials[user.Protocol]
+			if !scope.matches(user) || digest != "" && digest != materialDigest(user) {
 				return errStale
 			}
 		}
-	}
-	for credential, denied := range w.sbRevocations {
-		for _, user := range next.Users {
-			if hex.EncodeToString(user.Credential[:]) == credential && user.Generation <= denied {
+		if user.EntitlementRevision > scope.Revision && (scope.Revision != 0 || active) {
+			continue
+		}
+		// Expiry can shrink the endpoint set without a management action.
+		// Expanding it or reintroducing a removed user requires a new grant.
+		if !active {
+			return errStale
+		}
+		for endpoint := range user.Endpoints {
+			if _, ok := old.Endpoints[endpoint]; !ok {
 				return errStale
 			}
 		}
 	}
 	return nil
+}
+
+func (w *Worker) nextScopes(users []singbox.User) map[string]subscriptionScope {
+	scopes := make(map[string]subscriptionScope, len(w.sbGrants))
+	maps.Copy(scopes, w.sbGrants)
+	updated := make(map[string]bool)
+	for _, user := range users {
+		if user.EntitlementRevision == 0 {
+			continue
+		}
+		id := hex.EncodeToString(user.Principal[:])
+		scope := scopes[id]
+		if !updated[id] {
+			if user.Generation > w.sbGenerations[id] || scope.Materials == nil {
+				scope = subscriptionScope{Credential: hex.EncodeToString(user.Credential[:]),
+					Entitlement: hex.EncodeToString(user.Entitlement[:]), Materials: make(map[string]string)}
+			} else {
+				scope.Materials = maps.Clone(scope.Materials)
+			}
+			updated[id] = true
+		}
+		scope.Revision = user.EntitlementRevision
+		scope.Materials[user.Protocol] = materialDigest(user)
+		scopes[id] = scope
+	}
+	return scopes
 }
 
 func (w *Worker) executeSingbox(ctx context.Context, req *local.ExecuteRequest, cfg *configuration, result *control.Result) (*control.Result, error) {
@@ -135,6 +188,7 @@ func (w *Worker) executeSingbox(ctx context.Context, req *local.ExecuteRequest, 
 	verified.EvidenceSha256 = i.Desired.ContentSha256
 	verified.Access = evidence
 
+	scopes := w.nextScopes(cfg.singbox.Users)
 	generations := maps.Clone(w.sbGenerations)
 	if generations == nil {
 		generations = make(map[string]uint64)
@@ -160,7 +214,7 @@ func (w *Worker) executeSingbox(ctx context.Context, req *local.ExecuteRequest, 
 	quotaErr := w.commitQuotasLocked(cfg, now)
 	if reqErr != nil || resultErr != nil || quotaErr != nil || w.persist(checkpoint{
 		Request: rawReq, Result: rawResult, Generations: w.generations,
-		SingboxGenerations: generations, Revocations: revocations,
+		SingboxGenerations: generations, SingboxGrants: scopes, Revocations: revocations,
 	}) != nil {
 		w.singbox.Close()
 		w.singbox = nil
@@ -168,7 +222,7 @@ func (w *Worker) executeSingbox(ctx context.Context, req *local.ExecuteRequest, 
 		return result, nil
 	}
 	w.request, w.result, w.config = proto.Clone(req).(*local.ExecuteRequest), verified, cfg
-	w.sbGenerations, w.sbRevocations = generations, revocations
+	w.sbGenerations, w.sbRevocations, w.sbGrants = generations, revocations, scopes
 	select {
 	case w.changed <- struct{}{}:
 	default:

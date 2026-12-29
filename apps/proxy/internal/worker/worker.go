@@ -42,6 +42,7 @@ type Worker struct {
 	generations   map[string]uint64
 	singbox       *singbox.Runtime
 	sbGenerations map[string]uint64
+	sbGrants      map[string]subscriptionScope
 	sbRevocations map[string]uint64
 	usage         *usageStore
 	quotaLedger   *quotaLedger
@@ -195,9 +196,14 @@ func (w *Worker) Probe(ctx context.Context, q *local.ProbeRequest) (*local.Probe
 	return &local.ProbeResult{Health: state.Health, EntitlementRevision: state.EntitlementRevision, EvidenceSha256: state.Health.Active.GetContentSha256()}, nil
 }
 
-// A full snapshot can skip revisions. Once a principal disappears, only a
-// strictly higher generation may reintroduce it, including after a restart.
+// Full snapshots can skip revisions. Forward logins need a new generation
+// after removal. Subscription group grants have a separate revision.
 func (w *Worker) checkVersion(req *local.ExecuteRequest, cfg *configuration) error {
+	if cfg.singbox != nil {
+		if err := w.checkSingboxVersion(cfg.singbox); err != nil {
+			return err
+		}
+	}
 	if w.request == nil {
 		return nil
 	}
@@ -218,9 +224,6 @@ func (w *Worker) checkVersion(req *local.ExecuteRequest, cfg *configuration) err
 		if a.generation < highest || a.generation == highest && !a.same(w.config.byPrincipal[id]) {
 			return errStale
 		}
-	}
-	if cfg.singbox != nil {
-		return w.checkSingboxVersion(cfg.singbox)
 	}
 	return nil
 }
@@ -313,7 +316,7 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	rawReq, reqErr := proto.Marshal(req)
 	rawResult, resultErr := proto.Marshal(verified)
 	if reqErr != nil || resultErr != nil || w.persist(checkpoint{Request: rawReq, Result: rawResult, Generations: generations,
-		SingboxGenerations: w.sbGenerations, Revocations: w.sbRevocations}) != nil {
+		SingboxGenerations: w.sbGenerations, SingboxGrants: w.sbGrants, Revocations: w.sbRevocations}) != nil {
 		w.discard(next)
 		result.ErrorCode = "persist_failed"
 		return result, nil

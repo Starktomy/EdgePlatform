@@ -110,19 +110,20 @@ func inboundOptionsFromProto(raw *artifact.SingBoxOptions) InboundOptions {
 }
 
 type User struct {
-	Key         string
-	Grant       [16]byte
-	PolicyID    [16]byte
-	Policy      limits.Policy
-	Principal   [16]byte
-	Credential  [16]byte
-	Entitlement [16]byte
-	Generation  uint64
-	Protocol    string
-	Material    []byte
-	Endpoints   map[string]struct{}
-	From        time.Time
-	Until       time.Time
+	Key                 string
+	Grant               [16]byte
+	PolicyID            [16]byte
+	Policy              limits.Policy
+	Principal           [16]byte
+	Credential          [16]byte
+	Entitlement         [16]byte
+	Generation          uint64
+	EntitlementRevision uint64
+	Protocol            string
+	Material            []byte
+	Endpoints           map[string]struct{}
+	From                time.Time
+	Until               time.Time
 }
 
 type Quota struct {
@@ -365,7 +366,8 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 			Key:   identity.Protocol + ":" + hex.EncodeToString(principal[:]) + ":" + strconv.FormatUint(b.Generation, 10),
 			Grant: quotaGrantID, PolicyID: policyID,
 			Principal: principal, Credential: credential, Entitlement: entitlement, Generation: b.Generation,
-			Protocol: identity.Protocol, Material: material, Endpoints: endpoints,
+			EntitlementRevision: b.EntitlementRevision,
+			Protocol:            identity.Protocol, Material: material, Endpoints: endpoints,
 			From: time.UnixMilli(b.ValidFromMs), Until: time.UnixMilli(min(b.ValidUntilMs, grant.ValidUntilMs)),
 		})
 	}

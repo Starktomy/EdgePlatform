@@ -30,6 +30,9 @@ message Binding {
   }
   bytes access_policy_id = 11;
   AccessPolicy access_policy = 12;
+  // Subscription group grants can change independently of the identity.
+  // Zero retains the legacy generation-only admission rules.
+  uint64 entitlement_revision = 13;
 }
 
 message AccessPolicy {
