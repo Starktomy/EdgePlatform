@@ -16,35 +16,32 @@ prefix=${4:-/opt/edge-$component}
 [[ $version =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$ ]] || { echo 'invalid release version' >&2; exit 2; }
 [[ -f $archive && ! -L $archive ]] || { echo 'release archive must be a regular file' >&2; exit 2; }
 
-case $component in
-    api) service=edge-api; artifact=edge-api-linux-$(uname -m) ;;
-    node) service=edge-node; artifact=edge-node-linux-$(uname -m) ;;
-esac
-case $(uname -m) in
-    x86_64) artifact=${artifact//x86_64/amd64} ;;
-    aarch64) artifact=${artifact//aarch64/arm64} ;;
-    *) echo 'unsupported Linux architecture' >&2; exit 2 ;;
-esac
-
+[[ $prefix =~ ^/[a-zA-Z0-9_./-]+$ && $prefix != */ && $prefix != *"/../"* && $prefix != */.. ]] || usage
+service="edge-$component"
 release="$prefix/releases/$version"
-install -d -m 0755 "$prefix/releases"
-[[ ! -e $release ]] || { echo 'release directory already exists' >&2; exit 2; }
+if [[ ! -d $prefix/releases ]]; then
+    install -d -m 0755 "$prefix/releases"
+fi
+exec 9>"$prefix/.release.lock"
+flock -n 9 || { echo 'another release operation is running' >&2; exit 2; }
+[[ ! -e $release && ! -L $release ]] || { echo 'release directory already exists' >&2; exit 2; }
+[[ ! -e $prefix/current && ! -L $prefix/current ]] || { echo 'use upgrade.sh for an installed release' >&2; exit 2; }
 stage=$(mktemp -d "$prefix/releases/.install.XXXXXX")
-trap 'rm -rf "$stage"' EXIT
+trap 'rm -rf -- "$stage"' EXIT
 tar --no-same-owner -xzf "$archive" --strip-components=1 -C "$stage"
-[[ -x $stage/$service && -f $stage/SHA256SUMS ]] || { echo 'invalid release inventory' >&2; exit 2; }
-(cd "$stage" && sha256sum -c SHA256SUMS)
-install -d -m 0755 "$release"
-cp -a "$stage/." "$release/"
-chown -R root:root "$release"
-chmod 0755 "$release/$service"
+[[ -x $stage/$service && -f $stage/$service.service && -f $stage/SHA256SUMS ]] || { echo 'invalid release inventory' >&2; exit 2; }
+[[ -z $(find "$stage" ! -type d ! -type f -print -quit) ]] || { echo 'unexpected release entry' >&2; exit 2; }
+(cd "$stage" && sha256sum --strict -c SHA256SUMS)
+chown -R root:root "$stage"
+# mktemp creates the root as 0700. The service runs as a separate user.
+chmod 0755 "$stage" "$stage/$service"
+mv -T "$stage" "$release"
 ln -s "$release" "$prefix/.next-$version"
 mv -Tf "$prefix/.next-$version" "$prefix/current"
-if [[ $component == api ]]; then
-    install -m 0644 "$release/edge-api.service" /etc/systemd/system/edge-api.service
-else
-    install -m 0644 "$release/edge-node.service" /etc/systemd/system/edge-node.service
-fi
+unit="$prefix/.$service.service-$version"
+sed "s|/opt/$service/current|$prefix/current|g" "$release/$service.service" >"$unit"
+install -m 0644 "$unit" "/etc/systemd/system/$service.service"
+rm -f "$unit"
 systemctl daemon-reload
-systemctl enable --now "edge-$component.service"
+systemctl enable --now "$service.service"
 echo "installed $component $version at $release"

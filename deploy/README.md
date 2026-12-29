@@ -46,7 +46,7 @@ ln -s "$RELEASE" "/opt/edge-api/.next-$VERSION"
 mv -Tf "/opt/edge-api/.next-$VERSION" /opt/edge-api/current
 ~~~
 
-首次部署为服务建立独立的无登录账号。安装目录由 root 管理，服务仅有读取和执行权限。发布包内的 `install.sh` 可在本地校验清单后统一创建版本目录、原子切换 `current`、安装对应 systemd 单元并启动服务。以下命令在每台全新主机上以 root 执行。
+首次部署为服务建立独立的无登录账号。安装目录由 root 管理，服务仅有读取和执行权限。以下命令配合上面的手工解包步骤，在每台全新主机上以 root 执行。若服务账号、密钥、已迁移数据库和配置都已准备好，也可单独使用包内 `install.sh api ARCHIVE VERSION` 完成首次安装和启动。脚本依赖 `flock`，遇到已有 `current` 会拒绝覆盖。手工解包和安装脚本只选一种。
 
 ~~~bash
 useradd --system --user-group --no-create-home --shell /usr/sbin/nologin edge-api
@@ -153,7 +153,9 @@ systemctl enable --now edge-api.service
 systemctl status edge-api.service
 ~~~
 
-滚动升级使用包内 `upgrade.sh`。它会把新版本解压到独立目录，验证包内清单，原子切换符号链接，重启服务，并可用 `/readyz` 验证。验证失败时恢复升级前的目录。升级前仍需按下方步骤摘除入口、确认另一副本可用，并核对数据库迁移兼容性。
+滚动升级使用包内 `upgrade.sh`。它会把新版本解压到独立目录，验证包内清单，原子切换符号链接，重启服务，并可用 `/readyz` 验证。仅在切换后发生启动失败、就绪超时或服务失活时回退。提供就绪地址时，脚本最多尝试十次，仅接受 HTTP 200。务必让探测域名在升级主机上直接解析到本机副本，避免入口把请求转发给其他健康实例。升级前仍需按下方步骤摘除入口、确认另一副本可用，并核对数据库迁移兼容性。
+
+脚本只切换二进制及随包资源。若服务单元或配置发生变化，请先审查差异并按下方手工步骤处理。回退不会撤销数据库迁移、配置或密钥。
 
 ~~~bash
 /opt/edge-api/current/upgrade.sh api /secure/releases/edge-api-linux-amd64.tar.gz 2026.12.29-1 \

@@ -12,14 +12,22 @@ Create a dedicated service account and release directory on each node.
 ~~~bash
 useradd --system --user-group --no-create-home --shell /usr/sbin/nologin edge-node
 install -d -o root -g edge-node -m 0750 /opt/edge-node/releases
-install -d -o edge-node -g edge-node -m 0700 /var/lib/edge-node
+install -d -o edge-node -g edge-node -m 0700 /var/lib/edge-node /run/edge-node
+install -d -o root -g edge-node -m 0750 /etc/edge-node
 install -m 0644 edge-node.service /etc/systemd/system/edge-node.service
 ~~~
 
-The package includes `install.sh` and `upgrade.sh`. They extract into a
-versioned directory, verify the included `SHA256SUMS`, switch `current`
-atomically and restart the service. A failed readiness check restores the
-previous directory.
+Verify the archive digest against a trusted build record before unpacking it.
+For a fresh machine, follow the manual steps below so enrollment finishes
+before the first start. An already enrolled machine without a release can
+instead use `install.sh node ARCHIVE VERSION`. The installer starts the
+service and refuses to overwrite an existing `current`.
+
+For later releases, use `upgrade.sh node ARCHIVE VERSION`. Both scripts require
+`flock`. They verify the included checksums and switch `current` atomically.
+The upgrade checks service activity and can probe a direct readiness URL.
+Startup or readiness failure restores the previous release. Apply any changes
+to the installed unit separately.
 
 ~~~bash
 VERSION=replace-with-release-id
@@ -30,7 +38,6 @@ tar --no-same-owner -xzf edge-node-linux-amd64.tar.gz --strip-components=1 -C "$
 ln -s "$RELEASE" "/opt/edge-node/.next-$VERSION"
 mv -Tf "/opt/edge-node/.next-$VERSION" /opt/edge-node/current
 systemctl daemon-reload
-systemctl enable --now edge-node.service
 ~~~
 
 Registration remains an explicit operation. Place the device CA and
@@ -46,6 +53,7 @@ runuser -u edge-node -- /opt/edge-node/current/edge-node enroll \
   --token-file /run/edge-node/enrollment.token \
   --state /var/lib/edge-node
 rm -f /run/edge-node/enrollment.token
+systemctl enable --now edge-node.service
 ~~~
 
 The `run` command starts only the management process. Proxy, CDN and routing
