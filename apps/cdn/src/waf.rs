@@ -293,6 +293,44 @@ mod tests {
     }
 
     #[test]
+    fn header_log_does_not_short_circuit_a_later_block() {
+        use artifact::waf_rule::{Action, Kind};
+        use prost::Message;
+
+        let mut wire = artifact::WafPolicy {
+            mode: "enforce".into(),
+            rules: vec![
+                artifact::WafRule {
+                    priority: 10,
+                    kind: Kind::HeaderContains as i32,
+                    expression: "User-Agent:ExampleBot".into(),
+                    action: Action::Log as i32,
+                },
+                artifact::WafRule {
+                    priority: 20,
+                    kind: Kind::QueryPair as i32,
+                    expression: "debug=true".into(),
+                    action: Action::Block as i32,
+                },
+            ],
+        };
+        let policy = Policy::decode(&wire.encode_to_vec()).unwrap();
+        let mut req = RequestHeader::build(Method::GET, b"/", None).unwrap();
+        req.append_header("user-agent", "examplebot").unwrap();
+        assert_eq!(policy.evaluate(&req, None, true), None);
+        req.append_header("user-agent", "Client ExampleBot/1")
+            .unwrap();
+        assert_eq!(policy.evaluate(&req, None, true), Some(Decision::Log));
+        req.set_uri("/?debug=true".parse().unwrap());
+        assert_eq!(policy.evaluate(&req, None, true), Some(Decision::Block));
+        wire.mode = "observe".into();
+        let observe = Policy::decode(&wire.encode_to_vec()).unwrap();
+        assert_eq!(observe.evaluate(&req, None, true), Some(Decision::Log));
+        wire.rules[1].priority = 10;
+        assert!(Policy::decode(&wire.encode_to_vec()).is_err());
+    }
+
+    #[test]
     fn shared_policy_path_rejects_ambiguous_names() {
         assert_eq!(policy_path("/pr%69vate").as_deref(), Some("/private"));
         for bad in [
