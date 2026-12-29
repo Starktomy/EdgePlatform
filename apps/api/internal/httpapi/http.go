@@ -358,19 +358,19 @@ func classify(err error) problem {
 		return invalid
 	case errors.Is(err, cdn.ErrInvalid), errors.Is(err, metering.ErrInvalid), errors.Is(err, routing.ErrInvalid):
 		return invalid
-	case errors.Is(err, subscription.ErrInvalid), errors.Is(err, provision.ErrInvalid), errors.Is(err, tenancy.ErrInvalid):
+	case errors.Is(err, subscription.ErrInvalid), errors.Is(err, provision.ErrInvalid), errors.Is(err, tenancy.ErrInvalid), errors.Is(err, support.ErrInvalid):
 		return invalid
 	case errors.Is(err, commerce.ErrDenied), errors.Is(err, fleet.ErrDenied), errors.Is(err, cdn.ErrDenied),
 		errors.Is(err, metering.ErrDenied), errors.Is(err, routing.ErrDenied):
 		return forbidden
-	case errors.Is(err, subscription.ErrDenied), errors.Is(err, provision.ErrDenied), errors.Is(err, tenancy.ErrDenied):
+	case errors.Is(err, subscription.ErrDenied), errors.Is(err, provision.ErrDenied), errors.Is(err, tenancy.ErrDenied), errors.Is(err, support.ErrDenied):
 		return forbidden
 	case errors.Is(err, commerce.ErrNotFound), errors.Is(err, fleet.ErrNotFound), errors.Is(err, cdn.ErrNotFound),
 		errors.Is(err, metering.ErrNotFound), errors.Is(err, routing.ErrNotFound):
 		return problem{404, "not_found", "资源不存在"}
 	case errors.Is(err, subscription.ErrNotFound):
 		return problem{404, "subscription_unavailable", "订阅不存在或链接已失效"}
-	case errors.Is(err, provision.ErrNotFound), errors.Is(err, tenancy.ErrNotFound):
+	case errors.Is(err, provision.ErrNotFound), errors.Is(err, tenancy.ErrNotFound), errors.Is(err, support.ErrNotFound):
 		return problem{404, "not_found", "资源不存在"}
 	case errors.Is(err, cdn.ErrPrecondition):
 		return problem{412, "precondition_failed", "站点版本条件不匹配"}
@@ -378,7 +378,7 @@ func classify(err error) problem {
 		return problem{409, "linked_rollback_required", "回滚涉及 WireGuard 链路，请创建双端草案并重新审批"}
 	case errors.Is(err, cdn.ErrConflict), errors.Is(err, routing.ErrConflict):
 		return problem{409, "conflict", "记录已存在或请求冲突"}
-	case errors.Is(err, subscription.ErrConflict), errors.Is(err, provision.ErrConflict), errors.Is(err, tenancy.ErrConflict):
+	case errors.Is(err, subscription.ErrConflict), errors.Is(err, provision.ErrConflict), errors.Is(err, tenancy.ErrConflict), errors.Is(err, support.ErrConflict):
 		return problem{409, "conflict", "记录已存在或请求冲突"}
 	case errors.Is(err, subscription.ErrExpired):
 		return problem{410, "subscription_expired", "订阅已过期"}

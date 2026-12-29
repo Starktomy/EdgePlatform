@@ -45,7 +45,7 @@ func (s *server) ticketMessage(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	return s.Support.AddCustomerMessage(r.Context(), r.principal.ID, r.PathValue("project"), r.PathValue("id"), body.Message)
+	return s.Support.AddCustomerMessage(r.Context(), r.principal.ID, r.PathValue("project"), r.PathValue("id"), r.Header.Get("Idempotency-Key"), body.Message)
 }
 
 func (s *server) closeTicket(r *request) (any, error) {
@@ -73,7 +73,7 @@ func (s *server) adminTicketMessage(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	return s.Support.AddStaffMessage(r.Context(), r.principal.ID, r.PathValue("id"), body.Message)
+	return s.Support.AddStaffMessage(r.Context(), r.principal.ID, r.PathValue("id"), r.Header.Get("Idempotency-Key"), body.Message)
 }
 
 func (s *server) adminCloseTicket(r *request) (any, error) {

@@ -82,16 +82,23 @@ func newID() string {
 	return hex.EncodeToString(id[:])
 }
 
-func authorizeCustomerProject(ctx context.Context, tx *sql.Tx, userID, projectID string) error {
+func authorizeCustomerProject(ctx context.Context, tx *sql.Tx, userID, projectID string, write bool) error {
 	if !validID(userID) || !validID(projectID) {
 		return ErrInvalid
 	}
 	var ok int
-	err := tx.QueryRowContext(ctx, `SELECT 1 FROM projects p JOIN memberships m ON m.org_id=p.org_id
+	query := `SELECT 1 FROM memberships m
+ JOIN projects p ON m.org_id=p.org_id
  JOIN identities i ON i.id=m.user_id AND i.audience=m.audience AND i.state='active'
+ LEFT JOIN project_roles pr ON pr.project_id=p.id AND pr.org_id=p.org_id AND pr.user_id=m.user_id
  WHERE p.id=UNHEX(?) AND m.user_id=UNHEX(?) AND m.audience='customer'
- AND (m.role_key IN ('owner','admin') OR EXISTS(SELECT 1 FROM project_roles pr
-  WHERE pr.project_id=p.id AND pr.org_id=p.org_id AND pr.user_id=m.user_id))`, projectID, userID).Scan(&ok)
+ AND (m.role_key IN ('owner','admin') OR (pr.user_id IS NOT NULL AND (? OR pr.role_key IN ('owner','admin','developer'))))`
+	if write {
+		// Serialize concurrent creates by this member, including the first use
+		// of an idempotency key, and keep authorization valid through commit.
+		query += " FOR UPDATE"
+	}
+	err := tx.QueryRowContext(ctx, query, projectID, userID, !write).Scan(&ok)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrDenied
 	}
@@ -104,7 +111,7 @@ func authorizeStaff(ctx context.Context, tx *sql.Tx, actor string) error {
 	}
 	var ok int
 	err := tx.QueryRowContext(ctx, `SELECT 1 FROM staff_roles r JOIN identities i ON i.id=r.identity_id AND i.audience=r.audience
- WHERE r.identity_id=UNHEX(?) AND r.audience='staff' AND r.role_key IN ('support','ops')
+ WHERE r.identity_id=UNHEX(?) AND r.audience='staff' AND r.role_key IN ('support','ops') AND r.scope_id=UNHEX(REPEAT('00',16))
  AND i.state='active' AND (r.valid_until IS NULL OR r.valid_until>UTC_TIMESTAMP(6))`, actor).Scan(&ok)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrDenied
@@ -122,7 +129,7 @@ func (s *Service) Create(ctx context.Context, userID, projectID, key, subject st
 		return TicketDetail{}, err
 	}
 	defer tx.Rollback()
-	if err = authorizeCustomerProject(ctx, tx, userID, projectID); err != nil {
+	if err = authorizeCustomerProject(ctx, tx, userID, projectID, true); err != nil {
 		return TicketDetail{}, err
 	}
 	scope := rawID(projectID)
@@ -177,7 +184,7 @@ func (s *Service) TicketsPage(ctx context.Context, userID, projectID, after stri
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err = authorizeCustomerProject(ctx, tx, userID, projectID); err != nil {
+	if err = authorizeCustomerProject(ctx, tx, userID, projectID, false); err != nil {
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(project_id)),subject,priority,state,
@@ -196,21 +203,24 @@ func (s *Service) Detail(ctx context.Context, userID, projectID, ticketID string
 		return TicketDetail{}, err
 	}
 	defer tx.Rollback()
-	if err = authorizeCustomerProject(ctx, tx, userID, projectID); err != nil {
+	if err = authorizeCustomerProject(ctx, tx, userID, projectID, false); err != nil {
 		return TicketDetail{}, err
 	}
 	detail, err := loadDetailTx(ctx, tx, ticketID)
-	if err != nil || detail.ProjectID != projectID {
+	if err != nil {
+		return TicketDetail{}, err
+	}
+	if detail.ProjectID != projectID {
 		return TicketDetail{}, ErrNotFound
 	}
 	return detail, nil
 }
 
-func (s *Service) AddCustomerMessage(ctx context.Context, userID, projectID, ticketID, content string) (TicketDetail, error) {
-	return s.addMessage(ctx, userID, projectID, ticketID, "customer", content)
+func (s *Service) AddCustomerMessage(ctx context.Context, userID, projectID, ticketID, key, content string) (TicketDetail, error) {
+	return s.addMessage(ctx, userID, projectID, ticketID, "customer", key, content)
 }
 
-func (s *Service) AddStaffMessage(ctx context.Context, actor, ticketID, content string) (TicketDetail, error) {
+func (s *Service) AddStaffMessage(ctx context.Context, actor, ticketID, key, content string) (TicketDetail, error) {
 	if !validID(ticketID) || !validText(content, 400, true) {
 		return TicketDetail{}, ErrInvalid
 	}
@@ -222,7 +232,7 @@ func (s *Service) AddStaffMessage(ctx context.Context, actor, ticketID, content 
 	if err = authorizeStaff(ctx, tx, actor); err != nil {
 		return TicketDetail{}, err
 	}
-	if err = addMessageTx(ctx, tx, actor, ticketID, "staff", content); err != nil {
+	if err = addMessageTx(ctx, tx, actor, ticketID, "staff", key, content); err != nil {
 		return TicketDetail{}, err
 	}
 	detail, err := loadDetailTx(ctx, tx, ticketID)
@@ -235,7 +245,7 @@ func (s *Service) AddStaffMessage(ctx context.Context, actor, ticketID, content 
 	return detail, nil
 }
 
-func (s *Service) addMessage(ctx context.Context, userID, projectID, ticketID, audience, content string) (TicketDetail, error) {
+func (s *Service) addMessage(ctx context.Context, userID, projectID, ticketID, audience, key, content string) (TicketDetail, error) {
 	if !validID(projectID) || !validID(ticketID) || !validText(content, 400, true) {
 		return TicketDetail{}, ErrInvalid
 	}
@@ -244,7 +254,7 @@ func (s *Service) addMessage(ctx context.Context, userID, projectID, ticketID, a
 		return TicketDetail{}, err
 	}
 	defer tx.Rollback()
-	if err = authorizeCustomerProject(ctx, tx, userID, projectID); err != nil {
+	if err = authorizeCustomerProject(ctx, tx, userID, projectID, true); err != nil {
 		return TicketDetail{}, err
 	}
 	var project string
@@ -257,7 +267,7 @@ func (s *Service) addMessage(ctx context.Context, userID, projectID, ticketID, a
 	if project != projectID {
 		return TicketDetail{}, ErrNotFound
 	}
-	if err = addMessageTx(ctx, tx, userID, ticketID, audience, content); err != nil {
+	if err = addMessageTx(ctx, tx, userID, ticketID, audience, key, content); err != nil {
 		return TicketDetail{}, err
 	}
 	detail, err := loadDetailTx(ctx, tx, ticketID)
@@ -270,12 +280,28 @@ func (s *Service) addMessage(ctx context.Context, userID, projectID, ticketID, a
 	return detail, nil
 }
 
-func addMessageTx(ctx context.Context, tx *sql.Tx, senderID, ticketID, audience, content string) error {
+func addMessageTx(ctx context.Context, tx *sql.Tx, senderID, ticketID, audience, key, content string) error {
 	var state string
 	if err := tx.QueryRowContext(ctx, "SELECT state FROM tickets WHERE id=UNHEX(?) FOR UPDATE", ticketID).Scan(&state); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
+		return err
+	}
+	if len(key) == 0 || len(key) > 96 {
+		return ErrInvalid
+	}
+	digest := sha256.Sum256([]byte(audience + "\x00" + content))
+	var stored []byte
+	err := tx.QueryRowContext(ctx, `SELECT request_digest FROM idempotency_keys
+ WHERE actor_id=UNHEX(?) AND scope_id=UNHEX(?) AND action_key='support.message' AND client_key=? FOR UPDATE`, senderID, ticketID, key).Scan(&stored)
+	if err == nil {
+		if !bytes.Equal(stored, digest[:]) {
+			return ErrConflict
+		}
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if state == "closed" {
@@ -285,15 +311,28 @@ func addMessageTx(ctx context.Context, tx *sql.Tx, senderID, ticketID, audience,
 	if audience == "staff" {
 		next = "waiting_customer"
 	}
-	if !lifecycle.Allowed("tickets", state, next) {
+	if state != next && !lifecycle.Allowed("tickets", state, next) {
+		return ErrConflict
+	}
+	var count int
+	if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM ticket_messages WHERE ticket_id=UNHEX(?)", ticketID).Scan(&count); err != nil {
+		return err
+	}
+	if count >= 512 {
 		return ErrConflict
 	}
 	messageID := newID()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO idempotency_keys
+ (id,actor_id,scope_id,action_key,client_key,request_digest,result_ref,expires_at)
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),'support.message',?,?,UNHEX(?),UTC_TIMESTAMP(6)+INTERVAL 30 DAY)`,
+		newID(), senderID, ticketID, key, digest[:], messageID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO ticket_messages(id,ticket_id,sender_id,audience,content_ref,sent_at)
  VALUES(UNHEX(?),UNHEX(?),UNHEX(?),?,?,UTC_TIMESTAMP(6))`, messageID, ticketID, senderID, audience, []byte(content)); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE tickets SET state=?,assigned_to=IF(?='staff',COALESCE(assigned_to,UNHEX(?)),assigned_to)
+	_, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,assigned_to=IF(?='staff',COALESCE(assigned_to,UNHEX(?)),assigned_to)
  WHERE id=UNHEX(?) AND state=?`, next, audience, senderID, ticketID, state)
 	return err
 }
@@ -307,7 +346,7 @@ func (s *Service) Close(ctx context.Context, userID, projectID, ticketID string)
 		return TicketDetail{}, err
 	}
 	defer tx.Rollback()
-	if err = authorizeCustomerProject(ctx, tx, userID, projectID); err != nil {
+	if err = authorizeCustomerProject(ctx, tx, userID, projectID, true); err != nil {
 		return TicketDetail{}, err
 	}
 	if err = closeTicketTx(ctx, tx, ticketID, projectID); err != nil {
@@ -356,7 +395,13 @@ func closeTicketTx(ctx context.Context, tx *sql.Tx, ticketID, projectID string) 
 		}
 		return err
 	}
-	if projectID != "" && project != projectID || state == "closed" || !lifecycle.Allowed("tickets", state, "closed") {
+	if projectID != "" && project != projectID {
+		return ErrNotFound
+	}
+	if state == "closed" {
+		return nil
+	}
+	if !lifecycle.Allowed("tickets", state, "closed") {
 		return ErrConflict
 	}
 	_, err := tx.ExecContext(ctx, "UPDATE tickets SET state='closed' WHERE id=UNHEX(?) AND state=?", ticketID, state)

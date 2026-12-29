@@ -50,7 +50,7 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		flags.StringVar(&input, "input", "", "backup input")
 		flags.StringVar(&checksum, "sha256", "", "expected backup SHA-256")
 	case "create-staff":
-		flags.StringVar(&role, "role", "", "finance, machine, cdn, proxy or network")
+		flags.StringVar(&role, "role", "", "finance, support, machine, cdn, proxy or network")
 		flags.StringVar(&email, "email", "", "staff login")
 		flags.StringVar(&password, "password-file", "", "private staff password file")
 	case "keys":
@@ -130,6 +130,7 @@ func createStaff(ctx context.Context, db *sql.DB, role, email, path string) erro
 		"machine": people.CreateMachineOperator,
 		"network": people.CreateNetworkOperator,
 		"finance": people.CreateStaff,
+		"support": people.CreateSupportOperator,
 		"proxy":   people.CreateProxyOperator,
 		"cdn":     people.CreateCDNOperator,
 	}[role]

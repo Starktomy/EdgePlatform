@@ -130,6 +130,10 @@ func (s *Service) CreateCDNOperator(ctx context.Context, email, password string)
 	return s.createStaff(ctx, email, password, "cdn")
 }
 
+func (s *Service) CreateSupportOperator(ctx context.Context, email, password string) error {
+	return s.createStaff(ctx, email, password, "support")
+}
+
 func (s *Service) CreateProxyOperator(ctx context.Context, email, password string) error {
 	return s.createStaff(ctx, email, password, "proxy")
 }

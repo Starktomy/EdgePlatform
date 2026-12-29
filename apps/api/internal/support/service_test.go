@@ -86,25 +86,36 @@ func TestTicketLifecycleAndAuthorization(t *testing.T) {
 	if err != nil || replayed.ID != created.ID {
 		t.Fatalf("replay = %+v, %v", replayed, err)
 	}
-	updated, err := service.AddCustomerMessage(ctx, customer, project, created.ID, "More detail")
+	updated, err := service.AddCustomerMessage(ctx, customer, project, created.ID, "reply", "More detail")
 	if err != nil || updated.State != "waiting_staff" || len(updated.Messages) != 2 {
 		t.Fatalf("customer message = %+v, %v", updated, err)
 	}
-	if _, err = service.AddCustomerMessage(ctx, outsider, project, created.ID, "not mine"); !errors.Is(err, ErrDenied) {
+	if again, err := service.AddCustomerMessage(ctx, customer, project, created.ID, "reply", "More detail"); err != nil || len(again.Messages) != 2 {
+		t.Fatalf("message replay returned %d messages, %v", len(again.Messages), err)
+	}
+	if _, err := service.AddCustomerMessage(ctx, customer, project, created.ID, "reply", "Changed"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("reused message key = %v", err)
+	}
+	if _, err = service.AddCustomerMessage(ctx, outsider, project, created.ID, "reply", "not mine"); !errors.Is(err, ErrDenied) {
 		t.Fatalf("outsider message = %v", err)
 	}
-	replied, err := service.AddStaffMessage(ctx, staff, created.ID, "We are checking")
+	replied, err := service.AddStaffMessage(ctx, staff, created.ID, "reply", "We are checking")
 	if err != nil || replied.State != "waiting_customer" || replied.AssignedTo != staff || len(replied.Messages) != 3 {
 		t.Fatalf("staff reply = %+v, %v", replied, err)
 	}
 	if _, err = service.AdminDetail(ctx, outsider, created.ID); !errors.Is(err, ErrDenied) {
 		t.Fatalf("non-support admin detail = %v", err)
 	}
+	exec("UPDATE staff_roles SET scope_id=UNHEX(?) WHERE identity_id=UNHEX(?)", project, staff)
+	if _, err := service.AdminDetail(ctx, staff, created.ID); !errors.Is(err, ErrDenied) {
+		t.Fatalf("scoped support role read a global ticket: %v", err)
+	}
+	exec("UPDATE staff_roles SET scope_id=UNHEX(REPEAT('00',16)) WHERE identity_id=UNHEX(?)", staff)
 	closed, err := service.AdminClose(ctx, staff, created.ID)
 	if err != nil || closed.State != "closed" {
 		t.Fatalf("close = %+v, %v", closed, err)
 	}
-	if _, err = service.AddStaffMessage(ctx, staff, created.ID, "late"); !errors.Is(err, ErrConflict) {
+	if _, err = service.AddStaffMessage(ctx, staff, created.ID, "late", "late"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("message after close = %v", err)
 	}
 }

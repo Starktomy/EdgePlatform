@@ -136,7 +136,7 @@ edge-api restore --config /etc/edge-restore/server.json \
 
 首次启动的副本会在 `settings_versions` 绑定两个站点的 `origin`，并在 `platform_key_versions` 初始化 `web`、`control`、`machine_ca` 各一个 `active` 版本。其他副本必须观察同一 active 集合，否则拒绝启动。监听地址和叶证书可以不同。运行中的副本持续把本地观察写入 `platform_key_observations`，并自动读取配置路径旁的 `.next` 暂存材料。请在启动第一台之前核对绑定内容。长期运行的 `serve` 从文件加载密钥，开发环境变量不会覆盖这些文件。服务不会自动建表、预置员工和套餐或启用模拟支付。
 
-在一台机器上为每位操作员单独创建员工账号。可选角色为 `machine`、`network`、`cdn`、`proxy`、`finance`。网络计划的提交者和两名审批人使用三个独立账号。下例先将本次员工密码通过受控方式写入 `/run/edge-staff/password`，目录归 `edge-api` 且权限为 `0700`，文件归该账号且权限为 `0400`。密码至少 12 个字符且不超过 72 个 UTF-8 字节。创建后清理该文件。
+在一台机器上为每位操作员单独创建员工账号。可选角色为 `machine`、`network`、`cdn`、`proxy`、`finance`、`support`。网络计划的提交者和两名审批人使用三个独立账号。下例先将本次员工密码通过受控方式写入 `/run/edge-staff/password`，目录归 `edge-api` 且权限为 `0700`，文件归该账号且权限为 `0400`。密码至少 12 个字符且不超过 72 个 UTF-8 字节。创建后清理该文件。
 
 ~~~bash
 runuser -u edge-api -- /opt/edge-api/current/edge-api create-staff \

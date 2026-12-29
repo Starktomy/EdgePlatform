@@ -54,6 +54,9 @@ func seedDevelopment(ctx context.Context, db *sql.DB, dir string) error {
 	if err := staff.CreateCDNOperator(ctx, "cdn@example.test", strings.TrimSpace(string(password))); err != nil {
 		return fmt.Errorf("create CDN operator: %w", err)
 	}
+	if err := staff.CreateSupportOperator(ctx, "support@example.test", strings.TrimSpace(string(password))); err != nil {
+		return fmt.Errorf("create support operator: %w", err)
+	}
 	if err := staff.CreateProxyOperator(ctx, "proxy@example.test", strings.TrimSpace(string(password))); err != nil {
 		return fmt.Errorf("create proxy operator: %w", err)
 	}
