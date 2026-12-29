@@ -81,6 +81,14 @@ func (s *server) bgpTopology(r *request) (any, error) {
 	return map[string]any{"links": items}, nil
 }
 
+func (s *server) bgpPreviewFabric(r *request) (any, error) {
+	var input routing.FabricRequest
+	if err := decode(r, &input); err != nil {
+		return nil, err
+	}
+	return s.Routing.PreviewFabric(r.Context(), r.principal.ID, input)
+}
+
 func (s *server) bgpChanges(r *request) (any, error) {
 	items, err := s.Routing.ListChanges(r.Context(), r.principal.ID, r.URL.Query().Get("machine"))
 	if err != nil {

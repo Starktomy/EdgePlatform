@@ -50,6 +50,17 @@ def exercise_routing(directory, console, browser, code):
         assert peer["password_set"] and "password" not in peer
         changes.append(change)
 
+    routers = [change["machine_id"] for change in changes]
+    url = base + "/topology/preview"
+    request = dict(asn=64512, routers=routers, transport="full", ibgp="rr", reflectors=routers[:2])
+    preview = author.request(url, request)
+    assert len(preview["links"]) == 3 and len(preview["sessions"]) == 3
+    assert not preview["bridges"] and not preview["cut_routers"]
+    assert {item["reflector"] for item in preview["sessions"] if "reflector" in item} == set(routers[:2])
+    assert any(item["code"] == "rr_failure_domain" for item in preview["warnings"])
+    author.request(url, dict(request, transport="partial"), want=422)
+    author.request(url, dict(request, reflectors=[routers[0]] * 2), want=400)
+    assert not author.request(base + "/topology")["links"]
     left, right, standalone = changes
     link = author.request(base + "/links", {
         "left_plan": left["plan_id"], "right_plan": right["plan_id"],

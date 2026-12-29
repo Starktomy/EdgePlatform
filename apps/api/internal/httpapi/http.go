@@ -200,6 +200,7 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "GET /api/v1/admin/bgp/peers", true, networkStaff(s.bgpPeers))
 			s.route(routes, "GET /api/v1/admin/bgp/routes", true, networkStaff(s.bgpRoutes))
 			s.route(routes, "GET /api/v1/admin/bgp/topology", true, networkStaff(s.bgpTopology))
+			s.route(routes, "POST /api/v1/admin/bgp/topology/preview", true, networkStaff(s.bgpPreviewFabric))
 			s.route(routes, "GET /api/v1/admin/bgp/changes", true, networkStaff(s.bgpChanges))
 			s.route(routes, "POST /api/v1/admin/bgp/changes", true, networkStaff(s.bgpCreateChange))
 			s.route(routes, "POST /api/v1/admin/bgp/changes/{change}/plans", true, networkStaff(s.bgpPreview))
@@ -440,6 +441,8 @@ func classify(err error) problem {
 		return problem{412, "precondition_failed", "站点版本条件不匹配"}
 	case errors.Is(err, proxycontrol.ErrPolicyRevision):
 		return problem{412, "precondition_failed", "访问策略已被更新，请刷新后重试"}
+	case errors.Is(err, routing.ErrDisconnected):
+		return problem{422, "backbone_disconnected", "所选骨干链路无法连通所有路由器，请增加链路或调整成员。"}
 	case errors.Is(err, routing.ErrPolicyRevision):
 		return problem{412, "precondition_failed", "审批设置已更新，请刷新后重试"}
 	case errors.Is(err, routing.ErrLinkedRollback):

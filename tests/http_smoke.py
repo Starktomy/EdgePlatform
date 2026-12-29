@@ -382,7 +382,7 @@ exercise_routing(directory, console, Browser, code)
 network_paths = [
     ("GET", "/admin/bgp/approval-policy"), ("PUT", "/admin/bgp/approval-policy"),
     ("GET", "/admin/bgp/peers"), ("GET", "/admin/bgp/routes"),
-    ("GET", "/admin/bgp/topology"), ("GET", "/admin/bgp/changes"),
+    ("GET", "/admin/bgp/topology"), ("POST", "/admin/bgp/topology/preview"), ("GET", "/admin/bgp/changes"),
     ("GET", "/admin/bgp/health"), ("GET", "/admin/bgp/authorizations"),
     ("POST", "/admin/bgp/authorizations"), ("POST", "/admin/bgp/links"),
     ("POST", "/admin/bgp/changes"),

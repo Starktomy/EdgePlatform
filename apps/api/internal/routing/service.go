@@ -23,6 +23,7 @@ import (
 )
 
 var (
+	ErrDisconnected   = errors.New("backbone transport graph is disconnected")
 	ErrLinkedRollback = errors.New("linked rollback requires two new routing drafts")
 	ErrInvalid        = errors.New("invalid routing request")
 	ErrDenied         = errors.New("routing action denied")

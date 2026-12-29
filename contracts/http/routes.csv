@@ -234,6 +234,7 @@
 员工,网络,GET,/api/v1/admin/bgp/machines,staff.network.read,本地已实现
 员工,网络,GET,/api/v1/admin/bgp/routes,staff.network.read,本地已实现
 员工,网络,GET,/api/v1/admin/bgp/topology,staff.network.read,本地已实现
+员工,网络,POST,/api/v1/admin/bgp/topology/preview,staff.network.plan,本地已实现
 员工,网络,GET,/api/v1/admin/bgp/changes,staff.network.read,本地已实现
 员工,网络,GET,/api/v1/admin/bgp/health,staff.network.read,本地已实现
 员工,网络,POST,/api/v1/admin/bgp/changes,staff.network.plan,本地已实现

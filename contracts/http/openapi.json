@@ -19601,6 +19601,74 @@
         "x-implementation": "local",
         "description": "Rule decisions in the last 24 hours, grouped by immutable policy and priority."
       }
+    },
+    "/api/v1/admin/bgp/topology/preview": {
+      "post": {
+        "operationId": "post_api_v1_admin_bgp_topology_preview",
+        "tags": [
+          "网络"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.network.plan",
+        "x-reserved": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FabricRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FabricPreview"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-implementation": "local",
+        "summary": "预览单一 AS 的骨干链路、iBGP 关系及叶节点接入，不发布"
+      }
     }
   },
   "components": {
@@ -29041,6 +29109,228 @@
           "items"
         ],
         "additionalProperties": false
+      },
+      "FabricLink": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "left",
+          "right",
+          "cost"
+        ],
+        "properties": {
+          "left": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "right": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "cost": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000
+          }
+        }
+      },
+      "FabricAttachment": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "machine_id",
+          "gateways"
+        ],
+        "properties": {
+          "machine_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "gateways": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "minItems": 1,
+            "maxItems": 8,
+            "uniqueItems": true
+          }
+        }
+      },
+      "FabricSession": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "left",
+          "right",
+          "left_next_hop",
+          "right_next_hop",
+          "cost"
+        ],
+        "properties": {
+          "left": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "right": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "reflector": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "left_next_hop": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "right_next_hop": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "cost": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "FabricWarning": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "machine_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          }
+        }
+      },
+      "FabricRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asn",
+          "routers",
+          "transport",
+          "ibgp"
+        ],
+        "properties": {
+          "asn": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967294
+          },
+          "routers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "minItems": 1,
+            "maxItems": 64,
+            "uniqueItems": true
+          },
+          "transport": {
+            "type": "string",
+            "enum": [
+              "full",
+              "partial"
+            ]
+          },
+          "ibgp": {
+            "type": "string",
+            "enum": [
+              "full",
+              "rr"
+            ]
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FabricLink"
+            },
+            "maxItems": 512
+          },
+          "reflectors": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "maxItems": 63,
+            "uniqueItems": true
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FabricAttachment"
+            },
+            "maxItems": 256
+          }
+        }
+      },
+      "FabricPreview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asn",
+          "links",
+          "sessions",
+          "attachments",
+          "bridges",
+          "cut_routers",
+          "warnings"
+        ],
+        "properties": {
+          "asn": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967294
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FabricLink"
+            }
+          },
+          "sessions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FabricSession"
+            }
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FabricAttachment"
+            }
+          },
+          "bridges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FabricLink"
+            }
+          },
+          "cut_routers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FabricWarning"
+            }
+          }
+        }
       }
     },
     "securitySchemes": {
