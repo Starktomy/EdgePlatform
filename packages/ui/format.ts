@@ -13,8 +13,10 @@ export function money(amountMinor: string, currency: string): string {
   const scale = formatter.resolvedOptions().maximumFractionDigits ?? 2
   const amount = BigInt(amountMinor)
   const factor = 10n ** BigInt(scale)
-  const fraction = (amount % factor).toString().padStart(scale, '0')
-  return formatter.formatToParts(amount / factor)
+  const fraction = ((amount < 0n ? -amount : amount) % factor).toString().padStart(scale, '0')
+  const units = amount / factor
+  // BigInt has no signed zero. Keep the sign for negatives smaller than one unit.
+  return formatter.formatToParts(amount < 0n && units === 0n ? -0 : units)
     .map(part => part.type === 'fraction' ? fraction : part.value)
     .join('')
 }

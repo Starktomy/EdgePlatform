@@ -69,6 +69,9 @@ const refundOrder = ref<Order>()
 const refundAmount = ref('')
 const refundReason = ref('')
 const refundDialog = ref<HTMLDialogElement>()
+// A response can disappear after the server has reserved the refundable
+// amount. Retain the key only for the same request in this organization.
+const pendingRefunds = new Map<string, string>()
 const autoDialog = ref<HTMLDialogElement>()
 const autoContract = ref<Contract>()
 const autoChannel = ref('')
@@ -193,13 +196,16 @@ function toMinor(raw: string) {
 
 function openRefund(order: Order) {
   if (!canRefund(order)) return
+  error.value = ''
   refundOrder.value = order
-  refundAmount.value = (Number(order.amount_minor) / 100).toFixed(2)
+  const digits = order.amount_minor.padStart(3, '0')
+  refundAmount.value = digits.slice(0, -2) + '.' + digits.slice(-2)
   refundReason.value = ''
   refundDialog.value?.showModal()
 }
 
 async function submitRefund() {
+  if (paying.value) return
   const order = refundOrder.value
   const amount = toMinor(refundAmount.value)
   if (!order || !amount || !refundReason.value.trim()) {
@@ -214,15 +220,20 @@ async function submitRefund() {
   active = control
   paying.value = order.id
   error.value = notice.value = ''
+  const body = { amount_minor: amount, reason: refundReason.value.trim() }
+  const action = JSON.stringify([order.id, body])
+  const key = pendingRefunds.get(action) ?? crypto.randomUUID()
+  pendingRefunds.set(action, key)
   try {
     await request(props.prefix + '/orders/' + encodeURIComponent(order.id) + '/refund-requests', {
-      method: 'POST', csrf: props.csrf, signal: control.signal, key: crypto.randomUUID(),
-      body: { amount_minor: amount, reason: refundReason.value.trim() }
+      method: 'POST', csrf: props.csrf, signal: control.signal, key, body
     })
+    pendingRefunds.delete(action)
     refundDialog.value?.close()
     refundOrder.value = undefined
     notice.value = '退款申请已提交，等待财务审批。'
   } catch (err) {
+    if (err instanceof RequestError && err.status < 500) pendingRefunds.delete(action)
     if (control === active) error.value = message(err)
   } finally {
     if (control === active) {
@@ -372,13 +383,14 @@ async function disableAutoRenew(contract: Contract) {
     </template>
   </dialog>
 
-  <dialog ref="refundDialog" class="payment-dialog" aria-labelledby="refund-title" @cancel="refundOrder = undefined">
+  <dialog ref="refundDialog" class="payment-dialog" aria-labelledby="refund-title" @cancel.prevent="!paying && refundDialog?.close()" @close="refundOrder = undefined">
     <h2 id="refund-title">申请退款</h2>
     <template v-if="refundOrder">
       <p class="muted">订单 <code>{{ refundOrder.id }}</code> · 实付 {{ money(refundOrder.amount_minor, refundOrder.currency) }}</p>
       <form @submit.prevent="submitRefund">
-        <label>退款金额（元）<input v-model.trim="refundAmount" inputmode="decimal" required pattern="[0-9]+(\.[0-9]{1,2})?" :disabled="!!paying"/></label>
+        <label>退款金额（元）<input v-model.trim="refundAmount" inputmode="decimal" required maxlength="21" pattern="[0-9]+(\.[0-9]{1,2})?" :disabled="!!paying"/></label>
         <label>退款原因<input v-model.trim="refundReason" required maxlength="253" :disabled="!!paying" placeholder="说明退款原因"/></label>
+        <p v-if="error" class="error" role="alert">{{ error }}</p>
         <div class="row">
           <button class="quiet" type="button" :disabled="!!paying" @click="refundDialog?.close(); refundOrder = undefined">取消</button>
           <button type="submit" :disabled="!!paying">{{ paying === refundOrder.id ? '提交中…' : '提交退款申请' }}</button>

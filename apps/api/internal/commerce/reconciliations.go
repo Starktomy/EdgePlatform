@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,25 @@ type Reconciliation struct {
 	ReportedMinor string `json:"reported_minor"`
 	BookedMinor   string `json:"booked_minor"`
 	State         string `json:"state"`
+}
+
+// Subtract unsigned aggregates before narrowing the result to a signed BIGINT.
+func reconciliationNet(booked, refunded uint64) (int64, error) {
+	if booked >= refunded {
+		if booked-refunded > math.MaxInt64 {
+			return 0, ErrConflict
+		}
+		return int64(booked - refunded), nil
+	}
+	const negativeLimit = uint64(math.MaxInt64) + 1
+	switch delta := refunded - booked; {
+	case delta > negativeLimit:
+		return 0, ErrConflict
+	case delta == negativeLimit:
+		return math.MinInt64, nil
+	default:
+		return -int64(delta), nil
+	}
 }
 
 func (s *Service) ReconcilePaymentChannel(ctx context.Context, actor, key, channelID, businessDay, currency string,
@@ -82,7 +102,10 @@ func (s *Service) ReconcilePaymentChannel(ctx context.Context, actor, key, chann
 		channelID, currency, day, day).Scan(&refunded); err != nil {
 		return Reconciliation{}, err
 	}
-	net := int64(booked) - int64(refunded)
+	net, err := reconciliationNet(booked, refunded)
+	if err != nil {
+		return Reconciliation{}, err
+	}
 	state := "discrepancy"
 	if net == reportedMinor {
 		state = "matched"
@@ -126,7 +149,7 @@ func (s *Service) ReconcilePaymentChannel(ctx context.Context, actor, key, chann
 func loadReconciliationByMerchantTx(ctx context.Context, tx *sql.Tx, channelID string, day time.Time, currency string) (Reconciliation, error) {
 	var result Reconciliation
 	var reported, booked int64
-	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(merchant_id)),business_day,currency,reported_minor,booked_minor,state
+	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(merchant_id)),DATE_FORMAT(business_day,'%Y-%m-%d'),currency,reported_minor,booked_minor,state
  FROM reconciliations WHERE merchant_id=UNHEX(?) AND business_day=? AND currency=?`, channelID, day, currency).Scan(
 		&result.ID, &result.MerchantID, &result.BusinessDay, &result.Currency, &reported, &booked, &result.State)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -151,7 +174,7 @@ func (s *Service) ReconciliationsPage(ctx context.Context, actor, after string, 
 	if err = authorizeFinanceStaff(ctx, tx, actor); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(merchant_id)),business_day,currency,
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(merchant_id)),DATE_FORMAT(business_day,'%Y-%m-%d'),currency,
  reported_minor,booked_minor,state FROM reconciliations
  WHERE ?='' OR id>UNHEX(?) ORDER BY id LIMIT ?`, after, after, limit+1)
 	if err != nil {

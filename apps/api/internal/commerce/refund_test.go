@@ -3,10 +3,30 @@ package commerce
 import (
 	"context"
 	"errors"
+	"math"
 	"strconv"
 	"testing"
 	"time"
 )
+
+func TestReconciliationNet(t *testing.T) {
+	for _, tc := range []struct {
+		booked, refunded uint64
+		want             int64
+		err              error
+	}{
+		{math.MaxUint64, math.MaxUint64 - 1, 1, nil},
+		{0, 1, -1, nil},
+		{math.MaxInt64, 0, math.MaxInt64, nil},
+		{math.MaxInt64 + 1, 0, 0, ErrConflict},
+		{0, math.MaxInt64 + 1, math.MinInt64, nil},
+		{0, math.MaxInt64 + 2, 0, ErrConflict},
+	} {
+		if got, err := reconciliationNet(tc.booked, tc.refunded); got != tc.want || !errors.Is(err, tc.err) {
+			t.Fatalf("net(%d,%d) = %d %v, want %d %v", tc.booked, tc.refunded, got, err, tc.want, tc.err)
+		}
+	}
+}
 
 func TestRefundWorkflowBooksReversalAndRevokesOnFullRefund(t *testing.T) {
 	db := isolatedDB(t)
@@ -128,9 +148,17 @@ func TestRefundWorkflowBooksReversalAndRevokesOnFullRefund(t *testing.T) {
 	if err != nil || discrepancy.State != "discrepancy" || discrepancy.BookedMinor != "0" {
 		t.Fatalf("discrepancy reconciliation = %+v, %v", discrepancy, err)
 	}
+	if replay, err := svc.ReconcilePaymentChannel(ctx, staff, "reconcile-open", methods[0].ID, "2001-01-01", "CNY", 1); err != nil || replay != discrepancy {
+		t.Fatalf("reconciliation replay = %+v, want %+v, %v", replay, discrepancy, err)
+	}
 	list, err := svc.ReconciliationsPage(ctx, staff, "", 20)
 	if err != nil || len(list) != 2 {
 		t.Fatalf("reconciliation list = %+v, %v", list, err)
+	}
+	for _, entry := range list {
+		if entry != matched && entry != discrepancy {
+			t.Fatalf("reconciliation changed after reload: %+v", entry)
+		}
 	}
 	var activeEntitlements int
 	if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM entitlements e JOIN contracts c ON c.id=e.contract_id

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onScopeDispose, ref } from 'vue'
 import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
-import { localTime } from '../../../packages/ui/format'
+import { localTime, money } from '../../../packages/ui/format'
 import { message, request, RequestError } from '../../../packages/ui/http'
 import { collection } from '../../../packages/ui/pager'
 
@@ -76,7 +76,7 @@ function submit(refund: Refund) {
     const result = await request<Refund>(`/api/v1/admin/refunds/${refund.id}/submissions`, {
       method: 'POST', csrf: props.csrf, signal: controller.signal, key: crypto.randomUUID(), body: {}
     })
-    return result.state === 'settled' ? '渠道退款已成功并完成账务冲回。' : '渠道已接收退款，当前状态为' + result.state + '。'
+    return result.state === 'settled' ? '渠道退款已成功并完成账务冲回。' : '退款尚未结算，请核对原渠道处理结果。'
   })
 }
 
@@ -122,7 +122,7 @@ const stateNames: Record<string, string> = {
     </section>
     <RecordsPanel :list="reconciliations" title="渠道对账结果" name="对账记录">
       <table><thead><tr><th>营业日</th><th>渠道</th><th>渠道净额</th><th>账面净额</th><th>结果</th></tr></thead><tbody>
-        <tr v-for="item in reconciliations.items" :key="item.id"><td data-label="营业日">{{ item.business_day }}</td><td data-label="渠道"><code>{{ item.merchant_id.slice(0, 12) }}</code></td><td data-label="渠道净额">{{ item.reported_minor }} {{ item.currency }}</td><td data-label="账面净额">{{ item.booked_minor }} {{ item.currency }}</td><td data-label="结果"><span class="tag" :class="item.state === 'matched' ? 'matched' : 'discrepancy'">{{ item.state === 'matched' ? '一致' : '有差异' }}</span></td></tr>
+        <tr v-for="item in reconciliations.items" :key="item.id"><td data-label="营业日">{{ item.business_day }}</td><td data-label="渠道"><code>{{ item.merchant_id.slice(0, 12) }}</code></td><td data-label="渠道净额">{{ money(item.reported_minor, item.currency) }}</td><td data-label="账面净额">{{ money(item.booked_minor, item.currency) }}</td><td data-label="结果"><span class="tag" :class="item.state === 'matched' ? 'matched' : 'discrepancy'">{{ item.state === 'matched' ? '一致' : '有差异' }}</span></td></tr>
       </tbody></table>
     </RecordsPanel>
     <RecordsPanel :list="refunds" title="退款审批与执行" name="退款">
@@ -130,7 +130,7 @@ const stateNames: Record<string, string> = {
       <table><thead><tr><th>退款</th><th>订单与金额</th><th>原因</th><th>状态</th><th>操作</th></tr></thead><tbody>
         <tr v-for="refund in refunds.items" :key="refund.id">
           <td data-label="退款"><code>{{ refund.id.slice(0, 12) }}</code><small>{{ localTime(refund.created_at) }}</small></td>
-          <td data-label="订单与金额"><code>{{ refund.order_id.slice(0, 12) }}</code><small>{{ refund.amount_minor }} {{ refund.currency }}</small></td>
+          <td data-label="订单与金额"><code>{{ refund.order_id.slice(0, 12) }}</code><small>{{ money(refund.amount_minor, refund.currency) }}</small></td>
           <td data-label="原因">{{ refund.reason }}</td>
           <td data-label="状态"><span class="tag">{{ stateNames[refund.state] ?? refund.state }}</span><small v-if="refund.channel_ref">{{ refund.channel_ref }}</small></td>
           <td data-label="操作" class="actions"><button v-if="refund.state === 'requested'" type="button" :disabled="busy" @click="review(refund, 'approve')">批准</button><button v-if="refund.state === 'requested'" class="quiet danger" type="button" :disabled="busy" @click="review(refund, 'reject')">拒绝</button><button v-if="['approved','submitted','review'].includes(refund.state)" type="button" :disabled="busy" @click="submit(refund)">{{ refund.state === 'approved' ? '提交退款' : '重试退款' }}</button></td>
