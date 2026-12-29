@@ -81,15 +81,15 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            cmake iproute2 openssl protobuf-compiler python3 systemd util-linux
+            cmake protobuf-compiler python3
           npm --prefix apps/portal ci
           npm --prefix apps/console ci
-      - name: Build native release archives and test installation and rollback
+      - name: Build native release archives
         env:
           ARCH: ${{ matrix.arch }}
         run: |
           test "$(go env GOARCH)" = "$ARCH"
-          make node-bundle-smoke release-scripts-smoke
+          make node-bundle api-bundle
           cd dist
           sha256sum "edge-api-linux-$ARCH.tar.gz" "edge-node-linux-$ARCH.tar.gz" > "checksums-$ARCH"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -128,9 +128,16 @@ jobs:
         with:
           name: packages-${{ matrix.arch }}
           path: dist
-      - name: Build and exercise the image from the tested API archive
+      # The host provides Python's tarfile data filter and a complete systemd installation.
+      - name: Test the downloaded archives, service units and rollback
+        env:
+          GOTOOLCHAIN: local
         run: |
           (cd dist && sha256sum --strict -c "checksums-$ARCH")
+          python3 tests/node_bundle_smoke.py
+          bash tests/release_scripts_smoke.sh
+      - name: Build and exercise the image from the tested API archive
+        run: |
           docker compose -f deploy/docker/edge-api/compose.yaml config --quiet
           docker build --platform "linux/$ARCH" --provenance=false \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
