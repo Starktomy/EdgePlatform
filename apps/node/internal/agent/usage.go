@@ -168,6 +168,7 @@ type usageIngestServer struct {
 	local.UnimplementedAgentIngestServer
 	queue  *usageQueue
 	access *accessQueue
+	lease  *leaseBroker
 }
 
 func (s *usageIngestServer) SubmitUsage(ctx context.Context, batch *control.UsageBatch) (*control.UsageAck, error) {
@@ -177,6 +178,33 @@ func (s *usageIngestServer) SubmitUsage(ctx context.Context, batch *control.Usag
 		return nil, err
 	}
 	return &control.UsageAck{BatchId: append([]byte(nil), batch.GetBatchId()...), Disposition: disposition}, nil
+}
+
+func (s *usageIngestServer) AcquireConnectionLease(ctx context.Context, request *local.LeaseAcquireRequest) (*control.ConnectionLease, error) {
+	if s.lease == nil {
+		return nil, errDisconnected
+	}
+	call, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return s.lease.acquire(call, request)
+}
+
+func (s *usageIngestServer) RenewConnectionLease(ctx context.Context, request *local.LeaseRenewRequest) (*control.ConnectionLease, error) {
+	if s.lease == nil {
+		return nil, errDisconnected
+	}
+	call, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return s.lease.renew(call, request)
+}
+
+func (s *usageIngestServer) ReleaseConnectionLease(ctx context.Context, request *local.LeaseReleaseRequest) (*control.ConnectionLeaseAck, error) {
+	if s.lease == nil {
+		return nil, errDisconnected
+	}
+	call, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return s.lease.release(call, request)
 }
 
 type privateIngestListener struct {
@@ -203,7 +231,7 @@ func (l privateIngestListener) Accept() (net.Conn, error) {
 	}
 }
 
-func serveUsageIngest(ctx context.Context, workerDir string, queue *usageQueue, access *accessQueue) error {
+func serveUsageIngest(ctx context.Context, workerDir string, queue *usageQueue, access *accessQueue, lease *leaseBroker) error {
 	socket := filepath.Join(workerDir, "ingest.sock")
 	if info, err := os.Lstat(socket); err == nil {
 		if info.Mode()&os.ModeSocket == 0 || !privateSocket(info) {
@@ -228,7 +256,7 @@ func serveUsageIngest(ctx context.Context, workerDir string, queue *usageQueue, 
 		grpc.MaxSendMsgSize(1<<20),
 		grpc.MaxConcurrentStreams(16),
 	)
-	local.RegisterAgentIngestServer(server, &usageIngestServer{queue: queue, access: access})
+	local.RegisterAgentIngestServer(server, &usageIngestServer{queue: queue, access: access, lease: lease})
 	stop := context.AfterFunc(ctx, server.Stop)
 	defer stop()
 	err = server.Serve(privateIngestListener{listener})

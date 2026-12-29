@@ -156,6 +156,51 @@ func (s *controlAPI) ReportCDNAccess(stream pb.MachineControl_ReportCDNAccessSer
 	}
 }
 
+func (s *controlAPI) AcquireConnectionLease(ctx context.Context, in *pb.ConnectionLeaseRequest) (*pb.ConnectionLease, error) {
+	cert, err := verifiedPeer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	call, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	machine, err := s.auth.Authenticate(call, cert)
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256(cert.Raw)
+	return s.streams.AcquireConnectionLease(call, machine, digest[:], in)
+}
+
+func (s *controlAPI) RenewConnectionLease(ctx context.Context, in *pb.ConnectionLeaseRenewal) (*pb.ConnectionLease, error) {
+	cert, err := verifiedPeer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	call, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	machine, err := s.auth.Authenticate(call, cert)
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256(cert.Raw)
+	return s.streams.RenewConnectionLease(call, machine, digest[:], in)
+}
+
+func (s *controlAPI) ReleaseConnectionLease(ctx context.Context, in *pb.ConnectionLeaseRelease) (*pb.ConnectionLeaseAck, error) {
+	cert, err := verifiedPeer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	call, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	machine, err := s.auth.Authenticate(call, cert)
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256(cert.Raw)
+	return s.streams.ReleaseConnectionLease(call, machine, digest[:], in)
+}
+
 // ReportTelemetry attributes each sample to the authenticated machine.
 func (s *controlAPI) ReportTelemetry(stream pb.MachineControl_ReportTelemetryServer) error {
 	cert, err := verifiedPeer(stream.Context())

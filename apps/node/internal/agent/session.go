@@ -99,6 +99,8 @@ func RunWithModules(ctx context.Context, dir, proxyDir, cdnDir, routingDir strin
 		return err
 	}
 	s.access = access
+	leases := &leaseBroker{}
+	s.leases = leases
 	ingestCtx, stopIngest := context.WithCancel(ctx)
 	var ingest sync.WaitGroup
 	for _, workerDir := range []string{proxyDir, cdnDir} {
@@ -108,7 +110,7 @@ func RunWithModules(ctx context.Context, dir, proxyDir, cdnDir, routingDir strin
 		ingest.Add(1)
 		go func(dir string) {
 			defer ingest.Done()
-			logUsageIngest(serveUsageIngest(ingestCtx, dir, usage, access))
+			logUsageIngest(serveUsageIngest(ingestCtx, dir, usage, access, leases))
 		}(workerDir)
 	}
 	defer func() {
@@ -247,6 +249,10 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 	until := start.Add(lease)
 	watchdog.Reset(time.Until(until))
 	log.Printf("control connected epoch=%d", s.Epoch)
+	if s.leases != nil {
+		s.leases.bind(client, w.Session)
+		defer s.leases.unbind(client)
+	}
 	telemetryCtx, stopTelemetry := context.WithCancel(ctx)
 	defer stopTelemetry()
 	go s.reportTelemetry(telemetryCtx, client, boot, w.Session)

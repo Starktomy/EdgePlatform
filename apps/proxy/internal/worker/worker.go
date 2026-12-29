@@ -47,6 +47,7 @@ type Worker struct {
 	quotaLedger   *quotaLedger
 	quotas        map[[16]byte]*quotaLimit
 	limitTable    *limits.Table
+	assignmentID  [16]byte
 }
 
 func (w *Worker) stopLocked() {

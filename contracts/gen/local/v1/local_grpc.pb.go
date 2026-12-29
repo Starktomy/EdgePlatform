@@ -282,9 +282,12 @@ var Workload_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	AgentIngest_SubmitUsage_FullMethodName     = "/edge.local.v1.AgentIngest/SubmitUsage"
-	AgentIngest_SubmitCDNAccess_FullMethodName = "/edge.local.v1.AgentIngest/SubmitCDNAccess"
-	AgentIngest_ReportHealth_FullMethodName    = "/edge.local.v1.AgentIngest/ReportHealth"
+	AgentIngest_SubmitUsage_FullMethodName            = "/edge.local.v1.AgentIngest/SubmitUsage"
+	AgentIngest_SubmitCDNAccess_FullMethodName        = "/edge.local.v1.AgentIngest/SubmitCDNAccess"
+	AgentIngest_ReportHealth_FullMethodName           = "/edge.local.v1.AgentIngest/ReportHealth"
+	AgentIngest_AcquireConnectionLease_FullMethodName = "/edge.local.v1.AgentIngest/AcquireConnectionLease"
+	AgentIngest_RenewConnectionLease_FullMethodName   = "/edge.local.v1.AgentIngest/RenewConnectionLease"
+	AgentIngest_ReleaseConnectionLease_FullMethodName = "/edge.local.v1.AgentIngest/ReleaseConnectionLease"
 )
 
 // AgentIngestClient is the client API for AgentIngest service.
@@ -296,6 +299,9 @@ type AgentIngestClient interface {
 	SubmitUsage(ctx context.Context, in *v1.UsageBatch, opts ...grpc.CallOption) (*v1.UsageAck, error)
 	SubmitCDNAccess(ctx context.Context, in *v1.CDNAccessBatch, opts ...grpc.CallOption) (*v1.CDNAccessAck, error)
 	ReportHealth(ctx context.Context, in *v1.Health, opts ...grpc.CallOption) (*HealthAck, error)
+	AcquireConnectionLease(ctx context.Context, in *LeaseAcquireRequest, opts ...grpc.CallOption) (*v1.ConnectionLease, error)
+	RenewConnectionLease(ctx context.Context, in *LeaseRenewRequest, opts ...grpc.CallOption) (*v1.ConnectionLease, error)
+	ReleaseConnectionLease(ctx context.Context, in *LeaseReleaseRequest, opts ...grpc.CallOption) (*v1.ConnectionLeaseAck, error)
 }
 
 type agentIngestClient struct {
@@ -336,6 +342,36 @@ func (c *agentIngestClient) ReportHealth(ctx context.Context, in *v1.Health, opt
 	return out, nil
 }
 
+func (c *agentIngestClient) AcquireConnectionLease(ctx context.Context, in *LeaseAcquireRequest, opts ...grpc.CallOption) (*v1.ConnectionLease, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(v1.ConnectionLease)
+	err := c.cc.Invoke(ctx, AgentIngest_AcquireConnectionLease_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentIngestClient) RenewConnectionLease(ctx context.Context, in *LeaseRenewRequest, opts ...grpc.CallOption) (*v1.ConnectionLease, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(v1.ConnectionLease)
+	err := c.cc.Invoke(ctx, AgentIngest_RenewConnectionLease_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentIngestClient) ReleaseConnectionLease(ctx context.Context, in *LeaseReleaseRequest, opts ...grpc.CallOption) (*v1.ConnectionLeaseAck, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(v1.ConnectionLeaseAck)
+	err := c.cc.Invoke(ctx, AgentIngest_ReleaseConnectionLease_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AgentIngestServer is the server API for AgentIngest service.
 // All implementations must embed UnimplementedAgentIngestServer
 // for forward compatibility.
@@ -345,6 +381,9 @@ type AgentIngestServer interface {
 	SubmitUsage(context.Context, *v1.UsageBatch) (*v1.UsageAck, error)
 	SubmitCDNAccess(context.Context, *v1.CDNAccessBatch) (*v1.CDNAccessAck, error)
 	ReportHealth(context.Context, *v1.Health) (*HealthAck, error)
+	AcquireConnectionLease(context.Context, *LeaseAcquireRequest) (*v1.ConnectionLease, error)
+	RenewConnectionLease(context.Context, *LeaseRenewRequest) (*v1.ConnectionLease, error)
+	ReleaseConnectionLease(context.Context, *LeaseReleaseRequest) (*v1.ConnectionLeaseAck, error)
 	mustEmbedUnimplementedAgentIngestServer()
 }
 
@@ -363,6 +402,15 @@ func (UnimplementedAgentIngestServer) SubmitCDNAccess(context.Context, *v1.CDNAc
 }
 func (UnimplementedAgentIngestServer) ReportHealth(context.Context, *v1.Health) (*HealthAck, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReportHealth not implemented")
+}
+func (UnimplementedAgentIngestServer) AcquireConnectionLease(context.Context, *LeaseAcquireRequest) (*v1.ConnectionLease, error) {
+	return nil, status.Error(codes.Unimplemented, "method AcquireConnectionLease not implemented")
+}
+func (UnimplementedAgentIngestServer) RenewConnectionLease(context.Context, *LeaseRenewRequest) (*v1.ConnectionLease, error) {
+	return nil, status.Error(codes.Unimplemented, "method RenewConnectionLease not implemented")
+}
+func (UnimplementedAgentIngestServer) ReleaseConnectionLease(context.Context, *LeaseReleaseRequest) (*v1.ConnectionLeaseAck, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReleaseConnectionLease not implemented")
 }
 func (UnimplementedAgentIngestServer) mustEmbedUnimplementedAgentIngestServer() {}
 func (UnimplementedAgentIngestServer) testEmbeddedByValue()                     {}
@@ -439,6 +487,60 @@ func _AgentIngest_ReportHealth_Handler(srv interface{}, ctx context.Context, dec
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AgentIngest_AcquireConnectionLease_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LeaseAcquireRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentIngestServer).AcquireConnectionLease(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentIngest_AcquireConnectionLease_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentIngestServer).AcquireConnectionLease(ctx, req.(*LeaseAcquireRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AgentIngest_RenewConnectionLease_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LeaseRenewRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentIngestServer).RenewConnectionLease(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentIngest_RenewConnectionLease_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentIngestServer).RenewConnectionLease(ctx, req.(*LeaseRenewRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AgentIngest_ReleaseConnectionLease_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LeaseReleaseRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentIngestServer).ReleaseConnectionLease(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentIngest_ReleaseConnectionLease_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentIngestServer).ReleaseConnectionLease(ctx, req.(*LeaseReleaseRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AgentIngest_ServiceDesc is the grpc.ServiceDesc for AgentIngest service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -457,6 +559,18 @@ var AgentIngest_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReportHealth",
 			Handler:    _AgentIngest_ReportHealth_Handler,
+		},
+		{
+			MethodName: "AcquireConnectionLease",
+			Handler:    _AgentIngest_AcquireConnectionLease_Handler,
+		},
+		{
+			MethodName: "RenewConnectionLease",
+			Handler:    _AgentIngest_RenewConnectionLease_Handler,
+		},
+		{
+			MethodName: "ReleaseConnectionLease",
+			Handler:    _AgentIngest_ReleaseConnectionLease_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

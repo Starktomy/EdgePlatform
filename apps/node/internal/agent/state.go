@@ -56,6 +56,7 @@ type store struct {
 	workerTargets     map[pb.Module]*pb.Target
 	usage             *usageQueue
 	access            *accessQueue
+	leases            *leaseBroker
 	state
 }
 

@@ -19,13 +19,16 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	MachineControl_Enroll_FullMethodName          = "/edge.control.v1.MachineControl/Enroll"
-	MachineControl_Renew_FullMethodName           = "/edge.control.v1.MachineControl/Renew"
-	MachineControl_Connect_FullMethodName         = "/edge.control.v1.MachineControl/Connect"
-	MachineControl_Fetch_FullMethodName           = "/edge.control.v1.MachineControl/Fetch"
-	MachineControl_ReportUsage_FullMethodName     = "/edge.control.v1.MachineControl/ReportUsage"
-	MachineControl_ReportTelemetry_FullMethodName = "/edge.control.v1.MachineControl/ReportTelemetry"
-	MachineControl_ReportCDNAccess_FullMethodName = "/edge.control.v1.MachineControl/ReportCDNAccess"
+	MachineControl_Enroll_FullMethodName                 = "/edge.control.v1.MachineControl/Enroll"
+	MachineControl_Renew_FullMethodName                  = "/edge.control.v1.MachineControl/Renew"
+	MachineControl_Connect_FullMethodName                = "/edge.control.v1.MachineControl/Connect"
+	MachineControl_Fetch_FullMethodName                  = "/edge.control.v1.MachineControl/Fetch"
+	MachineControl_ReportUsage_FullMethodName            = "/edge.control.v1.MachineControl/ReportUsage"
+	MachineControl_ReportTelemetry_FullMethodName        = "/edge.control.v1.MachineControl/ReportTelemetry"
+	MachineControl_ReportCDNAccess_FullMethodName        = "/edge.control.v1.MachineControl/ReportCDNAccess"
+	MachineControl_AcquireConnectionLease_FullMethodName = "/edge.control.v1.MachineControl/AcquireConnectionLease"
+	MachineControl_RenewConnectionLease_FullMethodName   = "/edge.control.v1.MachineControl/RenewConnectionLease"
+	MachineControl_ReleaseConnectionLease_FullMethodName = "/edge.control.v1.MachineControl/ReleaseConnectionLease"
 )
 
 // MachineControlClient is the client API for MachineControl service.
@@ -42,6 +45,11 @@ type MachineControlClient interface {
 	ReportUsage(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[UsageBatch, UsageAck], error)
 	ReportTelemetry(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[Telemetry, TelemetryAck], error)
 	ReportCDNAccess(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[CDNAccessBatch, CDNAccessAck], error)
+	// Proxy connection admission is serialized by the control database. The
+	// machine session fences requests from an old EdgeNode connection.
+	AcquireConnectionLease(ctx context.Context, in *ConnectionLeaseRequest, opts ...grpc.CallOption) (*ConnectionLease, error)
+	RenewConnectionLease(ctx context.Context, in *ConnectionLeaseRenewal, opts ...grpc.CallOption) (*ConnectionLease, error)
+	ReleaseConnectionLease(ctx context.Context, in *ConnectionLeaseRelease, opts ...grpc.CallOption) (*ConnectionLeaseAck, error)
 }
 
 type machineControlClient struct {
@@ -143,6 +151,36 @@ func (c *machineControlClient) ReportCDNAccess(ctx context.Context, opts ...grpc
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type MachineControl_ReportCDNAccessClient = grpc.BidiStreamingClient[CDNAccessBatch, CDNAccessAck]
 
+func (c *machineControlClient) AcquireConnectionLease(ctx context.Context, in *ConnectionLeaseRequest, opts ...grpc.CallOption) (*ConnectionLease, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ConnectionLease)
+	err := c.cc.Invoke(ctx, MachineControl_AcquireConnectionLease_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *machineControlClient) RenewConnectionLease(ctx context.Context, in *ConnectionLeaseRenewal, opts ...grpc.CallOption) (*ConnectionLease, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ConnectionLease)
+	err := c.cc.Invoke(ctx, MachineControl_RenewConnectionLease_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *machineControlClient) ReleaseConnectionLease(ctx context.Context, in *ConnectionLeaseRelease, opts ...grpc.CallOption) (*ConnectionLeaseAck, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ConnectionLeaseAck)
+	err := c.cc.Invoke(ctx, MachineControl_ReleaseConnectionLease_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // MachineControlServer is the server API for MachineControl service.
 // All implementations must embed UnimplementedMachineControlServer
 // for forward compatibility.
@@ -157,6 +195,11 @@ type MachineControlServer interface {
 	ReportUsage(grpc.BidiStreamingServer[UsageBatch, UsageAck]) error
 	ReportTelemetry(grpc.ClientStreamingServer[Telemetry, TelemetryAck]) error
 	ReportCDNAccess(grpc.BidiStreamingServer[CDNAccessBatch, CDNAccessAck]) error
+	// Proxy connection admission is serialized by the control database. The
+	// machine session fences requests from an old EdgeNode connection.
+	AcquireConnectionLease(context.Context, *ConnectionLeaseRequest) (*ConnectionLease, error)
+	RenewConnectionLease(context.Context, *ConnectionLeaseRenewal) (*ConnectionLease, error)
+	ReleaseConnectionLease(context.Context, *ConnectionLeaseRelease) (*ConnectionLeaseAck, error)
 	mustEmbedUnimplementedMachineControlServer()
 }
 
@@ -187,6 +230,15 @@ func (UnimplementedMachineControlServer) ReportTelemetry(grpc.ClientStreamingSer
 }
 func (UnimplementedMachineControlServer) ReportCDNAccess(grpc.BidiStreamingServer[CDNAccessBatch, CDNAccessAck]) error {
 	return status.Error(codes.Unimplemented, "method ReportCDNAccess not implemented")
+}
+func (UnimplementedMachineControlServer) AcquireConnectionLease(context.Context, *ConnectionLeaseRequest) (*ConnectionLease, error) {
+	return nil, status.Error(codes.Unimplemented, "method AcquireConnectionLease not implemented")
+}
+func (UnimplementedMachineControlServer) RenewConnectionLease(context.Context, *ConnectionLeaseRenewal) (*ConnectionLease, error) {
+	return nil, status.Error(codes.Unimplemented, "method RenewConnectionLease not implemented")
+}
+func (UnimplementedMachineControlServer) ReleaseConnectionLease(context.Context, *ConnectionLeaseRelease) (*ConnectionLeaseAck, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReleaseConnectionLease not implemented")
 }
 func (UnimplementedMachineControlServer) mustEmbedUnimplementedMachineControlServer() {}
 func (UnimplementedMachineControlServer) testEmbeddedByValue()                        {}
@@ -284,6 +336,60 @@ func _MachineControl_ReportCDNAccess_Handler(srv interface{}, stream grpc.Server
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type MachineControl_ReportCDNAccessServer = grpc.BidiStreamingServer[CDNAccessBatch, CDNAccessAck]
 
+func _MachineControl_AcquireConnectionLease_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ConnectionLeaseRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MachineControlServer).AcquireConnectionLease(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MachineControl_AcquireConnectionLease_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MachineControlServer).AcquireConnectionLease(ctx, req.(*ConnectionLeaseRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _MachineControl_RenewConnectionLease_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ConnectionLeaseRenewal)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MachineControlServer).RenewConnectionLease(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MachineControl_RenewConnectionLease_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MachineControlServer).RenewConnectionLease(ctx, req.(*ConnectionLeaseRenewal))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _MachineControl_ReleaseConnectionLease_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ConnectionLeaseRelease)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MachineControlServer).ReleaseConnectionLease(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MachineControl_ReleaseConnectionLease_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MachineControlServer).ReleaseConnectionLease(ctx, req.(*ConnectionLeaseRelease))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // MachineControl_ServiceDesc is the grpc.ServiceDesc for MachineControl service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -298,6 +404,18 @@ var MachineControl_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Renew",
 			Handler:    _MachineControl_Renew_Handler,
+		},
+		{
+			MethodName: "AcquireConnectionLease",
+			Handler:    _MachineControl_AcquireConnectionLease_Handler,
+		},
+		{
+			MethodName: "RenewConnectionLease",
+			Handler:    _MachineControl_RenewConnectionLease_Handler,
+		},
+		{
+			MethodName: "ReleaseConnectionLease",
+			Handler:    _MachineControl_ReleaseConnectionLease_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

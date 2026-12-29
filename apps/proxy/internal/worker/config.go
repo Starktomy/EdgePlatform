@@ -75,6 +75,11 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		v.Revision == 0 || i.BaseRevision != 0 || len(r.LocalHandle) != 32 || !bytes.Equal(i.ArtifactSha256, r.LocalHandle) {
 		return nil, errInvalid
 	}
+	if len(t.AssignmentId) != 16 || !bytes.Equal(t.AssignmentId, t.ResourceId) ||
+		w.assignmentID != ([16]byte{}) && !bytes.Equal(w.assignmentID[:], t.AssignmentId) {
+		return nil, errInvalid
+	}
+	copy(w.assignmentID[:], t.AssignmentId)
 	if !restore && i.ExecuteBeforeUnix <= time.Now().Unix() {
 		return nil, errExpired
 	}

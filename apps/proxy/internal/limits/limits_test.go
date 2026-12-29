@@ -57,6 +57,34 @@ func TestTableEnforcesSourcePrefixes(t *testing.T) {
 	release()
 }
 
+func TestTableCoordinatesRemoteLeaseAndRollsBackLocalAdmission(t *testing.T) {
+	table := NewTable()
+	policy := Policy{MaxConnections: 1}
+	var acquired, released int
+	table.SetLeaseAcquirer(func(string, netip.Addr) (func(), error) {
+		acquired++
+		return func() { released++ }, nil
+	})
+	closeLease, err := table.Acquire("account", policy, netip.MustParseAddr("192.0.2.10"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acquired != 1 || table.Active("account") != 1 {
+		t.Fatalf("remote admission = %d, local active = %d", acquired, table.Active("account"))
+	}
+	if _, err = table.Acquire("account", policy, netip.MustParseAddr("192.0.2.10")); !errors.Is(err, ErrConnectionLimit) {
+		t.Fatalf("local limit was bypassed: %v", err)
+	}
+	closeLease()
+	if released != 1 || table.Active("account") != 0 {
+		t.Fatalf("release = %d, local active = %d", released, table.Active("account"))
+	}
+	table.SetLeaseAcquirer(func(string, netip.Addr) (func(), error) { return nil, errors.New("control unavailable") })
+	if _, err = table.Acquire("account", policy, netip.MustParseAddr("192.0.2.10")); err == nil || table.Active("account") != 0 {
+		t.Fatalf("failed remote admission left local slot: err=%v active=%d", err, table.Active("account"))
+	}
+}
+
 func TestRateLimiterUsesConnectionLocalCredit(t *testing.T) {
 	now := time.Unix(1, 0)
 	var waits []time.Duration

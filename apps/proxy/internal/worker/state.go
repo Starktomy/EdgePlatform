@@ -256,6 +256,7 @@ func openWorker(dir string, addr netip.AddrPort, public bool) (*Worker, error) {
 		connections: make(map[*connection]struct{}), generations: make(map[string]uint64), sbGenerations: make(map[string]uint64),
 		sbRevocations: make(map[string]uint64), usage: usage, settings: ownerSettings, quotaLedger: quotaState,
 		quotas: make(map[[16]byte]*quotaLimit), limitTable: limits.NewTable()}
+	w.limitTable.SetLeaseAcquirer(w.acquireLease)
 	w.mu.Lock()
 	err = w.restore()
 	w.mu.Unlock()

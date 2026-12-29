@@ -54,7 +54,14 @@ func (p Policy) AllowSource(source netip.Addr) bool {
 type Table struct {
 	mu       sync.Mutex
 	accounts map[string]*accountState
+	remoteMu sync.RWMutex
+	remote   LeaseAcquirer
 }
+
+// LeaseAcquirer reserves the same admission slot in the control database.
+// It is optional so unit tests and loopback-only deployments retain the
+// process-local behavior. The callback must return an idempotent release.
+type LeaseAcquirer func(owner string, source netip.Addr) (func(), error)
 
 type accountState struct {
 	active  uint32
@@ -63,6 +70,15 @@ type accountState struct {
 
 func NewTable() *Table {
 	return &Table{accounts: make(map[string]*accountState)}
+}
+
+func (t *Table) SetLeaseAcquirer(acquirer LeaseAcquirer) {
+	if t == nil {
+		return
+	}
+	t.remoteMu.Lock()
+	t.remote = acquirer
+	t.remoteMu.Unlock()
 }
 
 // Acquire reserves one connection for owner. The returned release function is
@@ -109,24 +125,42 @@ func (t *Table) Acquire(owner string, policy Policy, source netip.Addr) (func(),
 	}
 	t.mu.Unlock()
 
+	localRelease := func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		state, ok := t.accounts[owner]
+		if !ok || state.active == 0 {
+			return
+		}
+		state.active--
+		if sourceKey != "" && state.sources[sourceKey] > 0 {
+			state.sources[sourceKey]--
+			if state.sources[sourceKey] == 0 {
+				delete(state.sources, sourceKey)
+			}
+		}
+		if state.active == 0 && len(state.sources) == 0 {
+			delete(t.accounts, owner)
+		}
+	}
+	t.remoteMu.RLock()
+	acquirer := t.remote
+	t.remoteMu.RUnlock()
+	if acquirer == nil {
+		var once sync.Once
+		return func() { once.Do(localRelease) }, nil
+	}
+	remoteRelease, err := acquirer(owner, source)
+	if err != nil {
+		localRelease()
+		return nil, err
+	}
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			t.mu.Lock()
-			defer t.mu.Unlock()
-			state, ok := t.accounts[owner]
-			if !ok || state.active == 0 {
-				return
-			}
-			state.active--
-			if sourceKey != "" && state.sources[sourceKey] > 0 {
-				state.sources[sourceKey]--
-				if state.sources[sourceKey] == 0 {
-					delete(state.sources, sourceKey)
-				}
-			}
-			if state.active == 0 && len(state.sources) == 0 {
-				delete(t.accounts, owner)
+			localRelease()
+			if remoteRelease != nil {
+				remoteRelease()
 			}
 		})
 	}, nil

@@ -593,6 +593,154 @@ func (*HealthAck) Descriptor() ([]byte, []int) {
 	return file_local_proto_rawDescGZIP(), []int{9}
 }
 
+type LeaseAcquireRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PrincipalId   []byte                 `protobuf:"bytes,1,opt,name=principal_id,json=principalId,proto3" json:"principal_id,omitempty"`
+	AssignmentId  []byte                 `protobuf:"bytes,2,opt,name=assignment_id,json=assignmentId,proto3" json:"assignment_id,omitempty"`
+	SourceDigest  []byte                 `protobuf:"bytes,3,opt,name=source_digest,json=sourceDigest,proto3" json:"source_digest,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LeaseAcquireRequest) Reset() {
+	*x = LeaseAcquireRequest{}
+	mi := &file_local_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LeaseAcquireRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LeaseAcquireRequest) ProtoMessage() {}
+
+func (x *LeaseAcquireRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_local_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LeaseAcquireRequest.ProtoReflect.Descriptor instead.
+func (*LeaseAcquireRequest) Descriptor() ([]byte, []int) {
+	return file_local_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *LeaseAcquireRequest) GetPrincipalId() []byte {
+	if x != nil {
+		return x.PrincipalId
+	}
+	return nil
+}
+
+func (x *LeaseAcquireRequest) GetAssignmentId() []byte {
+	if x != nil {
+		return x.AssignmentId
+	}
+	return nil
+}
+
+func (x *LeaseAcquireRequest) GetSourceDigest() []byte {
+	if x != nil {
+		return x.SourceDigest
+	}
+	return nil
+}
+
+type LeaseRenewRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	LeaseId       []byte                 `protobuf:"bytes,1,opt,name=lease_id,json=leaseId,proto3" json:"lease_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LeaseRenewRequest) Reset() {
+	*x = LeaseRenewRequest{}
+	mi := &file_local_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LeaseRenewRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LeaseRenewRequest) ProtoMessage() {}
+
+func (x *LeaseRenewRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_local_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LeaseRenewRequest.ProtoReflect.Descriptor instead.
+func (*LeaseRenewRequest) Descriptor() ([]byte, []int) {
+	return file_local_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *LeaseRenewRequest) GetLeaseId() []byte {
+	if x != nil {
+		return x.LeaseId
+	}
+	return nil
+}
+
+type LeaseReleaseRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	LeaseId       []byte                 `protobuf:"bytes,1,opt,name=lease_id,json=leaseId,proto3" json:"lease_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LeaseReleaseRequest) Reset() {
+	*x = LeaseReleaseRequest{}
+	mi := &file_local_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LeaseReleaseRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LeaseReleaseRequest) ProtoMessage() {}
+
+func (x *LeaseReleaseRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_local_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LeaseReleaseRequest.ProtoReflect.Descriptor instead.
+func (*LeaseReleaseRequest) Descriptor() ([]byte, []int) {
+	return file_local_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *LeaseReleaseRequest) GetLeaseId() []byte {
+	if x != nil {
+		return x.LeaseId
+	}
+	return nil
+}
+
 var File_local_proto protoreflect.FileDescriptor
 
 const file_local_proto_rawDesc = "" +
@@ -634,17 +782,28 @@ const file_local_proto_rawDesc = "" +
 	"\taccepting\x18\x01 \x01(\bR\taccepting\x123\n" +
 	"\x15remaining_connections\x18\x02 \x01(\x04R\x14remainingConnections\x12#\n" +
 	"\rusage_flushed\x18\x03 \x01(\bR\fusageFlushed\"\v\n" +
-	"\tHealthAck2\xe0\x02\n" +
+	"\tHealthAck\"\x82\x01\n" +
+	"\x13LeaseAcquireRequest\x12!\n" +
+	"\fprincipal_id\x18\x01 \x01(\fR\vprincipalId\x12#\n" +
+	"\rassignment_id\x18\x02 \x01(\fR\fassignmentId\x12#\n" +
+	"\rsource_digest\x18\x03 \x01(\fR\fsourceDigest\".\n" +
+	"\x11LeaseRenewRequest\x12\x19\n" +
+	"\blease_id\x18\x01 \x01(\fR\aleaseId\"0\n" +
+	"\x13LeaseReleaseRequest\x12\x19\n" +
+	"\blease_id\x18\x01 \x01(\fR\aleaseId2\xe0\x02\n" +
 	"\bWorkload\x12G\n" +
 	"\bDescribe\x12\x1e.edge.local.v1.DescribeRequest\x1a\x1b.edge.local.v1.Capabilities\x12A\n" +
 	"\aExecute\x12\x1d.edge.local.v1.ExecuteRequest\x1a\x17.edge.control.v1.Result\x12@\n" +
 	"\x05Probe\x12\x1b.edge.local.v1.ProbeRequest\x1a\x1a.edge.local.v1.ProbeResult\x12E\n" +
 	"\x06Status\x12\x1c.edge.local.v1.StatusRequest\x1a\x1d.edge.local.v1.StatusResponse\x12?\n" +
-	"\x05Drain\x12\x1b.edge.local.v1.DrainRequest\x1a\x19.edge.local.v1.DrainState2\xea\x01\n" +
+	"\x05Drain\x12\x1b.edge.local.v1.DrainRequest\x1a\x19.edge.local.v1.DrainState2\x89\x04\n" +
 	"\vAgentIngest\x12E\n" +
 	"\vSubmitUsage\x12\x1b.edge.control.v1.UsageBatch\x1a\x19.edge.control.v1.UsageAck\x12Q\n" +
 	"\x0fSubmitCDNAccess\x12\x1f.edge.control.v1.CDNAccessBatch\x1a\x1d.edge.control.v1.CDNAccessAck\x12A\n" +
-	"\fReportHealth\x12\x17.edge.control.v1.Health\x1a\x18.edge.local.v1.HealthAckB4Z2edge.local/platform/contracts/gen/local/v1;localv1b\x06proto3"
+	"\fReportHealth\x12\x17.edge.control.v1.Health\x1a\x18.edge.local.v1.HealthAck\x12^\n" +
+	"\x16AcquireConnectionLease\x12\".edge.local.v1.LeaseAcquireRequest\x1a .edge.control.v1.ConnectionLease\x12Z\n" +
+	"\x14RenewConnectionLease\x12 .edge.local.v1.LeaseRenewRequest\x1a .edge.control.v1.ConnectionLease\x12a\n" +
+	"\x16ReleaseConnectionLease\x12\".edge.local.v1.LeaseReleaseRequest\x1a#.edge.control.v1.ConnectionLeaseAckB4Z2edge.local/platform/contracts/gen/local/v1;localv1b\x06proto3"
 
 var (
 	file_local_proto_rawDescOnce sync.Once
@@ -658,56 +817,67 @@ func file_local_proto_rawDescGZIP() []byte {
 	return file_local_proto_rawDescData
 }
 
-var file_local_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_local_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_local_proto_goTypes = []any{
-	(*DescribeRequest)(nil),   // 0: edge.local.v1.DescribeRequest
-	(*Capabilities)(nil),      // 1: edge.local.v1.Capabilities
-	(*ExecuteRequest)(nil),    // 2: edge.local.v1.ExecuteRequest
-	(*ProbeRequest)(nil),      // 3: edge.local.v1.ProbeRequest
-	(*ProbeResult)(nil),       // 4: edge.local.v1.ProbeResult
-	(*StatusRequest)(nil),     // 5: edge.local.v1.StatusRequest
-	(*StatusResponse)(nil),    // 6: edge.local.v1.StatusResponse
-	(*DrainRequest)(nil),      // 7: edge.local.v1.DrainRequest
-	(*DrainState)(nil),        // 8: edge.local.v1.DrainState
-	(*HealthAck)(nil),         // 9: edge.local.v1.HealthAck
-	(v1.Module)(0),            // 10: edge.control.v1.Module
-	(*v1.Instruction)(nil),    // 11: edge.control.v1.Instruction
-	(*v1.Version)(nil),        // 12: edge.control.v1.Version
-	(*v1.Health)(nil),         // 13: edge.control.v1.Health
-	(*v1.Target)(nil),         // 14: edge.control.v1.Target
-	(*v1.Result)(nil),         // 15: edge.control.v1.Result
-	(*v1.UsageBatch)(nil),     // 16: edge.control.v1.UsageBatch
-	(*v1.CDNAccessBatch)(nil), // 17: edge.control.v1.CDNAccessBatch
-	(*v1.UsageAck)(nil),       // 18: edge.control.v1.UsageAck
-	(*v1.CDNAccessAck)(nil),   // 19: edge.control.v1.CDNAccessAck
+	(*DescribeRequest)(nil),       // 0: edge.local.v1.DescribeRequest
+	(*Capabilities)(nil),          // 1: edge.local.v1.Capabilities
+	(*ExecuteRequest)(nil),        // 2: edge.local.v1.ExecuteRequest
+	(*ProbeRequest)(nil),          // 3: edge.local.v1.ProbeRequest
+	(*ProbeResult)(nil),           // 4: edge.local.v1.ProbeResult
+	(*StatusRequest)(nil),         // 5: edge.local.v1.StatusRequest
+	(*StatusResponse)(nil),        // 6: edge.local.v1.StatusResponse
+	(*DrainRequest)(nil),          // 7: edge.local.v1.DrainRequest
+	(*DrainState)(nil),            // 8: edge.local.v1.DrainState
+	(*HealthAck)(nil),             // 9: edge.local.v1.HealthAck
+	(*LeaseAcquireRequest)(nil),   // 10: edge.local.v1.LeaseAcquireRequest
+	(*LeaseRenewRequest)(nil),     // 11: edge.local.v1.LeaseRenewRequest
+	(*LeaseReleaseRequest)(nil),   // 12: edge.local.v1.LeaseReleaseRequest
+	(v1.Module)(0),                // 13: edge.control.v1.Module
+	(*v1.Instruction)(nil),        // 14: edge.control.v1.Instruction
+	(*v1.Version)(nil),            // 15: edge.control.v1.Version
+	(*v1.Health)(nil),             // 16: edge.control.v1.Health
+	(*v1.Target)(nil),             // 17: edge.control.v1.Target
+	(*v1.Result)(nil),             // 18: edge.control.v1.Result
+	(*v1.UsageBatch)(nil),         // 19: edge.control.v1.UsageBatch
+	(*v1.CDNAccessBatch)(nil),     // 20: edge.control.v1.CDNAccessBatch
+	(*v1.UsageAck)(nil),           // 21: edge.control.v1.UsageAck
+	(*v1.CDNAccessAck)(nil),       // 22: edge.control.v1.CDNAccessAck
+	(*v1.ConnectionLease)(nil),    // 23: edge.control.v1.ConnectionLease
+	(*v1.ConnectionLeaseAck)(nil), // 24: edge.control.v1.ConnectionLeaseAck
 }
 var file_local_proto_depIdxs = []int32{
-	10, // 0: edge.local.v1.Capabilities.module:type_name -> edge.control.v1.Module
-	11, // 1: edge.local.v1.ExecuteRequest.instruction:type_name -> edge.control.v1.Instruction
-	12, // 2: edge.local.v1.ProbeRequest.expected:type_name -> edge.control.v1.Version
-	13, // 3: edge.local.v1.ProbeResult.health:type_name -> edge.control.v1.Health
-	14, // 4: edge.local.v1.StatusRequest.target:type_name -> edge.control.v1.Target
-	13, // 5: edge.local.v1.StatusResponse.health:type_name -> edge.control.v1.Health
-	15, // 6: edge.local.v1.StatusResponse.recovery_results:type_name -> edge.control.v1.Result
-	14, // 7: edge.local.v1.DrainRequest.target:type_name -> edge.control.v1.Target
+	13, // 0: edge.local.v1.Capabilities.module:type_name -> edge.control.v1.Module
+	14, // 1: edge.local.v1.ExecuteRequest.instruction:type_name -> edge.control.v1.Instruction
+	15, // 2: edge.local.v1.ProbeRequest.expected:type_name -> edge.control.v1.Version
+	16, // 3: edge.local.v1.ProbeResult.health:type_name -> edge.control.v1.Health
+	17, // 4: edge.local.v1.StatusRequest.target:type_name -> edge.control.v1.Target
+	16, // 5: edge.local.v1.StatusResponse.health:type_name -> edge.control.v1.Health
+	18, // 6: edge.local.v1.StatusResponse.recovery_results:type_name -> edge.control.v1.Result
+	17, // 7: edge.local.v1.DrainRequest.target:type_name -> edge.control.v1.Target
 	0,  // 8: edge.local.v1.Workload.Describe:input_type -> edge.local.v1.DescribeRequest
 	2,  // 9: edge.local.v1.Workload.Execute:input_type -> edge.local.v1.ExecuteRequest
 	3,  // 10: edge.local.v1.Workload.Probe:input_type -> edge.local.v1.ProbeRequest
 	5,  // 11: edge.local.v1.Workload.Status:input_type -> edge.local.v1.StatusRequest
 	7,  // 12: edge.local.v1.Workload.Drain:input_type -> edge.local.v1.DrainRequest
-	16, // 13: edge.local.v1.AgentIngest.SubmitUsage:input_type -> edge.control.v1.UsageBatch
-	17, // 14: edge.local.v1.AgentIngest.SubmitCDNAccess:input_type -> edge.control.v1.CDNAccessBatch
-	13, // 15: edge.local.v1.AgentIngest.ReportHealth:input_type -> edge.control.v1.Health
-	1,  // 16: edge.local.v1.Workload.Describe:output_type -> edge.local.v1.Capabilities
-	15, // 17: edge.local.v1.Workload.Execute:output_type -> edge.control.v1.Result
-	4,  // 18: edge.local.v1.Workload.Probe:output_type -> edge.local.v1.ProbeResult
-	6,  // 19: edge.local.v1.Workload.Status:output_type -> edge.local.v1.StatusResponse
-	8,  // 20: edge.local.v1.Workload.Drain:output_type -> edge.local.v1.DrainState
-	18, // 21: edge.local.v1.AgentIngest.SubmitUsage:output_type -> edge.control.v1.UsageAck
-	19, // 22: edge.local.v1.AgentIngest.SubmitCDNAccess:output_type -> edge.control.v1.CDNAccessAck
-	9,  // 23: edge.local.v1.AgentIngest.ReportHealth:output_type -> edge.local.v1.HealthAck
-	16, // [16:24] is the sub-list for method output_type
-	8,  // [8:16] is the sub-list for method input_type
+	19, // 13: edge.local.v1.AgentIngest.SubmitUsage:input_type -> edge.control.v1.UsageBatch
+	20, // 14: edge.local.v1.AgentIngest.SubmitCDNAccess:input_type -> edge.control.v1.CDNAccessBatch
+	16, // 15: edge.local.v1.AgentIngest.ReportHealth:input_type -> edge.control.v1.Health
+	10, // 16: edge.local.v1.AgentIngest.AcquireConnectionLease:input_type -> edge.local.v1.LeaseAcquireRequest
+	11, // 17: edge.local.v1.AgentIngest.RenewConnectionLease:input_type -> edge.local.v1.LeaseRenewRequest
+	12, // 18: edge.local.v1.AgentIngest.ReleaseConnectionLease:input_type -> edge.local.v1.LeaseReleaseRequest
+	1,  // 19: edge.local.v1.Workload.Describe:output_type -> edge.local.v1.Capabilities
+	18, // 20: edge.local.v1.Workload.Execute:output_type -> edge.control.v1.Result
+	4,  // 21: edge.local.v1.Workload.Probe:output_type -> edge.local.v1.ProbeResult
+	6,  // 22: edge.local.v1.Workload.Status:output_type -> edge.local.v1.StatusResponse
+	8,  // 23: edge.local.v1.Workload.Drain:output_type -> edge.local.v1.DrainState
+	21, // 24: edge.local.v1.AgentIngest.SubmitUsage:output_type -> edge.control.v1.UsageAck
+	22, // 25: edge.local.v1.AgentIngest.SubmitCDNAccess:output_type -> edge.control.v1.CDNAccessAck
+	9,  // 26: edge.local.v1.AgentIngest.ReportHealth:output_type -> edge.local.v1.HealthAck
+	23, // 27: edge.local.v1.AgentIngest.AcquireConnectionLease:output_type -> edge.control.v1.ConnectionLease
+	23, // 28: edge.local.v1.AgentIngest.RenewConnectionLease:output_type -> edge.control.v1.ConnectionLease
+	24, // 29: edge.local.v1.AgentIngest.ReleaseConnectionLease:output_type -> edge.control.v1.ConnectionLeaseAck
+	19, // [19:30] is the sub-list for method output_type
+	8,  // [8:19] is the sub-list for method input_type
 	8,  // [8:8] is the sub-list for extension type_name
 	8,  // [8:8] is the sub-list for extension extendee
 	0,  // [0:8] is the sub-list for field type_name
@@ -724,7 +894,7 @@ func file_local_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_local_proto_rawDesc), len(file_local_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

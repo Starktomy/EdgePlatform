@@ -13,6 +13,11 @@ service MachineControl {
   rpc ReportUsage(stream UsageBatch) returns (stream UsageAck);
   rpc ReportTelemetry(stream Telemetry) returns (TelemetryAck);
   rpc ReportCDNAccess(stream CDNAccessBatch) returns (stream CDNAccessAck);
+  // Proxy connection admission is serialized by the control database. The
+  // machine session fences requests from an old EdgeNode connection.
+  rpc AcquireConnectionLease(ConnectionLeaseRequest) returns (ConnectionLease);
+  rpc RenewConnectionLease(ConnectionLeaseRenewal) returns (ConnectionLease);
+  rpc ReleaseConnectionLease(ConnectionLeaseRelease) returns (ConnectionLeaseAck);
 }
 
 message Enrollment {
@@ -252,6 +257,25 @@ message CDNAccessLine {
   uint32 duration_ms = 8;
 }
 message CDNAccessAck { bytes batch_id = 1; Disposition disposition = 2; }
+message ConnectionLeaseRequest {
+  Session session = 1;
+  bytes principal_id = 2;
+  bytes assignment_id = 3;
+  bytes source_digest = 4;
+}
+message ConnectionLeaseRenewal {
+  Session session = 1;
+  bytes lease_id = 2;
+}
+message ConnectionLease {
+  bytes lease_id = 1;
+  int64 expires_at_unix_ms = 2;
+}
+message ConnectionLeaseRelease {
+  Session session = 1;
+  bytes lease_id = 2;
+}
+message ConnectionLeaseAck { bool released = 1; }
 message Telemetry {
   bytes boot_id = 1;
   uint64 sequence = 2;

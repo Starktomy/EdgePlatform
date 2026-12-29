@@ -194,6 +194,56 @@ func TestForwardPlanReservesQuotaAndIncludesActiveBinding(t *testing.T) {
 	}
 }
 
+func TestConnectionLeaseAdmissionIsSharedByAssignment(t *testing.T) {
+	f := newFixture(t)
+	project, entitlement, principal, policyID := random(16), random(16), random(16), random(16)
+	product, version, order, item, contract := random(16), random(16), random(16), random(16), random(16)
+	f.exec("INSERT INTO projects(id,org_id,name) VALUES(?,?,'lease')", project, f.org)
+	f.exec("INSERT INTO products(id,name,state,sort_order,created_at) VALUES(?, 'lease', 'published', 0, UTC_TIMESTAMP(6))", product)
+	f.exec("INSERT INTO plan_versions(id,product_id,revision,terms) VALUES(?,?,1,'{}')", version, product)
+	f.exec("INSERT INTO plan_items(plan_version,line_no,kind,policy) VALUES(?,1,'forward','{}')", version)
+	f.exec("INSERT INTO orders(id,org_id,project_id,request_key,request_digest,state,amount_minor,currency,quote) VALUES(?,?,?,?,?,'paid',100,'CNY','{}')", order, f.org, project, random(16), random(32))
+	f.exec("INSERT INTO order_items(id,order_id,project_id,plan_version,amount_minor,action_key) VALUES(?,?,?,?,100,'new')", item, order, project, version)
+	f.exec("INSERT INTO contracts(id,project_id,original_item,plan_version,valid_until,state) VALUES(?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 DAY,'active')", contract, project, item, version)
+	f.exec("INSERT INTO entitlements(id,project_id,contract_id,plan_version,line_no,kind,revision,state) VALUES(?,?,?,?,1,'forward',1,'active')", entitlement, project, contract, version)
+	f.exec("INSERT INTO proxy_realms(id,name,allowed_protocols,revision) VALUES(UNHEX(?), 'edge-local-forward', '[\"http\",\"socks5\"]', 1)", commerce.ForwardRealmID)
+	f.exec("INSERT INTO proxy_principals(id,project_id,entitlement_id,kind,realm_id,login_key,policy) VALUES(?,?,?,'forward',?,?,'{}')", principal, project, entitlement, mustHexID(t, commerce.ForwardRealmID), "lease_test")
+	f.exec("INSERT INTO credential_versions(credential_id,generation,principal_id,material_ref,valid_until) VALUES(?,1,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 DAY)", principal, principal, random(32))
+	f.exec(`INSERT INTO proxy_policies(id,principal_id,revision,protocols,sources,destinations,max_sessions,max_devices,rate_bps)
+ VALUES(?,?,1,'["http","socks5"]','[]','[]',2,1,0)`, policyID, principal)
+	tx, err := f.db.BeginTx(f.ctx, nil)
+	must(t, err)
+	must(t, prepareForwardAssignmentTx(f.ctx, tx, f.machine, f.org, 1))
+	must(t, tx.Commit())
+
+	service := New(f.db, random(16), nil, time.Second, 8*time.Second)
+	session, err := service.acquire(f.ctx, f.machine, f.cert)
+	must(t, err)
+	request := func(source byte) *pb.ConnectionLeaseRequest {
+		return &pb.ConnectionLeaseRequest{Session: session.wire, PrincipalId: principal, AssignmentId: f.machine,
+			SourceDigest: bytes.Repeat([]byte{source}, sha256.Size)}
+	}
+	first, err := service.AcquireConnectionLease(f.ctx, f.machine, f.cert, request(1))
+	must(t, err)
+	second, err := service.AcquireConnectionLease(f.ctx, f.machine, f.cert, request(1))
+	must(t, err)
+	if _, err = service.AcquireConnectionLease(f.ctx, f.machine, f.cert, request(2)); status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("different device was admitted: %v", err)
+	}
+	if _, err = service.RenewConnectionLease(f.ctx, f.machine, f.cert, &pb.ConnectionLeaseRenewal{Session: session.wire, LeaseId: first.LeaseId}); err != nil {
+		t.Fatal(err)
+	}
+	if ack, err := service.ReleaseConnectionLease(f.ctx, f.machine, f.cert, &pb.ConnectionLeaseRelease{Session: session.wire, LeaseId: first.LeaseId}); err != nil || !ack.Released {
+		t.Fatalf("first release = %#v, %v", ack, err)
+	}
+	if ack, err := service.ReleaseConnectionLease(f.ctx, f.machine, f.cert, &pb.ConnectionLeaseRelease{Session: session.wire, LeaseId: second.LeaseId}); err != nil || !ack.Released {
+		t.Fatalf("second release = %#v, %v", ack, err)
+	}
+	if _, err = service.AcquireConnectionLease(f.ctx, f.machine, f.cert, request(2)); err != nil {
+		t.Fatalf("device slot was not released: %v", err)
+	}
+}
+
 func mustHexID(t *testing.T, value string) []byte {
 	t.Helper()
 	raw, err := hex.DecodeString(value)

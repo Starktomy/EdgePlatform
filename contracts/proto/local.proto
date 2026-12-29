@@ -19,6 +19,9 @@ service AgentIngest {
   rpc SubmitUsage(edge.control.v1.UsageBatch) returns (edge.control.v1.UsageAck);
   rpc SubmitCDNAccess(edge.control.v1.CDNAccessBatch) returns (edge.control.v1.CDNAccessAck);
   rpc ReportHealth(edge.control.v1.Health) returns (HealthAck);
+  rpc AcquireConnectionLease(LeaseAcquireRequest) returns (edge.control.v1.ConnectionLease);
+  rpc RenewConnectionLease(LeaseRenewRequest) returns (edge.control.v1.ConnectionLease);
+  rpc ReleaseConnectionLease(LeaseReleaseRequest) returns (edge.control.v1.ConnectionLeaseAck);
 }
 message DescribeRequest {}
 message Capabilities {
@@ -63,3 +66,10 @@ message DrainState {
   bool usage_flushed = 3;
 }
 message HealthAck {}
+message LeaseAcquireRequest {
+  bytes principal_id = 1;
+  bytes assignment_id = 2;
+  bytes source_digest = 3;
+}
+message LeaseRenewRequest { bytes lease_id = 1; }
+message LeaseReleaseRequest { bytes lease_id = 1; }
