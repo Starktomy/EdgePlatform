@@ -214,6 +214,20 @@ impl ProxyHttp for Cdn {
         {
             return reject(s, 405).await;
         }
+        let mut prefetch_headers = req.headers.get_all("x-edge-internal-prefetch").iter();
+        c.internal_prefetch = match (prefetch_headers.next(), prefetch_headers.next()) {
+            (Some(value), None) => value
+                .to_str()
+                .ok()
+                .is_some_and(|value| self.state.matches_prefetch_token(value)),
+            _ => false,
+        };
+        if c.internal_prefetch {
+            // The private proof must never enter WAF matching, origin
+            // headers or the cache variant key. Untrusted headers still bypass.
+            s.req_header_mut().remove_header("x-edge-internal-prefetch");
+        }
+        let req = s.req_header();
         let path = req.uri.path();
         let policy_path = crate::waf::policy_path(path);
         if !req.raw_path_is_utf8()
@@ -230,14 +244,6 @@ impl ProxyHttp for Cdn {
         {
             return reject(s, 403).await;
         }
-        let mut prefetch_headers = req.headers.get_all("x-edge-internal-prefetch").iter();
-        c.internal_prefetch = match (prefetch_headers.next(), prefetch_headers.next()) {
-            (Some(value), None) => value
-                .to_str()
-                .ok()
-                .is_some_and(|value| self.state.matches_prefetch_token(value)),
-            _ => false,
-        };
         let client_ip = s
             .client_addr()
             .and_then(|addr| addr.as_inet())

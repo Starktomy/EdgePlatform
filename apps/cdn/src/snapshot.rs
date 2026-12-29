@@ -632,6 +632,7 @@ fn load_route(
                 path.starts_with('/')
                     && path.len() <= 2048
                     && !path.contains('*')
+                    && !path.chars().any(|c| c.is_whitespace() || c.is_control())
                     && valid_path(path),
                 "invalid prefetch path"
             );

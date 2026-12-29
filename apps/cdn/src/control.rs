@@ -105,7 +105,7 @@ fn prefetch_response(state: &Runtime, route: &Route, host: &str, path: &str) -> 
     let token = state.prefetch_token();
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: edge-cdn-prefetch\r\nX-Edge-Internal-Prefetch: {token}\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nAccept: */*\r\nX-Edge-Internal-Prefetch: {token}\r\n\r\n"
     )?;
     stream.flush()?;
     let mut reader = BufReader::new(stream);
@@ -128,6 +128,7 @@ fn prefetch_response(state: &Runtime, route: &Route, host: &str, path: &str) -> 
     );
     let mut headers = 0usize;
     let mut cache_hit = false;
+    let mut length = None;
     loop {
         let mut line = String::new();
         ensure!(
@@ -139,22 +140,24 @@ fn prefetch_response(state: &Runtime, route: &Route, host: &str, path: &str) -> 
         if line == "\r\n" || line == "\n" {
             break;
         }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("x-edge-cache")
-            && value.trim() == "HIT"
-        {
-            cache_hit = true;
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("x-edge-cache") {
+                cache_hit = value.trim() == "HIT";
+            } else if name.eq_ignore_ascii_case("content-length") {
+                ensure!(length.is_none(), "ambiguous prefetch length");
+                length = Some(value.trim().parse::<usize>()?);
+            }
         }
     }
-    let mut body = 0usize;
+    // Only complete fixed-length responses are cacheable. A TLS peer may
+    // finish the HTTP message without closing the underlying socket.
+    let mut remaining = length.context("missing prefetch content length")?;
+    ensure!(remaining <= 256 << 20, "prefetch response too large");
     let mut buffer = [0u8; 16 << 10];
-    loop {
-        let count = reader.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        body = body.saturating_add(count);
-        ensure!(body <= 256 << 20, "prefetch response too large");
+    while remaining > 0 {
+        let count = remaining.min(buffer.len());
+        reader.read_exact(&mut buffer[..count])?;
+        remaining -= count;
     }
     Ok(cache_hit)
 }
@@ -169,28 +172,34 @@ fn prefetch_request(state: &Runtime, route: &Route, host: &str, path: &str) -> R
 }
 
 fn prefetch(state: &Runtime, snapshot: &Snapshot) -> Vec<pb::PrefetchResult> {
-    let mut sites = BTreeMap::<[u8; 16], (String, Arc<Route>)>::new();
+    let mut sites = BTreeMap::<[u8; 16], (Vec<&str>, &Route)>::new();
     for (host, route) in &snapshot.routes {
         sites
             .entry(route.binding.site)
-            .or_insert_with(|| (host.clone(), route.clone()));
+            .or_insert_with(|| (Vec::new(), route.as_ref()))
+            .0
+            .push(host);
     }
     let started = Instant::now();
     let mut results = Vec::new();
-    for (_, (host, route)) in sites {
+    for (_, (mut hosts, route)) in sites {
+        hosts.sort_unstable();
         for rule in &route.prefetches {
             let mut completed = now_ms() < rule.deadline_unix_ms;
-            for path in &rule.paths {
-                if !completed
-                    || now_ms() >= rule.deadline_unix_ms
-                    || started.elapsed() >= Duration::from_secs(30)
-                {
-                    completed = false;
-                    break;
-                }
-                if prefetch_request(state, &route, &host, path).is_err() {
-                    completed = false;
-                    break;
+            'hosts: for host in &hosts {
+                for path in &rule.paths {
+                    if !completed
+                        || now_ms() >= rule.deadline_unix_ms
+                        || started.elapsed() >= Duration::from_secs(30)
+                    {
+                        completed = false;
+                        break 'hosts;
+                    }
+                    if let Err(error) = prefetch_request(state, route, host, path) {
+                        eprintln!("CDN prefetch failed: {error}");
+                        completed = false;
+                        break 'hosts;
+                    }
                 }
             }
             results.push(pb::PrefetchResult {

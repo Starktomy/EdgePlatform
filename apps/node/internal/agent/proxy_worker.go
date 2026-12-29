@@ -256,7 +256,9 @@ func applyWorker(ctx context.Context, client pb.MachineControlClient, job worker
 	i := job.instruction
 	until := time.Unix(i.ExecuteBeforeUnix, 0)
 	if i.Desired.Target.Module == pb.Module_CDN {
-		if limit := time.Now().Add(20 * time.Second); limit.Before(until) {
+		// Allow the worker its TLS probe and prefetch budgets plus local
+		// persistence, always bounded by the earlier release deadline.
+		if limit := time.Now().Add(55 * time.Second); limit.Before(until) {
 			until = limit
 		}
 	}
