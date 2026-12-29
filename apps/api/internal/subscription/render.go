@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -70,6 +71,7 @@ func (s *Service) readyEndpoints(ctx context.Context, tx *sql.Tx, entitlement st
  JOIN proxy_groups g ON g.id=gr.group_id
  JOIN proxy_group_members gm ON gm.group_id=g.id
  JOIN proxy_endpoints e ON e.id=gm.endpoint_id
+ JOIN proxy_services profile ON profile.id=e.service_id
  JOIN endpoint_realms er ON er.endpoint_id=e.id AND er.realm_id=UNHEX(?)
  JOIN proxy_endpoint_targets t ON t.endpoint_id=e.id AND t.weight>0 AND t.ready_until>UTC_TIMESTAMP(6)
  JOIN assignments a ON a.id=t.assignment_id AND a.module=4 AND a.active_rev>0
@@ -81,6 +83,9 @@ func (s *Service) readyEndpoints(ctx context.Context, tx *sql.Tx, entitlement st
   AND mc.auth_epoch=m.auth_epoch AND mc.revoked_at IS NULL AND mc.expires_at>UTC_TIMESTAMP(6)
  WHERE gr.entitlement_id=UNHEX(?) AND gr.valid_until>UTC_TIMESTAMP(6)
  AND e.published_revision IS NOT NULL
+ AND (profile.security_mode<>'none' OR
+      (LENGTH(INET6_ATON(e.host))=4 AND LEFT(INET6_ATON(e.host),1)=X'7F') OR
+      INET6_ATON(e.host)=INET6_ATON('::1'))
  )
  SELECT DISTINCT LOWER(HEX(e.id)),e.host,e.port,e.transport,
  LOWER(HEX(s.id)),s.name,s.protocol,s.link_transport,s.security_mode,s.flow_key,
@@ -102,9 +107,22 @@ func (s *Service) readyEndpoints(ctx context.Context, tx *sql.Tx, entitlement st
 			&item.SecurityMode, &item.FlowKey, &item.ClientOptions); err != nil {
 			return nil, err
 		}
-		out = append(out, item)
+		if ValidEndpointHost(item.Host, item.SecurityMode) {
+			out = append(out, item)
+		}
 	}
 	return out, rows.Err()
+}
+
+// ValidEndpointHost keeps TLS-free VLESS and VMess endpoints local even
+// when a catalog was imported from an older installation. Do not resolve
+// names or accept IPv4-mapped addresses to establish loopback identity.
+func ValidEndpointHost(host, security string) bool {
+	if security == "none" {
+		ip, err := netip.ParseAddr(host)
+		return err == nil && !ip.Is4In6() && ip.Zone() == "" && ip.IsLoopback()
+	}
+	return validPublicHost(host)
 }
 
 func validPublicHost(value string) bool {
@@ -421,7 +439,7 @@ func tlsFor(endpoint readyEndpoint, options clientOptions, protocol string) (map
 }
 
 func validCoreEndpoint(endpoint readyEndpoint) bool {
-	return endpoint.Port != 0 && validPublicHost(endpoint.Host)
+	return endpoint.Port != 0 && ValidEndpointHost(endpoint.Host, endpoint.SecurityMode)
 }
 
 func appendVLESS(secret []byte, outbounds []any, used map[string]bool, endpoint readyEndpoint,

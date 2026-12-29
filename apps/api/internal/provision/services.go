@@ -572,10 +572,8 @@ func (s *Service) CreateEndpoint(ctx context.Context, actor, key string, input C
 	if input.Transport != expected {
 		return EndpointRecord{}, ErrInvalid
 	}
-	if (protocol == "vless" || protocol == "vmess") && securityMode == "none" {
-		if hostAddr, parseErr := netip.ParseAddr(input.Host); parseErr != nil || !hostAddr.IsLoopback() {
-			return EndpointRecord{}, ErrInvalid
-		}
+	if !subscription.ValidEndpointHost(input.Host, securityMode) {
+		return EndpointRecord{}, ErrInvalid
 	}
 	var tlsRef []byte
 	if securityMode == "tls" {

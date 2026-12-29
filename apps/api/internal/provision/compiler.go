@@ -159,6 +159,7 @@ func loadPlacedEndpointsTx(ctx context.Context, tx *sql.Tx, machine []byte) ([]p
 		if len(item.EndpointID) != 16 || len(item.ServiceID) != 16 || len(item.ListenIP) != 4 ||
 			item.ListenIP[0] != 127 || item.ListenIP[1] != 0 || item.ListenIP[2] != 0 || item.ListenIP[3] != 1 ||
 			item.ListenPort < 1024 || item.Port == 0 || !subscriptionProtocols[item.Protocol] ||
+			!subscription.ValidEndpointHost(item.Host, item.SecurityMode) ||
 			!validServiceShape(item.Protocol, item.LinkTransport, item.SecurityMode, item.FlowKey) {
 			return nil, ErrInvalid
 		}

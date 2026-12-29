@@ -517,3 +517,45 @@ func TestReadyMinimumCountsDistinctAuthorizedMachines(t *testing.T) {
 	f.addEndpoint(f.ent, f.group, "trojan", "tcp", "tls", "", "{}", true, true)
 	check(1)
 }
+
+func TestTLSFreeEndpointsRequireLiteralLoopback(t *testing.T) {
+	for _, host := range []string{"proxy.example", "localhost", "10.0.0.1", "93.184.216.2", "::ffff:127.0.0.1", "::1%lo", "127.1"} {
+		if ValidEndpointHost(host, "none") {
+			t.Fatalf("accepted TLS-free destination %q", host)
+		}
+	}
+	for _, protocol := range []string{"vless", "vmess"} {
+		for _, host := range []string{"127.0.0.1", "127.0.0.9", "::1"} {
+			e := readyEndpoint{Host: host, Port: 443, Protocol: protocol, Transport: "tcp", LinkTransport: "tcp", SecurityMode: "none"}
+			s := &Service{secret: make([]byte, 32)}
+			if _, err := s.renderConfig(testID(t), 1, []readyEndpoint{e}); err != nil {
+				t.Fatalf("local %s endpoint: %v", protocol, err)
+			}
+			e.Host = "legacy.example"
+			if _, err := s.renderConfig(testID(t), 1, []readyEndpoint{e}); !errors.Is(err, ErrNoReadyEndpoints) {
+				t.Fatalf("nonlocal %s endpoint: %v", protocol, err)
+			}
+		}
+	}
+}
+
+func TestUnsafeImportedEndpointsExcludedFromSubscription(t *testing.T) {
+	f := newSubscriptionFixture(t)
+	issued := f.create("legacy")
+	for _, protocol := range []string{"vless", "vmess"} {
+		f.addEndpoint(f.ent, f.group, protocol, "tcp", "none", "", `{}`, true, true)
+	}
+	if _, err := f.svc.RenderToken(f.ctx, issued.Value); !errors.Is(err, ErrNoReadyEndpoints) {
+		t.Fatalf("issued a remote TLS-free subscription: %v", err)
+	}
+	f.addEndpointWith(f.ent, f.group, "vless", "tcp", "none", "", `{}`, "127.0.0.1", 445, "tcp", true, true)
+	f.addEndpointWith(f.ent, f.group, "vmess", "tcp", "none", "", `{}`, "::1", 446, "tcp", true, true)
+	list, err := f.svc.SubscriptionsPage(f.ctx, f.actor, f.project, "", 10)
+	if err != nil || len(list) != 1 || list[0].ReadyEndpoints != 2 {
+		t.Fatalf("wrong ready endpoint count: %v", err)
+	}
+	cfg, err := f.svc.RenderToken(f.ctx, issued.Value)
+	if err != nil || strings.Contains(string(cfg), ".example.test") {
+		t.Fatalf("unexpected rendered endpoints: %v", err)
+	}
+}
