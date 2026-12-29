@@ -21,6 +21,8 @@ def install_mode(info):
 def build():
     env = dict(os.environ, CGO_ENABLED='0', GOOS='linux')
     arch = subprocess.check_output(['go', 'env', 'GOARCH'], text=True, env=env).strip()
+    if arch not in ('amd64', 'arm64'):
+        raise ValueError('supported release architectures are amd64 and arm64')
     name = f'edge-api-linux-{arch}'
     dist = ROOT / 'dist'
     dist.mkdir(exist_ok=True)
@@ -44,6 +46,10 @@ def build():
                          'edge-api.service', 'keys.sh', 'haproxy.cfg', 'install.sh',
                          'upgrade.sh', 'auto-update.sh', 'edge-update@.service', 'edge-update@.timer', 'updates.md', 'rotate-keys.sh'):
             shutil.copy(ROOT / 'deploy' / filename, output / filename)
+        compose = Path('docker/edge-api')
+        (output / compose).mkdir(parents=True)
+        for filename in ('compose.yaml', 'README.md'):
+            shutil.copyfile(ROOT / 'deploy' / compose / filename, output / compose / filename)
         files = sorted(f for f in output.rglob('*') if f.is_file())
         with (output / 'SHA256SUMS').open('w') as sums:
             for f in files:

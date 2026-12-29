@@ -1,0 +1,5 @@
+**
+!dist/
+dist/*
+!dist/edge-api-linux-amd64.tar.gz
+!dist/edge-api-linux-arm64.tar.gz

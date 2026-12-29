@@ -1,0 +1,48 @@
+# 用 Docker Compose 部署 EdgeAPI
+
+每台控制机运行一个对等副本。镜像从同版本的 Linux EdgeAPI 发布包提取服务端、两个站点和数据库基线。设备控制使用 mTLS gRPC。数据库、密钥和业务配置由部署方提供。
+
+## 准备文件
+
+从同版本 API 发布包取得 `keys.sh`、`edge-api.example.json`、`migrate.example.json` 和 `docker/edge-api/compose.yaml`。在管理机生成集群密钥和设备 CA，为各副本分别签发控制证书，准备运行账号与迁移账号。参见[部署与恢复手册](../../README.md)。
+
+容器使用 UID 和 GID `10001`。以下命令示例在 Linux 主机执行，启用用户命名空间映射时应使用映射后的主机 ID。
+
+```bash
+install -d -m 0750 -o root -g 10001 /etc/edge-api /etc/edge-api/cluster /etc/edge-api/control
+install -m 0640 -o root -g 10001 server.json /etc/edge-api/server.json
+install -d -m 0700 -o 10001 -g 10001 /etc/edge-migrations
+```
+
+- 以 `edge-api.example.json` 为模板。容器内 `portal.listen`、`console.listen` 和 `control.listen` 分别填 `0.0.0.0:8443`、`0.0.0.0:9443` 和 `0.0.0.0:7443`。`static_dir` 分别使用 `/opt/edge-api/current/portal` 和 `/opt/edge-api/current/console`。
+- `origin` 和证书 SAN 使用实际对外域名。`trusted_proxy_ips` 填容器实际看到的入口地址。控制地址列表使用节点可达的域名和端口。远程 MariaDB 采用 TLS，使用容器可解析的单写入口。
+- 在每台机器 `/etc/edge-api` 放置服务配置引用的文件。密码文件、主密钥、CA 私钥和 TLS 私钥的属主为 `10001`，权限 `0400` 或 `0600`。证书和 CA 公共文件须能由该 UID 读取。私有 Web CA 可将 PEM 文件挂到 `/etc/edge-api`，在 Compose 的 `environment` 设置 `SSL_CERT_FILE` 指向容器内的 CA 文件。
+- 在一台迁移机的 `/etc/edge-migrations` 放置 `migrate.json`、迁移账号密码和数据库 CA，配置内使用 `/etc/edge-migrations/` 绝对路径。迁移凭据只挂到一次性命令。
+
+## 启动与升级
+
+在 `compose.yaml` 所在目录执行。`EDGE_VERSION` 对应 Git Tag，示例值需替换。`EDGE_WEB_BIND` 绑定主机私网 IP，入口只允许受信回源地址。控制端口默认绑定主机所有 IPv4 地址，可设置 `EDGE_CONTROL_BIND` 指定本机地址。将这些非敏感变量持久化到同目录 `.env` 以便重启和升级。
+
+```bash
+export EDGE_VERSION=vX.Y.Z
+export EDGE_WEB_BIND=192.0.2.11
+docker compose config --quiet
+docker compose pull
+docker compose run --rm --no-deps -v /etc/edge-migrations:/etc/edge-migrations:ro \
+  edge-api migrate --config /etc/edge-migrations/migrate.json --schema /opt/edge-api/current/schema.sql
+```
+
+首次部署还需创建员工。密码文件遵循相同的 UID 和权限要求，每个操作员使用独立账号。网络发布需要一名提交人和另外两名审批人。
+
+```bash
+docker compose run --rm --no-deps -v /run/edge-staff:/run/edge-staff:ro \
+  edge-api create-staff --config /etc/edge-api/server.json --role machine \
+  --email machine-operator@example.net --password-file /run/edge-staff/password
+docker compose up -d --wait --wait-timeout 120
+docker compose ps
+docker compose exec -T edge-api edge-api ready --config /etc/edge-api/server.json
+```
+
+镜像健康检查直接访问本副本两个 HTTPS 监听地址的 `/readyz`，以各自的外部域名校验证书和请求主机名。两个站点都返回 200 后再将副本加入入口。独立验收员工 MFA、设备控制会话和邮件送达。`restart: unless-stopped` 负责进程退出后的重启，负载均衡器负责根据就绪探测摘除异常副本。
+
+滚动更新前先备份数据库和集群密钥，核对迁移兼容性。迁移在一台主机执行一次。逐台摘除入口、更新版本、拉取镜像、重新执行 `up -d --wait`，确认健康后加回。回退时将版本指回已验证且兼容当前数据库结构的镜像。备份和恢复可通过一次性 `docker compose run` 执行，将备份目录单独挂载给该命令，并为临时快照预留足够空间。

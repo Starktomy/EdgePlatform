@@ -20,6 +20,8 @@ def install_mode(info):
 def build():
     env = dict(os.environ, CGO_ENABLED="0", GOOS="linux")
     arch = subprocess.check_output(["go", "env", "GOARCH"], text=True, env=env).strip()
+    if arch not in ("amd64", "arm64"):
+        raise ValueError("supported release architectures are amd64 and arm64")
     name = f"edge-node-linux-{arch}"
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)

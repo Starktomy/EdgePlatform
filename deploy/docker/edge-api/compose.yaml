@@ -1,0 +1,22 @@
+services:
+  edge-api:
+    image: ghcr.io/starktomy/edgeplatform/edge-api:${EDGE_VERSION:?Set EDGE_VERSION to the release tag}
+    restart: unless-stopped
+    stop_grace_period: 40s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777
+    ports:
+      - "${EDGE_WEB_BIND:?Set EDGE_WEB_BIND to the private host IP}:8443:8443"
+      - "${EDGE_WEB_BIND}:9443:9443"
+      - "${EDGE_CONTROL_BIND:-0.0.0.0}:7443:7443"
+    volumes:
+      - type: bind
+        source: /etc/edge-api
+        target: /etc/edge-api
+        read_only: true
+        bind:
+          create_host_path: false

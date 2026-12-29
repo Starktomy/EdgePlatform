@@ -20,7 +20,11 @@ EdgeNode ── 主动建立 gRPC 连接 ─────────────
 
 **验收范围**覆盖同机独立进程、真实 HAProxy、MariaDB 只读与停机重启、两库复制追平后受控切换、跨库逻辑恢复。跨主机入口漂移、数据库自动选主和整机房故障仍需在部署环境演练。SMTP 使用本地 TLS 中继验证。公网 CA、客户 DNS 和支付渠道未参与这组验收。
 
-## 构建和安装
+## 选择部署方式
+
+同一个 Linux 发布包提供两种方式。使用 [Docker Compose](docker/edge-api/README.md) 时，每台主机运行一个非特权容器，按下文准备数据库、集群密钥和站点配置，使用容器手册里的启动命令。使用 systemd 时，按下文安装到 `/opt/edge-api`。两种方式共用相同的配置字段和数据库迁移流程。
+
+## systemd 安装
 
 在仓库根目录构建。需要 Linux、Go 1.27.5、Python 3.11+、Node.js 22.12+、npm 和 GNU Make。发布包包含 API、两个网站、建表文件、配置样例、密钥脚本、systemd 单元、HAProxy 配置和本手册。节点使用 `make node-bundle` 单独发布，包内包含管理进程、三个工作进程、五个 systemd 单元和[按模块安装说明](edge-node.README.md)。节点本版必须和 EdgeAPI 配套升级。
 
@@ -155,6 +159,7 @@ systemd-analyze verify /etc/systemd/system/edge-api.service
 systemctl daemon-reload
 systemctl enable --now edge-api.service
 systemctl status edge-api.service
+runuser -u edge-api -- /opt/edge-api/current/edge-api ready --config /etc/edge-api/server.json
 ~~~
 
 滚动升级使用包内 `upgrade.sh`。它会把新版本解压到独立目录，验证包内清单，原子切换符号链接，重启服务，并可用 `/readyz` 验证。仅在切换后发生启动失败、就绪超时或服务失活时回退。提供就绪地址时，脚本最多尝试十次，仅接受 HTTP 200。务必让探测域名在升级主机上直接解析到本机副本，避免入口把请求转发给其他健康实例。升级前仍需按下方步骤摘除入口、确认另一副本可用，并核对数据库迁移兼容性。

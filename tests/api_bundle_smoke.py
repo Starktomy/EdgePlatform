@@ -30,6 +30,9 @@ def unpack(work):
     assert expected == {line[66:] for line in (release / 'SHA256SUMS').read_text().splitlines()}
     subprocess.run(['sha256sum', '--quiet', '-c', 'SHA256SUMS'], cwd=release, check=True)
     assert (release / 'schema.sql').read_bytes() == (ROOT / 'db/schema.sql').read_bytes()
+    for name in ['compose.yaml', 'README.md']:
+        relative = Path('docker/edge-api') / name
+        assert (release / relative).read_bytes() == (ROOT / 'deploy' / relative).read_bytes()
     return release
 
 
