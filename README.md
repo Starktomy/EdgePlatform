@@ -4,6 +4,8 @@ EdgePlatform 统一管理代理、CDN 和运营网络。客户通过 EdgePortal 
 
 **部署入口** · [EdgeAPI systemd](deploy/README.md) · [EdgeAPI Docker Compose](deploy/docker/edge-api/README.md) · [EdgeNode 安装与升级](deploy/edge-node.README.md) · [开发与测试](docs/development.md)
 
+**上线前检查** · [安全审查、验证范围和升级清单](docs/security-review-2026-12-29.md)。当前版本要求数据库迁移 `019`。CDN 仅接受符合地址策略的固定公网源站，升级前请核对节点许可表及历史站点配置。
+
 ## 生产拓扑
 
 ```mermaid
