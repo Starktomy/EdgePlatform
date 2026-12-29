@@ -6,6 +6,9 @@ type Handler string
 // MaxForwardAccounts bounds one local forward-proxy snapshot.
 const MaxForwardAccounts = 4096
 
+// MaxProxyPolicySources bounds signed source prefixes on the compiler and worker.
+const MaxProxyPolicySources = 256
+
 const (
 	SingBox Handler = "singbox"
 	Forward Handler = "forward"

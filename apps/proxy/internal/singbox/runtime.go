@@ -38,6 +38,10 @@ type activeUser struct {
 	signature string
 }
 
+func (a activeUser) same(b activeUser) bool {
+	return a.signature == b.signature && a.user.Policy.Equal(b.user.Policy)
+}
+
 type Runtime struct {
 	mu      sync.Mutex
 	box     *box.Box
@@ -235,7 +239,7 @@ func (r *Runtime) refreshLocked(now time.Time) {
 		return
 	}
 	for key := range r.active {
-		if next, ok := desired[key]; !ok || r.active[key].signature != next.signature {
+		if next, ok := desired[key]; !ok || !r.active[key].same(next) {
 			r.tracker.CloseUser(key)
 		}
 	}
@@ -395,7 +399,7 @@ func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Ch
 		}
 		changes := r.diffChanges(desired)
 		for key := range r.active {
-			if next, ok := desired[key]; !ok || r.active[key].signature != next.signature {
+			if next, ok := desired[key]; !ok || !r.active[key].same(next) {
 				r.tracker.CloseUser(key)
 			}
 		}
@@ -474,7 +478,7 @@ func (r *Runtime) diffChanges(desired map[string]activeUser) []Change {
 	for _, key := range keys {
 		old := r.active[key]
 		now, ok := desired[key]
-		if ok && old.signature == now.signature {
+		if ok && old.same(now) {
 			continue
 		}
 		closed := 0

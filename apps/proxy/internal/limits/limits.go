@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
@@ -25,6 +26,11 @@ type Policy struct {
 	MaxDevices     uint32
 	RateBPS        uint64
 	Sources        []netip.Prefix
+}
+
+func (p Policy) Equal(other Policy) bool {
+	return p.MaxConnections == other.MaxConnections && p.MaxDevices == other.MaxDevices &&
+		p.RateBPS == other.RateBPS && slices.Equal(p.Sources, other.Sources)
 }
 
 func (p Policy) AllowSource(source netip.Addr) bool {

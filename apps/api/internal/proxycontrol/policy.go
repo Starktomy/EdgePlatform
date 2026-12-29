@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	access "edge.local/platform/contracts/gen/access/v1"
+	"edge.local/platform/contracts/policy"
 )
 
 // LoadPoliciesTx reads the exact administrative policy rows referenced by a
@@ -61,7 +62,7 @@ func LoadPoliciesTx(ctx context.Context, tx *sql.Tx, ids [][]byte) (map[[16]byte
 			return nil, ErrInvalid
 		}
 		var sources []string
-		if json.Unmarshal([]byte(sourcesRaw), &sources) != nil || len(sources) > 4096 {
+		if json.Unmarshal([]byte(sourcesRaw), &sources) != nil || sources == nil || len(sources) > policy.MaxProxyPolicySources {
 			return nil, ErrInvalid
 		}
 		normalized := make([]string, 0, len(sources))

@@ -150,8 +150,8 @@ func TestForwardConnectionAndDeviceLimits(t *testing.T) {
 	t.Run("connection limit", func(t *testing.T) {
 		f := newFixture(t, origin.Listener.Addr().String())
 		policyID := id()
-		writeWorkerSettings(t, f.dir, policyDocument(policyID, policyRecord{MaxConnections: 1, MaxDevices: 1}))
 		plan := f.plan(1, 1, hash(t, "limited"))
+		plan.Access.Upsert[0].AccessPolicy = &access.AccessPolicy{MaxConnections: 1, MaxDevices: 1}
 		plan.Access.Upsert[0].AccessPolicyId = policyID
 		w := f.open()
 		result, err := w.Execute(context.Background(), f.request(plan))
@@ -175,8 +175,8 @@ func TestForwardConnectionAndDeviceLimits(t *testing.T) {
 	t.Run("device limit", func(t *testing.T) {
 		f := newFixture(t, origin.Listener.Addr().String())
 		policyID := id()
-		writeWorkerSettings(t, f.dir, policyDocument(policyID, policyRecord{MaxConnections: 2, MaxDevices: 1}))
 		plan := f.plan(1, 1, hash(t, "device"))
+		plan.Access.Upsert[0].AccessPolicy = &access.AccessPolicy{MaxConnections: 2, MaxDevices: 1}
 		plan.Access.Upsert[0].AccessPolicyId = policyID
 		w := f.open()
 		_, err := w.Execute(context.Background(), f.request(plan))
@@ -212,6 +212,36 @@ func TestForwardConnectionAndDeviceLimits(t *testing.T) {
 	})
 }
 
+func TestPolicyUpdateClosesExistingForwardTunnels(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer origin.Close()
+	f := newFixture(t, origin.Listener.Addr().String())
+	policyID := id()
+	writeWorkerSettings(t, f.dir, policyDocument(policyID, policyRecord{}))
+	w := f.open()
+	verifier := hash(t, "policy-update")
+	plan := f.plan(1, 1, verifier)
+	binding := plan.Access.Upsert[0]
+	binding.AccessPolicyId = policyID
+	if result, err := w.Execute(t.Context(), f.request(plan)); err == nil && result.State == control.ResultState_VERIFIED {
+		t.Fatal("local policy accepted without a signed definition")
+	}
+	binding.AccessPolicy = &access.AccessPolicy{MaxConnections: 2}
+	result, err := w.Execute(t.Context(), f.request(plan))
+	if err != nil || result.State != control.ResultState_VERIFIED {
+		t.Fatalf("initial apply: %v %v", result, err)
+	}
+	tunnel := f.requestHTTP("CONNECT", f.target, "policy-update", http.StatusOK)
+	defer tunnel.Close()
+	plan.Access.Revision++
+	binding.AccessPolicy.Sources = []string{"192.0.2.0/24"}
+	result, err = w.Execute(t.Context(), f.request(plan))
+	if err != nil || result.State != control.ResultState_VERIFIED || len(result.Access.Changed) != 1 || result.Access.Changed[0].ClosedConnections != 1 {
+		t.Fatalf("updated policy did not evict old tunnel: %v %v", result, err)
+	}
+	waitActive(t, w, hex.EncodeToString(f.principal), 0)
+}
+
 func TestForwardConnectionRateLimit(t *testing.T) {
 	payload := bytes.Repeat([]byte{'r'}, 32<<10)
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -220,8 +250,8 @@ func TestForwardConnectionRateLimit(t *testing.T) {
 	defer origin.Close()
 	f := newFixture(t, origin.Listener.Addr().String())
 	policyID := id()
-	writeWorkerSettings(t, f.dir, policyDocument(policyID, policyRecord{MaxConnections: 1, MaxDevices: 1, RateBPS: 160000}))
 	plan := f.plan(1, 1, hash(t, "paced"))
+	plan.Access.Upsert[0].AccessPolicy = &access.AccessPolicy{MaxConnections: 1, MaxDevices: 1, RateBps: 160000}
 	plan.Access.Upsert[0].AccessPolicyId = policyID
 	w := f.open()
 	_, err := w.Execute(context.Background(), f.request(plan))

@@ -11,6 +11,7 @@ import (
 
 	"edge.local/platform/apps/proxy/internal/limits"
 	access "edge.local/platform/contracts/gen/access/v1"
+	contract "edge.local/platform/contracts/policy"
 )
 
 const (
@@ -37,14 +38,11 @@ func (s egressSource) forTarget(target netip.Addr) (netip.Addr, bool) {
 }
 
 type settings struct {
-	policies map[[16]byte]limits.Policy
-	egress   map[[16]byte]egressSource
+	egress map[[16]byte]egressSource
 }
 
-// settingsDocument is the operator-owned proxy.json mirror. Policy ids match
-// Binding.AccessPolicyId and egress ids match ProxyPlan.EgressPolicyRef; an
-// advertised id without a local entry is rejected rather than silently
-// dropping a commercial or source-address restriction.
+// Local configuration supplies interface addresses only. The legacy
+// policies field remains readable during upgrades but never grants access.
 type settingsDocument struct {
 	Version  uint32                  `json:"version"`
 	Policies map[string]policyRecord `json:"policies"`
@@ -66,7 +64,7 @@ type egressRecord struct {
 func loadSettings(dir string) (*settings, error) {
 	raw, err := readPrivate(dir, settingsFile)
 	if errors.Is(err, os.ErrNotExist) {
-		return &settings{policies: make(map[[16]byte]limits.Policy), egress: make(map[[16]byte]egressSource)}, nil
+		return &settings{egress: make(map[[16]byte]egressSource)}, nil
 	}
 	if err != nil || len(raw) == 0 || len(raw) > maxSettingsFileSize {
 		return nil, errInvalid
@@ -78,22 +76,7 @@ func loadSettings(dir string) (*settings, error) {
 		len(document.Policies) > maxSettingsEntries || len(document.Egress) > maxSettingsEntries {
 		return nil, errInvalid
 	}
-	out := &settings{policies: make(map[[16]byte]limits.Policy, len(document.Policies)), egress: make(map[[16]byte]egressSource, len(document.Egress))}
-	for rawID, record := range document.Policies {
-		id, ok := settingsID(rawID)
-		if !ok || id == ([16]byte{}) {
-			return nil, errInvalid
-		}
-		policy := limits.Policy{MaxConnections: record.MaxConnections, MaxDevices: record.MaxDevices, RateBPS: record.RateBPS}
-		for _, rawPrefix := range record.Sources {
-			prefix, err := netip.ParsePrefix(rawPrefix)
-			if err != nil || !prefix.IsValid() {
-				return nil, errInvalid
-			}
-			policy.Sources = append(policy.Sources, prefix.Masked())
-		}
-		out.policies[id] = policy
-	}
+	out := &settings{egress: make(map[[16]byte]egressSource, len(document.Egress))}
 	for rawID, record := range document.Egress {
 		id, ok := settingsID(rawID)
 		if !ok || id == ([16]byte{}) {
@@ -149,32 +132,21 @@ func configuredSource(raw string, ipv4 bool) (netip.Addr, error) {
 	return addr, nil
 }
 
-func (s *settings) policyFor(id [16]byte) (limits.Policy, error) {
-	if id == ([16]byte{}) {
-		return limits.Policy{}, nil
-	}
-	if s == nil {
-		return limits.Policy{}, errInvalid
-	}
-	policy, ok := s.policies[id]
-	if !ok {
-		return limits.Policy{}, errInvalid
-	}
-	return policy, nil
-}
-
 func signedPolicies(bindings []*access.Binding) (map[[16]byte]limits.Policy, error) {
 	out := make(map[[16]byte]limits.Policy)
 	for _, binding := range bindings {
-		if binding == nil || binding.AccessPolicy == nil {
+		if binding == nil {
+			return nil, errInvalid
+		}
+		if len(binding.AccessPolicyId) == 0 && binding.AccessPolicy == nil {
 			continue
 		}
-		if len(binding.AccessPolicyId) != 16 {
+		if len(binding.AccessPolicyId) != 16 || binding.AccessPolicy == nil {
 			return nil, errInvalid
 		}
 		raw := binding.AccessPolicy
 		policy := limits.Policy{MaxConnections: raw.MaxConnections, MaxDevices: raw.MaxDevices, RateBPS: raw.RateBps}
-		if len(raw.Sources) > 256 {
+		if len(raw.Sources) > contract.MaxProxyPolicySources {
 			return nil, errInvalid
 		}
 		for _, source := range raw.Sources {
@@ -189,25 +161,12 @@ func signedPolicies(bindings []*access.Binding) (map[[16]byte]limits.Policy, err
 		if key == ([16]byte{}) {
 			return nil, errInvalid
 		}
-		if prior, exists := out[key]; exists && !samePolicy(prior, policy) {
+		if prior, exists := out[key]; exists && !prior.Equal(policy) {
 			return nil, errInvalid
 		}
 		out[key] = policy
 	}
 	return out, nil
-}
-
-func samePolicy(a, b limits.Policy) bool {
-	if a.MaxConnections != b.MaxConnections || a.MaxDevices != b.MaxDevices || a.RateBPS != b.RateBPS ||
-		len(a.Sources) != len(b.Sources) {
-		return false
-	}
-	for index := range a.Sources {
-		if a.Sources[index] != b.Sources[index] {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *settings) egressFor(ref []byte, target netip.Addr) (netip.Addr, error) {

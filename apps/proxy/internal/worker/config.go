@@ -126,13 +126,7 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		}
 		for index := range cfg.Users {
 			policyID := cfg.Users[index].PolicyID
-			policy, ok := embeddedPolicies[policyID]
-			if !ok {
-				policy, err = w.settings.policyFor(policyID)
-				if err != nil {
-					return nil, errInvalid
-				}
-			}
+			policy := embeddedPolicies[policyID]
 			cfg.Users[index].Policy = policy
 		}
 		cfg.Connections = w.limitTable
@@ -241,13 +235,7 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		}
 		var policyID [16]byte
 		copy(policyID[:], b.AccessPolicyId)
-		policy, ok := embeddedPolicies[policyID]
-		if !ok {
-			policy, err = w.settings.policyFor(policyID)
-			if err != nil {
-				return nil, errInvalid
-			}
-		}
+		policy := embeddedPolicies[policyID]
 		u := &account{user: login.Username, principal: hex.EncodeToString(b.PrincipalId),
 			credential: b.CredentialId, generation: b.Generation, verifier: verifier,
 			policyID: policyID, policy: policy,
