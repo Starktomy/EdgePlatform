@@ -48,9 +48,9 @@ func (s *Service) nextSingboxRelease(ctx context.Context, c *session) (*pb.Instr
 		var refresh, retry bool
 		var verified sql.NullBool
 		err = tx.QueryRowContext(ctx, `SELECT instruction,cert_digest,first_epoch,last_dispatch_epoch,
- verified,expires_at<=UTC_TIMESTAMP(6)+INTERVAL 30 SECOND,
+ verified,expires_at<=UTC_TIMESTAMP(6)+INTERVAL ? SECOND,
  COALESCE(received_at<=UTC_TIMESTAMP(6)-INTERVAL 5 SECOND,FALSE)
- FROM singbox_releases WHERE machine_id=? AND revision=? FOR UPDATE`, c.machine, revision).
+ FROM singbox_releases WHERE machine_id=? AND revision=? FOR UPDATE`, min(ttl/3, 30), c.machine, revision).
 			Scan(&encoded, &recipient, &first, &last, &verified, &refresh, &retry)
 		if errors.Is(err, sql.ErrNoRows) {
 			if err := provision.PrepareAssignmentTx(ctx, tx, c.machine, c.org, revision); err != nil {

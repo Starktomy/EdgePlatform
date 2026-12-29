@@ -111,7 +111,7 @@ func TestSingboxPublishDispatchReceiptAndSubscriptionReadiness(t *testing.T) {
 	must(t, err)
 	_, err = prov.GrantRight(f.ctx, data.staff, data.entitlement, "grant-create", provision.GrantRightInput{GroupID: group.ID})
 	must(t, err)
-	status, err := prov.PublishRelease(f.ctx, data.staff, hex.EncodeToString(f.machine), "release-create", provision.ReleaseInput{ExpiresInSeconds: 120})
+	status, err := prov.PublishRelease(f.ctx, data.staff, hex.EncodeToString(f.machine), "release-create", provision.ReleaseInput{ExpiresInSeconds: 15})
 	must(t, err)
 	if status.Revision != "1" || status.State != "pending" {
 		t.Fatalf("status = %+v", status)
@@ -180,6 +180,17 @@ func TestSingboxPublishDispatchReceiptAndSubscriptionReadiness(t *testing.T) {
 	if dup.GetReceiptAck().GetDisposition() != pb.Disposition_DUPLICATE {
 		t.Fatalf("duplicate disposition = %v", dup.GetReceiptAck().GetDisposition())
 	}
+
+	// A fresh minimum-TTL release must survive the immediate poll after
+	// acknowledgement. Its renewal window is five seconds.
+	for range 2 {
+		next, err := svc.nextSingboxRelease(f.ctx, c)
+		must(t, err)
+		if next != nil {
+			t.Fatal("fresh 15-second lease renewed immediately")
+		}
+	}
+	f.count(1, "SELECT COUNT(*) FROM singbox_releases WHERE machine_id=?", f.machine)
 
 	// A failed next release keeps old active revision but clears readiness.
 	status, err = prov.PublishRelease(f.ctx, data.staff, hex.EncodeToString(f.machine), "release-2", provision.ReleaseInput{ExpiresInSeconds: 120})
