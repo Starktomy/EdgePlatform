@@ -72,6 +72,20 @@ try {
   const section = (page, name) => page.getByRole('region', { name, exact: true })
   const customerOrders = section(customer, '订单记录')
   await customerOrders.getByText(order).waitFor()
+  // Present an unresolved provider receipt for one refresh, then resume the
+  // real sandbox order. The portal must not invite a second checkout.
+  await customer.route('**/organizations/*/orders', async route => {
+    const response = await route.fetch()
+    const json = await response.json()
+    assert.equal(json.items[0].payment_pending, false)
+    json.items[0].payment_pending = true
+    await route.fulfill({ response, json })
+  }, { times: 1 })
+  await click(customerOrders, '刷新订单')
+  await customerOrders.getByText('等待支付确认').waitFor()
+  await customerOrders.getByText('请勿重复付款').waitFor()
+  assert.equal(await customerOrders.getByRole('button', { name: '去支付' }).count(), 0)
+  await click(customerOrders, '刷新订单')
   await click(customer, '去支付')
   await customer.getByRole('dialog').getByText(order).waitFor()
   await click(customer, '取消')

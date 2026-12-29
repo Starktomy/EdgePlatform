@@ -224,9 +224,17 @@ func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
 		t.Fatalf("hosted checkout = %+v, %v", attempt, err)
 	}
 	amount, _ := strconv.ParseInt(quote.AmountMinor, 10, 64)
+	if order, err := svc.Detail(ctx, user, org, orderID); err != nil || order.PaymentPending {
+		t.Fatalf("unexpired checkout should still be resumable: %+v %v", order, err)
+	}
 	exec("UPDATE payment_attempts SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR")
-	if _, err = svc.StartHostedCheckout(ctx, user, org, orderID, channelID, "replacement", false); !errors.Is(err, ErrExpired) || sessionRequests.Load() != 1 {
-		t.Fatalf("second hosted checkout for unresolved attempt: %v", err)
+	if order, err := svc.Detail(ctx, user, org, orderID); err != nil || !order.PaymentPending {
+		t.Fatalf("unresolved provider attempt: %+v %v", order, err)
+	}
+	for _, key := range []string{"stripe-checkout", "replacement"} {
+		if _, err = svc.StartHostedCheckout(ctx, user, org, orderID, channelID, key, false); !errors.Is(err, ErrPaymentPending) || sessionRequests.Load() != 1 {
+			t.Fatalf("second hosted checkout for unresolved attempt: %v", err)
+		}
 	}
 	payload := stripeWebhookPayload("evt_db_paid_1", attempt.ID, orderID, amount)
 	now := time.Now()
@@ -240,6 +248,9 @@ func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
 	paymentID, err := svc.HandlePaymentWebhook(ctx, channelID, payload, signStripePayload(t, webhookSecret, payload, now))
 	if err != nil || !validID(paymentID) {
 		t.Fatalf("book payment = %q, %v", paymentID, err)
+	}
+	if order, err := svc.Detail(ctx, user, org, orderID); err != nil || order.PaymentPending || order.State != "paid" {
+		t.Fatalf("settled provider attempt: %+v %v", order, err)
 	}
 	replayed, err := svc.HandlePaymentWebhook(ctx, channelID, payload, signStripePayload(t, webhookSecret, payload, now))
 	if err != nil || replayed != paymentID {
@@ -499,6 +510,9 @@ func runAutoRenewal(t *testing.T, scenario string) {
 		if err = db.QueryRowContext(ctx, `SELECT LOWER(HEX(o.id)) FROM orders o JOIN renewal_mandates rm ON rm.id=o.renewal_mandate_id
  WHERE o.state='pending' AND rm.next_due_at=o.renewal_due_at AND rm.retry_at>UTC_TIMESTAMP(6)`).Scan(&autoID); err != nil {
 			t.Fatal(err)
+		}
+		if order, err := svc.Detail(ctx, user, org, autoID); err != nil || !order.PaymentPending {
+			t.Fatalf("automatic renewal must not invite manual checkout: %+v %v", order, err)
 		}
 		if _, err := svc.StartCheckout(ctx, user, org, autoID, channel.ID, newID()); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("hosted checkout on an automatic order: %v", err)

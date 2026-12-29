@@ -161,11 +161,17 @@ func (s *Service) place(ctx context.Context, userID, orgID, key, quoteID string,
 	return id, nil
 }
 
-const selectOrders = `SELECT LOWER(HEX(id)),state,currency,amount_minor,LOWER(HEX(project_id)) FROM orders`
+// The customer cannot open a hosted checkout for a background renewal or
+// replace a timed-out external attempt that might still be settled.
+const selectOrders = `SELECT LOWER(HEX(id)),state,currency,amount_minor,LOWER(HEX(project_id)),
+ state='pending' AND (renewal_mandate_id IS NOT NULL OR EXISTS (
+ SELECT 1 FROM payment_attempts a JOIN payment_channels ch ON ch.id=a.merchant_id
+ WHERE a.order_id=orders.id AND a.state='pending' AND ch.method='stripe'
+ AND a.expires_at<=UTC_TIMESTAMP(6))) FROM orders`
 
 func scanOrder(row interface{ Scan(...any) error }) (Order, error) {
 	var o Order
-	e := row.Scan(&o.ID, &o.State, &o.Currency, &o.AmountMinor, &o.ProjectID)
+	e := row.Scan(&o.ID, &o.State, &o.Currency, &o.AmountMinor, &o.ProjectID, &o.PaymentPending)
 	if errors.Is(e, sql.ErrNoRows) {
 		return Order{}, ErrNotFound
 	}

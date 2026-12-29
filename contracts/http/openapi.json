@@ -17415,6 +17415,10 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "payment_pending": {
+            "type": "boolean",
+            "description": "An automatic renewal or an unresolved external payment is awaiting confirmation. Do not start another checkout."
+          },
           "id": {
             "type": "string",
             "pattern": "^[a-f0-9]{32}$"
@@ -17443,6 +17447,7 @@
           "state",
           "currency",
           "amount_minor",
+          "payment_pending",
           "project_id"
         ]
       },

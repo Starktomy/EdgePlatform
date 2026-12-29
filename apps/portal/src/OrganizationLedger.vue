@@ -81,7 +81,7 @@ onScopeDispose(() => {
 defineExpose({ refreshOrders: orders.refresh })
 
 function confirm(order: Order) {
-  if (order.state !== 'pending' || paying.value || !methods.items.length) return
+  if (order.state !== 'pending' || order.payment_pending || paying.value || !methods.items.length) return
   selected.value = order
   selectedMethod.value = sandbox.value ?? methods.items[0]
   dialog.value?.showModal()
@@ -127,21 +127,21 @@ async function checkout() {
       return
     }
     if (attempt.state !== 'succeeded') {
-      notice.value = '尚未收到模拟付款成功回执，请刷新订单核对状态。'
+      notice.value = '尚未收到付款成功回执，请刷新订单核对状态。'
       return
     }
-    notice.value = '模拟付款成功，正在生成合同和项目权益…'
+    notice.value = '付款成功，正在生成合同和项目权益…'
     while (true) {
       signal.throwIfAborted()
       const detail = await request<Order>(path, { signal })
       signal.throwIfAborted()
       orders.items = orders.items.map(item => item.id === detail.id ? detail : item)
       if (detail.state === 'completed') {
-        notice.value = '模拟付款成功，订单已完成。正向代理权益可用于创建本机代理账号。'
+        notice.value = '付款成功，订单已完成。请查看合同和项目权益。'
         break
       }
       if (!['paid', 'fulfilling', 'pending'].includes(detail.state)) {
-        notice.value = '模拟付款已受理，当前订单状态为' + stateName(detail.state) + '。'
+        notice.value = '付款已受理，当前订单状态为' + stateName(detail.state) + '。'
         break
       }
       await waitForWorker(signal)
@@ -336,7 +336,8 @@ async function disableAutoRenew(contract: Contract) {
       <p v-if="error" class="error" role="alert">{{ error }}</p>
     </template>
     <template #action="{ order }" v-if="methods.items.length">
-      <button v-if="order.state === 'pending'" type="button" :disabled="!!paying" @click="confirm(order)">
+      <span v-if="order.payment_pending" class="muted">请勿重复付款</span>
+      <button v-else-if="order.state === 'pending'" type="button" :disabled="!!paying" @click="confirm(order)">
         {{ paying === order.id ? '处理中…' : '去支付' }}
       </button>
       <button v-else-if="canRefund(order)" class="quiet" type="button" :disabled="!!paying" @click="openRefund(order)">

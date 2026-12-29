@@ -27,6 +27,9 @@ func (s *server) checkout(r *request) (any, error) {
 	ctx := commerce.WithRequestID(r.Context(), r.requestID)
 	attempt, err := s.Commerce.StartHostedCheckout(ctx, r.principal.ID, r.PathValue("org"), r.PathValue("id"),
 		body.MethodID, r.Header.Get("Idempotency-Key"), s.SandboxCheckout)
+	if errors.Is(err, commerce.ErrPaymentPending) {
+		return nil, problem{409, "payment_pending", "支付结果待核对，请刷新订单或联系客服。请勿重复付款。"}
+	}
 	if errors.Is(err, commerce.ErrExpired) {
 		return nil, problem{409, "checkout_expired", "本次付款会话已过期，请重新发起"}
 	}

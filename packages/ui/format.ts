@@ -2,6 +2,7 @@ export type Order = {
   id: string
   project_id: string
   state: string
+  payment_pending: boolean
   amount_minor: string
   currency: string
 }

@@ -12,11 +12,12 @@ import (
 )
 
 var (
-	ErrInvalid  = errors.New("invalid commerce request")
-	ErrDenied   = errors.New("commerce action denied")
-	ErrConflict = errors.New("commerce request conflicts with existing state")
-	ErrNotFound = errors.New("commerce resource not found")
-	ErrExpired  = errors.New("quote or checkout expired")
+	ErrInvalid        = errors.New("invalid commerce request")
+	ErrDenied         = errors.New("commerce action denied")
+	ErrConflict       = errors.New("commerce request conflicts with existing state")
+	ErrNotFound       = errors.New("commerce resource not found")
+	ErrExpired        = errors.New("quote or checkout expired")
+	ErrPaymentPending = errors.New("payment awaiting provider confirmation")
 )
 
 type Service struct{ db *sql.DB }
@@ -84,11 +85,12 @@ type Quote struct {
 	Breakdown   []string  `json:"breakdown"`
 }
 type Order struct {
-	ID          string `json:"id"`
-	State       string `json:"state"`
-	Currency    string `json:"currency"`
-	AmountMinor string `json:"amount_minor"`
-	ProjectID   string `json:"project_id"`
+	ID             string `json:"id"`
+	State          string `json:"state"`
+	PaymentPending bool   `json:"payment_pending"`
+	Currency       string `json:"currency"`
+	AmountMinor    string `json:"amount_minor"`
+	ProjectID      string `json:"project_id"`
 }
 
 func newID() string {

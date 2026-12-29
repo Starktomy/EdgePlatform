@@ -177,6 +177,9 @@ func (s *Service) StartCheckout(ctx context.Context, userID, orgID, orderID, met
 	if err != nil {
 		return Attempt{}, err
 	}
+	if order.PaymentPending {
+		return Attempt{}, ErrPaymentPending
+	}
 	if _, err := paymentAmount(order.AmountMinor); err != nil || order.Currency != "CNY" {
 		return Attempt{}, ErrConflict
 	}
@@ -193,6 +196,9 @@ func (s *Service) StartCheckout(ctx context.Context, userID, orgID, orderID, met
 		}
 		if a.State == "succeeded" {
 			return a, nil
+		}
+		if expired && a.Provider == "stripe" && a.State == "pending" {
+			return Attempt{}, ErrPaymentPending
 		}
 		if expired {
 			return Attempt{}, ErrExpired
@@ -256,8 +262,8 @@ func ensurePendingAttempt(ctx context.Context, tx *sql.Tx, a *Attempt) error {
 	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(merchant_id)),state,request_key,expires_at<=UTC_TIMESTAMP(6) FROM payment_attempts
  WHERE order_id=UNHEX(?) AND state<>'failed' LIMIT 1 FOR UPDATE`, a.OrderID).Scan(&a.ID, &methodID, &a.State, &key, &expired)
 	if err == nil {
-		if expired && a.Provider == "stripe" {
-			return ErrExpired
+		if expired && a.Provider == "stripe" && methodID == a.MethodID {
+			return ErrPaymentPending
 		}
 		if a.State != "pending" || a.MethodID != methodID || !bytes.Equal(key, a.merchantKey()) {
 			return ErrConflict

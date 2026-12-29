@@ -24,7 +24,7 @@ defineProps<{ list: Collection<Order>; projectNames?: Record<string, string> }>(
             <code v-else>{{ order.project_id }}</code>
           </td>
           <td data-label="金额"><b>{{ money(order.amount_minor, order.currency) }}</b></td>
-          <td data-label="状态"><span class="tag" :class="order.state">{{ stateName(order.state) }}</span></td>
+          <td data-label="状态"><span class="tag" :class="order.state">{{ order.payment_pending ? '等待支付确认' : stateName(order.state) }}</span></td>
           <td v-if="$slots.action" data-label="操作"><slot name="action" :order/></td>
         </tr>
       </tbody>
