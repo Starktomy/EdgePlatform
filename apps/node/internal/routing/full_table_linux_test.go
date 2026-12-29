@@ -67,7 +67,7 @@ func TestIsolatedFullTableRIBAndFIB(t *testing.T) {
 			t.Fatalf("%s: %v %s", args[0], runErr, output)
 		}
 	}
-	remote := start("unshare", "--net", "sleep", "90")
+	remote := start("unshare", "--net", "sleep", "infinity")
 	pid := strconv.Itoa(remote.Process.Pid)
 	remoteNet := []string{"nsenter", "--target", pid, "--net"}
 	for deadline := time.Now().Add(3 * time.Second); ; {

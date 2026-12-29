@@ -104,16 +104,19 @@ func (KernelWireGuard) Remove(name string) error {
 func (KernelWireGuard) ObserveFIB() (FIBObservation, error) {
 	var observation FIBObservation
 	for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
-		routes, err := netlink.RouteListFiltered(family,
-			&netlink.Route{Protocol: netlink.RouteProtocol(unix.RTPROT_BIRD)}, netlink.RT_FILTER_PROTOCOL)
+		// Count as netlink streams the dump. Retaining a Route per prefix here
+		// would rebuild an entire Internet FIB on every health probe.
+		err := netlink.RouteListFilteredIter(family,
+			&netlink.Route{Protocol: netlink.RouteProtocol(unix.RTPROT_BIRD)}, netlink.RT_FILTER_PROTOCOL,
+			func(route netlink.Route) bool {
+				observation.KernelRoutes++
+				if len(route.MultiPath) > 0 {
+					observation.MultipathRoutes++
+				}
+				return true
+			})
 		if err != nil {
 			return FIBObservation{}, err
-		}
-		observation.KernelRoutes += uint64(len(routes))
-		for _, route := range routes {
-			if len(route.MultiPath) > 0 {
-				observation.MultipathRoutes++
-			}
 		}
 	}
 	return observation, nil
