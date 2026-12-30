@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	guard "edge.local/platform/apps/node/internal/security"
@@ -61,13 +62,21 @@ func helper(ctx context.Context, in guard.Input) (sec.Report, error) {
 	return r, nil
 }
 func (g *localSecurity) run(ctx context.Context) {
-	tick := time.NewTicker(10 * time.Second)
+	tick := time.NewTimer(10 * time.Second)
 	defer tick.Stop()
 	var in guard.Input
 	for ctx.Err() == nil {
 		r, err := helper(ctx, in)
 		g.mu.Lock()
 		if err == nil {
+			if r.Revision < g.last.Revision {
+				if r.Firewall == "ready" {
+					r.Firewall = "pending"
+				}
+				if r.XDP == "ready" || r.XDP == "observe" {
+					r.XDP = "pending"
+				}
+			}
 			g.last.Firewall = r.Firewall
 			g.last.Journal = r.Journal
 			g.last.XDP = r.XDP
@@ -86,6 +95,7 @@ func (g *localSecurity) run(ctx context.Context) {
 			g.last.Events = nil
 		}
 		g.mu.Unlock()
+		tick.Reset(10 * time.Second)
 		select {
 		case <-ctx.Done():
 			return
@@ -94,6 +104,25 @@ func (g *localSecurity) run(ctx context.Context) {
 		case in = <-g.next:
 		}
 	}
+}
+
+// Never follow a link, block on a FIFO or trust the size advertised by a
+// worker-controlled file before opening its descriptor.
+func filterFile(dir, name string, maxBytes int64) ([]byte, time.Time) {
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, time.Time{}
+	}
+	defer f.Close()
+	m, err := f.Stat()
+	if err != nil || !m.Mode().IsRegular() || m.Mode().Perm() != 0600 || m.Size() > maxBytes || int(m.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+		return nil, time.Time{}
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || int64(len(b)) > maxBytes {
+		return nil, time.Time{}
+	}
+	return b, m.ModTime()
 }
 
 // A worker acknowledges after loading the atomic file. An old, absent or
@@ -114,15 +143,15 @@ func publishFilter(dir, service string, p sec.Plan) string {
 		return "error"
 	}
 	defer f.Close()
-	if previous, _ := os.ReadFile(filepath.Join(dir, sec.File)); !bytes.Equal(previous, raw) {
+	if previous, _ := filterFile(dir, sec.File, 65536); !bytes.Equal(previous, raw) {
 		if atomicWrite(f, sec.File, raw) != nil {
 			return "error"
 		}
 	}
-	if ack, err := os.ReadFile(filepath.Join(dir, sec.Ack)); err == nil && string(ack) == doc.Acknowledgement() {
-		if fi, err := os.Stat(filepath.Join(dir, sec.Ack)); err == nil && time.Since(fi.ModTime()) < 45*time.Second {
-			return "ready"
-		}
+	ack, mtime := filterFile(dir, sec.Ack, 128)
+	age := time.Since(mtime)
+	if string(ack) == doc.Acknowledgement() && age >= 0 && age < 45*time.Second {
+		return "ready"
 	}
 	return "pending"
 }
@@ -152,6 +181,14 @@ func (g *localSecurity) sync(ctx context.Context, client pb.MachineControlClient
 				proxy := publishFilter(g.proxy, "proxy", p)
 				if p.Revision == r.Revision || atomicWrite(g.dir, "security.revision", []byte(strconv.FormatUint(p.Revision, 10))) == nil {
 					g.mu.Lock()
+					if p.Revision != g.last.Revision {
+						if g.last.Firewall == "ready" {
+							g.last.Firewall = "pending"
+						}
+						if g.last.XDP == "ready" || g.last.XDP == "observe" {
+							g.last.XDP = "pending"
+						}
+					}
 					g.last.CDN = cdn
 					g.last.Proxy = proxy
 					g.last.Revision = p.Revision
