@@ -13,6 +13,7 @@ import (
 
 	"edge.local/platform/apps/node/internal/agent"
 	"edge.local/platform/apps/node/internal/security"
+	"golang.org/x/sys/unix"
 )
 
 func command(ctx context.Context, args []string) error {
@@ -70,6 +71,7 @@ func command(ctx context.Context, args []string) error {
 }
 
 func main() {
+	_ = unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := command(ctx, os.Args[1:]); err != nil && !errors.Is(err, context.Canceled) {

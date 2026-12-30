@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"syscall"
 
 	pb "edge.local/platform/contracts/gen/control/v1"
+	"golang.org/x/sys/unix"
 )
 
 type application struct {
@@ -157,18 +159,54 @@ func (s *store) save() error {
 }
 
 func atomicWrite(dir *os.File, name string, data []byte) error {
-	tmp, err := os.CreateTemp(dir.Name(), ".tmp-*")
-	if err != nil {
+	if dir == nil || name == "" || strings.Contains(name, "/") || name == "." || name == ".." {
 		return errWrite
 	}
-	defer os.Remove(tmp.Name())
-	if _, err = tmp.Write(data); err == nil {
+	dirFD := int(dir.Fd())
+	var tmpName string
+	var fd int = -1
+	for range 16 {
+		candidate := ".tmp-" + hex.EncodeToString(random(8))
+		f, err := unix.Openat(dirFD, candidate, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+		if err == nil {
+			tmpName = candidate
+			fd = f
+			break
+		}
+		if !errors.Is(err, unix.EEXIST) {
+			return errWrite
+		}
+	}
+	if fd < 0 {
+		return errWrite
+	}
+	tmp := os.NewFile(uintptr(fd), tmpName)
+	defer func() {
+		if tmpName != "" {
+			_ = unix.Unlinkat(dirFD, tmpName, 0)
+		}
+	}()
+	written := 0
+	var err error
+	for written < len(data) {
+		n, wErr := tmp.Write(data[written:])
+		written += n
+		if wErr != nil {
+			err = wErr
+			break
+		}
+	}
+	if err == nil {
 		err = tmp.Sync()
 	}
 	if closeErr := tmp.Close(); err != nil || closeErr != nil {
 		return errWrite
 	}
-	if os.Rename(tmp.Name(), filepath.Join(dir.Name(), name)) != nil || dir.Sync() != nil {
+	if unix.Renameat(dirFD, tmpName, dirFD, name) != nil {
+		return errWrite
+	}
+	tmpName = ""
+	if dir.Sync() != nil {
 		return errWrite
 	}
 	return nil

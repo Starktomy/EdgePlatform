@@ -4,6 +4,7 @@
 package sysinfo
 
 import (
+	"bufio"
 	"io"
 	"math"
 	"os"
@@ -132,12 +133,14 @@ func hostname() string {
 }
 
 func cpuModel() string {
-	data, err := readProc("/proc/cpuinfo")
+	f, err := os.Open("/proc/cpuinfo")
 	if err != nil {
 		return "unknown"
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		key, value, ok := strings.Cut(line, ":")
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		key, value, ok := strings.Cut(scanner.Text(), ":")
 		if !ok {
 			continue
 		}
@@ -217,11 +220,19 @@ func parseLoadAverage(data string) (one, five, fifteen uint32) {
 }
 
 func cpuStat() (cpuTimes, bool) {
-	data, err := readProc("/proc/stat")
+	f, err := os.Open("/proc/stat")
 	if err != nil {
 		return cpuTimes{}, false
 	}
-	return parseCPUStat(string(data))
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "cpu ") {
+			return parseCPUStat(line)
+		}
+	}
+	return cpuTimes{}, false
 }
 
 func parseCPUStat(data string) (cpuTimes, bool) {

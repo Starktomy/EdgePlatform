@@ -62,22 +62,6 @@ func RunWithModules(ctx context.Context, dir, proxyDir, cdnDir, routingDir strin
 		if err := prepareWorker(cdnDir); err != nil {
 			return err
 		}
-		info, err := os.Stat(cdnDir)
-		if err != nil {
-			return err
-		}
-		for _, other := range []string{dir, proxyDir} {
-			if other == "" {
-				continue
-			}
-			otherInfo, err := os.Stat(other)
-			if err != nil {
-				return err
-			}
-			if os.SameFile(info, otherInfo) {
-				return errors.New("workers need separate state directories")
-			}
-		}
 		s.cdnDir = cdnDir
 	}
 	if routingDir == "" && s.Routing != nil {
@@ -88,6 +72,26 @@ func RunWithModules(ctx context.Context, dir, proxyDir, cdnDir, routingDir strin
 			return err
 		}
 		s.routingDir = routingDir
+	}
+	// Pairwise-check that all configured state directories are distinct.
+	configuredDirs := make([]string, 0, 4)
+	for _, candidate := range []string{dir, proxyDir, cdnDir, routingDir} {
+		if candidate != "" {
+			configuredDirs = append(configuredDirs, candidate)
+		}
+	}
+	dirInfos := make([]os.FileInfo, len(configuredDirs))
+	for i, d := range configuredDirs {
+		info, err := os.Stat(d)
+		if err != nil {
+			return err
+		}
+		for j := 0; j < i; j++ {
+			if os.SameFile(info, dirInfos[j]) {
+				return errors.New("workers need separate state directories")
+			}
+		}
+		dirInfos[i] = info
 	}
 	usage, err := newUsageQueue(s.dir.Name())
 	if err != nil {
@@ -108,15 +112,16 @@ func RunWithModules(ctx context.Context, dir, proxyDir, cdnDir, routingDir strin
 	go func() { defer ingest.Done(); s.security.run(ingestCtx) }()
 	for _, worker := range []struct {
 		dir    string
+		access *accessQueue
 		broker *leaseBroker
-	}{{proxyDir, leases}, {cdnDir, nil}} {
+	}{{proxyDir, nil, leases}, {cdnDir, access, nil}} {
 		if worker.dir == "" {
 			continue
 		}
 		ingest.Add(1)
 		go func() {
 			defer ingest.Done()
-			logUsageIngest(serveUsageIngest(ingestCtx, worker.dir, usage, access, worker.broker))
+			logUsageIngest(serveUsageIngest(ingestCtx, worker.dir, usage, worker.access, worker.broker))
 		}()
 	}
 	defer func() {
@@ -259,9 +264,13 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 		s.leases.bind(client, w.Session)
 		defer s.leases.unbind(client)
 	}
+	var sessionGoroutines sync.WaitGroup
 	telemetryCtx, stopTelemetry := context.WithCancel(ctx)
-	defer stopTelemetry()
-	go s.reportTelemetry(telemetryCtx, client, boot, w.Session)
+	sessionGoroutines.Add(1)
+	go func() {
+		defer sessionGoroutines.Done()
+		s.reportTelemetry(telemetryCtx, client, boot, w.Session)
+	}()
 	uploadCtx, stopUpload := context.WithCancel(ctx)
 	var uploadDone sync.WaitGroup
 	if s.security != nil {
@@ -277,14 +286,12 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 		defer uploadDone.Done()
 		uploadAccess(uploadCtx, client, s.access)
 	}()
-	defer func() {
-		stopUpload()
-		uploadDone.Wait()
-	}()
 	// Exactly one reader; this goroutine remains the only sender and writer
 	// of persistent state. Bound the receive queue to a single control frame.
 	frames := make(chan *pb.ControlFrame, 1)
+	sessionGoroutines.Add(1)
 	go func() {
+		defer sessionGoroutines.Done()
 		defer close(frames)
 		for {
 			f, err := stream.Recv()
@@ -297,6 +304,13 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 				return
 			}
 		}
+	}()
+	defer func() {
+		cancel()
+		stopTelemetry()
+		stopUpload()
+		uploadDone.Wait()
+		sessionGoroutines.Wait()
 	}()
 	tick := time.NewTicker(time.Duration(w.HeartbeatSeconds) * time.Second)
 	defer tick.Stop()
@@ -340,7 +354,7 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 			out := <-completed
 			delete(current, out.module)
 			if out.result != nil {
-				if err := s.queueWorkerResult(out.result); err != nil {
+				if err := s.queueWorkerResult(out.result); err != nil && !errors.Is(sessionErr, errWrite) {
 					sessionErr = err
 				}
 			}

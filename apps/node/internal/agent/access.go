@@ -17,6 +17,8 @@ import (
 
 	control "edge.local/platform/contracts/gen/control/v1"
 	"edge.local/platform/contracts/wafevidence"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -236,6 +238,9 @@ func isAccessControl(value rune) bool {
 
 func (s *usageIngestServer) SubmitCDNAccess(ctx context.Context, batch *control.CDNAccessBatch) (*control.CDNAccessAck, error) {
 	_ = ctx
+	if s.access == nil {
+		return nil, status.Error(codes.PermissionDenied, "CDN access ingest disabled for this worker")
+	}
 	disposition, err := s.access.store(batch)
 	if err != nil {
 		return nil, err

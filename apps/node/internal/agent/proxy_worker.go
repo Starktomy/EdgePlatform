@@ -111,6 +111,23 @@ func installCDNCertificates(job workerJob, plain []byte) error {
 			return errWorkerPath
 		}
 	}
+	keepCerts := make(map[string]struct{}, len(manifest.GetCdn().Sites)*2)
+	for _, site := range manifest.GetCdn().Sites {
+		if len(site.SealedCertificateRef) > 0 {
+			fp := hex.EncodeToString(site.CertificateSha256)
+			keepCerts[fp+".crt"] = struct{}{}
+			keepCerts[fp+".key"] = struct{}{}
+		}
+	}
+	if entries, err := os.ReadDir(filepath.Join(job.dir, "certs")); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() {
+				if _, ok := keepCerts[e.Name()]; !ok {
+					_ = os.Remove(filepath.Join(job.dir, "certs", e.Name()))
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -121,12 +138,23 @@ func storeArtifact(dir string, handle, data []byte) error {
 	if err := prepareWorker(dir); err != nil {
 		return err
 	}
+	keep := hex.EncodeToString(handle)
 	f, err := os.OpenFile(filepath.Join(dir, "artifacts"), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return errWorkerPath
 	}
 	defer f.Close()
-	return atomicWrite(f, hex.EncodeToString(handle), data)
+	if err := atomicWrite(f, keep, data); err != nil {
+		return err
+	}
+	if entries, err := os.ReadDir(filepath.Join(dir, "artifacts")); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && e.Name() != keep {
+				_ = os.Remove(filepath.Join(dir, "artifacts", e.Name()))
+			}
+		}
+	}
+	return nil
 }
 
 // Authenticate every Unix connection before gRPC can write its HTTP/2 preface.

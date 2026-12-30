@@ -62,7 +62,7 @@ func validWorkerResult(r *pb.Result, i *pb.Instruction, epoch uint64) bool {
 	if policy.CDNTarget(i.GetDesired().GetTarget()) {
 		return policy.ValidCDNReceipt(r, i)
 	}
-	if i.GetDesired().GetTarget().GetModule() == pb.Module_ROUTING && len(r.BackboneKeys) > 0 {
+	if len(r.ProtoReflect().GetUnknown()) > 0 || (r.Active != nil && len(r.Active.ProtoReflect().GetUnknown()) > 0) {
 		return false
 	}
 	switch r.State {
@@ -71,7 +71,8 @@ func validWorkerResult(r *pb.Result, i *pb.Instruction, epoch uint64) bool {
 			(len(r.EvidenceSha256) == 0 || bytes.Equal(r.EvidenceSha256, i.Desired.ContentSha256)) &&
 			(r.Access == nil || r.Access.AccessRevision == i.Desired.Revision && bytes.Equal(r.Access.ActiveDigest, i.Desired.ContentSha256))
 	case pb.ResultState_FAILED:
-		return r.ErrorCode != "" && (r.Active == nil || proto.Equal(r.Active.Target, i.Desired.Target))
+		return r.ErrorCode != "" && len(r.ErrorCode) <= 64 &&
+			(r.Active == nil || (proto.Equal(r.Active.Target, i.Desired.Target) && r.Active.Revision > 0))
 	}
 	return false
 }

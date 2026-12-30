@@ -26,6 +26,8 @@ const (
 	usageDirName       = "usage"
 	usageQuarantine    = "quarantine"
 	maxUsageBatchBytes = 4 << 20
+	maxPendingUsage    = 4096
+	maxQuarantineUsage = 256
 )
 
 type usageQueue struct {
@@ -79,6 +81,17 @@ func (q *usageQueue) store(batch *control.UsageBatch) (control.Disposition, erro
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return control.Disposition_RETRY, err
 	}
+	if entries, listErr := os.ReadDir(q.dir); listErr == nil {
+		pendingCount := 0
+		for _, entry := range entries {
+			if !entry.IsDir() && filepath.Ext(entry.Name()) == ".batch" {
+				pendingCount++
+			}
+		}
+		if pendingCount >= maxPendingUsage {
+			return control.Disposition_RETRY, errWorkerPath
+		}
+	}
 	dir, err := os.Open(q.dir)
 	if err != nil {
 		return control.Disposition_RETRY, err
@@ -102,27 +115,51 @@ func readUsageFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-func (q *usageQueue) pending() ([]*control.UsageBatch, error) {
+func (q *usageQueue) pendingFiles() ([]string, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	entries, err := os.ReadDir(q.dir)
 	if err != nil {
 		return nil, err
 	}
-	batches := make([]*control.UsageBatch, 0)
+	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || entry.Name() == usageQuarantine || len(entry.Name()) != 32+len(".batch") || filepath.Ext(entry.Name()) != ".batch" {
 			continue
 		}
-		raw, err := readUsageFile(filepath.Join(q.dir, entry.Name()))
-		if err != nil {
-			return nil, errWorker
+		names = append(names, entry.Name())
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+func (q *usageQueue) readBatchFile(name string) (*control.UsageBatch, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	path := filepath.Join(q.dir, name)
+	raw, err := readUsageFile(path)
+	if err != nil {
+		q.quarantineName(name)
+		return nil, false
+	}
+	batch := new(control.UsageBatch)
+	if proto.Unmarshal(raw, batch) != nil || hex.EncodeToString(batch.BatchId) != name[:32] || !validUsageBatch(batch) {
+		q.quarantineName(name)
+		return nil, false
+	}
+	return batch, true
+}
+
+func (q *usageQueue) pending() ([]*control.UsageBatch, error) {
+	names, err := q.pendingFiles()
+	if err != nil {
+		return nil, err
+	}
+	batches := make([]*control.UsageBatch, 0, len(names))
+	for _, name := range names {
+		if batch, ok := q.readBatchFile(name); ok {
+			batches = append(batches, batch)
 		}
-		batch := new(control.UsageBatch)
-		if proto.Unmarshal(raw, batch) != nil || hex.EncodeToString(batch.BatchId) != entry.Name()[:32] || !validUsageBatch(batch) {
-			return nil, errWorker
-		}
-		batches = append(batches, batch)
 	}
 	sort.Slice(batches, func(i, j int) bool {
 		if batches[i].Sequence != batches[j].Sequence {
@@ -131,6 +168,16 @@ func (q *usageQueue) pending() ([]*control.UsageBatch, error) {
 		return bytes.Compare(batches[i].BatchId, batches[j].BatchId) < 0
 	})
 	return batches, nil
+}
+
+func (q *usageQueue) quarantineName(name string) {
+	qDir := filepath.Join(q.dir, usageQuarantine)
+	if entries, err := os.ReadDir(qDir); err == nil && len(entries) >= maxQuarantineUsage {
+		for _, e := range entries[:len(entries)-maxQuarantineUsage+1] {
+			_ = os.Remove(filepath.Join(qDir, e.Name()))
+		}
+	}
+	_ = os.Rename(filepath.Join(q.dir, name), filepath.Join(qDir, name))
 }
 
 func (q *usageQueue) complete(batch *control.UsageBatch, disposition control.Disposition) error {
@@ -145,19 +192,32 @@ func (q *usageQueue) complete(batch *control.UsageBatch, disposition control.Dis
 			return nil
 		}
 		return err
-	case control.Disposition_QUARANTINE:
-		return os.Rename(source, filepath.Join(q.dir, usageQuarantine, name))
+	case control.Disposition_QUARANTINE, control.Disposition_SUPERSEDED:
+		q.quarantineName(name)
+		return nil
 	default:
 		return errDisconnected
 	}
 }
 
+func nonZeroID(b []byte) bool {
+	if len(b) != 16 {
+		return false
+	}
+	for _, v := range b {
+		if v != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func validUsageBatch(batch *control.UsageBatch) bool {
-	if batch == nil || len(batch.BatchId) != 16 || len(batch.AssignmentId) != 16 ||
-		len(batch.MeterEpoch) != 16 || batch.Sequence == 0 || batch.PolicyRevision == 0 ||
+	if batch == nil || !nonZeroID(batch.BatchId) || !nonZeroID(batch.AssignmentId) ||
+		!nonZeroID(batch.MeterEpoch) || batch.Sequence == 0 || batch.PolicyRevision == 0 ||
 		batch.FromUnixMs <= 0 || batch.ToUnixMs <= batch.FromUnixMs ||
 		len(batch.Payload) == 0 || len(batch.Payload) > maxUsageBatchBytes ||
-		len(batch.PayloadSha256) != sha256.Size {
+		len(batch.PayloadSha256) != sha256.Size || len(batch.ProtoReflect().GetUnknown()) > 0 {
 		return false
 	}
 	sum := sha256.Sum256(batch.Payload)
@@ -288,18 +348,21 @@ func uploadUsage(ctx context.Context, client control.MachineControlClient, queue
 }
 
 func uploadUsageOnce(ctx context.Context, client control.MachineControlClient, queue *usageQueue) error {
-	pending, err := queue.pending()
+	names, err := queue.pendingFiles()
+	if err != nil || len(names) == 0 {
+		return err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	stream, err := client.ReportUsage(callCtx)
 	if err != nil {
 		return err
 	}
-	if len(pending) == 0 {
-		return nil
-	}
-	stream, err := client.ReportUsage(ctx)
-	if err != nil {
-		return err
-	}
-	for _, batch := range pending {
+	for _, name := range names {
+		batch, ok := queue.readBatchFile(name)
+		if !ok {
+			continue
+		}
 		if err = stream.Send(batch); err != nil {
 			if errors.Is(err, io.EOF) {
 				_, err = stream.Recv()

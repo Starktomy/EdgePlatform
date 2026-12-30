@@ -18,6 +18,7 @@ import (
 	guard "edge.local/platform/apps/node/internal/security"
 	pb "edge.local/platform/contracts/gen/control/v1"
 	sec "edge.local/platform/contracts/security"
+	"golang.org/x/sys/unix"
 )
 
 // localSecurity owns its own timer so journal ingestion and kernel
@@ -27,11 +28,12 @@ type localSecurity struct {
 	machine, cdn, proxy string
 	mu                  sync.Mutex
 	last                sec.Report
-	next                chan guard.Input
+	pending             *guard.Input
+	wake                chan struct{}
 }
 
 func (s *store) startSecurity() *localSecurity {
-	g := &localSecurity{dir: s.dir, machine: hex.EncodeToString(s.MachineID), cdn: s.cdnDir, proxy: s.proxyDir, next: make(chan guard.Input, 1)}
+	g := &localSecurity{dir: s.dir, machine: hex.EncodeToString(s.MachineID), cdn: s.cdnDir, proxy: s.proxyDir, wake: make(chan struct{}, 1)}
 	g.last = sec.Report{Version: 1, Firewall: "off", XDP: "off", Journal: "off", Proxy: "off", CDN: "off"}
 	if b, err := os.ReadFile(filepath.Join(s.dir.Name(), "security.revision")); err == nil {
 		g.last.Revision, _ = strconv.ParseUint(string(b), 10, 64)
@@ -61,58 +63,100 @@ func helper(ctx context.Context, in guard.Input) (sec.Report, error) {
 	}
 	return r, nil
 }
+func (g *localSecurity) takePending() guard.Input {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.pending == nil {
+		return guard.Input{}
+	}
+	out := *g.pending
+	g.pending = nil
+	return out
+}
+
+func (g *localSecurity) queuePending(in guard.Input) {
+	g.mu.Lock()
+	if g.pending == nil {
+		cp := in
+		cp.Ack = append([]string(nil), in.Ack...)
+		g.pending = &cp
+	} else {
+		if in.Envelope != nil {
+			g.pending.Envelope = in.Envelope
+		}
+		for _, id := range in.Ack {
+			if len(g.pending.Ack) >= sec.MaxEvents {
+				break
+			}
+			g.pending.Ack = append(g.pending.Ack, id)
+		}
+	}
+	g.mu.Unlock()
+	select {
+	case g.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (g *localSecurity) applyHelperReport(r sec.Report, err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err == nil {
+		if r.Revision > g.last.Revision {
+			g.last.Revision = r.Revision
+		}
+		if r.Revision < g.last.Revision {
+			if r.Firewall == "ready" {
+				r.Firewall = "pending"
+			}
+			if r.XDP == "ready" || r.XDP == "observe" {
+				r.XDP = "pending"
+			}
+		}
+		g.last.Firewall = r.Firewall
+		g.last.Journal = r.Journal
+		g.last.XDP = r.XDP
+		g.last.Events = r.Events
+		g.last.Observed = r.Observed
+		g.last.Dropped = r.Dropped
+		g.last.Lost = r.Lost
+	} else {
+		flag := "error"
+		if errors.Is(err, os.ErrNotExist) {
+			flag = "off"
+		}
+		g.last.Firewall = flag
+		g.last.Journal = flag
+		g.last.XDP = flag
+		g.last.Events = nil
+	}
+}
+
 func (g *localSecurity) run(ctx context.Context) {
 	tick := time.NewTimer(10 * time.Second)
 	defer tick.Stop()
-	var in guard.Input
 	for ctx.Err() == nil {
+		in := g.takePending()
 		r, err := helper(ctx, in)
-		g.mu.Lock()
-		if err == nil {
-			if r.Revision < g.last.Revision {
-				if r.Firewall == "ready" {
-					r.Firewall = "pending"
-				}
-				if r.XDP == "ready" || r.XDP == "observe" {
-					r.XDP = "pending"
-				}
-			}
-			g.last.Firewall = r.Firewall
-			g.last.Journal = r.Journal
-			g.last.XDP = r.XDP
-			g.last.Events = r.Events
-			g.last.Observed = r.Observed
-			g.last.Dropped = r.Dropped
-			g.last.Lost = r.Lost
-		} else {
-			flag := "error"
-			if errors.Is(err, os.ErrNotExist) {
-				flag = "off"
-			}
-			g.last.Firewall = flag
-			g.last.Journal = flag
-			g.last.XDP = flag
-			g.last.Events = nil
-		}
-		g.mu.Unlock()
+		g.applyHelperReport(r, err)
 		tick.Reset(10 * time.Second)
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			in = guard.Input{}
-		case in = <-g.next:
+		case <-g.wake:
 		}
 	}
 }
 
 // Never follow a link, block on a FIFO or trust the size advertised by a
 // worker-controlled file before opening its descriptor.
-func filterFile(dir, name string, maxBytes int64) ([]byte, time.Time) {
-	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+func filterFileAt(dir *os.File, name string, maxBytes int64) ([]byte, time.Time) {
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, time.Time{}
 	}
+	f := os.NewFile(uintptr(fd), name)
 	defer f.Close()
 	m, err := f.Stat()
 	if err != nil || !m.Mode().IsRegular() || m.Mode().Perm() != 0600 || m.Size() > maxBytes || int(m.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
@@ -123,6 +167,15 @@ func filterFile(dir, name string, maxBytes int64) ([]byte, time.Time) {
 		return nil, time.Time{}
 	}
 	return b, m.ModTime()
+}
+
+func filterFile(dir, name string, maxBytes int64) ([]byte, time.Time) {
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, time.Time{}
+	}
+	defer f.Close()
+	return filterFileAt(f, name, maxBytes)
 }
 
 // A worker acknowledges after loading the atomic file. An old, absent or
@@ -138,17 +191,17 @@ func publishFilter(dir, service string, p sec.Plan) string {
 		}
 	}
 	raw, _ := json.Marshal(doc)
-	f, err := os.Open(dir)
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return "error"
 	}
 	defer f.Close()
-	if previous, _ := filterFile(dir, sec.File, 65536); !bytes.Equal(previous, raw) {
+	if previous, _ := filterFileAt(f, sec.File, 65536); !bytes.Equal(previous, raw) {
 		if atomicWrite(f, sec.File, raw) != nil {
 			return "error"
 		}
 	}
-	ack, mtime := filterFile(dir, sec.Ack, 128)
+	ack, mtime := filterFileAt(f, sec.Ack, 128)
 	age := time.Since(mtime)
 	if string(ack) == doc.Acknowledgement() && age >= 0 && age < 45*time.Second {
 		return "ready"
@@ -173,26 +226,39 @@ func (g *localSecurity) sync(ctx context.Context, client pb.MachineControlClient
 				for _, ev := range r.Events {
 					in.Ack = append(in.Ack, ev.ID)
 				}
-				select {
-				case g.next <- in:
-				default:
-				}
-				cdn := publishFilter(g.cdn, "cdn", p)
-				proxy := publishFilter(g.proxy, "proxy", p)
-				if p.Revision == r.Revision || atomicWrite(g.dir, "security.revision", []byte(strconv.FormatUint(p.Revision, 10))) == nil {
-					g.mu.Lock()
-					if p.Revision != g.last.Revision {
-						if g.last.Firewall == "ready" {
-							g.last.Firewall = "pending"
-						}
-						if g.last.XDP == "ready" || g.last.XDP == "observe" {
-							g.last.XDP = "pending"
-						}
+				// When the root security helper is active, require it to accept
+				// the envelope against its pinned key before publishing to workers
+				// or advancing local revision state.
+				trustedByHelper := true
+				if _, statErr := os.Stat(guard.Socket); statErr == nil {
+					if hr, hErr := helper(ctx, in); hErr == nil {
+						g.applyHelperReport(hr, nil)
+						in = guard.Input{}
+					} else {
+						trustedByHelper = false
 					}
-					g.last.CDN = cdn
-					g.last.Proxy = proxy
-					g.last.Revision = p.Revision
-					g.mu.Unlock()
+				}
+				if trustedByHelper {
+					if in.Envelope != nil || len(in.Ack) > 0 {
+						g.queuePending(in)
+					}
+					cdn := publishFilter(g.cdn, "cdn", p)
+					proxy := publishFilter(g.proxy, "proxy", p)
+					if p.Revision == r.Revision || atomicWrite(g.dir, "security.revision", []byte(strconv.FormatUint(p.Revision, 10))) == nil {
+						g.mu.Lock()
+						if p.Revision != g.last.Revision {
+							if g.last.Firewall == "ready" {
+								g.last.Firewall = "pending"
+							}
+							if g.last.XDP == "ready" || g.last.XDP == "observe" {
+								g.last.XDP = "pending"
+							}
+						}
+						g.last.CDN = cdn
+						g.last.Proxy = proxy
+						g.last.Revision = max(g.last.Revision, p.Revision)
+						g.mu.Unlock()
+					}
 				}
 			}
 		}
