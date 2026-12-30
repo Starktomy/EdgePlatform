@@ -101,7 +101,7 @@ needs read access outside the masked `/etc/edge-node` directory. Restart
 `edge-cdn` after refreshing the files. A missing required database prevents
 activation of the new snapshot.
 
-Upgrade the API to migration 022, then the controller and CDN worker, before
+Upgrade the API to migration 023, then the controller and CDN worker, before
 republishing sites to collect WAF events. Limits and browser clearance are
 local to the worker. Keep a browser on one worker while it completes a
 challenge. Review body rules in observe mode before enforcing them. Enforcing
@@ -229,6 +229,6 @@ release for arm64 or another target and verify its checksum before install.
 The node package includes `edge-node-security.socket`, its service template,
 a boot restoration unit, `security.example.json` and the precompiled
 `edge_filter.bpf.o`. The ordinary controller keeps an empty capability set.
-After migration 022, enable only the local mechanisms authorized for this host.
+After migration 023, enable only the local mechanisms authorized for this host.
 See [security deployment and recovery](security.md) for the pinned key, rescue
 addresses, exclusive listener inventory, XDP modes and local rollback.
