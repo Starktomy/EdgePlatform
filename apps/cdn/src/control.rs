@@ -337,10 +337,7 @@ impl Workload for Arc<Runtime> {
         match outcome {
             Ok(prefetches) => {
                 result.state = pb::ResultState::Verified as i32;
-                result.evidence_sha256 = i
-                    .desired
-                    .map(|d| d.content_sha256)
-                    .unwrap_or_default();
+                result.evidence_sha256 = i.desired.map(|d| d.content_sha256).unwrap_or_default();
                 result.prefetches = prefetches;
             }
             Err(code) => {

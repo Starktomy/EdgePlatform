@@ -188,8 +188,7 @@ impl Cdn {
             .get_all("connection")
             .iter()
             .any(|v| !v.as_bytes().eq_ignore_ascii_case(b"keep-alive"));
-        let explicit_framing =
-            length.is_some() || head.headers.contains_key("transfer-encoding");
+        let explicit_framing = length.is_some() || head.headers.contains_key("transfer-encoding");
         if head.version == http::Version::HTTP_11
             && !close
             && !no_body

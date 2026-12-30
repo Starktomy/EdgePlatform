@@ -615,7 +615,10 @@ fn parse_cidr(value: &str) -> Result<(IpAddr, u8)> {
         .ok_or_else(|| anyhow::anyhow!("invalid CIDR"))?;
     let network = IpAddr::from_str(address)?;
     if let IpAddr::V6(v6) = network {
-        ensure!(v6.to_ipv4_mapped().is_none(), "invalid IPv4-mapped IPv6 CIDR");
+        ensure!(
+            v6.to_ipv4_mapped().is_none(),
+            "invalid IPv4-mapped IPv6 CIDR"
+        );
     }
     let bits: u8 = bits.parse()?;
     let maximum = if network.is_ipv4() { 32 } else { 128 };

@@ -289,7 +289,10 @@ impl BackgroundService for MeteringService {
             self.meter.upload_pending().await;
         }
         let meter = self.meter.clone();
-        if matches!(tokio::task::spawn_blocking(move || meter.flush()).await, Ok(Ok(_))) {
+        if matches!(
+            tokio::task::spawn_blocking(move || meter.flush()).await,
+            Ok(Ok(_))
+        ) {
             self.meter.upload_pending().await;
         }
     }

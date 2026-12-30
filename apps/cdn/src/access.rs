@@ -231,7 +231,9 @@ impl AccessLogger {
                     break;
                 }
                 let key = context.sequence_key();
-                if !state.next_sequence.contains_key(&key) && state.next_sequence.len() >= MAX_CONTEXTS {
+                if !state.next_sequence.contains_key(&key)
+                    && state.next_sequence.len() >= MAX_CONTEXTS
+                {
                     let active_keys: HashSet<[u8; 32]> =
                         state.pending.keys().map(|c| c.sequence_key()).collect();
                     let evict_keys: Vec<[u8; 32]> = state
