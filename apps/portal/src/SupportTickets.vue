@@ -24,7 +24,7 @@ type TicketDetail = Ticket & { messages: Message[] }
 
 const props = defineProps<{ project: string; csrf: string }>()
 const emit = defineEmits<{ expired: [] }>()
-const base = '/api/v1/projects/' + encodeURIComponent(props.project) + '/tickets'
+const base = () => '/api/v1/projects/' + encodeURIComponent(props.project) + '/tickets'
 const tickets = ref<Ticket[]>([])
 const selected = ref<TicketDetail>()
 const selectedID = ref('')
@@ -51,7 +51,7 @@ async function load(signal: AbortSignal) {
   loading.value = true
   error.value = ''
   try {
-    tickets.value = await pages<Ticket>(base, signal)
+    tickets.value = await pages<Ticket>(base(), signal)
     if (selectedID.value && !tickets.value.some(item => item.id === selectedID.value)) {
       selectedID.value = ''
       selected.value = undefined
@@ -85,26 +85,30 @@ onScopeDispose(() => requestController?.abort())
 async function openTicket(id: string) {
   selectedID.value = id
   error.value = notice.value = ''
+  const signal = requestController?.signal
   try {
-    selected.value = await request<TicketDetail>(base + '/' + id)
-  } catch (err) { handle(err) }
+    selected.value = await request<TicketDetail>(base() + '/' + encodeURIComponent(id), { signal })
+  } catch (err) { if (!signal?.aborted) handle(err) }
 }
 
 async function createTicket() {
   if (busy.value || !subject.value.trim() || !openingMessage.value.trim()) return
   busy.value = true
   error.value = notice.value = ''
+  const signal = requestController?.signal
   try {
-    selected.value = await request<TicketDetail>(base, {
-      method: 'POST', csrf: props.csrf, body: {
+    selected.value = await request<TicketDetail>(base(), {
+      method: 'POST', csrf: props.csrf, signal, body: {
         subject: subject.value.trim(), priority: priority.value, message: openingMessage.value.trim()
       }
     })
     selectedID.value = selected.value.id
     subject.value = openingMessage.value = ''
-    tickets.value = await pages<Ticket>(base, new AbortController().signal)
-    notice.value = '工单已创建，客服回复会显示在这里。'
-  } catch (err) { handle(err) }
+    if (signal && !signal.aborted) {
+      tickets.value = await pages<Ticket>(base(), signal)
+      notice.value = '工单已创建，客服回复会显示在这里。'
+    }
+  } catch (err) { if (!signal?.aborted) handle(err) }
   finally { busy.value = false }
 }
 
@@ -112,13 +116,14 @@ async function sendReply() {
   if (busy.value || !selected.value || !reply.value.trim()) return
   busy.value = true
   error.value = notice.value = ''
+  const signal = requestController?.signal
   try {
-    selected.value = await request<TicketDetail>(base + '/' + selected.value.id + '/messages', {
-      method: 'POST', csrf: props.csrf, body: { message: reply.value.trim() }
+    selected.value = await request<TicketDetail>(base() + '/' + encodeURIComponent(selected.value.id) + '/messages', {
+      method: 'POST', csrf: props.csrf, signal, body: { message: reply.value.trim() }
     })
     reply.value = ''
     await refreshList()
-  } catch (err) { handle(err) }
+  } catch (err) { if (!signal?.aborted) handle(err) }
   finally { busy.value = false }
 }
 
@@ -126,18 +131,22 @@ async function closeTicket() {
   if (busy.value || !selected.value) return
   busy.value = true
   error.value = notice.value = ''
+  const signal = requestController?.signal
   try {
-    selected.value = await request<TicketDetail>(base + '/' + selected.value.id + '/closures', {
-      method: 'POST', csrf: props.csrf, body: {}
+    selected.value = await request<TicketDetail>(base() + '/' + encodeURIComponent(selected.value.id) + '/closures', {
+      method: 'POST', csrf: props.csrf, signal, body: {}
     })
     notice.value = '工单已关闭。'
     await refreshList()
-  } catch (err) { handle(err) }
+  } catch (err) { if (!signal?.aborted) handle(err) }
   finally { busy.value = false }
 }
 
 async function refreshList() {
-  tickets.value = await pages<Ticket>(base, new AbortController().signal)
+  const signal = requestController?.signal
+  if (signal && !signal.aborted) {
+    tickets.value = await pages<Ticket>(base(), signal)
+  }
 }
 </script>
 

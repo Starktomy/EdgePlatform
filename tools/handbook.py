@@ -110,7 +110,10 @@ for key,title,content,kind,path in pages:
             # Source files and directories in the development index are
             # available beside the generated handbook in the checkout.
             return 'href="../' + html.escape(relative, quote=True) + '"'
-        rendered=re.sub(r'href="((?!https?://)[^"]+)"',rewrite,rendered)
+        rendered = ''.join(
+            part if i % 2 == 1 else re.sub(r'href="((?!https?://)[^"]+)"', rewrite, part)
+            for i, part in enumerate(re.split(r'(<pre\b[^>]*>.*?</pre>)', rendered, flags=re.DOTALL))
+        )
     rendered=rendered.replace('<table>','<div class="table"><table>').replace('</table>','</table></div>')
     if key=='http':
         rendered+='''<div class="tools"><select id="role" aria-label="受众"><option value="">全部受众</option></select><input type="search" id="find" placeholder="搜索操作或权限" aria-label="搜索操作或权限"></div><p id="total" aria-live="polite"></p><div id="ops"></div>'''
@@ -122,14 +125,18 @@ if missing:
 tpl=(root/'tools/handbook.html').read_text()
 doc=json.loads((root/'contracts/http/openapi.json').read_text())
 counts = {
-    '>{{NUM_TABLES}}</strong>': (root/'db/schema.sql').read_text().count('CREATE TABLE '),
-    '>{{NUM_FIELDS}}</strong>': len(re.findall(r'^  [a-z]\w* ',(root/'db/schema.sql').read_text(),re.M)),
-    '>{{NUM_HTTP}}</strong>': sum(len(v) for v in doc['paths'].values()),
-    '>{{NUM_STATES}}</strong>': len(graph),
+    '>{{NUM_TABLES}}</strong>': f">{(root/'db/schema.sql').read_text().count('CREATE TABLE '):,}</strong>",
+    '>{{NUM_FIELDS}}</strong>': f">{len(re.findall(r'^  [a-z]\\w* ',(root/'db/schema.sql').read_text(),re.M)):,}</strong>",
+    '>{{NUM_HTTP}}</strong>': f">{sum(len(v) for v in doc['paths'].values()):,}</strong>",
+    '>{{NUM_STATES}}</strong>': f">{len(graph):,}</strong>",
 }
-s=tpl.replace('{{NAV}}',''.join(nav)).replace('{{PAGES}}',body).replace('{{API}}',json.dumps(doc,ensure_ascii=False).replace('<',r'\u003c'))
-for token,count in counts.items():
-    s=s.replace(token,f'>{count:,}</strong>')
+body = re.sub('|'.join(re.escape(k) for k in counts), lambda m: counts[m.group(0)], body)
+tokens = {
+    '{{NAV}}': ''.join(nav),
+    '{{PAGES}}': body,
+    '{{API}}': json.dumps(doc, ensure_ascii=False).replace('<', r'\u003c'),
+}
+s = re.sub(r'\{\{(?:NAV|PAGES|API)\}\}', lambda m: tokens[m.group(0)], tpl)
 (root/'dist').mkdir(exist_ok=True)
 (root/'dist/edge-platform.html').write_text(s)
 print(len(pages),'pages')

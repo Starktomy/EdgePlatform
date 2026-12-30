@@ -12,7 +12,7 @@ const states: Record<string, string> = { verified: '验证通过', expired: '已
 const props = defineProps<{ csrf: string }>()
 const emit = defineEmits<{ expired: [] }>()
 const expired = () => emit('expired')
-const { busy, notice, error, mutate } = proxyActions(props.csrf, expired)
+const { busy, notice, error, mutate } = proxyActions(() => props.csrf, expired)
 const { items: machines, reload: loadMachines, error: machineError } = proxyOptions<ProxyMachine>(() => '/machines', expired, 5000)
 const { items: services, reload: loadServices, error: serviceError } = proxyOptions<ProxyService>(() => '/services', expired)
 const { items: endpoints, reload: loadEndpoints, error: endpointError } = proxyOptions<ProxyEndpoint>(() => '/endpoints', expired)

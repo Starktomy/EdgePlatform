@@ -45,7 +45,7 @@ async function perform(action: () => Promise<string>) {
     notice.value = await action()
     await Promise.all([refunds.refresh(), channels.refresh(), reconciliations.refresh()])
   } catch (err) {
-    error.value = handle(err)
+    if (!controller.signal.aborted) error.value = handle(err)
   } finally { busy.value = false }
 }
 
@@ -63,7 +63,7 @@ function reconcile() {
 function review(refund: Refund, decision: 'approve' | 'reject') {
   void perform(async () => {
     const text = reason.value.trim() || (decision === 'approve' ? '财务复核通过' : '财务复核拒绝')
-    await request(`/api/v1/admin/refunds/${refund.id}/reviews`, {
+    await request(`/api/v1/admin/refunds/${encodeURIComponent(refund.id)}/reviews`, {
       method: 'POST', csrf: props.csrf, signal: controller.signal, key: crypto.randomUUID(),
       body: { decision, reason: text }
     })
@@ -73,7 +73,7 @@ function review(refund: Refund, decision: 'approve' | 'reject') {
 
 function submit(refund: Refund) {
   void perform(async () => {
-    const result = await request<Refund>(`/api/v1/admin/refunds/${refund.id}/submissions`, {
+    const result = await request<Refund>(`/api/v1/admin/refunds/${encodeURIComponent(refund.id)}/submissions`, {
       method: 'POST', csrf: props.csrf, signal: controller.signal, key: crypto.randomUUID(), body: {}
     })
     return result.state === 'settled' ? '渠道退款已成功并完成账务冲回。' : '退款尚未结算，请核对原渠道处理结果。'

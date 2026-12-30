@@ -69,7 +69,7 @@ export function proxyOptions<T>(path: () => string, expired: () => void, interva
 }
 
 type Mutation = { method: 'POST' | 'DELETE' | 'PUT'; path: string; body?: object; revision?: string }
-export function proxyActions(csrf: string, expired: () => void) {
+export function proxyActions(csrf: () => string, expired: () => void) {
   const busy = ref(false)
   const error = ref('')
   const notice = ref('')
@@ -86,12 +86,13 @@ export function proxyActions(csrf: string, expired: () => void) {
     error.value = notice.value = ''
     try {
       const result = await request<T>(proxyBase + change.path, {
-        csrf, key, method: change.method, body: change.body, signal: controller.signal,
+        csrf: csrf(), key, method: change.method, body: change.body, signal: controller.signal,
         ifMatch: change.revision ? '"' + change.revision + '"' : undefined
       })
       retries.delete(signature)
       if (!controller.signal.aborted) await done(result)
     } catch (err) {
+      if (err instanceof RequestError && err.status < 500) retries.delete(signature)
       if (controller.signal.aborted) return
       if (err instanceof RequestError && err.status === 401) expired()
       else if (err instanceof RequestError && err.status === 412) error.value = '出口选择已被其他人更改，请取消并刷新后重新确认。'

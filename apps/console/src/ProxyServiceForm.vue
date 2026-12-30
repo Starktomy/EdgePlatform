@@ -4,7 +4,7 @@ import { proxyActions } from './proxy'
 
 const props = defineProps<{ csrf: string }>()
 const emit = defineEmits<{ expired: []; created: [id: string] }>()
-const { busy, error, mutate } = proxyActions(props.csrf, () => emit('expired'))
+const { busy, error, mutate } = proxyActions(() => props.csrf, () => emit('expired'))
 const protocols = {
   vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', shadowsocks: 'Shadowsocks',
   hysteria: 'Hysteria', hysteria2: 'Hysteria2', tuic: 'TUIC', naive: 'Naive', anytls: 'AnyTLS', mieru: 'Mieru'

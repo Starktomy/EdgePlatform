@@ -46,12 +46,15 @@ export async function pages<T>(path: string, signal: AbortSignal): Promise<T[]> 
   const items: T[] = []
   let cursor = ''
   const seen = new Set<string>()
+  const maxPages = 50
+  const sep = path.includes('?') ? '&' : '?'
   do {
     if (seen.has(cursor)) throw new RequestError(500, '无法继续读取列表，请刷新。')
+    if (seen.size >= maxPages) throw new RequestError(500, '列表页数过多，请缩小查询范围。')
     seen.add(cursor)
     const params = new URLSearchParams({ limit: '100' })
     if (cursor) params.set('cursor', cursor)
-    const page: Page<T> = await request(`${path}?${params}`, { signal })
+    const page: Page<T> = await request(`${path}${sep}${params}`, { signal })
     items.push(...(page.items ?? []))
     cursor = page.next_cursor ?? ''
   } while (cursor)

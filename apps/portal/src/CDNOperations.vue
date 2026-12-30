@@ -221,6 +221,7 @@ async function saveWAF() {
     if (err instanceof RequestError && err.status === 412) {
       error.value = '站点版本已变化，正在刷新 WAF 配置，请确认后重试。'
       await loadWAF().catch(() => undefined)
+      emit('refreshed')
     } else {
       error.value = handle(err)
     }

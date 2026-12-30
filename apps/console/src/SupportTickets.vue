@@ -52,7 +52,7 @@ async function refresh() {
 
 async function openTicket(id: string) {
   error.value = notice.value = ''
-  try { selected.value = await request<TicketDetail>(base + '/' + id, { signal: controller.signal }) }
+  try { selected.value = await request<TicketDetail>(base + '/' + encodeURIComponent(id), { signal: controller.signal }) }
   catch (err) { if (!controller.signal.aborted) handle(err) }
 }
 
@@ -61,13 +61,13 @@ async function sendReply() {
   busy.value = true
   error.value = notice.value = ''
   try {
-    selected.value = await request<TicketDetail>(base + '/' + selected.value.id + '/messages', {
-      method: 'POST', csrf: props.csrf, body: { message: reply.value.trim() }
+    selected.value = await request<TicketDetail>(base + '/' + encodeURIComponent(selected.value.id) + '/messages', {
+      method: 'POST', csrf: props.csrf, signal: controller.signal, body: { message: reply.value.trim() }
     })
     reply.value = ''
     notice.value = '回复已发送给客户。'
     await refresh()
-  } catch (err) { handle(err) }
+  } catch (err) { if (!controller.signal.aborted) handle(err) }
   finally { busy.value = false }
 }
 
@@ -76,12 +76,12 @@ async function closeTicket() {
   busy.value = true
   error.value = notice.value = ''
   try {
-    selected.value = await request<TicketDetail>(base + '/' + selected.value.id + '/closures', {
-      method: 'POST', csrf: props.csrf, body: {}
+    selected.value = await request<TicketDetail>(base + '/' + encodeURIComponent(selected.value.id) + '/closures', {
+      method: 'POST', csrf: props.csrf, signal: controller.signal, body: {}
     })
     notice.value = '工单已关闭。'
     await refresh()
-  } catch (err) { handle(err) }
+  } catch (err) { if (!controller.signal.aborted) handle(err) }
   finally { busy.value = false }
 }
 

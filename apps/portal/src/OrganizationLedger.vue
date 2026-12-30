@@ -185,8 +185,14 @@ async function checkout() {
     })
     signal.throwIfAborted()
     if (attempt.payment_url) {
+      const target = new URL(attempt.payment_url, window.location.origin)
+      const allowed = target.protocol === 'https:' || (window.location.protocol === 'http:' && target.protocol === 'http:')
+      if (!allowed) {
+        error.value = '支付跳转地址无效，请联系支持人员。'
+        return
+      }
       notice.value = '支付会话已创建，正在跳转到支付渠道…'
-      window.location.assign(attempt.payment_url)
+      window.location.assign(target.href)
       return
     }
     if (attempt.state !== 'succeeded') {
@@ -293,6 +299,7 @@ async function submitRefund() {
     notice.value = '退款申请已提交，等待财务审批。'
   } catch (err) {
     if (err instanceof RequestError && err.status < 500) pendingRefunds.delete(action)
+    if (err instanceof RequestError && err.status === 401) { active = undefined; expired(); return }
     if (control === active) error.value = message(err)
   } finally {
     if (control === active) {
@@ -325,6 +332,7 @@ async function renew(contract: Contract) {
     })
     notice.value = '续费订单已创建，请在订单列表中选择支付方式。'
   } catch (err) {
+    if (err instanceof RequestError && err.status === 401) { active = undefined; expired(); return }
     if (control === active) error.value = message(err)
   } finally {
     if (control === active) {
@@ -361,7 +369,7 @@ async function configureAutoRenew() {
   paying.value = contract.id
   error.value = notice.value = ''
   try {
-    await request(props.prefix + '/contracts/' + contract.id + '/renewal-mandates', {
+    await request(props.prefix + '/contracts/' + encodeURIComponent(contract.id) + '/renewal-mandates', {
       method: 'POST', csrf: props.csrf, signal: control.signal, key: crypto.randomUUID(),
       body: { channel_id: autoChannel.value, payment_method_ref: autoPaymentMethod.value.trim(),
         price_id: contract.price_id, max_minor: contract.renewal_amount_minor }
@@ -369,6 +377,7 @@ async function configureAutoRenew() {
     closeAutoRenew()
     notice.value = '自动续费已开启。到期前将以授权限额自动续费同一合同。'
   } catch (err) {
+    if (err instanceof RequestError && err.status === 401) { active = undefined; expired(); return }
     if (control === active) error.value = message(err)
   } finally {
     if (control === active) {
@@ -386,12 +395,13 @@ async function disableAutoRenew(contract: Contract) {
   paying.value = contract.id
   error.value = notice.value = ''
   try {
-    await request(props.prefix + '/contracts/' + contract.id, {
+    await request(props.prefix + '/contracts/' + encodeURIComponent(contract.id), {
       method: 'PATCH', csrf: props.csrf, signal: control.signal, key: crypto.randomUUID(),
       ifMatch: '*', body: { auto_renew: false }
     })
     notice.value = '自动续费已关闭。'
   } catch (err) {
+    if (err instanceof RequestError && err.status === 401) { active = undefined; expired(); return }
     if (control === active) error.value = message(err)
   } finally {
     if (control === active) {

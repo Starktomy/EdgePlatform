@@ -11,7 +11,7 @@ type Right = { id: string; group_id: string; valid_until: string; follows_contra
 const props = defineProps<{ csrf: string }>()
 const emit = defineEmits<{ expired: [] }>()
 const expired = () => emit('expired')
-const { busy, error, notice, mutate } = proxyActions(props.csrf, expired)
+const { busy, error, notice, mutate } = proxyActions(() => props.csrf, expired)
 const query = ref('')
 const filter = ref('')
 const selected = ref<Entitlement>()

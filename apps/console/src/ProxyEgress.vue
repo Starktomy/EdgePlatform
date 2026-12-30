@@ -9,7 +9,7 @@ type Review = { action: '切换出口' | '恢复默认' | '移除成员' | '删�
 const props = defineProps<{ csrf: string }>()
 const emit = defineEmits<{ expired: [] }>()
 const expired = () => emit('expired')
-const { busy, notice, error, mutate } = proxyActions(props.csrf, expired)
+const { busy, notice, error, mutate } = proxyActions(() => props.csrf, expired)
 const { items: machines, reload: refreshMachines, error: machineError } = proxyOptions<ProxyMachine>(() => '/machines', expired, 5000)
 const { items: pools, reload: refreshPools, error: poolError } = proxyOptions<Pool>(() => '/egress-pools', expired)
 const selected = ref('')

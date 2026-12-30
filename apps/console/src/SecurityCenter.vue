@@ -50,6 +50,7 @@ const selected = ref<number>()
 const focus = computed(()=>trend.value[selected.value ?? 23])
 const loading = new AbortController()
 function fail(e:unknown) {
+  if (loading.signal.aborted) return
   if (e instanceof RequestError && e.status===401) emit('expired')
   else error.value=message(e)
 }
@@ -90,7 +91,7 @@ async function submit(){
   if (!pending.value || !data.value || busy.value) return
   busy.value=true
   try{
-    await request(endpoint,{method:'POST',csrf:props.csrf,ifMatch:'"'+data.value.revision+'"',body:{...pending.value,reason:reason.value.trim()}})
+    await request(endpoint,{method:'POST',csrf:props.csrf,signal:loading.signal,ifMatch:'"'+data.value.revision+'"',body:{...pending.value,reason:reason.value.trim()}})
     notice.value='已保存，执行状态以各节点的回执为准。'
     source.value=''; machines.value=[]
   } catch(e){fail(e)}

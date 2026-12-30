@@ -41,13 +41,14 @@ function resetPlan() {
 
 function handle(err: unknown) {
   if (err instanceof RequestError && err.status === 401) { expired(); return }
+  if (err instanceof RequestError && err.status < 500) retry = undefined
   if (err instanceof RequestError && err.status === 412) stale.value = true
   error.value = message(err)
 }
 
 async function load(id: string) {
   const prior = selected.value
-  selected.value = await request<Product>(base + '/' + id)
+  selected.value = await request<Product>(base + '/' + encodeURIComponent(id))
   stale.value = false
   if (prior?.id === id) await versions.refresh()
   else resetPlan()
@@ -67,7 +68,7 @@ async function mutate(suffix: string, body: object, result: string) {
   if (busy.value) return
   const current = suffix ? selected.value : undefined
   if (suffix && (!current || stale.value)) return
-  const url = current ? base + '/' + current.id + suffix : base
+  const url = current ? base + '/' + encodeURIComponent(current.id) + suffix : base
   const signature = JSON.stringify([url, current?.revision, body])
   if (retry?.signature !== signature) retry = { signature, key: crypto.randomUUID() }
   busy.value = true
