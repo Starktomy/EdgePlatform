@@ -59,6 +59,9 @@ func (s *server) paymentWebhook(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if paymentID == "" {
+		return map[string]string{"status": "accepted"}, nil
+	}
 	return map[string]string{"payment_id": paymentID, "status": "accepted"}, nil
 }
 

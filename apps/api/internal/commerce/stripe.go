@@ -158,6 +158,9 @@ func (p *stripeProvider) createCheckout(ctx context.Context, attempt Attempt) (s
 	form.Set("client_reference_id", attempt.ID)
 	form.Set("metadata[attempt_id]", attempt.ID)
 	form.Set("metadata[order_id]", attempt.OrderID)
+	// Checkout session metadata is separate from the intent sent in webhooks.
+	form.Set("payment_intent_data[metadata][attempt_id]", attempt.ID)
+	form.Set("payment_intent_data[metadata][order_id]", attempt.OrderID)
 	form.Set("line_items[0][quantity]", "1")
 	form.Set("line_items[0][price_data][currency]", strings.ToLower(attempt.Currency))
 	form.Set("line_items[0][price_data][unit_amount]", attempt.AmountMinor)
@@ -451,14 +454,16 @@ func (p *stripeProvider) verifyWebhook(payload []byte, signature string) (Paymen
 			Currency: strings.ToUpper(object.Currency)}, nil
 	case "payment_intent.payment_failed", "payment_intent.canceled":
 		var object stripePaymentIntent
-		if json.Unmarshal(event.Data.Object, &object) != nil || object.Amount <= 0 ||
+		if json.Unmarshal(event.Data.Object, &object) != nil || object.Amount <= 0 || object.AmountReceived != 0 ||
+			(event.Type == "payment_intent.canceled" && object.Status != "canceled") ||
+			(event.Type == "payment_intent.payment_failed" && object.Status != "requires_payment_method") ||
 			object.Currency == "" || !validID(object.Metadata["attempt_id"]) ||
 			!validID(object.Metadata["order_id"]) || !stripeResourceID(object.ID, "pi_") {
 			return PaymentEvent{}, ErrInvalid
 		}
 		return PaymentEvent{AttemptID: object.Metadata["attempt_id"], OrderID: object.Metadata["order_id"], EventID: event.ID,
 			TransactionID: object.ID, AmountMinor: strconv.FormatInt(object.Amount, 10),
-			Currency: strings.ToUpper(object.Currency), Failed: true}, nil
+			Currency: strings.ToUpper(object.Currency), Failure: event.Type}, nil
 	default:
 		return PaymentEvent{}, ErrInvalid
 	}
@@ -541,8 +546,8 @@ func (s *Service) HandlePaymentWebhook(ctx context.Context, channelID string, pa
 			return "", err
 		}
 		event.MethodID = channelID
-		if event.Failed {
-			return s.failProviderPayment(ctx, event, "stripe")
+		if event.Failure != "" {
+			return "", s.recordStripeFailure(ctx, event)
 		}
 		return s.bookProviderPayment(ctx, event, "stripe")
 	default:

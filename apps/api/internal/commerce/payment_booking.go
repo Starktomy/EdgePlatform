@@ -23,7 +23,7 @@ func (s *Service) BookSandbox(ctx context.Context, event PaymentEvent) (string, 
 // bookProviderPayment is called only after the channel adapter has verified a
 // provider signature and mapped the provider event into the canonical payload.
 func (s *Service) bookProviderPayment(ctx context.Context, event PaymentEvent, expectedMethod string) (string, error) {
-	if expectedMethod != "sandbox" && expectedMethod != "stripe" {
+	if event.Failure != "" || expectedMethod != "sandbox" && expectedMethod != "stripe" {
 		return "", ErrInvalid
 	}
 	if !validID(event.MethodID) || !validID(event.AttemptID) || !validID(event.OrderID) ||
@@ -145,65 +145,88 @@ func (s *Service) bookProviderPaymentOnce(ctx context.Context, event PaymentEven
 	return id, nil
 }
 
-func (s *Service) failProviderPayment(ctx context.Context, event PaymentEvent, expectedMethod string) (string, error) {
+// A payment_failed notification describes one try, not a terminal intent.
+// Record it for deduplication and leave collection to a later receipt or the
+// renewal worker. Only a confirmed cancellation can end a pending attempt.
+func (s *Service) recordStripeFailure(ctx context.Context, event PaymentEvent) error {
 	if !validID(event.MethodID) || !validID(event.AttemptID) || !validID(event.OrderID) ||
-		event.Currency != "CNY" || !validExternalRef(event.EventID) || !validExternalRef(event.TransactionID) {
-		return "", ErrInvalid
+		event.Currency != "CNY" || !validExternalRef(event.EventID) || !stripeResourceID(event.TransactionID, "pi_") ||
+		(event.Failure != "payment_intent.payment_failed" && event.Failure != "payment_intent.canceled") {
+		return ErrInvalid
 	}
 	if _, err := paymentAmount(event.AmountMinor); err != nil {
-		return "", err
+		return err
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer tx.Rollback()
 	var orderState string
 	var mandateID sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT state,LOWER(HEX(renewal_mandate_id)) FROM orders WHERE id=UNHEX(?) FOR UPDATE`,
-		event.OrderID).Scan(&orderState, &mandateID)
+	a := Attempt{ID: event.AttemptID, MethodID: event.MethodID, OrderID: event.OrderID, Provider: "stripe"}
+	err = tx.QueryRowContext(ctx, `SELECT state,LOWER(HEX(renewal_mandate_id)),amount_minor,currency
+ FROM orders WHERE id=UNHEX(?) FOR UPDATE`, event.OrderID).Scan(&orderState, &mandateID, &a.AmountMinor, &a.Currency)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
+		return ErrNotFound
 	}
 	if err != nil {
-		return "", err
+		return err
+	}
+	if a.AmountMinor != event.AmountMinor || a.Currency != event.Currency {
+		return ErrConflict
 	}
 	channel, err := loadPaymentChannel(ctx, tx, event.MethodID)
 	if err != nil {
-		return "", err
+		return err
 	}
-	if channel.method != expectedMethod {
-		return "", ErrNotFound
+	if channel.method != a.Provider {
+		return ErrNotFound
 	}
-	a := Attempt{ID: event.AttemptID, MethodID: event.MethodID, OrderID: event.OrderID, Provider: channel.method}
 	if _, err := lockAttempt(ctx, tx, &a); err != nil {
-		return "", err
+		return err
 	}
-	if a.State == "succeeded" {
-		return "", ErrConflict
+	var ref string
+	var dispatched bool
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(provider_ref,''),dispatch_started_at IS NOT NULL
+ FROM payment_attempts WHERE id=UNHEX(?)`, a.ID).Scan(&ref, &dispatched); err != nil {
+		return err
+	}
+	if ref != "" && ref != event.TransactionID || mandateID.Valid && ref == "" && !dispatched {
+		return ErrConflict
 	}
 	raw, err := json.Marshal(event)
 	if err != nil {
-		return "", err
+		return err
 	}
 	digest := sha256.Sum256(raw)
 	if err := acceptEvent(ctx, tx, event, digest[:]); err != nil {
-		return "", err
+		return err
 	}
-	if a.State == "pending" {
-		if _, err := tx.ExecContext(ctx, `UPDATE payment_attempts SET state='failed' WHERE id=UNHEX(?) AND state='pending'`, a.ID); err != nil {
-			return "", err
+	if a.State != "pending" || orderState != "pending" {
+		return tx.Commit()
+	}
+	// Save the intent even if its original POST response was lost. Future
+	// renewal checks must retrieve that intent instead of creating another.
+	if ref == "" {
+		if _, err := tx.ExecContext(ctx, "UPDATE payment_attempts SET provider_ref=? WHERE id=UNHEX(?)", event.TransactionID, a.ID); err != nil {
+			return err
 		}
 	}
-	if orderState == "pending" && mandateID.Valid {
-		if _, err := tx.ExecContext(ctx, `UPDATE orders SET state='cancelled' WHERE id=UNHEX(?) AND state='pending'`, event.OrderID); err != nil {
-			return "", err
+	if event.Failure == "payment_intent.canceled" {
+		if !lifecycle.Allowed("payment_attempts", "pending", "failed") {
+			return ErrConflict
+		}
+		if err := renewalTransition(tx.ExecContext(ctx, "UPDATE payment_attempts SET state='failed' WHERE id=UNHEX(?) AND state='pending'", a.ID)); err != nil {
+			return err
+		}
+		if mandateID.Valid {
+			if err := cancelRenewalOrder(ctx, tx, a.OrderID, mandateID.String); err != nil {
+				return err
+			}
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return "", err
-	}
-	return event.EventID, nil
+	return tx.Commit()
 }
 
 // The unique index serializes a reused event ID across orders. A delivered

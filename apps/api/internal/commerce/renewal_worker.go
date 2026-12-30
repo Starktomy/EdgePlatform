@@ -290,6 +290,9 @@ func (s *Service) finishRenewal(ctx context.Context, item dueRenewal, a Attempt,
 	if saved != "" && saved != intent.ID || saved == "" && !dispatched {
 		return ErrConflict
 	}
+	if a.State == "failed" && state == "cancelled" && saved == intent.ID && intent.Status == "canceled" {
+		return tx.Commit()
+	}
 	if a.State == "succeeded" && saved == intent.ID {
 		// A verified webhook has already booked this intent. A delayed
 		// processing or decline response must never undo that settlement.
@@ -323,16 +326,13 @@ func (s *Service) finishRenewal(ctx context.Context, item dueRenewal, a Attempt,
 		return err
 	case "requires_payment_method", "canceled", "requires_action":
 		// A declined method or interactive 3DS challenge needs fresh customer authorization.
-		if !lifecycle.Allowed("orders", "pending", "cancelled") || !lifecycle.Allowed("payment_attempts", "pending", "failed") {
+		if !lifecycle.Allowed("payment_attempts", "pending", "failed") {
 			return ErrConflict
 		}
 		if err = renewalTransition(tx.ExecContext(ctx, "UPDATE payment_attempts SET state='failed' WHERE id=UNHEX(?) AND state='pending'", a.ID)); err != nil {
 			return err
 		}
-		if err = renewalTransition(tx.ExecContext(ctx, "UPDATE orders SET state='cancelled' WHERE id=UNHEX(?) AND state='pending'", a.OrderID)); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE renewal_mandates SET revoked_at=UTC_TIMESTAMP(6) WHERE id=UNHEX(?) AND revoked_at IS NULL", item.id); err != nil {
+		if err = cancelRenewalOrder(ctx, tx, a.OrderID, item.id); err != nil {
 			return err
 		}
 	default:
@@ -343,6 +343,17 @@ func (s *Service) finishRenewal(ctx context.Context, item dueRenewal, a Attempt,
 		}
 	}
 	return tx.Commit()
+}
+
+func cancelRenewalOrder(ctx context.Context, tx *sql.Tx, orderID, mandateID string) error {
+	if !lifecycle.Allowed("orders", "pending", "cancelled") {
+		return ErrConflict
+	}
+	if err := renewalTransition(tx.ExecContext(ctx, "UPDATE orders SET state='cancelled' WHERE id=UNHEX(?) AND state='pending'", orderID)); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE renewal_mandates SET revoked_at=UTC_TIMESTAMP(6) WHERE id=UNHEX(?) AND revoked_at IS NULL", mandateID)
+	return err
 }
 
 func renewalTransition(result sql.Result, err error) error {

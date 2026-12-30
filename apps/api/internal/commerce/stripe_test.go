@@ -79,7 +79,9 @@ func TestStripeCheckoutSessionAndWebhookSignature(t *testing.T) {
 		body, _ := io.ReadAll(r.Body)
 		values, _ := url.ParseQuery(string(body))
 		if values.Get("line_items[0][price_data][unit_amount]") != "2900" ||
-			values.Get("metadata[order_id]") != "fedcba9876543210fedcba9876543210" {
+			values.Get("metadata[order_id]") != "fedcba9876543210fedcba9876543210" ||
+			values.Get("payment_intent_data[metadata][order_id]") != values.Get("metadata[order_id]") ||
+			values.Get("payment_intent_data[metadata][attempt_id]") != values.Get("metadata[attempt_id]") {
 			http.Error(w, "bad fields", http.StatusBadRequest)
 			return
 		}
@@ -142,6 +144,17 @@ func TestStripePaymentIntentRequiresFullCollection(t *testing.T) {
 			t.Fatalf("unexpected amount_received=%d accepted: %+v, %v", received, event, err)
 		}
 	}
+}
+
+func stripeFailureBody(t *testing.T, eventID, kind, status string, intent stripePaymentIntent) []byte {
+	t.Helper()
+	intent.Status, intent.AmountReceived = status, 0
+	raw, err := json.Marshal(map[string]any{"id": eventID, "type": "payment_intent." + kind,
+		"data": map[string]any{"object": intent}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
 
 func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
@@ -245,9 +258,44 @@ func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
 	if _, err = svc.HandlePaymentWebhook(ctx, channelID, wrongAmount, signStripePayload(t, webhookSecret, wrongAmount, now)); !errors.Is(err, ErrConflict) {
 		t.Fatalf("wrong amount webhook = %v", err)
 	}
+	intent := stripePaymentIntent{ID: "pi_test_1", Amount: amount, Currency: "cny",
+		Metadata: map[string]string{"order_id": orderID, "attempt_id": attempt.ID}}
+	failure := func(intent stripePaymentIntent, eventID, kind, status string) error {
+		t.Helper()
+		raw := stripeFailureBody(t, eventID, kind, status, intent)
+		id, err := svc.HandlePaymentWebhook(ctx, channelID, raw, signStripePayload(t, webhookSecret, raw, now))
+		if id != "" {
+			t.Fatal("failure returned a payment ID")
+		}
+		return err
+	}
+	if err := failure(intent, "evt_bad_status", "canceled", "processing"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("inconsistent cancellation: %v", err)
+	}
+	wrong := intent
+	wrong.Amount++
+	if err := failure(wrong, "evt_wrong_amount", "canceled", "canceled"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("wrong cancellation amount: %v", err)
+	}
+	for range 2 {
+		if err := failure(intent, "evt_try", "payment_failed", "requires_payment_method"); err != nil {
+			t.Fatalf("retryable failure: %v", err)
+		}
+	}
+	wrong = intent
+	wrong.ID = "pi_unrelated"
+	if err := failure(wrong, "evt_wrong_intent", "canceled", "canceled"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("unrelated cancellation: %v", err)
+	}
+	if err := failure(intent, "evt_try", "canceled", "canceled"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("changed event type on replay: %v", err)
+	}
 	paymentID, err := svc.HandlePaymentWebhook(ctx, channelID, payload, signStripePayload(t, webhookSecret, payload, now))
 	if err != nil || !validID(paymentID) {
 		t.Fatalf("book payment = %q, %v", paymentID, err)
+	}
+	if err := failure(intent, "evt_late_failure", "payment_failed", "requires_payment_method"); err != nil {
+		t.Fatalf("late failure: %v", err)
 	}
 	if order, err := svc.Detail(ctx, user, org, orderID); err != nil || order.PaymentPending || order.State != "paid" {
 		t.Fatalf("settled provider attempt: %+v %v", order, err)
@@ -305,7 +353,7 @@ func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
 
 func TestStripeAutoRenewalChargesOffSessionOnce(t *testing.T) {
 	for _, scenario := range []string{"immediate", "processing", "declined", "revoked", "lost-response", "short-capture",
-		"cancel-in-flight", "cancel-processing", "cancel-lost-response", "webhook-before-decline"} {
+		"cancel-in-flight", "cancel-processing", "cancel-lost-response", "webhook-before-decline", "webhook-canceled"} {
 		t.Run(scenario, func(t *testing.T) { runAutoRenewal(t, scenario) })
 	}
 }
@@ -362,7 +410,7 @@ func runAutoRenewal(t *testing.T, scenario string) {
 				return
 			}
 			result := intent
-			if scenario == "processing" || scenario == "cancel-processing" {
+			if scenario == "processing" || scenario == "cancel-processing" || scenario == "webhook-canceled" {
 				result.Status = "processing"
 				result.AmountReceived = 0
 			}
@@ -385,7 +433,7 @@ func runAutoRenewal(t *testing.T, scenario string) {
 		}
 	}))
 	defer server.Close()
-	configPath, _ := writeStripeConfig(t, server.URL)
+	configPath, webhook := writeStripeConfig(t, server.URL)
 	db := isolatedDB(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
@@ -560,7 +608,19 @@ func runAutoRenewal(t *testing.T, scenario string) {
 	if scenario != "cancel-lost-response" && (err != nil || processed != 1 || intents.Load() != wantRequests) {
 		t.Fatalf("renewal processing = %d, %v, intents=%d", processed, err, intents.Load())
 	}
-	if scenario == "declined" {
+	if scenario == "webhook-canceled" {
+		raw := stripeFailureBody(t, "evt_canceled", "canceled", "canceled", *captured.Load())
+		for range 2 {
+			if id, err := svc.HandlePaymentWebhook(ctx, channel.ID, raw, signStripePayload(t, webhook, raw, time.Now())); err != nil || id != "" {
+				t.Fatalf("cancel renewal: %q %v", id, err)
+			}
+		}
+		exec("UPDATE renewal_mandates SET retry_at=NULL")
+		if n, err := svc.ProcessRenewals(ctx, 1); err != nil || n != 0 || intents.Load() != 1 {
+			t.Fatalf("retried canceled payment: %d %v", n, err)
+		}
+	}
+	if scenario == "declined" || scenario == "webhook-canceled" {
 		var cancelled int
 		if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM orders o JOIN renewal_mandates rm ON rm.id=o.renewal_mandate_id
  WHERE o.state='cancelled' AND rm.revoked_at IS NOT NULL`).Scan(&cancelled); err != nil || cancelled != 1 {
