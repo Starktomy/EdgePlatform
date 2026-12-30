@@ -344,12 +344,14 @@ impl ProxyHttp for Cdn {
         {
             let cache_namespace = route.namespace_for_path(path);
             c.key = cache::key(s.req_header(), cache_namespace, &name);
-            c.cache_status = CacheStatus::Miss;
         }
         c.meter = snap.meter_context();
         c.route = Some(route);
         let hit = match c.key {
-            Some(key) => self.cache.lookup_async(&key).await,
+            Some(key) => {
+                c.cache_status = CacheStatus::Miss;
+                self.cache.lookup_async(&key).await
+            }
             None => None,
         };
         if let Some(mut hit) = hit {

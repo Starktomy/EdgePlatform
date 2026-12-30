@@ -442,6 +442,11 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         warm = [row for row in logs if row["path"] == "/warm"]
         assert len(warm) == 1 and warm[0]["cache"] == "HIT" and warm[0]["status"] == 200, warm
         assert warm[0] in cdn_staff.request(admin_site + "/access-logs")["items"]
+        assert _curl(cert, domain, listen_port, path="/uncached", headers=["Cookie: session=test"],
+                     http2=True) == (200, b"alpha/uncached", b"bypass")
+        logs = _wait_for("uncached request log", lambda: customer.request(site_path + "/access-logs")["items"],
+                         lambda items: any(row["path"] == "/uncached" for row in items))
+        assert [row["cache"] for row in logs if row["path"] == "/uncached"] == ["BYPASS"]
         print("OK  Customer prefetch warms the first hit and both sites report only the external request")
         _exercise_waf(cert, domain, listen_port, customer, site_path, cdn_staff, admin_site, policy["id"])
         # Both addresses are assigned by cdn_netns.sh on an isolated veth.
