@@ -143,6 +143,28 @@ export async function exerciseRouting({ employee, credentials, click, read, code
   await click(panel, '确认开启')
   await panel.getByText('双人审批已开启').waitFor()
   await capture(employee, 'EdgeRouting')
+  const fixture = randomBytes(16).toString('hex')
+  sql("INSERT INTO machines(id,org_id,name,fault_domain,lifecycle,auth_epoch,capabilities) VALUES(" +
+    "UNHEX('" + fixture + "'),UNHEX('" + org + "'),'security-demo','pop-1','enrolled',1,'[]')")
+  for (const i of [1,3,4,7,9,18,20]) {
+    sql("INSERT INTO security_events VALUES(UNHEX('" + fixture + "'),RANDOM_BYTES(16),UNIX_TIMESTAMP()-" +
+      i * 3600 + ",'port_probe','192.0.2.0/24'," + (i * 2 + 12) + ",'record',0,RANDOM_BYTES(32))")
+  }
+  await click(employee, '安全中心')
+  await employee.getByLabel('来源 IP 或网段').fill('192.0.2.11')
+  await employee.getByLabel(/security-demo/).check()
+  await click(employee,'预览影响')
+  const review = employee.getByRole('dialog')
+  await review.getByText(/192.0.2.11.*security-demo/).waitFor()
+  await review.getByLabel('操作原因').fill('隔离环境验证')
+  await click(review,'确认提交')
+  await employee.getByRole('button',{name:'撤销',exact:true}).waitFor()
+  await capture(employee, 'EdgeSecurity')
+  await click(employee,'撤销')
+  await review.getByLabel('操作原因').fill('测试完成')
+  await click(review,'确认提交')
+  await employee.getByText('已撤销',{exact:true}).waitFor()
+  console.log('OK  Security center trend, impact preview, publication and revocation')
   await click(employee, '退出登录')
   console.log('OK  Chromium routing approvals, role isolation, backbone and regional Anycast simulations')
 }

@@ -9,6 +9,7 @@ import ProxyEgress from './ProxyEgress.vue'
 import Machines from './Machines.vue'
 import CDNAdmin from './CDNAdmin.vue'
 import RoutingAdmin from './RoutingAdmin.vue'
+import SecurityCenter from './SecurityCenter.vue'
 import CatalogAdmin from './CatalogAdmin.vue'
 import FinanceAdmin from './FinanceAdmin.vue'
 import Publications from './Publications.vue'
@@ -20,7 +21,7 @@ import { type Order } from '../../../packages/ui/format'
 import { collection } from '../../../packages/ui/pager'
 
 type Profile = { id: string; email: string; csrf_token: string; session_id: string; roles: string[] }
-type RoleView = 'proxyLines' | 'proxyRights' | 'proxy' | 'machine' | 'cdn' | 'network' | 'finance' | 'catalog' | 'support' | 'customers' | 'publications'
+type RoleView = 'security' | 'proxyLines' | 'proxyRights' | 'proxy' | 'machine' | 'cdn' | 'network' | 'finance' | 'catalog' | 'support' | 'customers' | 'publications'
 const profile = ref<Profile>()
 const view = ref<RoleView>()
 const canReadOrders = computed(() => profile.value?.roles.includes('finance'))
@@ -35,6 +36,7 @@ const views = computed<{ key: RoleView; label: string }[]>(() => {
   )
   if (roles.includes('cdn')) available.push({ key: 'cdn', label: 'CDN 管理' })
   if (roles.includes('network') || roles.includes('superadmin')) available.push({ key: 'network', label: 'BGP 与 WireGuard' })
+  if (roles.includes('superadmin')) available.push({ key: 'security', label: '安全中心' })
   if (roles.includes('catalog')) available.push({ key: 'catalog', label: '商品与定价' })
   if (roles.includes('finance')) available.push({ key: 'finance', label: '财务订单' })
   if (roles.includes('customers')) available.push({ key: 'customers', label: '客户管理' })
@@ -164,6 +166,7 @@ async function logout() {
       <ProxyEgress v-else-if="view === 'proxy'" :csrf="profile.csrf_token" @expired="expired"/>
       <CDNAdmin v-else-if="view === 'cdn'" :csrf="profile.csrf_token" @expired="expired"/>
       <RoutingAdmin v-else-if="view === 'network'" :actor="profile.id" :csrf="profile.csrf_token" @expired="expired"/>
+      <SecurityCenter v-else-if="view === 'security'" :csrf="profile.csrf_token" @expired="expired"/>
       <template v-else-if="view === 'finance'">
         <div class="eyebrow">财务管理</div>
         <h1>平台订单</h1>
