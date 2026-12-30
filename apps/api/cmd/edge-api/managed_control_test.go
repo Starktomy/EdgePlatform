@@ -92,7 +92,7 @@ func TestManagedControlLifecycle(t *testing.T) {
 	}
 	handshake(old, true)
 	script := a.AlpineInstaller(a.Current())
-	if !strings.Contains(script, `DEFAULT_ENDPOINTS = "second.example.test:7443"`) || !strings.Contains(script, "BEGIN CERTIFICATE") || strings.Contains(script, "PRIVATE KEY-----") {
+	if !strings.Contains(script, `DEFAULT_ENDPOINTS="second.example.test:7443"`) || !strings.Contains(script, "BEGIN CERTIFICATE") || strings.Contains(script, "PRIVATE KEY-----") || strings.Contains(script, "__EDGE_CA_PLACEHOLDER__") {
 		t.Fatal("Alpine installer has incorrect control identity")
 	}
 	handshake(next, true)

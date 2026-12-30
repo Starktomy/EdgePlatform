@@ -2,8 +2,8 @@
 # Rendered by upgrade.sh. Only the fixed role is passed to OpenRC's shell.
 description="EdgePlatform @UNIT@"
 supervisor=supervise-daemon
-command="@CURRENT@/openrc-launch.py"
-command_args="@UNIT@"
+command="/usr/bin/unshare"
+command_args="-m -i --propagation private @CURRENT@/edge-node launch @UNIT@"
 respawn_delay=5
 respawn_max=0
 retry="TERM/25/KILL/5"

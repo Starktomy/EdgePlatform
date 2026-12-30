@@ -12,19 +12,19 @@ cd -- "$dir"
   echo "No pending database initialization. Check prepare.py output." >&2; exit 1;
 }
 if [[ -f state/db-target.json ]]; then
-  docker inspect --type container --format '{{json .NetworkSettings.Networks}}' "$1" | python3 -c '
-import json, sys
-from pathlib import Path
-target = json.loads(Path("state/db-target.json").read_text())
-network = json.load(sys.stdin).get(target["network"])
-if not network:
-    sys.exit("The container is not on EDGE_DB_NETWORK.")
-names = [sys.argv[1], network.get("IPAddress", ""), network.get("GlobalIPv6Address", "")]
-names.extend(network.get("Aliases") or [])
-names.extend(network.get("DNSNames") or [])
-if target["host"] not in {name.lower() for name in names if name}:
-    sys.exit("EDGE_DB_HOST does not identify this container. Verify the target and apply the SQL on the database host.")
-' "$1"
+  target_network=$(sed -n 's/.*"network"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' state/db-target.json)
+  target_host=$(sed -n 's/.*"host"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' state/db-target.json | tr '[:upper:]' '[:lower:]')
+  [[ -n $target_network && -n $target_host ]] || { echo "Invalid state/db-target.json." >&2; exit 1; }
+  net_info=$(docker inspect --type container --format '{{range $net, $info := .NetworkSettings.Networks}}{{$net}}|{{$info.IPAddress}}|{{$info.GlobalIPv6Address}}|{{range $info.Aliases}}{{.}},{{end}}|{{range $info.DNSNames}}{{.}},{{end}}{{println}}{{end}}' "$1")
+  line=$(printf '%s\n' "$net_info" | awk -F'|' -v net="$target_network" '$1 == net { print; exit }')
+  [[ -n $line ]] || { echo "The container is not on EDGE_DB_NETWORK." >&2; exit 1; }
+  matched=0
+  for candidate in "$1" $(printf '%s\n' "$line" | tr '|,' '  '); do
+    [[ -n $candidate && ${candidate,,} == "$target_host" ]] && matched=1 && break
+  done
+  (( matched == 1 )) || {
+    echo "EDGE_DB_HOST does not identify this container. Verify the target and apply the SQL on the database host." >&2; exit 1;
+  }
 else
   source_dir=$(docker inspect --type container --format '{{range .Mounts}}{{if eq .Destination "/run/mysqld"}}{{.Source}}{{end}}{{end}}' "$1")
   [[ -S db-socket/mysqld.sock && -n $source_dir && $source_dir -ef db-socket ]] || {

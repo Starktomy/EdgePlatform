@@ -20,40 +20,35 @@ def replace_one(text, pattern, replacement):
 
 def installer(tag, release, repo):
     text = (DEPLOY / 'install-node-alpine.sh').read_text()
-    text = replace_one(text, r'^VERSION = "v[^"]+"$', f'VERSION = "{tag}"')
+    text = replace_one(text, r'^VERSION="v[^"]+"$', f'VERSION="{tag}"')
     text = text.replace('github.com/Starktomy/EdgePlatform/releases/', f'github.com/{repo}/releases/')
-    for machine, arch in (('x86_64', 'amd64'), ('aarch64', 'arm64')):
+    for var, arch in (('SHA_ALPINE_AMD64', 'amd64'), ('SHA_ALPINE_ARM64', 'arm64')):
         archive = release / f'edge-node-alpine-{arch}.tar.gz'
         if not archive.stat().st_size:
             raise ValueError(f'Empty node archive: {archive}')
         with archive.open('rb') as stream:
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-        text = replace_one(text, rf'^    "{machine}": \("{arch}", "[0-9a-f]{{64}}"\),$',
-                           f'    "{machine}": ("{arch}", "{digest}"),')
-    for key in ('DEFAULT_ENDPOINTS', 'DEFAULT_CA'):
-        if text.count(f'{key} = ""') != 1:
-            raise ValueError('Only an unconfigured bootstrap template can be published')
-    compile(text.split("<<'PYTHON'\n", 1)[1].rsplit('\nPYTHON', 1)[0], 'install-node-alpine.sh', 'exec')
+        text = replace_one(text, rf'^{var}="[0-9a-f]{{64}}"$', f'{var}="{digest}"')
+    if 'DEFAULT_ENDPOINTS=""' not in text or '__EDGE_CA_PLACEHOLDER__' not in text:
+        raise ValueError('Only an unconfigured bootstrap template can be published')
     return text.encode()
 
 
 def unified_installer(tag, release, repo):
     text = (DEPLOY / 'install-node.sh').read_text()
-    text = replace_one(text, r'^VERSION = "v[^"]+"$', f'VERSION = "{tag}"')
+    text = replace_one(text, r'^VERSION="v[^"]+"$', f'VERSION="{tag}"')
     text = text.replace('github.com/Starktomy/EdgePlatform/releases/', f'github.com/{repo}/releases/')
-    for kind, prefix in (('alpine', 'edge-node-alpine'), ('linux', 'edge-node-linux')):
-        for machine, arch in (('x86_64', 'amd64'), ('aarch64', 'arm64')):
+    for prefix, arch_map in (('edge-node-alpine', (('SHA_ALPINE_AMD64', 'amd64'), ('SHA_ALPINE_ARM64', 'arm64'))),
+                             ('edge-node-linux', (('SHA_LINUX_AMD64', 'amd64'), ('SHA_LINUX_ARM64', 'arm64')))):
+        for var, arch in arch_map:
             archive = release / f'{prefix}-{arch}.tar.gz'
             if not archive.stat().st_size:
                 raise ValueError(f'Empty node archive: {archive}')
             with archive.open('rb') as stream:
                 digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-            text = replace_one(text, rf'^    \("{kind}", "{machine}"\): \("{arch}", "[0-9a-f]{{64}}"\),$',
-                               f'    ("{kind}", "{machine}"): ("{arch}", "{digest}"),')
-    for key in ('DEFAULT_ENDPOINTS', 'DEFAULT_CA'):
-        if text.count(f'{key} = ""') != 1:
-            raise ValueError('Only an unconfigured bootstrap template can be published')
-    compile(text.split("<<'PYTHON'\n", 1)[1].rsplit('\nPYTHON', 1)[0], 'install-node.sh', 'exec')
+            text = replace_one(text, rf'^{var}="[0-9a-f]{{64}}"$', f'{var}="{digest}"')
+    if 'DEFAULT_ENDPOINTS=""' not in text or '__EDGE_CA_PLACEHOLDER__' not in text:
+        raise ValueError('Only an unconfigured bootstrap template can be published')
     return text.encode()
 
 

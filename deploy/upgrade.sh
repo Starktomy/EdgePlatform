@@ -198,6 +198,7 @@ worker_unchanged() {
     if [[ $manager == openrc ]]; then
         manage ready "$name" || return 1
         local dependency=openrc-launch.py
+        if [[ $component == node ]]; then dependency=edge-node; fi
         if [[ $name == edge-node-security ]]; then dependency=edge_filter.bpf.o; fi
         cmp -s "$previous/$dependency" "$stage/unpacked/$dependency" || return 1
     fi
@@ -216,7 +217,8 @@ for u in "${units[@]}"; do
     if [[ -e $unitdir/$u$suffix ]]; then cp -p "$unitdir/$u$suffix" "$stage/saved/"; fi
     active[$u]=no enabled[$u]=no
     if [[ $manager == openrc ]]; then
-        [[ -f $stage/unpacked/edge.openrc && -x $stage/unpacked/openrc-launch.py ]] || die 'missing OpenRC support'
+        [[ -f $stage/unpacked/edge.openrc ]] || die 'missing OpenRC support'
+        [[ $component == node || -x $stage/unpacked/openrc-launch.py ]] || die 'missing OpenRC launcher'
         if [[ $mode == install && ( -e $unitdir/$u || -e $root/etc/conf.d/$u || -L $root/etc/conf.d/$u ) ]]; then
             die "existing OpenRC service configuration for $u"
         fi
@@ -224,6 +226,8 @@ for u in "${units[@]}"; do
             sed "s|/opt/edge-node/current|$prefix/current|g" "$previous/edge-node-security.openrc" > "$stage/$u.prev"
             cmp -s "$stage/$u.prev" "$unitdir/$u" || die 'locally modified host protection service'
             sed "s|/opt/edge-node/current|$prefix/current|g" "$stage/unpacked/edge-node-security.openrc" > "$stage/$u.unit"
+        elif [[ $component == api ]]; then
+            sed "s|command=\"/usr/bin/unshare\"|command=\"$prefix/current/openrc-launch.py\"|g; s|-m -i --propagation private @CURRENT@/edge-node launch @UNIT@|@UNIT@|g; s|@CURRENT@|$prefix/current|g; s|@UNIT@|$u|g" "$stage/unpacked/edge.openrc" > "$stage/$u.unit"
         else
             sed "s|@CURRENT@|$prefix/current|g; s|@UNIT@|$u|g" "$stage/unpacked/edge.openrc" > "$stage/$u.unit"
         fi
