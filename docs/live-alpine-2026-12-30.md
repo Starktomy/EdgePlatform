@@ -23,9 +23,31 @@
 
 ## OpenRC 主机防护
 
-后续增加了独立的 `edge-node-security` 服务。测试使用私有网络、临时 bpffs 和专用 veth，控制端通过 mTLS 下发签名名单。真实 rsyslog 接收合成 SSH 失败记录，八个具有可信进程元数据的会话触发十分钟 SSH 限制。普通用户用同名进程和相同标签提交的记录未触发限制。单独以 `edge-node` 账号连接控制套接字的请求也被拒绝。[本机授权和恢复](../deploy/security.md#alpine-openrc)
+独立的 `edge-node-security` 服务通过了 [`a5bdc7b` 的全部 9 项 CI 检查](https://github.com/Starktomy/EdgePlatform/actions/runs/52687431770)。两个原生架构的 OpenRC 用例均通过。下载 4 份构建产物后复核了 6 份归档的 SHA-256、包内文件清单、ELF 架构和安装入口。两个 Alpine 包均含独立的 OpenRC 防护服务、rsyslog 转发配置和小端 BPF 对象。BuyVM 复测使用该次 CI 的 amd64 包。
+
+| Alpine 节点归档 | SHA-256 |
+| --- | --- |
+| `edge-node-alpine-amd64.tar.gz` | `e7ecbc53f0ff394cb817d4102685f2a17e4315395a6dad7b7df7886689aa5bbd` |
+| `edge-node-alpine-arm64.tar.gz` | `92cdbeb13181e34c29078757b4a30f9133c883418fd54f259fa69bd198c99a89` |
+
+测试使用私有网络、临时 bpffs 和专用 veth，控制端通过 mTLS 下发签名名单。真实 rsyslog 接收合成 SSH 失败记录，八个具有可信进程元数据的会话触发十分钟 SSH 限制。普通用户用同名进程和相同标签提交的记录未触发限制。单独以 `edge-node` 账号连接控制套接字的请求也被拒绝。[本机授权和恢复](../deploy/security.md#alpine-openrc)
+
+BuyVM 在隔离环境内使用 Alpine 自带的 OpenRC rsyslog 服务，给发行版配置中的 `imuxsock` 启用可信进程信息并加载节点包的转发文件。通过私有 veth 发送 TCP 请求，核对了下面的实际结果。22 和 443 是隔离测试监听端口。
+
+| 测试来源 | TCP 22 | TCP 443 |
+| --- | --- | --- |
+| 仅命中 CDN 显式拒绝 | 允许 | 拒绝 |
+| 仅命中 SSH 自动限制 | 拒绝 | 允许 |
+| 普通用户提交同名 SSH 日志 | 允许 | 允许 |
+| 未命中拒绝的对照来源 | 允许 | 允许 |
+
+mTLS 回执包含 XDP 丢弃计数以及端口探测事件。探测事件通过私有 FIFO 模拟 `imkmsg` 输入。停止 rsyslog 后，日志回执变为 `error`，重新启动后恢复到 `ready`。两次回执中的 nftables 和 XDP 均为 `ready`。在 rsyslog 停止期间，受限来源访问 443 和 22 的两次连接仍然被拦截，两个对照连接正常通过。
+
+独立的双栈内核用例用 IPv4 TCP 和 IPv6 UDP 验证 XDP 观察与执行，合计观察 2 个包、丢弃 2 个包。还验证了 SSH 救援、控制端口保留、失败事务回退、规则到期与受限能力集下的重新挂载。
 
 本地升级演练从 `81b6ac7` 的旧 Alpine 包开始。首次升级后 BIRD、路由、代理和 CDN 继续运行，主机防护保持待授权状态。启用后，控制进程重启、同包切换和故意触发的就绪失败回退均保留防护进程。手动停止防护再做完整升级，服务保持停止。强制终止防护进程后，OpenRC 重新启动服务并替换残留套接字。执行端持锁时拒绝重置，停止后可定向清理，再次启动可离线恢复。
+
+在 EdgeNode 控制进程和防护服务均已停止时关闭 `automatic_ssh`，重启防护服务后仅自动限制消失。再停服并关闭日志、防火墙和 XDP，重启后 Edge 专用表与固定对象均已移除，其他 nftables 表和已签名的策略版本保留。测试未在公网接口加载策略，真实 SSH 失败日志格式、主机内核日志投递及公网驱动仍需按目标环境核对。
 
 ## EdgeAPI Docker
 

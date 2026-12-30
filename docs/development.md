@@ -204,7 +204,9 @@ EDGE_VERSION=local EDGE_WEB_BIND=127.0.0.1 docker compose -f deploy/docker/edge-
 
 `make alpine-node-bundle` 使用固定摘要的 Rust Alpine 镜像构建 musl 版 CDN，链接系统 OpenSSL 3。打包前校验目标 CPU 和 ELF 加载器，并用构建机上的 Clang 编译小端 BPF 对象。输出为 `dist/edge-node-alpine-<arch>.tar.gz`。
 
-`make alpine-node-smoke` 在初始仅有回环的 Alpine 3.25 容器中启动 OpenRC、BIRD 2、工作进程、rsyslog 和主机防护服务。临时 mTLS 控制端下发签名名单，验证 SSH 合成事件、同账号进程拒绝、nftables、私有 veth 上的 XDP、进程崩溃恢复和离线重建。容器需要挂载命名空间、网络管理、检查子进程状态及 BPF、PERFMON 权限。在支持 `SO_PEERPIDFD`、bpffs 和 XDP Link 的隔离构建机上执行。
+`make alpine-node-smoke` 使用两个断网的 Alpine 3.25 容器。节点容器运行 OpenRC、BIRD 2、工作进程和主机防护服务，需要挂载命名空间、网络管理、检查子进程状态及 BPF、PERFMON 权限。日志容器使用 Docker 默认安全配置、只读根文件系统和空能力集。两个容器共享本次测试的 PID 命名空间和临时 `/run` 卷，使 rsyslog 能从内核取得发送者的 UID、PID 和进程名。生产安装直接使用本机 rsyslog。
+
+临时 mTLS 控制端下发签名名单。测试先检查日志往返，再验证合成 SSH 失败事件、同名普通用户进程无法触发限制、同账号进程无权提交策略、nftables 和私有 veth 上的 XDP。停止 EdgeNode 控制进程后，测试防护进程崩溃恢复、离线重建和撤销本机授权。请在支持 `SO_PEERPIDFD`、bpffs 和 XDP Link 的隔离构建机上执行。
 
 ## GitHub Actions 与发版
 
