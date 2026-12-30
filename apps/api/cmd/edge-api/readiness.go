@@ -26,6 +26,10 @@ func (c serviceConfig) checkLocalReadiness(ctx context.Context) error {
 }
 
 func (site siteConfig) checkReady(ctx context.Context) error {
+	// The probe dials this replica directly, without needing public DNS.
+	if site.Origin == "" && !site.tlsEnabled() {
+		site.Origin = "https://localhost"
+	}
 	if _, err := originHost(site.Origin); err != nil {
 		return err
 	}

@@ -101,7 +101,7 @@ func TestCDNRouteRegistration(t *testing.T) {
 }
 
 func TestCDNAcceptedJobResponse(t *testing.T) {
-	s := &server{Config: Config{Key: make([]byte, 32)}, host: "staff.example.test"}
+	s := &server{Config: Config{Key: make([]byte, 32)}}
 	mux := http.NewServeMux()
 	s.route(mux, "GET /accepted", false, func(*request) (any, error) {
 		return accepted(map[string]string{"id": strings.Repeat("a", 32), "state": "running"}), nil

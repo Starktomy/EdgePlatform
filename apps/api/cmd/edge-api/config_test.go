@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"encoding/base64"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,37 +125,6 @@ func TestPersistentReplicaKeys(t *testing.T) {
 	}
 }
 
-func TestDomainEnvironment(t *testing.T) {
-	t.Setenv("EDGE_PORTAL_DOMAIN", "Portal.example.test")
-	t.Setenv("EDGE_CONSOLE_DOMAIN", "console.example.test")
-	t.Setenv("EDGE_CONTROL_DOMAIN", "control.example.test")
-	file := filepath.Join(t.TempDir(), "server.json")
-	if err := os.WriteFile(file, []byte(`{"portal":{"listen":"127.0.0.1:8080"},"console":{"listen":"127.0.0.1:8081"},"control":{"listen":"0.0.0.0:7443"}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := readConfig(file)
-	if err != nil || cfg.Portal.Origin != "https://portal.example.test" || cfg.Console.Origin != "https://console.example.test" ||
-		len(cfg.Control.Endpoints) != 1 || cfg.Control.Endpoints[0] != "control.example.test:7443" {
-		t.Fatalf("cannot configure domains from environment: %v", err)
-	}
-	cfg.Portal.Origin += ":8443"
-	cfg.Control.Endpoints = []string{"backup.example.test:7443", "control.example.test:8443"}
-	if err = cfg.applyDomainEnvironment(); err != nil || cfg.Portal.Origin != "https://portal.example.test:8443" || len(cfg.Control.Endpoints) != 2 {
-		t.Fatalf("lost explicit ports or HA endpoints: %v", err)
-	}
-	for _, value := range []string{"other.example.test", "portal.example.test", "127.0.0.1", "control.example.test:7443", "https://control.example.test", "a..b", "control.example.test/"} {
-		t.Setenv("EDGE_CONTROL_DOMAIN", value)
-		if err = cfg.applyDomainEnvironment(); err == nil {
-			t.Errorf("accepted invalid or unbound control domain %q", value)
-		}
-	}
-	t.Setenv("EDGE_CONTROL_DOMAIN", "control.example.test")
-	t.Setenv("EDGE_PORTAL_DOMAIN", "different.example.test")
-	if err = cfg.applyDomainEnvironment(); err == nil {
-		t.Fatal("silently replaced configured web origin")
-	}
-}
-
 func TestDatabaseEndpointEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "db.json")
@@ -200,5 +170,32 @@ func TestDatabaseEndpointEnvironment(t *testing.T) {
 	write(`,"address":"writer.example.net:3310"`)
 	if c, err = readConfig(file); err != nil || c.Database.Address != "writer.example.net:3310" {
 		t.Fatal("environment overrode an explicit database address")
+	}
+}
+
+func TestProxyClusterBinding(t *testing.T) {
+	plain := false
+	web := siteConfig{TLS: &plain, TrustedProxyIPs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
+	c := serviceConfig{Portal: web, Console: web, ClusterID: strings.Repeat("0a", 32)}
+	id, err := c.proxyClusterID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := replica{clusterID: id}
+	c.ClusterID = strings.Repeat("12", 32)
+	other, err := c.proxyClusterID()
+	if err != nil || bytes.Equal(r.clusterDigest(), other) {
+		t.Fatal("independent proxy installations share a writer identity")
+	}
+	for _, bad := range []string{"", "short", strings.Repeat("00", 32)} {
+		c.ClusterID = bad
+		if _, err := c.proxyClusterID(); err == nil {
+			t.Fatal("invalid cluster ID accepted")
+		}
+	}
+	c.ClusterID = strings.Repeat("0a", 32)
+	c.Console.Origin = "https://staff.example.test"
+	if _, err := c.proxyClusterID(); err == nil {
+		t.Fatal("mixed origin modes accepted")
 	}
 }

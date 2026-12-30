@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -191,6 +192,10 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		if err != nil {
 			return err
 		}
+		console := cfg.Console.Origin
+		if console == "" {
+			console = "the admin website at "
+		}
 		fmt.Printf("Open %s/#smtp-setup and enter this setup code within 10 minutes:\n%s\n", cfg.Console.Origin, proof)
 		return nil
 	}
@@ -256,16 +261,24 @@ func (c serviceConfig) prepareWithKeys(keys *loadedKeySet, roots *x509.CertPool,
 	mail := challengemail.NewDispatcher()
 	r := &replica{controlKey: keys.Control, webKey: keys.Web, keys: keys, ca: keys.CA.Pair,
 		trustedCAs: roots, caTrustDigest: trust, mail: mail, send: mail.Send}
+	var err error
+	r.clusterID, err = c.proxyClusterID()
+	if err != nil {
+		return nil, err
+	}
 	var portalHost string
 	for i, cfg := range []siteConfig{c.Portal, c.Console} {
-		host, err := originHost(cfg.Origin)
-		if err != nil {
-			return nil, err
-		}
-		if i == 0 {
-			portalHost = host
-		} else if host == portalHost {
-			return nil, errors.New("portal and console require distinct hostnames")
+		var host string
+		if cfg.Origin != "" {
+			host, err = originHost(cfg.Origin)
+			if err != nil {
+				return nil, err
+			}
+			if i == 0 {
+				portalHost = host
+			} else if host == portalHost {
+				return nil, errors.New("portal and console require distinct hostnames")
+			}
 		}
 		if !filepath.IsAbs(cfg.StaticDir) {
 			return nil, errors.New("frontend path must be absolute")
@@ -284,7 +297,6 @@ func (c serviceConfig) prepareWithKeys(keys *loadedKeySet, roots *x509.CertPool,
 		}
 		r.sites[i] = site{origin: cfg.Origin, dist: cfg.StaticDir, cert: cert, tls: cfg.tlsEnabled(), trustedProxyIPs: cfg.TrustedProxyIPs}
 	}
-	var err error
 	r.server, err = c.Control.servingCertificate(roots)
 	if err != nil {
 		return nil, err
@@ -316,10 +328,34 @@ func (c serviceConfig) configureMail(ctx context.Context, db *sql.DB, r *replica
 	return r.mail.SetFromFile(c.SMTP)
 }
 
+// With proxy-owned hostnames the installation ID replaces the origin digest.
+// It is shared across replicas and independent of hostname and key changes.
+func (c serviceConfig) proxyClusterID() ([]byte, error) {
+	if c.Portal.Origin != "" && c.Console.Origin != "" {
+		if c.ClusterID != "" {
+			return nil, errors.New("cluster_id is reserved for proxy-managed origins")
+		}
+		return nil, nil
+	}
+	for _, site := range []siteConfig{c.Portal, c.Console} {
+		if site.Origin != "" || site.tlsEnabled() || len(site.TrustedProxyIPs) == 0 || site.CertFile != "" || site.KeyFile != "" {
+			return nil, errors.New("proxy-managed origins require two HTTP listeners behind trusted proxies without website certificates")
+		}
+	}
+	id, err := hex.DecodeString(c.ClusterID)
+	if err != nil || len(id) != sha256.Size || bytes.Equal(id, make([]byte, sha256.Size)) {
+		return nil, errors.New("proxy-managed origins require a persistent 32-byte hexadecimal cluster_id")
+	}
+	return id, nil
+}
+
 // The database writer binding contains only topology that must remain stable
 // across replicas. Rotating key material is tracked separately in
 // platform_key_versions so a writer identity check does not pin old secrets.
 func (r *replica) clusterDigest() []byte {
+	if len(r.clusterID) != 0 {
+		return bytes.Clone(r.clusterID)
+	}
 	h := sha256.New()
 	h.Write([]byte("edge-api/cluster/v1"))
 	for _, origin := range []string{r.sites[0].origin, r.sites[1].origin} {
@@ -347,7 +383,7 @@ func (r *replica) configureCheck(db *sql.DB) {
 			return err
 		}
 		if !bytes.Equal(stored, digest) {
-			return errors.New("replica origins differ from the initialized cluster")
+			return errors.New("replica identity differs from the initialized cluster")
 		}
 		state, err := readKeyState(call, db)
 		if err != nil {
@@ -487,7 +523,7 @@ func (c serviceConfig) serve(ctx context.Context, bootstrap *sql.DB, options *my
 		return err
 	}
 
-	// The runtime pool checks only stable origins. Active key versions are
+	// The runtime pool checks the stable cluster binding. Active key versions are
 	// verified on startup, readiness probes and each generation's monitor.
 	db, err := databasePool(options, digest)
 	if err != nil {

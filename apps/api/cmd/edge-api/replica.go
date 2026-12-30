@@ -16,7 +16,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -48,6 +47,7 @@ type site struct {
 	trustedProxyIPs []netip.Addr
 }
 type replica struct {
+	clusterID          []byte
 	sites              [2]site
 	control            net.Listener
 	ca, server         tls.Certificate
@@ -153,10 +153,9 @@ func withHealth(ctx context.Context, origin string, production bool, check func(
 }
 
 func withHealthMode(ctx context.Context, origin string, production, tlsEnabled bool, trustedProxyIPs []netip.Addr, check func(context.Context) error, next http.Handler) http.Handler {
-	host := strings.TrimPrefix(origin, "https://")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		validOrigin := secureHTTPRequest(r, tlsEnabled, trustedProxyIPs) && strings.EqualFold(r.Host, host)
-		if production && validOrigin {
+		validOrigin := httpapi.RequestOrigin(r, origin, tlsEnabled, trustedProxyIPs) != ""
+		if production && origin != "" && validOrigin {
 			// Limit the initial policy to this exact host. Sibling services
 			// and customer domains have independent TLS lifecycles.
 			w.Header().Set("Strict-Transport-Security", "max-age=86400")
@@ -184,30 +183,6 @@ func withHealthMode(ctx context.Context, origin string, production, tlsEnabled b
 		}
 		w.WriteHeader(http.StatusOK)
 	})
-}
-
-func secureHTTPRequest(r *http.Request, tlsEnabled bool, trustedProxyIPs []netip.Addr) bool {
-	if r.TLS != nil {
-		return true
-	}
-	if tlsEnabled {
-		return false
-	}
-	peer, err := netip.ParseAddrPort(r.RemoteAddr)
-	if err != nil || !containsAddress(trustedProxyIPs, peer.Addr().Unmap()) {
-		return false
-	}
-	values := r.Header.Values("X-Forwarded-Proto")
-	return len(values) == 1 && strings.EqualFold(strings.TrimSpace(values[0]), "https")
-}
-
-func containsAddress(addresses []netip.Addr, target netip.Addr) bool {
-	for _, address := range addresses {
-		if address.Unmap() == target {
-			return true
-		}
-	}
-	return false
 }
 
 func (r *replica) monitorKeys(ctx context.Context, db *sql.DB, rotate chan<- struct{}) {

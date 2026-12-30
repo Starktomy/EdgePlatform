@@ -253,3 +253,63 @@ func TestWriteMediaType(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyManagedOrigin(t *testing.T) {
+	plain := false
+	cfg := Config{Audience: Staff, TLS: &plain, Key: make([]byte, 32),
+		Identity: &identity.Service{}, Commerce: &commerce.Service{}}
+	if _, err := New(cfg); err == nil {
+		t.Fatal("missing proxy accepted")
+	}
+	cfg.TrustedProxyIPs = []netip.Addr{netip.MustParseAddr("172.29.243.1")}
+	h, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.TLS = nil
+	if _, err = New(cfg); err == nil {
+		t.Fatal("unbound public TLS listener accepted")
+	}
+	for _, tc := range []struct {
+		host, origin string
+		want         int
+	}{
+		{"console.example.test", "https://console.example.test", 400},
+		{"staff.example.test:9443", "https://staff.example.test:9443", 400},
+		{"ADMIN.example.test:443", "https://admin.example.test", 400},
+		{"[2001:db8::1]:9443", "https://[2001:db8::1]:9443", 400},
+		{"admin.example.test", "https://evil.test", 403},
+		{"admin.example.test", "", 403},
+		{"user@admin.example.test", "https://user@admin.example.test", 421},
+		{"admin.example.test:65536", "", 421},
+		{"admin..example.test", "", 421},
+		{"admin.example.test,evil.test", "", 421},
+	} {
+		r := httptest.NewRequest("POST", "/api/v1/admin/auth/sessions", strings.NewReader("{"))
+		r.Host = tc.host
+		r.RemoteAddr = "172.29.243.1:1234"
+		r.Header.Set("X-Forwarded-Host", "evil.test")
+		r.Header.Set("X-Forwarded-Proto", "https")
+		r.Header.Set("X-Forwarded-For", "192.0.2.2")
+		r.Header.Set("Origin", tc.origin)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Errorf("host %q origin %q returned %d, want %d", tc.host, tc.origin, w.Code, tc.want)
+		}
+		for _, ip := range []string{"172.29.243.1:1234", "192.0.2.5:1234"} {
+			r.RemoteAddr = ip
+			if ip == "172.29.243.1:1234" {
+				r.Header.Add("X-Forwarded-Proto", "https")
+			} else {
+				r.Header.Set("X-Forwarded-Proto", "https")
+			}
+			w = httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != 421 {
+				t.Fatalf("trusted unverified proxy statement for %s", ip)
+			}
+		}
+	}
+}

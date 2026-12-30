@@ -72,7 +72,6 @@ type Config struct {
 type server struct {
 	Config
 	cookie          string
-	host            string
 	authThrottle    limiter
 	publicThrottle  limiter
 	accountThrottle limiter
@@ -108,7 +107,14 @@ var (
 
 func New(cfg Config) (http.Handler, error) {
 	u, err := url.Parse(cfg.Origin)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || cfg.Origin != "https://"+u.Host || len(cfg.Key) < 32 || cfg.Identity == nil || cfg.Commerce == nil {
+	if err != nil || len(cfg.Key) < 32 || cfg.Identity == nil || cfg.Commerce == nil {
+		return nil, errors.New("invalid HTTP API configuration")
+	}
+	if cfg.Origin == "" {
+		if cfg.TLS == nil || *cfg.TLS {
+			return nil, errors.New("an omitted web origin requires a private HTTP listener")
+		}
+	} else if u.Scheme != "https" || u.Hostname() == "" || cfg.Origin != "https://"+u.Host {
 		return nil, errors.New("invalid HTTP API configuration")
 	}
 	if cfg.SandboxCheckout && (cfg.Audience != Customer || u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1") {
@@ -124,7 +130,7 @@ func New(cfg Config) (http.Handler, error) {
 		return nil, errors.New("plain HTTP listeners require at least one trusted HTTPS proxy")
 	}
 	cfg.Key = bytes.Clone(cfg.Key)
-	s := &server{Config: cfg, host: u.Host}
+	s := &server{Config: cfg}
 	routes := http.NewServeMux()
 	switch s.Audience {
 	case Staff:
@@ -364,11 +370,11 @@ func New(cfg Config) (http.Handler, error) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; form-action 'self'; object-src 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
-		if !s.secureRequest(r) || !strings.EqualFold(r.Host, s.host) {
+		if RequestOrigin(r, s.Origin, s.tlsEnabled(), s.TrustedProxyIPs) == "" {
 			http.Error(w, "misdirected request", 421)
 			return
 		}
-		if s.secureRequest(r) && !strings.HasPrefix(s.host, "localhost") && !strings.HasPrefix(s.host, "127.0.0.1") {
+		if s.Origin != "" && !strings.HasPrefix(u.Host, "localhost") && !strings.HasPrefix(u.Host, "127.0.0.1") {
 			w.Header().Set("Strict-Transport-Security", "max-age=86400")
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/s/") {
@@ -396,25 +402,6 @@ func New(cfg Config) (http.Handler, error) {
 
 func (s *server) tlsEnabled() bool {
 	return s.TLS == nil || *s.TLS
-}
-
-// secureRequest accepts a plain HTTP request only when it came directly from
-// an explicitly trusted reverse proxy that asserted a single HTTPS protocol.
-// A client reaching the private listener cannot spoof this assertion because
-// its socket address is checked before the header is considered.
-func (s *server) secureRequest(r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
-	if s.tlsEnabled() {
-		return false
-	}
-	peer, err := netip.ParseAddrPort(r.RemoteAddr)
-	if err != nil || !slices.Contains(s.TrustedProxyIPs, peer.Addr().Unmap()) {
-		return false
-	}
-	values := r.Header.Values("X-Forwarded-Proto")
-	return len(values) == 1 && strings.EqualFold(strings.TrimSpace(values[0]), "https")
 }
 
 func (s *server) route(mux *http.ServeMux, pattern string, auth bool, op operation) {
@@ -528,7 +515,8 @@ func (s *server) process(r *request, auth bool, op operation) (any, error) {
 	write := r.Method != "GET" && r.Method != "HEAD"
 	webhook := strings.HasPrefix(r.URL.Path, "/api/v1/hooks/")
 	if write {
-		if !webhook && (len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != s.Origin) {
+		origin := RequestOrigin(r.Request, s.Origin, s.tlsEnabled(), s.TrustedProxyIPs)
+		if !webhook && (origin == "" || len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != origin) {
 			return nil, forbidden
 		}
 		if r.Method == "POST" || r.Method == "PUT" || r.Method == "PATCH" {
