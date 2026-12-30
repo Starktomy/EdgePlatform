@@ -51,6 +51,7 @@ type Config struct {
 	Static           fs.FS
 	Fleet            *fleet.Service
 	ControlEndpoints []string
+	Control          ControlSettings
 	TrustedProxyIPs  []netip.Addr
 	Identity         *identity.Service
 	Commerce         *commerce.Service
@@ -211,6 +212,8 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "POST /api/v1/admin/tickets/{id}/closures", true, supportStaff(s.adminCloseTicket))
 		}
 		if s.Settings != nil {
+			s.route(routes, "GET /api/v1/admin/settings/control", true, settingsStaff(s.getControl))
+			s.route(routes, "PUT /api/v1/admin/settings/control", true, settingsStaff(s.saveControl))
 			s.route(routes, "POST /api/v1/admin/auth/smtp-setup", false, s.setupSMTP)
 			s.route(routes, "GET /api/v1/admin/settings/smtp", true, settingsStaff(s.smtpSettings))
 			s.route(routes, "PUT /api/v1/admin/settings/smtp", true, settingsStaff(s.updateSMTPSettings))

@@ -252,6 +252,8 @@
 员工,平台,POST,/api/v1/admin/machines/{id}/probes,staff.machine,本地已实现
 员工,平台,GET,/api/v1/admin/machines/{id}/probes/{job},staff.machine,本地已实现
 员工,平台,GET,/api/v1/admin/machines/{id}/deployments,staff.machine,正式设计
+员工,平台,GET,/api/v1/admin/settings/control,staff.settings,本地已实现
+员工,平台,PUT,/api/v1/admin/settings/control,staff.settings,本地已实现
 员工,平台,GET,/api/v1/admin/settings/smtp,staff.settings,本地已实现
 员工,平台,PUT,/api/v1/admin/settings/smtp,staff.settings,本地已实现
 员工,平台,GET,/api/v1/admin/settings,staff.settings,正式设计

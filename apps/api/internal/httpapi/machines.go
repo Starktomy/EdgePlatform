@@ -60,11 +60,18 @@ func (s *server) issueEnrollment(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
+	endpoints := s.ControlEndpoints
+	if s.Control != nil {
+		endpoints = s.Control.Current().Endpoints()
+		if len(endpoints) == 0 {
+			return nil, problem{409, "control_not_configured", "请超级管理员先在平台设置中填写节点控制域名。"}
+		}
+	}
 	result, err := s.command(r, fleet.Command{Action: fleet.Issue, MachineID: r.PathValue("id"), ExpiresAt: body.ExpiresAt})
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"id": result.ID, "value": result.Token, "expires_at": body.ExpiresAt.UTC(), "endpoints": s.ControlEndpoints}, nil
+	return map[string]any{"id": result.ID, "value": result.Token, "expires_at": body.ExpiresAt.UTC(), "endpoints": endpoints}, nil
 }
 
 func (s *server) revokeMachine(r *request) (any, error) {

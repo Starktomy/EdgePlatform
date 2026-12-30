@@ -277,7 +277,12 @@ func (r *replica) siteHandler(db *sql.DB, audience string, ep site, services *re
 	if err != nil {
 		return nil, err
 	}
+	var control httpapi.ControlSettings
+	if r.managed != nil && audience == httpapi.Staff {
+		control = r.managed
+	}
 	return httpapi.New(httpapi.Config{
+		Control:  control,
 		Audience: audience, Origin: ep.origin, Static: os.DirFS(ep.dist), TrustedProxyIPs: ep.trustedProxyIPs,
 		TLS:      func() *bool { value := ep.tls; return &value }(),
 		Identity: identity.New(db, identityKey, r.send), Commerce: services.shop, Key: cursorKey,
