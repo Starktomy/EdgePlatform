@@ -20,7 +20,13 @@ func command(ctx context.Context, args []string) error {
 	if len(args) == 2 && args[0] == "security" {
 		return security.Run(ctx, args[1])
 	}
-	const usage = "usage: edge-node enroll --endpoints host:port[,host:port] --ca FILE --token-file FILE --state DIR | edge-node run --state DIR [--proxy-state PROXY_DIR] [--cdn-state CDN_DIR] [--routing-state ROUTING_DIR] | edge-node renew --state DIR | edge-node trust --ca FILE --state DIR"
+	if len(args) == 2 && args[0] == "launch" {
+		return runLaunch(args[1])
+	}
+	if len(args) >= 1 && args[0] == "install" {
+		return runInstall(ctx, args[1:])
+	}
+	const usage = "usage: edge-node enroll --endpoints host:port[,host:port] --ca FILE --token-file FILE --state DIR | edge-node run --state DIR [--proxy-state PROXY_DIR] [--cdn-state CDN_DIR] [--routing-state ROUTING_DIR] | edge-node renew --state DIR | edge-node trust --ca FILE --state DIR | edge-node machine-id --state DIR"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -59,6 +65,8 @@ func command(ctx context.Context, args []string) error {
 			return errors.New(usage)
 		}
 		err = agent.Trust(*dir, ca)
+	case "machine-id":
+		id, err = agent.MachineID(*dir)
 	case "run":
 		return agent.RunWithModules(ctx, *dir, proxy, cdn, routing)
 	default:

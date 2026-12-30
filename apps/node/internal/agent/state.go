@@ -148,6 +148,37 @@ func (s *store) load(create bool) error {
 	return nil
 }
 
+// MachineID reads the enrolled 32-character hex machine ID from state.json
+// without modifying or locking the state directory.
+func MachineID(dir string) (string, error) {
+	if dir == "" {
+		return "", errors.New("missing --state")
+	}
+	name := filepath.Join(dir, "state.json")
+	fd, err := syscall.Open(name, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return "", err
+	}
+	f := os.NewFile(uintptr(fd), name)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 1<<20 {
+		return "", errors.New("invalid edge-node state file")
+	}
+	data := make([]byte, info.Size())
+	if _, err := f.Read(data); err != nil {
+		return "", err
+	}
+	var st state
+	if err := json.Unmarshal(data, &st); err != nil || len(st.MachineID) != 16 {
+		return "", errState
+	}
+	return hex.EncodeToString(st.MachineID), nil
+}
+
 // One fsync + rename transaction covers identity, pending request, session
 // fencing and the bounded outbox. A reply is never sent before its commit.
 func (s *store) save() error {
