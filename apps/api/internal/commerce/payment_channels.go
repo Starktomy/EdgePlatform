@@ -24,12 +24,6 @@ func (s *Service) CreatePaymentChannel(ctx context.Context, actor, key, method, 
 		strings.TrimSpace(accountKey) != accountKey || !strings.HasPrefix(signingRef, "file:/") {
 		return PaymentChannel{}, ErrInvalid
 	}
-	provider, err := loadStripeProvider(signingRef)
-	if err != nil {
-		return PaymentChannel{}, err
-	}
-	clear(provider.secretKey)
-	clear(provider.webhookSecret)
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return PaymentChannel{}, err
@@ -38,6 +32,12 @@ func (s *Service) CreatePaymentChannel(ctx context.Context, actor, key, method, 
 	if err = authorizeFinanceStaff(ctx, tx, actor); err != nil {
 		return PaymentChannel{}, err
 	}
+	provider, err := loadStripeProvider(signingRef)
+	if err != nil {
+		return PaymentChannel{}, err
+	}
+	clear(provider.secretKey)
+	clear(provider.webhookSecret)
 	zeroScope := make([]byte, 16)
 	digest := sha256.Sum256([]byte("payment.channel.create\x00" + method + "\x00" + accountKey + "\x00" + signingRef))
 	var storedDigest, resultRef []byte

@@ -48,7 +48,7 @@ func loadPaymentChannel(ctx context.Context, query interface {
 }, id string) (paymentChannel, error) {
 	var channel paymentChannel
 	err := query.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),method,account_key,CAST(signing_ref AS CHAR),state
- FROM payment_channels WHERE id=UNHEX(?) FOR UPDATE`, id).Scan(&channel.id, &channel.method, &channel.accountKey,
+ FROM payment_channels WHERE id=UNHEX(?) LOCK IN SHARE MODE`, id).Scan(&channel.id, &channel.method, &channel.accountKey,
 		&channel.signingRef, &channel.state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return paymentChannel{}, ErrNotFound

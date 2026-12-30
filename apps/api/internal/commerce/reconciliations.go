@@ -75,7 +75,7 @@ func (s *Service) ReconcilePaymentChannel(ctx context.Context, actor, key, chann
 		return Reconciliation{}, err
 	}
 	var exists int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM payment_channels WHERE id=UNHEX(?) AND state='enabled' FOR UPDATE`,
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM payment_channels WHERE id=UNHEX(?) LOCK IN SHARE MODE`,
 		channelID).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Reconciliation{}, ErrNotFound

@@ -76,7 +76,7 @@ func (s *Service) ConfigureRenewalMandate(ctx context.Context, userID, orgID, co
 	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(c.project_id)),LOWER(HEX(c.plan_version)),c.state,
  COALESCE(TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(6),c.valid_until),-1)
  FROM contracts c JOIN projects p ON p.id=c.project_id AND p.org_id=UNHEX(?)
- WHERE c.id=UNHEX(?) FOR UPDATE`, orgID, contractID).Scan(&project, &plan, &state, &seconds)
+ WHERE c.id=UNHEX(?) LOCK IN SHARE MODE`, orgID, contractID).Scan(&project, &plan, &state, &seconds)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RenewalMandate{}, ErrNotFound
 	}
@@ -91,7 +91,7 @@ func (s *Service) ConfigureRenewalMandate(ctx context.Context, userID, orgID, co
 		priceID + "\x00" + strconv.FormatInt(maxMinor, 10)))
 	var prior, resultRef []byte
 	err = tx.QueryRowContext(ctx, `SELECT request_digest,result_ref FROM idempotency_keys
- WHERE actor_id=UNHEX(?) AND scope_id=? AND action_key='renewal.configure' AND client_key=? FOR UPDATE`,
+ WHERE actor_id=UNHEX(?) AND scope_id=? AND action_key='renewal.configure' AND client_key=?`,
 		userID, scope, []byte(key)).Scan(&prior, &resultRef)
 	if err == nil {
 		if !bytes.Equal(prior, digest[:]) || len(resultRef) != 16 {
@@ -119,6 +119,10 @@ func (s *Service) ConfigureRenewalMandate(ctx context.Context, userID, orgID, co
 	if err != nil || channel.method != "stripe" {
 		return RenewalMandate{}, ErrNotFound
 	}
+	if err = tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		return RenewalMandate{}, err
+	}
+
 	provider, err := loadStripeProvider(channel.signingRef)
 	if err != nil {
 		return RenewalMandate{}, err
@@ -133,6 +137,37 @@ func (s *Service) ConfigureRenewalMandate(ctx context.Context, userID, orgID, co
 		Customer: customer, PaymentMethod: paymentMethod, PriceID: priceID, OrgID: orgID})
 	if err != nil || len(reference) > 512 {
 		return RenewalMandate{}, ErrInvalid
+	}
+
+	tx, _, err = s.begin(ctx, userID, orgID, true, true)
+	if err != nil {
+		return RenewalMandate{}, err
+	}
+	defer tx.Rollback()
+	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(c.project_id)),LOWER(HEX(c.plan_version)),c.state,
+ COALESCE(TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(6),c.valid_until),-1)
+ FROM contracts c JOIN projects p ON p.id=c.project_id AND p.org_id=UNHEX(?)
+ WHERE c.id=UNHEX(?) FOR UPDATE`, orgID, contractID).Scan(&project, &plan, &state, &seconds)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RenewalMandate{}, ErrNotFound
+	}
+	if err != nil {
+		return RenewalMandate{}, err
+	}
+	if state != "active" || seconds <= 0 {
+		return RenewalMandate{}, ErrConflict
+	}
+	err = tx.QueryRowContext(ctx, `SELECT request_digest,result_ref FROM idempotency_keys
+ WHERE actor_id=UNHEX(?) AND scope_id=? AND action_key='renewal.configure' AND client_key=? FOR UPDATE`,
+		userID, scope, []byte(key)).Scan(&prior, &resultRef)
+	if err == nil {
+		if !bytes.Equal(prior, digest[:]) || len(resultRef) != 16 {
+			return RenewalMandate{}, ErrConflict
+		}
+		return loadRenewalMandateTx(ctx, tx, resultRef)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return RenewalMandate{}, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE renewal_mandates SET revoked_at=UTC_TIMESTAMP(6)
  WHERE contract_id=UNHEX(?) AND revoked_at IS NULL`, contractID); err != nil {

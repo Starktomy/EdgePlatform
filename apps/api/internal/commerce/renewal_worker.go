@@ -190,7 +190,7 @@ func (s *Service) dispatchRenewal(ctx context.Context, item dueRenewal, orderID 
  COALESCE(a.provider_ref,''),a.expires_at<=UTC_TIMESTAMP(6)
  FROM orders o JOIN payment_attempts a ON a.order_id=o.id
  WHERE o.id=UNHEX(?) AND o.org_id=UNHEX(?) AND o.renewal_mandate_id=UNHEX(?) AND o.renewal_due_at=?
- AND o.state='pending' AND a.state='pending' AND a.merchant_id=UNHEX(?) FOR UPDATE`,
+ AND o.state='pending' AND a.state='pending' AND a.merchant_id=UNHEX(?) LOCK IN SHARE MODE`,
 		orderID, ref.OrgID, item.id, item.due, ref.ChannelID).Scan(&a.ID, &key, &a.AmountMinor, &a.Currency, &existing, &expired)
 	if err != nil {
 		return err
@@ -205,23 +205,34 @@ func (s *Service) dispatchRenewal(ctx context.Context, item dueRenewal, orderID 
  WHERE id=UNHEX(?) AND method='stripe' AND state='enabled' LOCK IN SHARE MODE`, ref.ChannelID).Scan(&signingRef); err != nil {
 		return err
 	}
+	// Verify mandate and contract preconditions before releasing the read transaction.
+	if err = item.lock(ctx, tx, a.AmountMinor); err != nil {
+		return err
+	}
+	if err = tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		return err
+	}
 	provider, err := loadStripeProvider(signingRef)
 	if err != nil {
 		return err
 	}
 	defer clear(provider.secretKey)
 	defer clear(provider.webhookSecret)
-	// Serialize revocation with dispatch, without holding the contract
-	// during subsequent booking or fulfillment.
-	if err = item.lock(ctx, tx, a.AmountMinor); err != nil {
-		return err
-	}
 	intent, err := provider.resolveOffSession(ctx, ref.Customer, ref.PaymentMethod, a.AmountMinor,
 		a.Currency, a.ID, orderID, existing)
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE payment_attempts SET provider_ref=? WHERE id=UNHEX(?)", intent.ID, a.ID); err != nil {
+
+	tx, err = s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = item.lock(ctx, tx, a.AmountMinor); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE payment_attempts SET provider_ref=? WHERE id=UNHEX(?) AND state='pending'", intent.ID, a.ID); err != nil {
 		return err
 	}
 	switch intent.Status {
@@ -241,8 +252,8 @@ func (s *Service) dispatchRenewal(ctx context.Context, item dueRenewal, orderID 
 		}
 		_, err = s.FulfillNext(ctx)
 		return err
-	case "requires_payment_method", "canceled":
-		// A declined method needs fresh customer authorization.
+	case "requires_payment_method", "canceled", "requires_action":
+		// A declined method or interactive 3DS challenge needs fresh customer authorization.
 		if !lifecycle.Allowed("orders", "pending", "cancelled") || !lifecycle.Allowed("payment_attempts", "pending", "failed") {
 			return ErrConflict
 		}
@@ -256,8 +267,8 @@ func (s *Service) dispatchRenewal(ctx context.Context, item dueRenewal, orderID 
 			return err
 		}
 	default:
-		// Processing and additional authentication must never create a
-		// second intent. Later workers can only retrieve the saved one.
+		// Processing must never create a second intent. Later workers can
+		// only retrieve the saved one.
 		if _, err = tx.ExecContext(ctx, "UPDATE renewal_mandates SET retry_at=UTC_TIMESTAMP(6)+INTERVAL 15 MINUTE WHERE id=UNHEX(?)", item.id); err != nil {
 			return err
 		}

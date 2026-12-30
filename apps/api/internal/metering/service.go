@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,7 +63,7 @@ func (s *Service) Ingest(ctx context.Context, machineID []byte, batch *control.U
 		return ack, nil
 	}
 
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +165,24 @@ func (s *Service) Ingest(ctx context.Context, machineID []byte, batch *control.U
 			line.UploadBytes, line.DownloadBytes, line.Quantity, item.billed, batch.AssignmentId); err != nil {
 			return nil, err
 		}
-		if lineErr := applyQuota(ctx, tx, periodID, item.billed, line.QuotaGrantId, batch.AssignmentId); errors.Is(lineErr, ErrInvalid) || errors.Is(lineErr, ErrConflict) {
+	}
+
+	// Acquire quota_periods and quota_grants FOR UPDATE locks in deterministic
+	// sorted order across concurrent batches to prevent AB-BA deadlocks.
+	order := make([]int, len(lines.Lines))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int {
+		if c := bytes.Compare(resolved[a].periodID, resolved[b].periodID); c != 0 {
+			return c
+		}
+		return bytes.Compare(lines.Lines[a].QuotaGrantId, lines.Lines[b].QuotaGrantId)
+	})
+	for _, i := range order {
+		line := lines.Lines[i]
+		item := resolved[i]
+		if lineErr := applyQuota(ctx, tx, item.periodID, item.billed, line.QuotaGrantId, batch.AssignmentId); errors.Is(lineErr, ErrInvalid) || errors.Is(lineErr, ErrConflict) {
 			ack.Disposition = control.Disposition_QUARANTINE
 			return ack, nil
 		} else if lineErr != nil {

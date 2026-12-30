@@ -211,8 +211,7 @@ func (ev paidEvent) deliverRenewals(ctx context.Context, tx *sql.Tx, project, or
 		return ErrConflict
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT cc.id,cc.contract_id,c.state,
- TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(6),c.valid_until),
- TIMESTAMPDIFF(MICROSECOND,c.valid_until,DATE_ADD(c.valid_until,INTERVAL 1 MONTH))
+ TIMESTAMPDIFF(MICROSECOND,GREATEST(c.valid_until,UTC_TIMESTAMP(6)),DATE_ADD(GREATEST(c.valid_until,UTC_TIMESTAMP(6)),INTERVAL 1 MONTH))
  FROM contract_changes cc JOIN order_items i ON i.id=cc.item_id AND i.project_id=cc.project_id
  JOIN contracts c ON c.id=cc.contract_id AND c.project_id=i.project_id
  WHERE i.project_id=UNHEX(?) AND i.order_id=UNHEX(?) AND i.action_key='renew' FOR UPDATE`, project, order)
@@ -220,14 +219,14 @@ func (ev paidEvent) deliverRenewals(ctx context.Context, tx *sql.Tx, project, or
 		return err
 	}
 	type renewal struct {
-		change, contract   []byte
-		state              string
-		seconds, extension int64
+		change, contract []byte
+		state            string
+		extension        int64
 	}
 	var items []renewal
 	for rows.Next() {
 		var item renewal
-		if err = rows.Scan(&item.change, &item.contract, &item.state, &item.seconds, &item.extension); err != nil {
+		if err = rows.Scan(&item.change, &item.contract, &item.state, &item.extension); err != nil {
 			rows.Close()
 			return err
 		}
@@ -242,11 +241,11 @@ func (ev paidEvent) deliverRenewals(ctx context.Context, tx *sql.Tx, project, or
 		return ErrConflict
 	}
 	for _, item := range items {
-		if item.state != "active" || item.seconds <= 0 {
+		if item.state != "active" || item.extension <= 0 {
 			return ErrConflict
 		}
-		result, err = tx.ExecContext(ctx, `UPDATE contracts SET valid_until=DATE_ADD(valid_until,INTERVAL 1 MONTH)
- WHERE id=? AND project_id=UNHEX(?) AND state='active' AND valid_until>UTC_TIMESTAMP(6)`, item.contract, project)
+		result, err = tx.ExecContext(ctx, `UPDATE contracts SET valid_until=DATE_ADD(GREATEST(valid_until,UTC_TIMESTAMP(6)),INTERVAL 1 MONTH)
+ WHERE id=? AND project_id=UNHEX(?) AND state='active'`, item.contract, project)
 		if err != nil {
 			return err
 		}

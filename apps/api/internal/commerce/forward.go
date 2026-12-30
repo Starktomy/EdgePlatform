@@ -90,6 +90,17 @@ func (s *Service) changeForward(ctx context.Context, actor, project, key, action
 	if !validKey(key) || !validID(target) {
 		return ForwardIssued{}, ErrInvalid
 	}
+	var secret [24]byte
+	rand.Read(secret[:])
+	value := base64.RawURLEncoding.EncodeToString(secret[:])
+	var hash []byte
+	if action == forwardCreate || action == forwardRotate {
+		var hashErr error
+		hash, hashErr = bcrypt.GenerateFromPassword([]byte(value), bcrypt.DefaultCost)
+		if hashErr != nil {
+			return ForwardIssued{}, hashErr
+		}
+	}
 	tx, org, err := s.forwardProject(ctx, actor, project, true)
 	if err != nil {
 		return ForwardIssued{}, err
@@ -110,7 +121,7 @@ func (s *Service) changeForward(ctx context.Context, actor, project, key, action
 		return ForwardIssued{}, err
 	}
 
-	out, err := applyForward(ctx, tx, project, action, target, username)
+	out, err := applyForward(ctx, tx, project, action, target, username, value, hash)
 	if err != nil {
 		var sqlErr *mysql.MySQLError
 		if errors.As(err, &sqlErr) && sqlErr.Number == 1062 {
@@ -168,7 +179,7 @@ func forwardWrite(ctx context.Context, tx *sql.Tx, query string, args ...any) er
 	return nil
 }
 
-func applyForward(ctx context.Context, tx *sql.Tx, project, action, target, username string) (ForwardIssued, error) {
+func applyForward(ctx context.Context, tx *sql.Tx, project, action, target, username, value string, hash []byte) (ForwardIssued, error) {
 	var out ForwardIssued
 	var entitlement string
 	var generation uint64
@@ -219,13 +230,7 @@ func applyForward(ctx context.Context, tx *sql.Tx, project, action, target, user
 	if generation == math.MaxUint64 {
 		return ForwardIssued{}, ErrConflict
 	}
-	var secret [24]byte
-	rand.Read(secret[:])
-	out.Value = base64.RawURLEncoding.EncodeToString(secret[:])
-	hash, err := bcrypt.GenerateFromPassword([]byte(out.Value), bcrypt.DefaultCost)
-	if err != nil {
-		return ForwardIssued{}, err
-	}
+	out.Value = value
 	// Recheck the database clock after password hashing. Both entitlement
 	// and contract remain locked until the control revision commits.
 	err = forwardWrite(ctx, tx, `INSERT INTO credential_versions(credential_id,generation,principal_id,material_ref,valid_until)

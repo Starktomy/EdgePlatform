@@ -151,7 +151,7 @@ func (s *Service) createRefundTx(ctx context.Context, tx *sql.Tx, actor string, 
 	refund.ID, refund.PaymentID = newID(), hex.EncodeToString(payment)
 	refund.AmountMinor, refund.Reason, refund.State = strconv.FormatInt(amount, 10), reason, "requested"
 	requestKey := sha256.Sum256([]byte("refund/" + actor + "/" + key))
-	if orderState != "completed" && orderState != "partial_refund" {
+	if orderState != "completed" && orderState != "partial_refund" && !(!ownedOrder && orderState == "paid") {
 		return Refund{}, ErrConflict
 	}
 	if !lifecycle.Allowed("refunds", "", "requested") {
@@ -402,7 +402,14 @@ func (s *Service) finishRefundSubmission(ctx context.Context, actor string, subm
 		if !lifecycle.Allowed("refunds", "submitted", "review") {
 			return Refund{}, ErrConflict
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE refunds SET state='review',channel_ref=? WHERE id=UNHEX(?) AND state='submitted'", []byte(channelRef), submission.refundID); err != nil {
+		nextState := "review"
+		if status == "failed" || status == "canceled" {
+			if !lifecycle.Allowed("refunds", "review", "failed") {
+				return Refund{}, ErrConflict
+			}
+			nextState = "failed"
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE refunds SET state=?,channel_ref=? WHERE id=UNHEX(?) AND state='submitted'", nextState, []byte(channelRef), submission.refundID); err != nil {
 			return Refund{}, err
 		}
 		refund, err := loadRefundTx(ctx, tx, submission.refundID)

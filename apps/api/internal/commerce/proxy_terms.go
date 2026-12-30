@@ -53,8 +53,8 @@ func syncProxyTerms(ctx context.Context, tx *sql.Tx, order string) error {
  JOIN proxy_principals p ON p.id=v.principal_id AND p.id=v.credential_id
  JOIN entitlements e ON e.id=p.entitlement_id AND e.project_id=p.project_id AND e.kind=p.kind
  JOIN contracts c ON c.id=e.contract_id AND c.project_id=e.project_id
- SET v.valid_until=c.valid_until
- WHERE e.id=UNHEX(?) AND p.kind='forward' AND p.follows_contract
+ SET v.valid_until=IF(p.follows_contract,c.valid_until,LEAST(v.valid_until,c.valid_until))
+ WHERE e.id=UNHEX(?) AND p.kind='forward'
  AND v.revoked_at IS NULL AND v.valid_until>UTC_TIMESTAMP(6)
  AND e.state='active' AND c.state='active' AND c.valid_until IS NOT NULL`, t.id); err != nil {
 				return err
@@ -68,8 +68,9 @@ func syncProxyTerms(ctx context.Context, tx *sql.Tx, order string) error {
  JOIN subscription_tokens st ON st.principal_id=p.id AND st.project_id=p.project_id AND st.entitlement_id=p.entitlement_id
  JOIN entitlements e ON e.id=p.entitlement_id AND e.project_id=p.project_id AND e.kind=p.kind
  JOIN contracts c ON c.id=e.contract_id AND c.project_id=e.project_id
- SET v.valid_until=c.valid_until,st.expires_at=c.valid_until
- WHERE e.id=UNHEX(?) AND p.kind='subscription' AND p.follows_contract
+ SET v.valid_until=IF(p.follows_contract,c.valid_until,LEAST(v.valid_until,c.valid_until)),
+ st.expires_at=IF(p.follows_contract,c.valid_until,LEAST(st.expires_at,c.valid_until))
+ WHERE e.id=UNHEX(?) AND p.kind='subscription'
  AND v.revoked_at IS NULL AND v.valid_until>UTC_TIMESTAMP(6)
  AND st.revoked_at IS NULL AND st.expires_at>UTC_TIMESTAMP(6)
  AND e.state='active' AND c.state='active' AND c.valid_until IS NOT NULL`, t.id); err != nil {
@@ -77,7 +78,8 @@ func syncProxyTerms(ctx context.Context, tx *sql.Tx, order string) error {
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE proxy_group_rights r
  JOIN entitlements e ON e.id=r.entitlement_id JOIN contracts c ON c.id=e.contract_id AND c.project_id=e.project_id
- SET r.valid_until=c.valid_until WHERE e.id=UNHEX(?) AND r.follows_contract AND r.valid_until>UTC_TIMESTAMP(6)
+ SET r.valid_until=IF(r.follows_contract,c.valid_until,LEAST(r.valid_until,c.valid_until))
+ WHERE e.id=UNHEX(?) AND r.valid_until>UTC_TIMESTAMP(6)
  AND e.state='active' AND c.state='active' AND c.valid_until IS NOT NULL`, t.id); err != nil {
 			return err
 		}
