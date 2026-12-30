@@ -161,6 +161,11 @@ func (l *logRelay) check(ctx context.Context) error {
 		}
 	}
 drained:
+	select {
+	case <-l.done:
+		return net.ErrClosed
+	default:
+	}
 	check := rand.Text()
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unixgram", "/dev/log")
 	if err != nil {

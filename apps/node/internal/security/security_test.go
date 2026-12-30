@@ -400,14 +400,7 @@ func TestLogRelayCheckDrainsStaleTokensAndDetectsClosedRelay(t *testing.T) {
 		l.checks <- "stale-nonce"
 	}
 	close(l.done)
-	if len(l.checks) != 4 {
-		t.Fatalf("unexpected checks len: %d", len(l.checks))
-	}
-	// collect must re-open or fail cleanly when l.done is already closed, not block.
-	l.conn = &net.UnixConn{}
-	select {
-	case <-l.done:
-	default:
-		t.Fatal("expected done channel closed")
+	if err := l.check(t.Context()); !errors.Is(err, net.ErrClosed) || len(l.checks) != 0 {
+		t.Fatalf("closed relay: check = %v, stale tokens = %d", err, len(l.checks))
 	}
 }
