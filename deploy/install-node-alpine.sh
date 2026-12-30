@@ -49,10 +49,10 @@ import warnings
 # The 1Panel setup can fill these two public values. Never embed a token.
 DEFAULT_ENDPOINTS = ""
 DEFAULT_CA = ""
-VERSION = "v1.0.0"
+VERSION = "v1.0.2"
 RELEASE = {
-    "x86_64": ("amd64", "4a5345211aaedf37872af900301d99491330da080aa38992a23b441bf25d6618"),
-    "aarch64": ("arm64", "e6278c042004a6e0d148500b48f7a7e5624a3c5402778eb56f10080e66b9f7bb"),
+    "x86_64": ("amd64", "0000000000000000000000000000000000000000000000000000000000000000"),
+    "aarch64": ("arm64", "0000000000000000000000000000000000000000000000000000000000000000"),
 }
 MODULES = {"router", "cdn", "proxy"}
 INPUT = Path("/root/edge-enroll")
@@ -158,6 +158,8 @@ def prepare_modules(args, modules):
 
 
 def install():
+    arch, digest = RELEASE[platform.machine()]
+    require(digest != "0" * 64, "Download the checksum-pinned install-node-alpine.sh from the GitHub release.")
     args, modules = parse_args()
     require(sys.version_info >= (3, 12) and hasattr(os, "unshare"), "Alpine with Python 3.12+ is required.")
     lock = open("/run/edge-node-bootstrap.lock", "a")
@@ -179,7 +181,6 @@ def install():
     require(b"PRIVATE KEY" not in data, "Never copy the CA private key to a node.")
     run("openssl", "x509", "-noout", input=data, stdout=subprocess.DEVNULL)
     ensure_file(ca, data, public=True)
-    arch, digest = RELEASE[platform.machine()]
     name = f"edge-node-alpine-{arch}"
     with tempfile.TemporaryDirectory(prefix="edge-bootstrap-", dir="/opt") as tmp:
         archive = Path(tmp) / (name + ".tar.gz")

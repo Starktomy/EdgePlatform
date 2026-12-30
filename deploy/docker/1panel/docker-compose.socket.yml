@@ -1,6 +1,6 @@
 services:
   migrate:
-    image: ${EDGE_API_IMAGE:-ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1}
+    image: ${EDGE_API_IMAGE:-ghcr.io/starktomy/edgeplatform/edge-api:v1.0.2}
     pull_policy: missing
     restart: "no"
     network_mode: none
@@ -31,7 +31,7 @@ services:
           create_host_path: false
 
   edge-api:
-    image: ${EDGE_API_IMAGE:-ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1}
+    image: ${EDGE_API_IMAGE:-ghcr.io/starktomy/edgeplatform/edge-api:v1.0.2}
     pull_policy: missing
     container_name: edgeplatform-api
     restart: unless-stopped

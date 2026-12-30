@@ -16,7 +16,7 @@
 
 适用于**全新控制端**。使用 root 执行，准备 rootful Docker、Compose v2、Python 3.11+、Bash、GNU coreutils、OpenSSL 3 和已运行的 MariaDB。下文使用 MariaDB 11.8。默认 Docker 未启用用户命名空间重映射。
 
-下载 [v1.0.1 发布页](https://github.com/Starktomy/EdgePlatform/releases/tag/v1.0.1) 的 `edge-api-1panel.zip` 和 `SHA256SUMS`。同一个 ZIP 适用于 amd64 和 arm64。它包含安装脚本、编排、配置模板与校验清单。Docker 根据宿主机架构拉取对应的 EdgeAPI 镜像。确认 `/opt/edgeplatform` 不存在后执行以下命令。
+下载 [v1.0.2 发布页](https://github.com/Starktomy/EdgePlatform/releases/tag/v1.0.2) 的 `edge-api-1panel.zip` 和 `SHA256SUMS`。同一个 ZIP 适用于 amd64 和 arm64。它包含安装脚本、编排、配置模板与校验清单。Docker 根据宿主机架构拉取对应的 EdgeAPI 镜像。确认 `/opt/edgeplatform` 不存在后执行以下命令。
 
 ```bash
 (
@@ -27,7 +27,7 @@
   cd /opt/edgeplatform
   chmod 0700 .
   sha256sum --strict -c SHA256SUMS
-  docker pull ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1
+  docker pull ghcr.io/starktomy/edgeplatform/edge-api:v1.0.2
 )
 cd /opt/edgeplatform
 ```
@@ -79,7 +79,7 @@ EDGE_DB_PORT=3306
 EDGE_DB_NAME=edgeplatform
 EDGE_DB_USER=edge_service
 EDGE_DB_MIGRATOR_USER=edge_migrator
-EDGE_API_IMAGE=ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1
+EDGE_API_IMAGE=ghcr.io/starktomy/edgeplatform/edge-api:v1.0.2
 ```
 
 - `EDGE_DB_NETWORK` 填 MariaDB 所在的已有 Docker 网络。脚本读取该网络的 IPv4 网关作为本机反代的可信来源。请勿信任整个容器网段。
@@ -161,7 +161,7 @@ sh /root/install-node-alpine.sh --modules router,proxy,cdn --router-id "${NODE_I
   --cdn-listen "$NODE_IP:443" --allow-origin "${ORIGIN_IP:?}:443" --http3
 ```
 
-使用持久化 Alpine、OpenRC 和可用的 main、community 软件源，需要 Python 3.12+ 与挂载命名空间。脚本会选择 amd64 或 arm64 安装包、校验内置 SHA-256，安装依赖并启动所选服务。无人值守可将令牌预先放到 `/root/edge-enroll/enrollment.token`，目录由 root 持有且权限 0700，文件 0600。成功注册后安装器移除该文件。若注册响应丢失，保留原始输入与节点状态重试。若已注册后启动失败，按[节点恢复与升级说明](https://github.com/Starktomy/EdgePlatform/blob/v1.0.1/deploy/edge-node.README.md)恢复，勿重复注册。
+使用持久化 Alpine、OpenRC 和可用的 main、community 软件源，需要 Python 3.12+ 与挂载命名空间。脚本会选择 amd64 或 arm64 安装包、校验内置 SHA-256，安装依赖并启动所选服务。无人值守可将令牌预先放到 `/root/edge-enroll/enrollment.token`，目录由 root 持有且权限 0700，文件 0600。成功注册后安装器移除该文件。若注册响应丢失，保留原始输入与节点状态重试。若已注册后启动失败，按[节点恢复与升级说明](https://github.com/Starktomy/EdgePlatform/blob/v1.0.2/deploy/edge-node.README.md)恢复，勿重复注册。
 
 节点包包含 `edge-node`、`edge-router`、`edge-proxy` 和 `edge-cdn` 四个可执行文件。路由节点另外安装 Alpine `bird2`，`edge-bird` 是运行系统 BIRD 2 的 OpenRC 服务名。新装不自动宣告前缀，不改动 SSH、防火墙或 XDP。检查 `rc-status default`，在员工站确认在线并发起链路探测。开通业务前仍需在控制台发布相应配置。
 
@@ -181,23 +181,23 @@ v1.0.2 按账户保存 2FA。旧版统一要求的员工邮箱验证不会自动
 
 沿用原镜像、`.env` 和 `state/`，无需执行 `prepare.py` 或 `upgrade.py`。如需保留旧端口，可继续使用原编排和反代配置。
 
-### 已在后台管理控制域名，升级到 v1.0.1
+### 已在后台管理控制域名，升级到 v1.0.2
 
 先备份数据库、安装目录和旧镜像。校验新版 `edge-api-1panel.zip` 后解压至临时目录。将新包内的 `install-node-alpine.sh` 安装到现有目录，保留 `state/` 内的其他文件。后台下载脚本会在服务启动时加载。
 
 ```bash
 # 在解压出的 edgeplatform 目录内执行
-docker pull ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1
+docker pull ghcr.io/starktomy/edgeplatform/edge-api:v1.0.2
 install -m 0640 -o root -g 10001 install-node-alpine.sh /opt/edgeplatform/state/api/install-node-alpine.sh
 ```
 
-在已有 `.env` 设置 `EDGE_API_IMAGE=ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1`，按上一节调整端口并重新部署。检查就绪状态，重新下载节点脚本核对版本。无需运行初始化或域名迁移脚本。
+在已有 `.env` 设置 `EDGE_API_IMAGE=ghcr.io/starktomy/edgeplatform/edge-api:v1.0.2`，按上一节调整端口并重新部署。检查就绪状态，重新下载节点脚本核对版本。无需运行初始化或域名迁移脚本。
 
 ### 仍用环境变量配置域名
 
 以下仅适用于使用三项域名变量、已完成数据库迁移 `026` 的 1Panel 单机 HTTP 安装。先备份数据库、安装目录和旧镜像。在 1Panel 中停止旧的 EdgeAPI 编排，保留 MariaDB 运行。新安装跳过本节。
 
-将原 `.env` 的 `EDGE_API_IMAGE` 改为 `ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1`。校验发布包后只替换编排和辅助脚本。保留原来的数据库设置和 `state/`。不要重跑 `prepare.py` 或 `init-db.sh`。
+将原 `.env` 的 `EDGE_API_IMAGE` 改为 `ghcr.io/starktomy/edgeplatform/edge-api:v1.0.2`。校验发布包后只替换编排和辅助脚本。保留原来的数据库设置和 `state/`。不要重跑 `prepare.py` 或 `init-db.sh`。
 
 ```bash
 (
@@ -207,7 +207,7 @@ install -m 0640 -o root -g 10001 install-node-alpine.sh /opt/edgeplatform/state/
   unzip -q edge-api-1panel.zip -d "$tmp"
   cd "$tmp/edgeplatform"
   sha256sum -c SHA256SUMS
-  docker pull ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1
+  docker pull ghcr.io/starktomy/edgeplatform/edge-api:v1.0.2
   cp docker-compose.yml docker-compose.socket.yml upgrade.py install-node-alpine.sh /opt/edgeplatform/
   cd /opt/edgeplatform
   install -d -m 0700 -o 10001 -g 10001 state/initial-admin
