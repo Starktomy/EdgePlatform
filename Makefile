@@ -83,12 +83,15 @@ routing-full-table:
 CDN_MANIFEST = apps/cdn/Cargo.toml
 CDN_TARGET = $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),apps/cdn/target)
 
-.PHONY: cdn cdn-check cdn-smoke
+.PHONY: cdn cdn-check cdn-fmt cdn-lint cdn-test cdn-smoke
 cdn:
 	cargo build --locked --manifest-path $(CDN_MANIFEST) --target-dir "$(CDN_TARGET)"
-cdn-check:
+cdn-check: cdn-fmt cdn-lint cdn-test
+cdn-fmt:
 	cargo fmt --manifest-path $(CDN_MANIFEST) --check
+cdn-lint:
 	cargo clippy --locked --manifest-path $(CDN_MANIFEST) --all-targets -- -D warnings
+cdn-test:
 	cargo test --locked --manifest-path $(CDN_MANIFEST)
 cdn-smoke: cdn web
 	EDGE_CDN_BIN="$(abspath $(CDN_TARGET))/debug/edge-cdn" bash tests/cdn_netns.sh
