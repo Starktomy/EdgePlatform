@@ -22,9 +22,11 @@ EdgeNode ── 主动建立 gRPC 连接 ─────────────
 
 ## 选择部署方式
 
-使用 [Docker Compose](docker/edge-api/README.md) 时，每台主机运行一个基于 Alpine 的非特权容器，按下文准备数据库、集群密钥和站点配置，使用容器手册里的启动命令。使用 systemd 时，按下文安装到 `/opt/edge-api`。两种方式共用相同的配置字段和数据库迁移流程。
+**单机 Docker / 1Panel 部署**推荐直接使用[1Panel 零脚本单机编排](docker/1panel/README.md)（内置 `edge-api migrate --bootstrap` 自动生成集群密钥、设备 CA 与管理员凭据，无 Python 依赖）。
 
-Alpine 主机也可直接使用同一份 `edge-api-linux-<arch>.tar.gz` 中的 `setup-openrc.py`。按[Alpine 依赖说明](edge-node.README.md#alpine-linux-and-openrc)安装第一组工具，本机数据库模式还需 MariaDB 服务和 `mariadb-client`。将下文的一键安装入口替换为 `package/setup-openrc.py`，使用 `rc-service edge-api status` 和 `edge-api ready` 核对副本。容器部署无需安装 OpenRC。节点另用 [Alpine 节点包](edge-node.README.md#alpine-linux-and-openrc)。
+需要多机高可用或自定义挂载时，使用 [Docker Compose](docker/edge-api/README.md) 每台主机运行一个基于 Alpine 的非特权容器，按下文准备数据库、集群密钥和站点配置，使用容器手册里的启动命令。使用 systemd 时，按下文安装到 `/opt/edge-api`。两种方式共用相同的配置字段和数据库迁移流程。
+
+Alpine 主机也可直接使用同一份 `edge-api-linux-<arch>.tar.gz` 中的 `setup-openrc.py`。按[Alpine 依赖说明](edge-node.README.md#alpine-linux-与-openrc)准备持久化环境，本机数据库模式还需 MariaDB 服务和 `mariadb-client`。将下文的一键安装入口替换为 `package/setup-openrc.py`，使用 `rc-service edge-api status` 和 `edge-api ready` 核对副本。容器部署无需安装 OpenRC。节点另用[节点安装手册](edge-node.README.md#alpine-linux-与-openrc)。
 
 ## systemd 一键安装
 
@@ -175,7 +177,7 @@ done
 - 运行账号 `edge_service` 只需该库的 `SELECT, INSERT, UPDATE, DELETE`。不要授予绕过只读的权限。远程连接须使用 TLS。
 - 迁移账号 `edge_migrator` 在目标库另需 `CREATE, ALTER, REFERENCES`。使用单独凭据，平时不给 API 进程。迁移环境需能读取目标库元数据。
 - TCP 使用 `address`、`password_file` 和可选 `ca_file`，校验证书和主机名。省略 CA 文件时使用系统信任库。使用本机 Unix socket 时改用绝对路径 `socket`，去掉 `address` 和 `ca_file`，可使用 socket 身份认证。
-- [1Panel 单机编排](https://github.com/Starktomy/EdgePlatform/tree/main/deploy/docker/1panel)默认通过外部 Docker 网络连接 MariaDB。若配置中同时省略 `database.address` 和 `database.socket`，EdgeAPI 和迁移命令会读取 `EDGE_DB_HOST` 及 `EDGE_DB_PORT`（默认 `3306`）。显式配置的连接方式优先。新建环境时两个命令使用同一个写入口，各自保留独立的密码文件。
+- [1Panel 单机编排](docker/1panel/README.md)默认通过外部 Docker 网络连接 MariaDB。若配置中同时省略 `database.address` 和 `database.socket`，EdgeAPI 和迁移命令会读取 `EDGE_DB_HOST` 及 `EDGE_DB_PORT`（默认 `3306`）；同机 Docker 内网未开启 MariaDB TLS 时可设置 `EDGE_DB_TLS=local-plain`，跨主机或公网连接仍须保持 TLS（`required`）。显式配置的连接方式优先。新建环境时两个命令使用同一个写入口，各自保留独立的密码文件。
 
 从 `migrate.example.json` 创建 `/etc/edge-migrations/migrate.json`，只配置 `database`。本例由 root 在一台部署机上执行，使用专用数据库账号。密码文件 `/etc/edge-migrations/db-password` 必须归该命令的执行者所有。先核对目标库名和主机再执行。
 
@@ -327,7 +329,7 @@ done
 
 HAProxy 模板只包含流量转发和探测。若用浮动地址，需要另行实现地址接管，并保证备机能按设计绑定该地址。单独演练入口故障，确认两个域名均可切换。使用托管入口时保留相同的 Host、TLS 回源校验和客户端 IP 处理。
 
-设备管理员在员工站创建机器，签发一次性令牌。通过可信渠道在节点放置 `machine-ca.pem` 和令牌文件。节点以同一个低权限账号执行注册与后续运行，`/var/lib/edge-node` 为其私有持久目录。以下命令使用单独构建的 `edge-node`。
+设备管理员在员工站创建机器并签发一次性令牌，或签发受限的批量发现令牌（Discovery Token）。常规接入可直接在管理站向导复制 `install-node.sh`（通过 `/api/v1/public/node-installer` 下载，零 Python 依赖）或 [Docker EdgeNode](docker/edge-node/README.md) 命令。需要离线手工部署时，通过可信渠道在节点放置 `machine-ca.pem` 和令牌文件，以同一个低权限账号执行注册与后续运行，`/var/lib/edge-node` 为其私有持久目录。以下命令使用单独构建的 `edge-node`。
 
 ~~~bash
 edge-node enroll --endpoints control-a.example.net:7443,control-b.example.net:7443 \
@@ -347,7 +349,7 @@ edge-node run --state /var/lib/edge-node
 
 ## 滚动更新与回退
 
-**当前数据库版本为 026。** 迁移 026 新增加密平台设置，升级后按[邮件配置说明](#首次配置邮件)检查导入。迁移 023 在支付尝试中增加派发时间，024 保存最近一次 CDN 缓存采样，025 为源站增加 HTTP/3 标记，已有 HTTP 和 HTTPS 源站保持原协议。先排空旧 EdgeAPI 副本的续费任务并备份数据库，再执行迁移，最后启动同版本的所有副本。旧版本无法识别新迁移，回退前须恢复兼容的数据库。
+**当前数据库版本为 027。** 迁移 `027_discovery_tokens.sql` 增加受限批量发现令牌表（支持 `max_uses` 1–100、24 小时过期与随时吊销），用于节点向导批量注册。迁移 026 新增加密平台设置，升级后按[邮件配置说明](#首次配置邮件)检查导入。迁移 023 在支付尝试中增加派发时间，024 保存最近一次 CDN 缓存采样，025 为源站增加 HTTP/3 标记，已有 HTTP 和 HTTPS 源站保持原协议。先排空旧 EdgeAPI 副本的续费任务并备份数据库，再执行迁移，最后启动同版本的所有副本。旧版本无法识别新迁移，回退前须恢复兼容的数据库。
 
 关闭自动续费后，已经发出的扣款仍可能结算。已有渠道交易号的未决订单会继续查询状态，撤销授权后不会再发起扣款。如果渠道响应丢失且没有交易号，请核对支付尝试、签名回调和渠道账单，再处理未决记录。迁移不会推断历史派发时间。
 

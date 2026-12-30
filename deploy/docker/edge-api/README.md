@@ -1,8 +1,10 @@
-# 用 Docker Compose 部署 EdgeAPI
+# 用 Docker Compose 部署 EdgeAPI（自定义与多副本）
+
+> **单机 1Panel 用户提示**：如果你使用 1Panel + MariaDB + OpenResty 进行单机部署，推荐直接使用零脚本单 `docker-compose.yml` 方案（自动生成主密钥、设备 CA 与初始管理员），详见 [1Panel 单机部署指南](../1panel/README.md)。本文档适用于需要手工分发集群密钥、跨机多副本高可用或独立 HAProxy 入口的部署场景。
 
 每台控制机运行一个对等副本。镜像基于 Alpine Linux，从同版本的 Linux EdgeAPI 发布包提取静态 Go 服务端、两个站点和数据库基线。运行层保留系统 CA、时区数据以及备份恢复所需的 `mariadb` 和 `mariadb-dump`。Docker 直接运行 EdgeAPI，宿主机可使用其他支持 Docker 的 Linux 发行版。设备控制使用 mTLS gRPC。数据库、密钥和业务配置由部署方提供。
 
-**单机**可使用一个容器和一个设备控制地址。使用 `edge-api.single.json` 的站点与控制配置，按下方步骤把数据库改为容器可达的 TLS 地址并提供密码文件。模板默认让两个站点使用私有 HTTPS。使用 OpenResty 或其他 HTTPS 入口时，可以把两个站点的 `tls` 设为 `false`，删除 Web 证书字段，绑定非公网 HTTP 端口，并在 `trusted_proxy_ips` 中只列入口地址。公网 `origin` 仍必须是 HTTPS。
+**单机**可使用一个容器和一个设备控制地址。使用 `edge-api.single.json` 的站点与控制配置，按下方步骤把数据库改为容器可达的 TLS 地址并提供密码文件（也可用 `edge-api migrate --bootstrap` 自动初始化）。模板默认让两个站点使用私有 HTTPS。使用 OpenResty 或其他 HTTPS 入口时，可以把两个站点的 `tls` 设为 `false`，删除 Web 证书字段，绑定非公网 HTTP 端口，并在 `trusted_proxy_ips` 中只列入口地址。公网 `origin` 仍必须是 HTTPS。
 
 **多副本**在不同主机分别执行 Compose，使用同一套集群密钥、数据库和所有控制地址，各自使用单独的控制证书。只在首台执行迁移和首次员工创建，其他副本可先运行 `docker compose run --rm --no-deps edge-api check-config --join --config /etc/edge-api/server.json`。单机和多副本都支持连接多台 EdgeNode。
 
@@ -19,16 +21,16 @@ install -d -m 0700 -o 10001 -g 10001 /etc/edge-migrations
 ```
 
 - 以 `edge-api.example.json` 为模板。容器内 `portal.listen`、`console.listen` 和 `control.listen` 分别填 `0.0.0.0:8443`、`0.0.0.0:9443` 和 `0.0.0.0:7443`。`static_dir` 分别使用 `/opt/edge-api/current/portal` 和 `/opt/edge-api/current/console`。
-- `origin` 使用实际对外 HTTPS 域名。`trusted_proxy_ips` 填容器实际看到的入口地址。控制地址列表使用节点可达的域名和端口。远程 MariaDB 采用 TLS，使用容器可解析的单写入口。
+- `origin` 使用实际对外 HTTPS 域名。`trusted_proxy_ips` 填容器实际看到的入口地址。控制地址列表使用节点可达的域名和端口。远程 MariaDB 采用 TLS，使用容器可解析的单写入口（同机 Docker 内网测试可通过环境变量 `EDGE_DB_TLS=local-plain` 放行内网明文连接）。
 - 在每台机器 `/etc/edge-api` 放置服务配置引用的文件。密码文件、主密钥、CA 私钥和 TLS 私钥的属主为 `10001`，权限 `0400` 或 `0600`。证书和 CA 公共文件须能由该 UID 读取。`tls:false` 时不要配置 Web 证书，EdgeAPI 只接受受信入口发送的单个 `X-Forwarded-Proto: https`。保留 `tls:true` 时，可通过 Compose 的 `SSL_CERT_FILE` 挂载私有 Web CA。
 - 在一台迁移机的 `/etc/edge-migrations` 放置 `migrate.json`、迁移账号密码和数据库 CA，配置内使用 `/etc/edge-migrations/` 绝对路径。迁移凭据只挂到一次性命令。
 
 ## 启动与升级
 
-在 `compose.yaml` 所在目录执行。`EDGE_VERSION` 对应 Git Tag，示例值需替换。`EDGE_WEB_BIND` 绑定主机私网 IP，入口只允许受信回源地址。控制端口默认绑定主机所有 IPv4 地址，可设置 `EDGE_CONTROL_BIND` 指定本机地址。将这些非敏感变量持久化到同目录 `.env` 以便重启和升级。
+在 `compose.yaml` 所在目录执行。`EDGE_VERSION` 对应 Git Tag（如 `v1.0.3`）。`EDGE_WEB_BIND` 绑定主机私网 IP，入口只允许受信回源地址。控制端口默认绑定主机所有 IPv4 地址，可设置 `EDGE_CONTROL_BIND` 指定本机地址。将这些非敏感变量持久化到同目录 `.env` 以便重启和升级。
 
 ```bash
-export EDGE_VERSION=vX.Y.Z
+export EDGE_VERSION=v1.0.3
 export EDGE_WEB_BIND=192.0.2.11
 docker compose config --quiet
 docker compose pull

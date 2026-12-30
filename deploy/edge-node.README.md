@@ -1,385 +1,123 @@
-# EdgeNode installation
+# EdgeNode 安装、模块配置与升级
 
-The node archive contains the EdgeNode controller, the router, proxy and
-Pingora workers, service definitions and the release scripts. Select workers
-on each host. Routing uses the system BIRD 2 package and kernel WireGuard.
-An enrolled controller can also operate alone.
+每台边缘节点由低权限 `edge-node` 控制器管理，向 EdgeAPI 主动建立双向 mTLS gRPC 控制流（默认 `7443` 端口），并按需启用 `router`（BIRD 2 + 内核 WireGuard）、`proxy`（sing-box + 正向代理）、`cdn`（Rust/Pingora + WAF）与 `security`（eBPF/XDP + nftables）工作模块。
 
-## Quick start across Debian, Ubuntu, RHEL and Alpine
+- **Linux 宿主机安装**：使用统一安装脚本 `install-node.sh`，支持 Debian/Ubuntu/RHEL（systemd）与 Alpine Linux（OpenRC），**零 Python、零宿主机 OpenSSL CLI 依赖**。
+- **Docker 容器安装**：适用于无需 BGP/WireGuard 与宿主机 XDP 的纯 `cdn` / `proxy` 节点，见 [Docker EdgeNode 手册](docker/edge-node/README.md)。
 
-For a fresh host running either **systemd** or **Alpine OpenRC**, download
-[install-node.sh](https://github.com/Starktomy/EdgePlatform/releases/download/v1.0.3/install-node.sh)
-(or use your control plane's `/api/v1/public/node-installer` endpoint and the
-onboarding wizard in EdgeConsole). Installation runs via the bundled Go
-`edge-node install` binary with zero Python dependency. `--modules cdn` defaults
-`--listen` to `0.0.0.0:443` and no longer requires `--allow-origin` at install time:
+## 宿主机一键安装
 
-~~~sh
-sh /root/install-node.sh --endpoints control.example.net:7443 \
-  --ca /root/machine-ca.pem --modules cdn,proxy
-~~~
+### 方式 A：通过管理站向导安装（推荐）
 
-For pure `cdn` / `proxy` nodes without BGP, WireGuard or host XDP, see the
-unprivileged read-only container setup in
-[deploy/docker/edge-node](docker/edge-node/README.md).
+在员工管理台「**边缘节点**」打开接入向导，选择单机一次性令牌或批量发现令牌（Discovery Token）并勾选需要启用的模块，控制台会自动生成可执行命令（内置控制端地址与集群设备 CA，运行后在终端隐藏输入令牌）：
 
-## Alpine Linux and OpenRC
+```bash
+tmp=$(mktemp) && \
+  curl -fsSL https://console.example.net/api/v1/public/node-installer -o "$tmp" && \
+  sudo sh "$tmp" --modules cdn && \
+  rm -f "$tmp"
+```
 
-For a fresh host running OpenRC, [install-node-alpine.sh](https://github.com/Starktomy/EdgePlatform/releases/download/v1.0.3/install-node-alpine.sh)
-installs dependencies and downloads the v1.0.3 node archive with pinned
-SHA-256 digests. Run the downloaded script as root using BusyBox sh.
-The archive contains four executables: `edge-node`, `edge-router`,
-`edge-proxy` and `edge-cdn`. The `edge-bird` OpenRC service runs the
-distribution's `/usr/sbin/bird`. It is enabled only on routers.
+### 方式 B：离线包或自定义参数安装
 
-~~~sh
-sh /root/install-node-alpine.sh --endpoints control.example.net:7443 \
-  --ca /root/machine-ca.pem --modules router --router-id 192.0.2.10
-~~~
+使用发布包或内置脚本 `install-node.sh` 时，可将设备 CA 公钥（`/api/v1/public/control-ca.pem`）与一次性令牌文件（权限 `0600`，勿将令牌放在命令行参数中）放入 `/root/edge-enroll/`，或显式传入参数：
 
-Replace the endpoint and router ID. Supply only the public machine CA.
-The script prompts without echo for a one-time enrollment token after
-downloading and checking the archive. For unattended enrollment, store it
-in `/root/edge-enroll/enrollment.token` (root, 0600, directory 0700).
-Keep the original input and node state to retry a lost registration response.
-The [1Panel example](https://github.com/Starktomy/EdgePlatform/tree/main/deploy/docker/1panel)
-provides a download in the staff console under Platform settings → Node control.
-The script includes the current endpoint and public CA. Download it again after changing either.
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--endpoints HOST:7443[,...]` | 内嵌控制地址 | 必填，1–32 个控制端 `host:port`，支持逗号分隔故障切换 |
+| `--ca FILE` | 内嵌 CA 或 `/root/edge-enroll/machine-ca.pem` | 集群设备 CA 公钥路径 |
+| `--modules LIST` | 空（仅控制器） | 逗号分隔启用模块，如 `router,proxy,cdn` |
+| `--router-id IPv4` | — | 启用 `router` 时指定本机 BGP Router ID |
+| `--public-egress` | 关闭 | 允许 `edge-proxy` 对校验通过的公网目标出站 |
+| `--cdn-listen IP:PORT` | `0.0.0.0:443` | `edge-cdn` 监听地址与端口 |
+| `--allow-origin IP:PORT` | 可选（不限制公网源站） | 可重复指定；设置后仅允许白名单源站，未设置时仍强制拦截私网/回环与保留地址 |
+| `--http3` | 关闭 | 为 `edge-cdn` 启用 HTTP/3（需放行同端口 UDP） |
+| `--archive FILE` | 自动下载同版本归档 | 指定本地 `edge-node-{linux,alpine}-<arch>.tar.gz` 离线安装 |
+| `--token-file FILE` | 终端隐藏输入或 `/root/edge-enroll/enrollment.token` | 一次性或批量发现令牌文件路径（注册后请删除） |
+| `--auto-update-url` / `--auto-update-key` | 关闭 | 启用签名自动更新通道与 Ed25519 公钥（可选 `--auto-update-channel`、`--auto-update-min-serial`） |
 
-Omit both router flags to install the controller alone. Select `--modules proxy`
-for a loopback test target, or explicitly permit outbound public targets
-with `--public-egress`. For `--modules cdn`, provide `--cdn-listen IP:PORT`
-and at least one `--allow-origin IP:PORT` for a permitted remote public
-origin. Add `--http3` for QUIC. Combine modules with commas. Existing
-root-only `cdn.env` and `proxy.env` files in the enrollment directory can
-supply custom settings instead. Use `--archive FILE` to reuse a local
-v1.0.3 package. Alpine package repositories must still be available.
-The installer leaves host filtering, SSH and route announcements unchanged.
-For an existing installation use the upgrade procedure below.
+`install-node.sh` 会校验目标归档的 SHA-256 摘要，随后调用纯 Go 命令 `edge-node install` 完成解包、低权限账号创建、注册（`enroll`）、环境文件生成、服务单元注册与启动自检。
 
-### Manual package preparation
+## Alpine Linux 与 OpenRC
 
-Use `edge-node-alpine-amd64.tar.gz` on x86_64 or
-`edge-node-alpine-arm64.tar.gz` on aarch64. The CDN worker uses musl,
-libgcc and the host OpenSSL 3 libraries. The systemd archive targets glibc.
-Use a persistent Alpine system with OpenRC, Python 3.12 or newer and mount
-namespace support. The tested runtime is Alpine 3.25.1.
+Alpine 节点需使用**持久化磁盘安装**（不支持仅内存的 diskless 模式），确保 `/opt/edge-node`、`/etc/edge-node` 与 `/var/lib/edge-node` 跨重启保留。
 
-Run as root. Install the first group on every node, the second for workers,
-and the final group only on routers. The `bird2` package provides both
-`bird` and `birdc`. Check that the distribution's `bird` service is stopped
-and absent from all runlevels before enabling routing. Resolve any existing
-peers, interfaces and listener conflicts before enrollment.
+- **零 Python 依赖**：`install-node.sh` 在 Alpine 上仅安装必要的 POSIX/系统包（如 `bash`、`ca-certificates`、`coreutils`、`curl`、`flock`、`runuser`、`setpriv`、`shadow`、`tar`、`util-linux-misc`，按模块追加 `iproute2-ss`、`libgcc`、`bird2`、`wireguard-tools-wg`），**不安装 `python3` 与宿主机 `openssl`**。
+- **挂载命名空间隔离**：OpenRC 服务模板通过 `/usr/bin/unshare -m -i --propagation private`（由 `util-linux-misc` 提供）拉起 `edge-node launch <unit>`，在纯 Go 中挂载私有 `/tmp` 与只读 `/var/lib/edge-node` 视图，仅将当前工作进程自己的状态目录绑定回可写路径，并通过 `FD_CLOEXEC` 防止文件描述符泄漏。
 
-~~~sh
-apk add --no-cache bash ca-certificates coreutils curl diffutils findutils flock \
-  openssl python3 runuser setpriv shadow tar
-apk add --no-cache iproute2-ss libgcc
-apk add --no-cache bird2 iproute2 wireguard-tools-wg
-~~~
+| 操作 | systemd (Debian / Ubuntu / RHEL) | OpenRC (Alpine Linux) |
+| --- | --- | --- |
+| 启动 / 重启控制器 | `systemctl restart edge-node.service` | `rc-service edge-node restart` |
+| 查看状态 | `systemctl status edge-node edge-cdn` | `rc-service edge-node status` |
+| 查看日志 | `journalctl -u edge-node -u edge-cdn -n 100` | 查看 `/var/log/messages`（syslog） |
 
-Verify the release digest independently before extraction. Set `VERSION`,
-`ARCHIVE` and export `EDGE_RELEASE_SHA256`. Use the same root-only input
-directory, one-time token, CA and optional module files described below.
-Replace the example endpoint and router ID. Omit both router flags for a
-controller alone.
+## 模块配置与 `/etc/edge-node/*.env`
 
-~~~sh
-printf '%s  %s\n' "$EDGE_RELEASE_SHA256" "$ARCHIVE" | sha256sum --strict -c -
-mkdir package
-tar --no-same-owner --strip-components=1 -xzf "$ARCHIVE" -C package
-package/setup-openrc.py node "$ARCHIVE" "$VERSION" /root/edge-enroll \
-  --endpoints control.example.net:7443 --modules router --router-id 192.0.2.10
-rc-service edge-node ready
-rc-service edge-router ready
-birdc -s /run/edge-bird/bird.ctl show protocols
-~~~
+安装器根据 `--modules` 写入 `/etc/edge-node/node.env` 及各模块环境文件（已存在时保留宿主机配置，不会覆盖）：
 
-Use a single assignment per module file, owned by root with mode 0600.
-Blank lines and whole-line comments are allowed. The launcher splits
-arguments without shell expansion. Each service uses its own OpenRC
-supervisor in the default runlevel. Check `rc-service edge-node status`
-and syslog. The `ready` command checks the child process. Verify the live
-control session with a probe in EdgeConsole. For a controller restart use
-`rc-service edge-node restart`. BIRD, router, CDN and proxy stay running.
-The upgrade commands below work with the Alpine archive and preserve the
-existing enrollment. See [signed updates](updates.md) for scheduling.
+| 模块 | 环境文件 | 核心参数与行为 |
+| --- | --- | --- |
+| `router` | `router.env` | 设置 `EDGE_ROUTER_ARGS=--router-id <IPv4>`；通过 BIRD 2 与内核 WireGuard 管理 BGP/RPKI/BFD/ECMP |
+| `proxy` | `proxy.env` | 默认仅允许回环测试源站（`127.0.0.1:18080`）；加 `--public-egress` 后允许校验通过的全球单播公网目标并禁止混合私网 DNS 解析 |
+| `cdn` | `cdn.env` | 默认 `EDGE_CDN_ARGS=--machine <MACHINE_HEX> --listen 0.0.0.0:443`；`--allow-origin` 为可选白名单，未设置时允许所有公网源站但始终拒绝私网、回环与保留地址 |
 
-For host protection, follow the [OpenRC instructions](security.md#alpine-openrc).
-The optional `edge-node-security` service runs independently of the controller.
-It accepts signed policies, receives trusted local rsyslog records, updates
-nftables and refreshes XDP leases even during a controller outage. Configure
-the local rescue addresses and pin the cluster key before enabling it.
-Use a regular upgrade for changes to an active guard's shared EdgeNode
-executable, service or BPF object. An ordinary controller restart leaves
-the guard running.
+### CDN 专项说明
 
-## Automated systemd setup
+- **HTTP/3 监听与回源**：追加 `--http3` 后重启 `edge-cdn` 即可开启访客侧 QUIC/HTTP3（需在防火墙放行同端口 TCP 与 UDP）。站点回源协议在控制台独立选择 `http` / `https` / `h3`。
+- **两级缓存与磁盘目录**：内存与磁盘缓存上限在管理站「CDN 机器发布」中配置（未设置时默认 32 MiB 内存、无磁盘缓存；单机上限受 `--memory-cache-bytes` ≤ 4 GiB 与 `--disk-cache-bytes` ≤ 16 GiB 约束）。默认磁盘路径为 `/var/lib/edge-node/cdn/cache`。在 Alpine 上如需外挂独立磁盘，请挂载到隔离目录之外（如 `/var/cache/edge-cdn/objects`，属主 `edge-node`，权限 `0700`）并通过 `--cache-dir` 指定；systemd 主机需同步在 drop-in 中添加 `ReadWritePaths=`。
+- **GeoIP 与 WAF 限制**：需要国家/地区或 ASN 规则时，在 `EDGE_CDN_ARGS` 追加 `--geo-mmdb /usr/share/GeoIP/GeoLite2-City.mmdb` 或 `--asn-mmdb /usr/share/GeoIP/GeoLite2-ASN.mmdb` 并重启 `edge-cdn`。启用 CRS 的站点会跳过媒体缓存，请求体检查预算为 64 KiB，严格响应检查正文上限为 512 KiB。
 
-For a new host, use the executable `setup-systemd.py` in the verified node
-archive as root. This is an alternative to the manual installation below.
-It requires Linux systemd, Python with the tarfile data filter (3.11.4+),
-Bash, OpenSSL, GNU tar and coreutils, awk, diff, util-linux and useradd.
-Provide `ss` from iproute2 when enabling workers. Install system BIRD 2 for
-routers and check for conflicting services, interfaces and listeners first.
-The installer leaves existing units and installed controllers untouched.
+### 代理与托管出口池
 
-Set `ARCHIVE`, `VERSION` and the exported `EDGE_RELEASE_SHA256` from a trusted
-release. Use a root-owned input directory with mode 0700. Place the public
-`machine-ca.pem` and the machine's one-time `enrollment.token` there.
-Use regular files owned by root and mode 0600. Never copy the CA private key
-or API secrets to an EdgeNode. The following example assumes the unpacked
-package is in `package/`.
+首次为节点分配正向代理时，EdgeAPI 会在同一事务中初始化回环 HTTP（默认 `18080`）与 SOCKS5（默认 `18081`，含绑定的 UDP 转发）端口。使用托管公网出口池前，需先在节点 `/var/lib/edge-node/proxy/proxy.json`（属主 `edge-node`，权限 `0600`）登记本机实际拥有的允许源地址并重启 `edge-proxy`，再到控制台配置同一对地址：
 
-~~~bash
-package/setup-systemd.py node "$ARCHIVE" "$VERSION" /root/edge-enroll \
-  --endpoints control.example.net:7443
-~~~
-
-To install a router with two API endpoints, run the following command
-instead. Set a unique IPv4 router ID. No WireGuard link is activated until
-a corresponding BGP-enabled plan is deployed.
-
-~~~bash
-package/setup-systemd.py node "$ARCHIVE" "$VERSION" /root/edge-enroll \
-  --endpoints control-a.example.net:7443,control-b.example.net:7443 \
-  --modules router --router-id 192.0.2.10
-~~~
-
-For proxy or CDN workers pass `--modules proxy`, `--modules cdn` or a
-comma-separated combination such as `router,proxy,cdn`. Place the matching
-`proxy.env`, `cdn.env` and optional `router.env` in the input directory
-using the settings table below. The installer replaces `@MACHINE_ID@`
-with the enrolled machine ID. Do not enable public egress by default.
-
-The script creates a dedicated account, registers as that account, preserves
-the machine state, removes the input token after enrollment and installs only
-the selected systemd services. Confirm that the machine is online in
-EdgeConsole and check a fresh probe receipt. If the enrollment response is
-lost, retry with the same input and state. If enrollment succeeded but
-service activation failed, keep the identity and environment files and retry
-only `install.sh` with the original module and router settings. A controller
-restart leaves the workers and BIRD running.
-
-## Install
-
-Start with a verified package on a clean machine. Run as root. Use a digest
-obtained separately from the build system. Both scripts require Bash, GNU
-tar and coreutils, diff, flock and systemd. Worker hosts also need `ss` from
-iproute2 to check that their Unix sockets are listening.
-
-~~~bash
-set -eu
-VERSION=replace-with-release-id
-ARCHIVE=/var/tmp/edge-node-linux-amd64.tar.gz
-export EDGE_RELEASE_SHA256=replace-with-trusted-digest
-printf '%s  %s\n' "$EDGE_RELEASE_SHA256" "$ARCHIVE" | sha256sum -c -
-STAGE=$(mktemp -d)
-tar --no-same-owner --strip-components=1 -xzf "$ARCHIVE" -C "$STAGE"
-useradd --system --user-group --no-create-home --shell /usr/sbin/nologin edge-node
-install -d -o edge-node -g edge-node -m 0700 /var/lib/edge-node /run/edge-node
-install -d -o root -g edge-node -m 0750 /etc/edge-node
-install -o edge-node -g edge-node -m 0400 machine-ca.pem /etc/edge-node/machine-ca.pem
-install -o edge-node -g edge-node -m 0400 enrollment.token /run/edge-node/enrollment.token
-install -o root -g edge-node -m 0750 "$STAGE/edge-node" /run/edge-node/edge-node
-runuser -u edge-node -- /run/edge-node/edge-node enroll \
-  --endpoints control-a.example.net:7443,control-b.example.net:7443 \
-  --ca /etc/edge-node/machine-ca.pem --token-file /run/edge-node/enrollment.token \
-  --state /var/lib/edge-node
-rm -f /run/edge-node/enrollment.token /run/edge-node/edge-node
-~~~
-
-Keep the printed machine ID. Prepare the host settings below before starting
-the controller. For a router, first install BIRD 2 and ensure that another
-daemon does not own the same peers or ports. The installer leaves unrelated
-services untouched. Use the approved IPv4 router ID for the initial
-device-only configuration. Existing BIRD configuration is checked in place.
-
-| Selected module | Local settings under `/etc/edge-node` |
-| --- | --- |
-| `router` | Optional `router.env` with `EDGE_ROUTER_ARGS=--bird-site /etc/edge-router/site.conf` for trusted local policy. Keep this file root-owned and readable by the edge-node group with mode 0640 |
-| `proxy` | `proxy.env` with `EDGE_PROXY_ARGS=--allow-target 127.0.0.1:18080` for an isolated origin. Use `EDGE_PROXY_ARGS=--public-egress` only on an approved outbound node |
-| `cdn` | `cdn.env` with `EDGE_CDN_ARGS=--machine MACHINE_HEX --listen 192.0.2.10:443 --allow-origin YOUR_PUBLIC_ORIGIN_IP:80`. Replace both addresses and the machine ID. Only use approved public origins on other hosts. Private, local, mapped and special-purpose addresses prevent worker startup |
-
-CDN serves HTTP/1.1 and HTTP/2 over TLS. To enable HTTP/3, append
-`--http3` to the same `EDGE_CDN_ARGS` line. Reserve UDP on the HTTPS
-address and port, allow TCP and UDP through every firewall, and restart
-only `edge-cdn` with systemd or OpenRC. A UDP bind conflict prevents startup.
-Republish and check the receipt. Use an external HTTP/3-capable client
-with `curl --http3-only` to verify the public path. Remove the flag and
-restart the worker to withdraw HTTP/3 advertisements.
-
-For HTTP/3 upstreams select `h3` on the site independently of the visitor
-listener. Allow the exact public origin IP and port with `--allow-origin`,
-permit outbound UDP and set the origin Host and TLS server name. Ensure
-`/etc/ssl/certs/ca-certificates.crt` is current. Check for `origin_http3`
-in the CDN worker features before publishing. Verify a cold fetch against
-the origin access log. A local listener receipt cannot prove UDP egress.
-To change back, publish an explicit `https` origin revision.
-
-Set machine-wide memory and disk budgets in the console's CDN machine
-release form. Each tier accepts a separate MiB value and zero turns it off.
-Without a published budget the worker defaults to 32 MiB of memory and
-no disk. A disk budget uses `/var/lib/edge-node/cdn/cache` by default.
-Use `--memory-cache-bytes` and `--disk-cache-bytes` to set local defaults
-and enforce lower ceilings than 4 GiB and 16 GiB respectively. The old
-`--cache-bytes` option sets the disk ceiling. The limits apply to cached
-objects. Leave headroom for process memory, filesystem overhead, logs and
-durable usage records. Set a positive site TTL. Eligible public GETs up to
-64 KiB can use both tiers. Larger identity-encoded responses stream to disk
-when their declared length plus metadata fits the budget. Single byte ranges
-can reuse complete files or validated 206 responses with matching strong
-ETags. Sites using CRS skip media caching. Strict response inspection still
-limits a response to 512 KiB. Upgrade the worker before publishing changes.
-
-On Alpine, keep the cache on a persistent filesystem. The OpenRC launcher
-uses private tmpfs for `/tmp` and a non-recursive bind for worker state.
-For a separate disk mount it outside the masked state tree, for example
-at `/var/cache/edge-cdn`, then point `--cache-dir` at a dedicated, empty
-`objects` subdirectory owned by the service user with mode 0700. Check
-the mount before starting OpenRC. Under systemd, allow any external
-directory explicitly in `ReadWritePaths=`. The worker warns about RAM-backed
-storage and declines fills near the block or inode reserve. Review cache
-usage, evictions, pending bytes and failed writes on the Machines page.
-
-For country and subdivision rules append `--geo-mmdb /usr/share/GeoIP/GeoLite2-City.mmdb`
-to `EDGE_CDN_ARGS`. A Country database works for country rules alone.
-ASN rules require `--asn-mmdb /usr/share/GeoIP/GeoLite2-ASN.mmdb`.
-Supply and maintain these files on every selected CDN host. They are optional
-unless a published policy uses the corresponding matcher. The service user
-needs read access outside the masked `/etc/edge-node` directory. Restart
-`edge-cdn` after refreshing the files. A missing required database prevents
-activation of the new snapshot.
-
-Upgrade the API to migration 025, then the controller and CDN worker, before
-republishing sites to collect WAF events. Limits and browser clearance are
-local to the worker. Keep a browser on one worker while it completes a
-challenge. Review body rules in observe mode before enforcing them. Enforcing
-rules that require inspection reject compressed or oversized bodies.
-Requests without a declared length are bounded while reading. The inspection budget is 64 KiB.
-
-Set the initial comma-separated worker list, for example `router` or
-`proxy,cdn`. Omit it for a controller alone. The installer writes
-`node.env` once. An existing file takes precedence and must use the standard
-state paths. Keep overrides in systemd drop-ins and host environment files.
-
-~~~bash
-EDGE_NODE_MODULES=router EDGE_ROUTER_ID=192.0.2.10 \
-  "$STAGE/install.sh" node "$ARCHIVE" "$VERSION"
-rm -rf -- "$STAGE"
-~~~
-
-## Worker state isolation
-
-Worker units mount a read-only temporary view of `/var/lib/edge-node` and
-bind only their own state back into that view. The router can also write
-the BIRD configuration directory. BIRD sees the configuration read-only.
-The proxy and CDN have no direct view of the BIRD runtime, controller
-state or sibling data directories. Their environment files are read by
-the service manager or its launcher. Put runtime material inside the corresponding worker directory.
-All processes still share a Unix account for local RPC. Use separate
-machines for mutually untrusted workloads.
-
-Apply the new unit files in a full node upgrade. Existing BIRD processes
-keep their current mount namespace until their next planned restart.
-Do not restart BIRD just to restart the controller.
-
-## Upgrade
-
-The controller owns the EdgeAPI session and configuration delivery. Each
-worker has its own systemd unit and restart policy. For a controller restart
-run `systemctl restart edge-node.service`. Check the new session epoch in
-EdgeConsole and the BGP establishment times with
-`birdc -s /run/edge-bird/bird.ctl show protocols`. BIRD, kernel WireGuard,
-the router, proxy and CDN keep running during this operation. Proxies that
-require distributed admission still depend on the controller for new and
-renewed leases. Existing grants and certificates keep their expiry times.
-
-Verify a new archive independently and use a new version identifier.
-
-~~~bash
-EDGE_RELEASE_SHA256=replace-with-trusted-digest \
-  /opt/edge-node/current/upgrade.sh node /var/tmp/edge-node-linux-amd64.tar.gz NEW_VERSION
-~~~
-
-For a controller hotfix, use the verified **new package's** `upgrade.sh`
-with `--controller-only` before `node`. The script checks that every
-selected worker is active and its executable and rendered unit match the
-installed version. A mismatch stops the operation before activation. Plan
-a full upgrade for releases with changed workers.
-
-When a machine operator assigns the first forward proxy in EdgeConsole,
-EdgeAPI initializes the loopback HTTP and SOCKS5 listener ports in the same
-transaction. The defaults are 18080 and 18081. Supply two different ports
-in the range 1024 to 65535 to override both. Leaving them empty on a
-replacement preserves the previous ports. Only one machine can hold the
-forward assignment.
-
-The proxy stays in loopback-origin mode unless its service environment explicitly
-contains `--public-egress`. Public egress validates literal and DNS
-destinations against global-unicast policy, rejects mixed public/private DNS
-answers, supports IPv4 and IPv6 source bindings and keeps the listener and
-control socket private. SOCKS5 UDP associations are tied to the authenticated
-TCP peer and close with it. A `proxy.json` egress map is host-owned and must
-contain only addresses assigned to this machine.
-
-Before selecting a managed egress pool, add the approved sources to
-`/var/lib/edge-node/proxy/proxy.json`. Use the `edge-node` owner and mode
-`0600`. Merge the field into any existing file so legacy mappings survive.
-The following addresses are documentation examples. Substitute addresses
-assigned to this host.
-
-~~~json
+```json
 {"version":1,"allowed_sources":["192.0.2.12","2001:db8::12"]}
-~~~
+```
 
-Restart the proxy after changing the allowlist. Use EdgeConsole to register
-the same pair and select the member for this machine. Wait for the active
-and desired revisions to match and verify readiness. A selection does not
-create an initial subscription release. If the worker rejects an address,
-restore the previous selection before the old lease expires. Remove a
-source from the host only after a replacement has been verified.
+### 工作进程状态隔离
 
-The script reads the worker list from `node.env`, checks package contents,
-refreshes changed units and switches the `current` link. A full upgrade
-restarts the controller and changed workers. BIRD stays up during a normal
-upgrade. The script checks service activity, listening worker sockets
-and an optional direct HTTPS URL. A failed restart or readiness check
-restores the previous link and unit files. This does not restore external
-configuration, node state or database changes. Confirm the new control
-session and peer state in EdgeConsole before upgrading the next host.
+每个工作进程（`edge-router`、`edge-proxy`、`edge-cdn`）均以只读方式挂载 `/var/lib/edge-node` 的临时视图，仅能读写自身子目录（`router` 另可写入 BIRD 配置目录），`proxy` 与 `cdn` 无法访问 BIRD 运行时或控制器状态。多租户互不信任负载仍应部署在独立主机上。
 
-For scheduled checks see [signed systemd updates](updates.md).
+## `edge-node` CLI 子命令速查
 
-## Machine CA rotation
+| 命令 | 用途 |
+| --- | --- |
+| `edge-node install` | 纯 Go 宿主机安装器（由 `install-node.sh` 调用，完成解包、账号、注册与服务注册） |
+| `edge-node launch <unit>` | OpenRC 命名空间启动器，挂载隔离目录并以 `FD_CLOEXEC` 拉起工作进程 |
+| `edge-node enroll` | 手动向控制端注册节点凭据并保存至 `--state`（默认 `/var/lib/edge-node`） |
+| `edge-node run` | 控制器主循环，维持 mTLS gRPC 控制流、遥测采样与本地模块调度 |
+| `edge-node renew` | 手动触发或检查设备 mTLS 证书续签 |
+| `edge-node trust --ca <PEM>` | 在不中断身份的前提下原子更新并校验重叠设备 CA bundle |
+| `edge-node machine-id` | 从 `state.json` 读取当前机器 32 位十六进制 ID（供容器/脚本自动注入） |
+| `edge-node security` | 主机安全策略校验、应用与本地状态管理 |
 
-Before EdgeAPI activates a new machine CA, stop the node and install a public
-bundle containing both the current CA and the new CA. The `trust` command
-validates the file and verifies that it still accepts the node's current
-certificate, then updates `state.json` with one synced atomic rename.
+## 升级、回退与设备 CA 轮换
 
-~~~bash
+### 节点升级
+
+```bash
+EDGE_RELEASE_SHA256=替换为可信摘要 \
+  /opt/edge-node/current/upgrade.sh node /var/tmp/edge-node-linux-amd64.tar.gz NEW_VERSION
+```
+
+- **仅升级控制器热修复**：使用新包的 `upgrade.sh --controller-only node ...`。若检测到活跃工作进程或服务单元需要变更，脚本会安全中止并提示执行全量升级。
+- **保持 BIRD 运行**：常规控制器或完整节点升级均尽量保持既有 BIRD 进程不断流；更新服务单元后的新挂载限制将在 BIRD 下次计划重启时生效。若重启或健康检查失败，脚本会自动回退符号链接与单元文件。
+- **签名自动更新**：支持基于独立 Ed25519 公钥、带序号与期限的通道清单定时检查更新，见[签名自动升级](updates.md)。
+
+### 设备 CA 轮换
+
+在 EdgeAPI 提交新设备 CA 前，需在每台节点安装同时包含旧 CA 与新 CA 的公共 bundle：
+
+```bash
 systemctl stop edge-node.service
 runuser -u edge-node -- /opt/edge-node/current/edge-node trust \
   --ca /etc/edge-node/machine-ca.pem --state /var/lib/edge-node
 systemctl start edge-node.service
-~~~
+```
 
-After EdgeAPI commits and retires the old CA, the node can renew onto the new
-CA. Once every node has renewed, a bundle containing only the active CA may be
-installed the same way. `trust` refuses a bundle that does not verify the
-node's current certificate and never prints private material.
+`trust` 会拒绝无法验证当前节点证书的 bundle。待 EdgeAPI 提交新 CA 并确认所有节点完成证书续签后，再在控制端执行 `keys retire` 退役旧 CA。
 
-The package is built for the matching Linux architecture. Build a separate
-release for arm64 or another target and verify its checksum before install.
+## 可选宿主机安全防护
 
-
-## Optional host protection
-
-Both packages include `security.example.json` and the precompiled
-`edge_filter.bpf.o`. The systemd archive includes the socket, service
-template and restoration unit. The Alpine archive includes the OpenRC
-service and rsyslog output. The controller keeps an empty capability set.
-After migration 025, enable only the local mechanisms authorized for this host.
-See [security deployment and recovery](security.md) for the pinned key, rescue
-addresses, exclusive listener inventory, XDP modes and local rollback.
+发布包内置 `security.example.json` 与预编译 `edge_filter.bpf.o`（eBPF/XDP + nftables）。启用前务必先固定策略公钥、配置救援网段并核对独占监听端口，详见[安全中心部署与恢复](security.md)。
