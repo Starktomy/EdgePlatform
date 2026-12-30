@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"edge.local/platform/apps/api/internal/privatefile"
@@ -34,36 +35,85 @@ type Config struct {
 // New creates the concurrent callback accepted by identity.New. Passwords are
 // loaded at startup, so rotating a credential requires reloading each replica.
 func New(c Config) (func(context.Context, string, string, string) error, error) {
-	return newSender(c, nil)
+	password, err := PasswordFromFile(c)
+	if err != nil {
+		return nil, err
+	}
+	return NewWithPassword(c, password)
 }
 
-func newSender(c Config, roots *x509.CertPool) (func(context.Context, string, string, string) error, error) {
+// NewWithPassword creates a sender from a password already held by the
+// settings store. PasswordFile is ignored so callers can keep secrets out of
+// the long-lived service configuration.
+func NewWithPassword(c Config, password string) (func(context.Context, string, string, string) error, error) {
+	return newSenderWithPassword(c, password, nil)
+}
+
+// ValidateConfig checks the SMTP endpoint and credentials without opening a
+// network connection. It is used before encrypted settings are committed.
+func ValidateConfig(c Config, password string) error {
+	_, _, err := senderParts(c, password)
+	return err
+}
+
+// PasswordFromFile reads the legacy deployment secret so it can be imported
+// into the encrypted platform settings store during the first startup.
+func PasswordFromFile(c Config) (string, error) {
+	if c.Username == "" && c.PasswordFile == "" {
+		return "", nil
+	}
+	if (c.Username == "") != (c.PasswordFile == "") || strings.ContainsAny(c.Username, "\r\n\x00") {
+		return "", errors.New("SMTP authentication requires a username and password file")
+	}
+	raw, err := privatefile.Read(c.PasswordFile)
+	if err != nil {
+		return "", errors.New("cannot load private SMTP password file")
+	}
+	password := strings.TrimSuffix(string(raw), "\r\n")
+	if len(password) == len(raw) {
+		password = strings.TrimSuffix(password, "\n")
+	}
+	clear(raw)
+	if strings.TrimSpace(password) == "" || strings.ContainsAny(password, "\r\n\x00") {
+		return "", errors.New("invalid SMTP password file contents")
+	}
+	return password, nil
+}
+
+func senderParts(c Config, password string) (string, smtp.Auth, error) {
 	host, port, err := net.SplitHostPort(c.Address)
 	p, portErr := strconv.ParseUint(port, 10, 16)
 	if err != nil || portErr != nil || p == 0 || host == "" || strings.ContainsAny(host, " \t\n\r\x00/@\\") {
-		return nil, errors.New("invalid SMTP host or port")
+		return "", nil, errors.New("invalid SMTP host or port")
 	}
 	if !mailbox(c.From) {
-		return nil, errors.New("invalid SMTP sender")
+		return "", nil, errors.New("invalid SMTP sender")
 	}
-	if (c.Username == "") != (c.PasswordFile == "") || strings.ContainsAny(c.Username, "\r\n\x00") {
-		return nil, errors.New("SMTP authentication requires a username and password file")
+	if strings.ContainsAny(c.Username, "\r\n\x00") || c.Username == "" && password != "" {
+		return "", nil, errors.New("SMTP authentication requires a username and password")
 	}
 	var auth smtp.Auth
 	if c.Username != "" {
-		raw, err := privatefile.Read(c.PasswordFile)
-		if err != nil {
-			return nil, errors.New("cannot load private SMTP password file")
-		}
-		password := strings.TrimSuffix(string(raw), "\r\n")
-		if len(password) == len(raw) {
-			password = strings.TrimSuffix(password, "\n")
-		}
-		clear(raw)
 		if strings.TrimSpace(password) == "" || strings.ContainsAny(password, "\r\n\x00") {
-			return nil, errors.New("invalid SMTP password file contents")
+			return "", nil, errors.New("invalid SMTP password contents")
 		}
 		auth = smtp.PlainAuth("", c.Username, password, host)
+	}
+	return host, auth, nil
+}
+
+func newSender(c Config, roots *x509.CertPool) (func(context.Context, string, string, string) error, error) {
+	password, err := PasswordFromFile(c)
+	if err != nil {
+		return nil, err
+	}
+	return newSenderWithPassword(c, password, roots)
+}
+
+func newSenderWithPassword(c Config, password string, roots *x509.CertPool) (func(context.Context, string, string, string) error, error) {
+	host, auth, err := senderParts(c, password)
+	if err != nil {
+		return nil, err
 	}
 	dialer := tls.Dialer{Config: &tls.Config{
 		ServerName: host, RootCAs: roots, MinVersion: tls.VersionTLS12,
@@ -115,6 +165,44 @@ func newSender(c Config, roots *x509.CertPool) (func(context.Context, string, st
 		}
 		return nil
 	}, nil
+}
+
+// Dispatcher lets all request handlers share a sender while the control plane
+// refreshes encrypted settings without restarting the API process.
+type Dispatcher struct {
+	mu     sync.RWMutex
+	sender func(context.Context, string, string, string) error
+}
+
+func NewDispatcher() *Dispatcher { return &Dispatcher{} }
+
+func (d *Dispatcher) Set(c Config, password string) error {
+	sender, err := newSenderWithPassword(c, password, nil)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	d.sender = sender
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *Dispatcher) SetFromFile(c Config) error {
+	password, err := PasswordFromFile(c)
+	if err != nil {
+		return err
+	}
+	return d.Set(c, password)
+}
+
+func (d *Dispatcher) Send(ctx context.Context, to, purpose, code string) error {
+	d.mu.RLock()
+	sender := d.sender
+	d.mu.RUnlock()
+	if sender == nil {
+		return errors.New("SMTP is not configured")
+	}
+	return sender(ctx, to, purpose, code)
 }
 
 func mailbox(value string) bool {

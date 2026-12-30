@@ -31,6 +31,7 @@ import (
 	"edge.local/platform/apps/api/internal/fleet"
 	"edge.local/platform/apps/api/internal/identity"
 	"edge.local/platform/apps/api/internal/metering"
+	"edge.local/platform/apps/api/internal/platformsettings"
 	"edge.local/platform/apps/api/internal/provision"
 	"edge.local/platform/apps/api/internal/proxycontrol"
 	"edge.local/platform/apps/api/internal/routing"
@@ -64,7 +65,8 @@ type Config struct {
 	SandboxCheckout  bool
 	// TLS is nil for the historical HTTPS-only listener. Set it to false when
 	// the private listener is plain HTTP behind a trusted HTTPS reverse proxy.
-	TLS *bool
+	TLS      *bool
+	Settings *platformsettings.Service
 }
 
 type server struct {
@@ -201,6 +203,10 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "GET /api/v1/admin/tickets/{id}", true, supportStaff(s.adminTicket))
 			s.route(routes, "POST /api/v1/admin/tickets/{id}/messages", true, supportStaff(s.adminTicketMessage))
 			s.route(routes, "POST /api/v1/admin/tickets/{id}/closures", true, supportStaff(s.adminCloseTicket))
+		}
+		if s.Settings != nil {
+			s.route(routes, "GET /api/v1/admin/settings/smtp", true, settingsStaff(s.smtpSettings))
+			s.route(routes, "PUT /api/v1/admin/settings/smtp", true, settingsStaff(s.updateSMTPSettings))
 		}
 		if s.Routing != nil {
 			s.route(routes, "GET /api/v1/admin/bgp/approval-policy", true, networkStaff(s.bgpApprovalPolicy))
@@ -446,6 +452,8 @@ func classify(err error) problem {
 		return p
 	case errors.Is(err, dbwriter.ErrUnavailable), errors.Is(err, driver.ErrBadConn):
 		return problem{503, "service_unavailable", "服务暂时不可用，请稍后重试"}
+	case errors.Is(err, platformsettings.ErrNotConfigured):
+		return problem{503, "settings_unavailable", "平台邮件设置尚未配置"}
 	case errors.Is(err, identity.ErrThrottled):
 		return rateLimited
 	case errors.Is(err, commerce.ErrCatalogRevision):
@@ -464,11 +472,15 @@ func classify(err error) problem {
 		return invalid
 	case errors.Is(err, subscription.ErrInvalid), errors.Is(err, provision.ErrInvalid), errors.Is(err, tenancy.ErrInvalid), errors.Is(err, support.ErrInvalid):
 		return invalid
+	case errors.Is(err, platformsettings.ErrInvalid):
+		return invalid
 	case errors.Is(err, commerce.ErrDenied), errors.Is(err, fleet.ErrDenied), errors.Is(err, cdn.ErrDenied),
 		errors.Is(err, metering.ErrDenied), errors.Is(err, routing.ErrDenied):
 		return forbidden
 	case errors.Is(err, subscription.ErrDenied), errors.Is(err, provision.ErrDenied), errors.Is(err, tenancy.ErrDenied), errors.Is(err, support.ErrDenied):
 		return forbidden
+	case errors.Is(err, platformsettings.ErrRevision):
+		return problem{412, "precondition_failed", "平台设置已更新，请刷新后重试"}
 	case errors.Is(err, commerce.ErrNotFound), errors.Is(err, fleet.ErrNotFound), errors.Is(err, cdn.ErrNotFound),
 		errors.Is(err, metering.ErrNotFound), errors.Is(err, routing.ErrNotFound):
 		return problem{404, "not_found", "资源不存在"}

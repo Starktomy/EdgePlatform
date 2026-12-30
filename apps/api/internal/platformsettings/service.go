@@ -1,0 +1,269 @@
+// Package platformsettings stores operator-controlled platform integrations.
+// Secret values are encrypted with the shared control-plane key before they
+// reach MariaDB and are never returned by the HTTP API.
+package platformsettings
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"edge.local/platform/apps/api/internal/challengemail"
+	"edge.local/platform/apps/api/internal/strictjson"
+	"golang.org/x/crypto/chacha20poly1305"
+)
+
+const smtpKey = "smtp"
+
+var (
+	ErrNotConfigured = errors.New("platform SMTP settings are not configured")
+	ErrRevision      = errors.New("platform settings revision is stale")
+	ErrInvalid       = errors.New("invalid platform settings")
+)
+
+type SMTPInput struct {
+	Address  string `json:"address"`
+	From     string `json:"from"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+type SMTPView struct {
+	Address    string    `json:"address"`
+	From       string    `json:"from"`
+	Username   string    `json:"username"`
+	Configured bool      `json:"configured"`
+	Revision   uint64    `json:"revision"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+type loadedSMTP struct {
+	Config   challengemail.Config
+	Password string
+	Revision uint64
+	Updated  time.Time
+}
+
+type persistedSMTP struct {
+	Address  string `json:"address"`
+	From     string `json:"from"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+type Service struct {
+	db    *sql.DB
+	key   []byte
+	apply func(challengemail.Config, string) error
+}
+
+func New(db *sql.DB, key []byte, apply func(challengemail.Config, string) error) (*Service, error) {
+	if db == nil || len(key) < 32 {
+		return nil, errors.New("platform settings require a database and a 32-byte control key")
+	}
+	return &Service{db: db, key: append([]byte(nil), key...), apply: apply}, nil
+}
+
+func (s *Service) SMTP(ctx context.Context) (SMTPView, error) {
+	loaded, err := s.load(ctx)
+	if err != nil {
+		return SMTPView{}, err
+	}
+	return loaded.view(), nil
+}
+
+func (s *Service) Reload(ctx context.Context) error {
+	loaded, err := s.load(ctx)
+	if err != nil {
+		return err
+	}
+	return s.applyLoaded(loaded)
+}
+
+// InitializeFromFile imports the legacy deployment setting exactly once. A
+// concurrent replica that wins the unique key race is then reloaded instead.
+func (s *Service) InitializeFromFile(ctx context.Context, config challengemail.Config, actor []byte) error {
+	password, err := challengemail.PasswordFromFile(config)
+	if err != nil {
+		return err
+	}
+	if err = challengemail.ValidateConfig(config, password); err != nil {
+		return err
+	}
+	value := persistedSMTP{Address: config.Address, From: config.From, Username: config.Username, Password: password}
+	sealed, err := s.seal(value)
+	if err != nil {
+		return err
+	}
+	if len(actor) != 16 {
+		actor = make([]byte, 16)
+	}
+	id, err := randomID()
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO platform_settings
+ (id,setting_key,revision,ciphertext,updated_by,updated_at)
+ VALUES(?,?,1,?,?,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE setting_key=VALUES(setting_key)`, id, smtpKey, sealed, actor)
+	if err != nil {
+		return fmt.Errorf("initialize SMTP platform setting: %w", err)
+	}
+	return s.Reload(ctx)
+}
+
+func (s *Service) SetSMTP(ctx context.Context, actor []byte, expected uint64, input SMTPInput) (SMTPView, error) {
+	if len(actor) != 16 || expected == 0 {
+		return SMTPView{}, ErrRevision
+	}
+	input.Address = strings.TrimSpace(input.Address)
+	input.From = strings.TrimSpace(input.From)
+	input.Username = strings.TrimSpace(input.Username)
+	if input.Address == "" || input.From == "" || len(input.Address) > 512 || len(input.From) > 254 || len(input.Username) > 254 || len(input.Password) > 512 || strings.ContainsAny(input.Password, "\r\n\x00") {
+		return SMTPView{}, ErrInvalid
+	}
+	current, err := s.load(ctx)
+	if errors.Is(err, ErrNotConfigured) {
+		return SMTPView{}, ErrRevision
+	}
+	if err != nil {
+		return SMTPView{}, err
+	}
+	if current.Revision != expected {
+		return SMTPView{}, ErrRevision
+	}
+	password := input.Password
+	if password == "" {
+		switch {
+		case input.Username == "":
+			// Clearing the username intentionally disables relay auth.
+		case input.Username == current.Config.Username && current.Password != "":
+			password = current.Password
+		default:
+			return SMTPView{}, ErrInvalid
+		}
+	}
+	config := challengemail.Config{Address: input.Address, From: input.From, Username: input.Username}
+	if err = challengemail.ValidateConfig(config, password); err != nil {
+		return SMTPView{}, ErrInvalid
+	}
+	value := persistedSMTP{Address: config.Address, From: config.From, Username: config.Username, Password: password}
+	sealed, err := s.seal(value)
+	if err != nil {
+		return SMTPView{}, err
+	}
+	next := expected + 1
+	result, err := s.db.ExecContext(ctx, `UPDATE platform_settings
+ SET revision=?,ciphertext=?,updated_by=?,updated_at=UTC_TIMESTAMP(6)
+ WHERE setting_key=? AND revision=?`, next, sealed, actor, smtpKey, expected)
+	if err != nil {
+		return SMTPView{}, fmt.Errorf("update SMTP platform setting: %w", err)
+	}
+	if affected, err := result.RowsAffected(); err != nil || affected != 1 {
+		return SMTPView{}, ErrRevision
+	}
+	if err = s.Reload(ctx); err != nil {
+		return SMTPView{}, err
+	}
+	return s.SMTP(ctx)
+}
+
+func (s *Service) load(ctx context.Context) (loadedSMTP, error) {
+	var revision uint64
+	var ciphertext []byte
+	var updated time.Time
+	err := s.db.QueryRowContext(ctx, `SELECT revision,ciphertext,updated_at
+ FROM platform_settings WHERE setting_key=?`, smtpKey).Scan(&revision, &ciphertext, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return loadedSMTP{}, ErrNotConfigured
+	}
+	if err != nil {
+		return loadedSMTP{}, fmt.Errorf("read SMTP platform setting: %w", err)
+	}
+	var value persistedSMTP
+	if err = s.open(ciphertext, &value); err != nil {
+		return loadedSMTP{}, err
+	}
+	config := challengemail.Config{Address: value.Address, From: value.From, Username: value.Username}
+	if err = challengemail.ValidateConfig(config, value.Password); err != nil {
+		return loadedSMTP{}, errors.New("stored SMTP platform setting is invalid")
+	}
+	return loadedSMTP{Config: config, Password: value.Password, Revision: revision, Updated: updated}, nil
+}
+
+func (s *Service) applyLoaded(value loadedSMTP) error {
+	if s.apply == nil {
+		return nil
+	}
+	return s.apply(value.Config, value.Password)
+}
+
+func (s *Service) seal(value persistedSMTP) ([]byte, error) {
+	plain, err := json.Marshal(value)
+	if err != nil || len(plain) > 4096 {
+		return nil, ErrInvalid
+	}
+	key := s.derivedKey()
+	aead, err := chacha20poly1305.NewX(key[:])
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, chacha20poly1305.NonceSizeX)
+	if _, err = rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	sealed := aead.Seal(nil, nonce, plain, []byte(smtpKey))
+	out := make([]byte, 1+len(nonce)+len(sealed))
+	out[0] = 1
+	copy(out[1:], nonce)
+	copy(out[1+len(nonce):], sealed)
+	clear(plain)
+	return out, nil
+}
+
+func (s *Service) open(sealed []byte, out *persistedSMTP) error {
+	if len(sealed) < 1+chacha20poly1305.NonceSizeX+chacha20poly1305.Overhead || sealed[0] != 1 {
+		return errors.New("invalid encrypted SMTP platform setting")
+	}
+	key := s.derivedKey()
+	aead, err := chacha20poly1305.NewX(key[:])
+	if err != nil {
+		return err
+	}
+	plain, err := aead.Open(nil, sealed[1:1+chacha20poly1305.NonceSizeX], sealed[1+chacha20poly1305.NonceSizeX:], []byte(smtpKey))
+	if err != nil {
+		return errors.New("cannot decrypt SMTP platform setting")
+	}
+	defer clear(plain)
+	if strictjson.Decode(plain, out) != nil {
+		return errors.New("invalid SMTP platform setting payload")
+	}
+	return nil
+}
+
+func (s *Service) derivedKey() [32]byte {
+	hash := sha256.New()
+	hash.Write([]byte("edge-platform/settings/smtp/v1\x00"))
+	hash.Write(s.key)
+	var key [32]byte
+	copy(key[:], hash.Sum(nil))
+	return key
+}
+
+func (s loadedSMTP) view() SMTPView {
+	return SMTPView{Address: s.Config.Address, From: s.Config.From, Username: s.Config.Username,
+		Configured: true, Revision: s.Revision, UpdatedAt: s.Updated}
+}
+
+func randomID() ([]byte, error) {
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		return nil, err
+	}
+	return id, nil
+}

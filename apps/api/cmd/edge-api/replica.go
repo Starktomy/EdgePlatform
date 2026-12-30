@@ -21,12 +21,14 @@ import (
 	"time"
 
 	cdnapi "edge.local/platform/apps/api/internal/cdn"
+	"edge.local/platform/apps/api/internal/challengemail"
 	"edge.local/platform/apps/api/internal/commerce"
 	"edge.local/platform/apps/api/internal/dbwriter"
 	"edge.local/platform/apps/api/internal/fleet"
 	"edge.local/platform/apps/api/internal/httpapi"
 	"edge.local/platform/apps/api/internal/identity"
 	"edge.local/platform/apps/api/internal/metering"
+	"edge.local/platform/apps/api/internal/platformsettings"
 	"edge.local/platform/apps/api/internal/privatefile"
 	"edge.local/platform/apps/api/internal/provision"
 	"edge.local/platform/apps/api/internal/routing"
@@ -64,6 +66,7 @@ type replica struct {
 	check              func(context.Context) error
 	keyMu              sync.RWMutex
 	keyStale           bool
+	mail               *challengemail.Dispatcher
 }
 
 var errKeyRotation = errors.New("platform key rotation requested")
@@ -261,6 +264,7 @@ type replicaServices struct {
 	inventory     *fleet.Service
 	support       *support.Service
 	tenancy       *tenancy.Service
+	settings      *platformsettings.Service
 }
 
 func (r *replica) buildServices(db *sql.DB) (*replicaServices, error) {
@@ -276,10 +280,19 @@ func (r *replica) buildServices(db *sql.DB) (*replicaServices, error) {
 	if err != nil {
 		return nil, err
 	}
+	var applyMail func(challengemail.Config, string) error
+	if r.mail != nil {
+		applyMail = r.mail.Set
+	}
+	settings, err := platformsettings.New(db, r.controlKey, applyMail)
+	if err != nil {
+		return nil, err
+	}
 	return &replicaServices{
 		cdn: cdnapi.NewWithSecret(db, nil, r.controlKey), subscriptions: subscriptions,
 		provision: provisioner, routing: router, shop: commerce.New(db), inventory: fleet.New(db),
 		support: support.New(db), tenancy: tenancy.New(db),
+		settings: settings,
 	}, nil
 }
 
@@ -295,7 +308,7 @@ func (r *replica) siteHandler(db *sql.DB, audience string, ep site, services *re
 		SandboxCheckout: r.development && audience == httpapi.Customer,
 		Fleet:           services.inventory, CDN: services.cdn, Subscription: services.subscriptions, Provision: services.provision,
 		Routing: services.routing, Metering: metering.New(db), ControlEndpoints: r.endpoints,
-		Support: services.support, Tenancy: services.tenancy,
+		Support: services.support, Tenancy: services.tenancy, Settings: services.settings,
 	})
 }
 
@@ -392,6 +405,7 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 	workers.Go(func() { services.cdn.RunACME(ctx, 15*time.Second) })
 	workers.Go(func() { services.cdn.RunLeaseRenewals(ctx) })
 	workers.Go(func() { services.cdn.RunSteering(ctx, 15*time.Second) })
+	workers.Go(func() { runPlatformSettingsRefresh(ctx, services.settings) })
 	for i, s := range servers {
 		go func(i int, server *http.Server) {
 			if r.sites[i].tls {
@@ -448,4 +462,21 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 		stop()
 	}
 	return runErr
+}
+
+func runPlatformSettingsRefresh(ctx context.Context, settings *platformsettings.Service) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			call, cancel := context.WithTimeout(ctx, 2*time.Second)
+			if err := settings.Reload(call); err != nil && !errors.Is(err, platformsettings.ErrNotConfigured) {
+				log.Printf("platform settings refresh failed (%T)", err)
+			}
+			cancel()
+		}
+	}
 }

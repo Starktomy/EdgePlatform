@@ -20,6 +20,7 @@ import (
 	"edge.local/platform/apps/api/internal/fleet"
 	"edge.local/platform/apps/api/internal/identity"
 	"edge.local/platform/apps/api/internal/migrations"
+	"edge.local/platform/apps/api/internal/platformsettings"
 	"github.com/go-sql-driver/mysql"
 )
 
@@ -165,6 +166,9 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 			return err
 		}
 		defer r.keys.clearSecrets()
+		if err = cfg.configureMail(startup, db, r, false); err != nil {
+			return err
+		}
 		if err = r.validateHandlers(db); err != nil {
 			return err
 		}
@@ -213,12 +217,9 @@ func (c serviceConfig) prepareWithKeys(keys *loadedKeySet, roots *x509.CertPool,
 	if err := validateSecretPair(keys.Web, keys.Control); err != nil {
 		return nil, err
 	}
+	mail := challengemail.NewDispatcher()
 	r := &replica{controlKey: keys.Control, webKey: keys.Web, keys: keys, ca: keys.CA.Pair,
-		trustedCAs: roots, caTrustDigest: trust}
-	var err error
-	if r.send, err = challengemail.New(c.SMTP); err != nil {
-		return nil, err
-	}
+		trustedCAs: roots, caTrustDigest: trust, mail: mail, send: mail.Send}
 	var portalHost string
 	for i, cfg := range []siteConfig{c.Portal, c.Console} {
 		host, err := originHost(cfg.Origin)
@@ -247,12 +248,34 @@ func (c serviceConfig) prepareWithKeys(keys *loadedKeySet, roots *x509.CertPool,
 		}
 		r.sites[i] = site{origin: cfg.Origin, dist: cfg.StaticDir, cert: cert, tls: cfg.tlsEnabled(), trustedProxyIPs: cfg.TrustedProxyIPs}
 	}
+	var err error
 	r.server, err = c.Control.servingCertificate(roots)
 	if err != nil {
 		return nil, err
 	}
 	r.endpoints = c.Control.Endpoints
 	return r, nil
+}
+
+func (c serviceConfig) configureMail(ctx context.Context, db *sql.DB, r *replica, initialize bool) error {
+	settings, err := platformsettings.New(db, r.controlKey, r.mail.Set)
+	if err != nil {
+		return err
+	}
+	err = settings.Reload(ctx)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, platformsettings.ErrNotConfigured) {
+		return err
+	}
+	if c.SMTP.Address == "" {
+		return platformsettings.ErrNotConfigured
+	}
+	if initialize {
+		return settings.InitializeFromFile(ctx, c.SMTP, nil)
+	}
+	return r.mail.SetFromFile(c.SMTP)
 }
 
 // The database writer binding contains only topology that must remain stable
@@ -400,13 +423,21 @@ func (c serviceConfig) serve(ctx context.Context, bootstrap *sql.DB, options *my
 		return err
 	}
 	initialKeys := initial.keys
+	startup, stop := context.WithTimeout(ctx, 10*time.Second)
+	if err = c.configureMail(startup, bootstrap, initial, true); err != nil {
+		stop()
+		initialKeys.clearSecrets()
+		_ = bootstrap.Close()
+		return err
+	}
+	stop()
 	if err = initial.validateHandlers(bootstrap); err != nil {
 		initialKeys.clearSecrets()
 		_ = bootstrap.Close()
 		return err
 	}
 	digest := initial.clusterDigest()
-	startup, stop := context.WithTimeout(ctx, 10*time.Second)
+	startup, stop = context.WithTimeout(ctx, 10*time.Second)
 	err = withKeyLock(startup, bootstrap, func(conn *sql.Conn) error {
 		state, err := ensureKeyVersions(startup, conn, files, time.Now())
 		if err != nil {
@@ -441,6 +472,10 @@ func (c serviceConfig) serve(ctx context.Context, bootstrap *sql.DB, options *my
 		}
 		r, err := c.prepareGeneration(ctx, db, files, replicaID)
 		if err != nil {
+			return err
+		}
+		if err = c.configureMail(ctx, db, r, false); err != nil {
+			r.keys.clearSecrets()
 			return err
 		}
 		if !first {
