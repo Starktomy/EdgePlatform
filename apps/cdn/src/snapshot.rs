@@ -351,6 +351,7 @@ fn origin_available(health: &[OriginHealth], index: usize, now_ms: u64) -> bool 
 }
 
 pub struct Snapshot {
+    pub limits: Option<artifact::CdnCacheLimits>,
     pub version: pb::Version,
     pub routes: HashMap<String, Arc<Route>>,
     pub degraded: bool,
@@ -538,6 +539,7 @@ fn random_namespace() -> Result<[u8; 32]> {
     }
 }
 pub struct Runtime {
+    pub cache: crate::cache::Cache,
     pub cfg: Config,
     pub current: ArcSwapOption<Snapshot>,
     pub last: Mutex<Option<local::ExecuteRequest>>,
@@ -815,10 +817,17 @@ impl Runtime {
             }
             last = Some(r);
         }
+        let cache = crate::cache::Cache::new();
+        let limits = active.as_ref().and_then(|s| s.limits.as_ref());
+        if cache.configure(&cfg, limits).is_err() {
+            eprintln!("stored CDN cache limits unavailable, waiting for a valid release");
+            active = None;
+        }
         let mut prefetch_token = [0u8; 32];
         openssl::rand::rand_bytes(&mut prefetch_token)?;
         Ok(Self {
             cfg,
+            cache,
             current: ArcSwapOption::from(active),
             last: Mutex::new(last),
             draining: AtomicBool::new(false),
@@ -956,6 +965,7 @@ impl Runtime {
             .checked_add(Duration::from_millis((m.expires_at_ms - ms) as u64))
             .context("invalid lifetime")?;
         Ok(Snapshot {
+            limits: plan.cache_limits,
             version: v.clone(),
             routes,
             degraded,
@@ -1030,6 +1040,23 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
+    #[test]
+    fn explicit_resource_limits_fence_machine_policy() {
+        let mut cfg = config(&TempState::new("limits"));
+        cfg.cache_bytes = Some(0);
+        cfg.memory_bytes = Some(1 << 20);
+        let mut policy = artifact::CdnCacheLimits {
+            memory_mib: 1,
+            disk_mib: 0,
+        };
+        assert!(crate::cache::Limits::resolve(&cfg, Some(&policy)).is_ok());
+        policy.memory_mib = 2;
+        assert!(crate::cache::Limits::resolve(&cfg, Some(&policy)).is_err());
+        policy.memory_mib = 0;
+        policy.disk_mib = 1;
+        assert!(crate::cache::Limits::resolve(&cfg, Some(&policy)).is_err());
+    }
+
     fn config(state: &TempState) -> Config {
         Config {
             dir: state.0.clone(),
@@ -1042,7 +1069,8 @@ mod tests {
             access_log: false,
             geo: Default::default(),
             cache_dir: None,
-            cache_bytes: crate::cache::DEFAULT_DISK_BYTES,
+            memory_bytes: None,
+            cache_bytes: None,
         }
     }
 

@@ -249,6 +249,9 @@ impl Runtime {
         if now_ms() / 1000 >= i.execute_before_unix || !next.live() {
             return Err("expired_snapshot");
         }
+        self.cache
+            .configure(&self.cfg, next.limits.as_ref())
+            .map_err(|_| "cache_limits_unavailable")?;
         let previous = self.current.swap(Some(next.clone()));
         let draining = self.draining.swap(false, Ordering::AcqRel);
         let outcome = check_tls(self, &next)
@@ -265,6 +268,12 @@ impl Runtime {
                 Ok(results)
             });
         if outcome.is_err() {
+            let prior = previous.as_ref().and_then(|s| s.limits.as_ref());
+            if self.cache.configure(&self.cfg, prior).is_err() {
+                self.draining.store(true, Ordering::Release);
+                self.current.store(previous);
+                return Err("cache_restore_failed");
+            }
             self.current.store(previous);
             self.draining.store(draining, Ordering::Release);
         } else {
@@ -301,10 +310,17 @@ impl Workload for Arc<Runtime> {
         r: Request<local::DescribeRequest>,
     ) -> Result<Response<local::Capabilities>, Status> {
         local_request(r)?;
+        let mut features = vec!["cdn_https_v1".into(), "http2".into(), "tls".into()];
+        if self.cache.memory_enabled() {
+            features.push("cache_memory".into())
+        }
+        if self.cache.disk_enabled() {
+            features.push("cache_disk".into())
+        }
         Ok(Response::new(local::Capabilities {
             module: pb::Module::Cdn as i32,
             build_id: env!("CARGO_PKG_VERSION").into(),
-            features: vec!["cdn_https_v1".into()],
+            features,
             schema_versions: vec![SCHEMA],
         }))
     }

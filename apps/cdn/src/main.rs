@@ -72,7 +72,8 @@ struct Config {
     access_log: bool,
     geo: waf::geo::Databases,
     cache_dir: Option<PathBuf>,
-    cache_bytes: u64,
+    memory_bytes: Option<u64>,
+    cache_bytes: Option<u64>,
 }
 
 fn config() -> Result<Config> {
@@ -82,6 +83,7 @@ fn config() -> Result<Config> {
     let mut access_log = false;
     let (mut geo, mut asn) = (None, None);
     let mut cache_dir = None;
+    let mut memory_bytes = None;
     let mut cache_bytes = None;
     while let Some(flag) = args.next() {
         if flag == "--access-log" && !access_log {
@@ -98,7 +100,14 @@ fn config() -> Result<Config> {
             "--machine" if machine.is_none() => machine = Some(hex::decode(value)?),
             "--listen" if listen.is_none() => listen = Some(value.parse::<SocketAddr>()?),
             "--cache-dir" if cache_dir.is_none() => cache_dir = Some(PathBuf::from(value)),
-            "--cache-bytes" if cache_bytes.is_none() => {
+            "--memory-cache-bytes" if memory_bytes.is_none() => {
+                memory_bytes = Some(
+                    value
+                        .parse::<u64>()
+                        .context("invalid --memory-cache-bytes")?,
+                )
+            }
+            "--disk-cache-bytes" | "--cache-bytes" if cache_bytes.is_none() => {
                 cache_bytes = Some(value.parse::<u64>().context("invalid --cache-bytes")?)
             }
             "--allow-origin" => {
@@ -122,14 +131,13 @@ fn config() -> Result<Config> {
         "provide an explicit allowlist of non-local public origin IPs and ports"
     );
     ensure!(
-        cache_bytes.is_none() || cache_dir.is_some(),
-        "--cache-bytes requires --cache-dir"
+        memory_bytes.is_none_or(|n| n <= cache::MAX_MEMORY_BYTES),
+        "memory cache must be between 0 and 4 GiB"
     );
-    let cache_bytes = cache_bytes.unwrap_or(cache::DEFAULT_DISK_BYTES);
     ensure!(
-        cache_dir.is_none()
-            || (cache::MIN_DISK_BYTES..=cache::MAX_DISK_BYTES).contains(&cache_bytes),
-        "cache directory must use 1 MiB through 16 GiB"
+        cache_bytes
+            .is_none_or(|n| n == 0 || (cache::MIN_DISK_BYTES..=cache::MAX_DISK_BYTES).contains(&n)),
+        "disk cache must be zero or between 1 MiB and 16 GiB"
     );
     Ok(Config {
         dir: dir.context("missing --state")?,
@@ -139,6 +147,7 @@ fn config() -> Result<Config> {
         access_log,
         geo: waf::geo::Databases::load(geo, asn)?,
         cache_dir,
+        memory_bytes,
         cache_bytes,
     })
 }
@@ -161,16 +170,6 @@ fn main() -> Result<()> {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     socket.set_nonblocking(true)?;
     let listen = cfg.listen.to_string();
-    let cache = match cfg.cache_dir.as_deref() {
-        Some(path) => match cache::Cache::with_disk(path, cfg.cache_bytes) {
-            Ok(cache) => cache,
-            Err(_) => {
-                eprintln!("disk cache unavailable, using memory cache");
-                cache::Cache::new()
-            }
-        },
-        None => cache::Cache::new(),
-    };
     let meter = metering::Metering::open(&cfg.dir)?;
     let state = Arc::new(snapshot::Runtime::open(cfg)?);
     let access = access::AccessLogger::open(&state.cfg.dir)?;
@@ -198,7 +197,13 @@ fn main() -> Result<()> {
     ));
     let mut http = pingora::proxy::http_proxy_service(
         &srv.configuration,
-        proxy::Cdn::new(state.clone(), cache, meter.clone(), access.clone(), guard),
+        proxy::Cdn::new(
+            state.clone(),
+            state.cache.clone(),
+            meter.clone(),
+            access.clone(),
+            guard,
+        ),
     );
     http.add_tls_with_settings(&listen, None, tls);
     srv.add_service(http);

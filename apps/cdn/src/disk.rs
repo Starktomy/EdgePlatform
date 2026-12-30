@@ -55,6 +55,7 @@ pub(crate) struct DiskCache {
     dir: File,
     seq: AtomicU64,
     state: Mutex<State>,
+    writer: Mutex<()>,
 }
 
 enum FileResult {
@@ -528,9 +529,7 @@ impl DiskCache {
         }
         loaded.sort_by_key(|(at, _, _)| *at);
         let mut state = State {
-            entries: LruCache::new(std::num::NonZeroUsize::new(max_entries).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "invalid cache entry limit")
-            })?),
+            entries: LruCache::unbounded(),
             bytes: 0,
             max_bytes,
             max_entries,
@@ -556,11 +555,40 @@ impl DiskCache {
             dir,
             seq: AtomicU64::new(0),
             state: Mutex::new(state),
+            writer: Mutex::new(()),
         })
     }
 
     pub(crate) fn max_entries_for(bytes: u64) -> usize {
-        usize::try_from((bytes / 1024).clamp(1, 4096)).unwrap_or(4096)
+        (bytes / 4096).clamp(1, 262144) as usize
+    }
+
+    fn make_room(&self, state: &mut State, bytes: u64, count: usize) -> io::Result<()> {
+        while state.bytes > bytes || state.entries.len() > count {
+            let Some((key, entry)) = state.entries.peek_lru() else {
+                break;
+            };
+            unlink_name(&self.dir, &name_for(key))?;
+            state.bytes -= entry.size;
+            state.entries.pop_lru();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn resize(&self, bytes: u64) -> io::Result<()> {
+        let _writer = self
+            .writer
+            .lock()
+            .map_err(|_| io::Error::other("cache writer poisoned"))?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("cache lock poisoned"))?;
+        let count = Self::max_entries_for(bytes);
+        self.make_room(&mut state, bytes, count)?;
+        state.max_bytes = bytes;
+        state.max_entries = count;
+        Ok(())
     }
 
     pub(crate) fn store(
@@ -574,14 +602,23 @@ impl DiskCache {
         let data = encode(key, header, body, age, limit)
             .map_err(|why| io::Error::new(io::ErrorKind::InvalidInput, why))?;
         let new_size = data.len() as u64;
+        // Serialize reservations, not reads. Charge the entire temporary file
+        // before creating it, including when replacing an existing object.
+        let _writer = self
+            .writer
+            .lock()
+            .map_err(|_| io::Error::other("cache writer poisoned"))?;
         {
-            let guard = self
+            let mut state = self
                 .state
                 .lock()
                 .map_err(|_| io::Error::other("cache lock poisoned"))?;
-            if new_size > guard.max_bytes || guard.max_entries == 0 {
+            if new_size > state.max_bytes || state.max_entries == 0 {
                 return Ok(());
             }
+            let available = state.max_bytes - new_size;
+            let count = state.max_entries - usize::from(!state.entries.contains(key));
+            self.make_room(&mut state, available, count)?;
         }
         let temp = write_temp(&self.dir, &self.seq, &data)?;
         let mut guard = match self.state.lock() {
@@ -592,46 +629,14 @@ impl DiskCache {
             }
         };
         let state = &mut *guard;
-        if new_size > state.max_bytes || state.max_entries == 0 {
-            let _ = unlink_name(&self.dir, &temp);
-            return Ok(());
-        }
-        // Keep the old file intact until the replacement is ready to rename.
-        let old = state.entries.pop(key);
-        let retained = old.as_ref().map_or(0, |entry| entry.size);
-        while state
-            .bytes
-            .saturating_sub(retained)
-            .saturating_add(new_size)
-            > state.max_bytes
-            || state.entries.len() >= state.max_entries
-        {
-            let Some((candidate, entry)) = state.entries.pop_lru() else {
-                break;
-            };
-            match unlinkat(&self.dir, name_for(&candidate), AtFlags::empty()) {
-                Ok(()) => state.bytes = state.bytes.saturating_sub(entry.size),
-                Err(error) if error == rustix::io::Errno::NOENT => {
-                    state.bytes = state.bytes.saturating_sub(entry.size)
-                }
-                Err(_) => {
-                    state.entries.put(candidate, entry);
-                    if let Some(old) = old {
-                        state.entries.put(*key, old);
-                    }
-                    let _ = unlink_name(&self.dir, &temp);
-                    return Err(io::Error::other("could not evict cache entry"));
-                }
-            }
-        }
         if let Err(error) = renameat(&self.dir, &temp, &self.dir, name_for(key)) {
-            if let Some(old) = old {
-                state.entries.put(*key, old);
-            }
             let _ = unlink_name(&self.dir, &temp);
             return Err(rerr(error));
         }
-        state.entries.put(*key, Arc::new(Entry { size: new_size }));
+        let retained = state
+            .entries
+            .put(*key, Arc::new(Entry { size: new_size }))
+            .map_or(0, |e| e.size);
         state.bytes = state
             .bytes
             .saturating_sub(retained)
@@ -644,10 +649,10 @@ impl DiskCache {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
-        if let Some(entry) = state.entries.pop(key) {
+        if unlink_name(&self.dir, &name_for(key)).is_ok()
+            && let Some(entry) = state.entries.pop(key)
+        {
             state.bytes = state.bytes.saturating_sub(entry.size);
-            // Serialize same-name unlink and rename, but keep fsync outside.
-            let _ = unlink_name(&self.dir, &name_for(key));
             drop(state);
             let _ = requalify_dir(&self.dir);
         }
@@ -669,9 +674,10 @@ impl DiskCache {
         match result {
             FileResult::Hit(stored) => Some(stored),
             FileResult::Expired | FileResult::Invalid => {
-                if let Some(cur) = state.entries.pop(key) {
+                if unlink_name(&self.dir, &name_for(key)).is_ok()
+                    && let Some(cur) = state.entries.pop(key)
+                {
                     state.bytes = state.bytes.saturating_sub(cur.size);
-                    let _ = unlink_name(&self.dir, &name_for(key));
                 }
                 None
             }
@@ -838,6 +844,27 @@ mod tests {
         drop(cache);
         let reopened = DiskCache::open(&tmp.0, 64 * 1024, 2).unwrap();
         assert_eq!(reopened.lookup(&key).unwrap().body, b"different"[..]);
+    }
+
+    #[test]
+    fn shrink_an_open_cache_and_bound_replacements() {
+        let tmp = Temp::new("shrink");
+        let cache = DiskCache::open(&tmp.0, 1 << 20, 32).unwrap();
+        let mut h = response();
+        h.insert_header("content-length", "8192").unwrap();
+        for i in 0..8 {
+            cache.store(&[i; 32], &h, &[i; 8192], 0, 90).unwrap();
+        }
+        let size = fs::metadata(tmp.0.join(name_for(&[7; 32]))).unwrap().len();
+        cache.resize(2 * size).unwrap();
+        assert_eq!(cache.state.lock().unwrap().bytes, 2 * size);
+        assert!(cache.lookup(&[6; 32]).is_some());
+        cache.store(&[6; 32], &h, &[1; 8192], 0, 90).unwrap();
+        assert!(cache.lookup(&[7; 32]).is_none());
+        assert_eq!(cache.state.lock().unwrap().bytes, size);
+        cache.resize(0).unwrap();
+        cache.store(&[2; 32], &h, &[1; 8192], 0, 90).unwrap();
+        assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 0);
     }
 
     #[test]

@@ -10,7 +10,10 @@ use std::{
     collections::HashMap,
     io,
     path::Path,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, SystemTime},
 };
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
@@ -18,6 +21,9 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
 pub type Key = [u8; 32];
 pub(crate) const MAX_BODY: usize = 64 * 1024;
 pub(crate) const MAX_HEADER_BYTES: usize = 8 * 1024;
+pub const DEFAULT_MEMORY_BYTES: u64 = 32 << 20;
+pub const MAX_MEMORY_BYTES: u64 = 4 << 30;
+const MAX_MEMORY_ENTRIES: usize = 65536;
 pub const MIN_DISK_BYTES: u64 = 1 << 20;
 pub const DEFAULT_DISK_BYTES: u64 = 256 << 20;
 pub const MAX_DISK_BYTES: u64 = 16 << 30;
@@ -45,13 +51,87 @@ impl Object {
         self.age + self.created.elapsed().as_secs()
     }
 }
+// Account for stored bodies, header names/values and a metadata allowance.
+// This budget does not cover live requests, TLS state or allocator overhead.
+struct Memory {
+    entries: LruCache<Key, (Object, u64)>,
+    bytes: u64,
+    limit: u64,
+}
+impl Memory {
+    fn remove(&mut self, key: &Key) {
+        if let Some((_, cost)) = self.entries.pop(key) {
+            self.bytes -= cost;
+        }
+    }
+    fn trim(&mut self) {
+        while self.bytes > self.limit || self.entries.len() > MAX_MEMORY_ENTRIES {
+            let Some((_, (_, cost))) = self.entries.pop_lru() else {
+                break;
+            };
+            self.bytes -= cost;
+        }
+    }
+    fn insert(&mut self, key: Key, obj: Object) {
+        self.remove(&key);
+        let cost = 512 + obj.body.len() as u64 + header_cost(&obj.header) as u64;
+        if cost <= self.limit {
+            self.bytes += cost;
+            self.entries.put(key, (obj, cost));
+            self.trim();
+        }
+    }
+}
+fn header_cost(header: &ResponseHeader) -> usize {
+    header
+        .headers
+        .iter()
+        .map(|(h, v)| h.as_str().len() + v.as_bytes().len() + 32)
+        .sum()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    memory: u64,
+    disk: u64,
+}
+impl Limits {
+    pub fn resolve(
+        cfg: &crate::Config,
+        requested: Option<&crate::artifact::CdnCacheLimits>,
+    ) -> anyhow::Result<Self> {
+        let local_memory = cfg.memory_bytes.unwrap_or(DEFAULT_MEMORY_BYTES);
+        let local_disk = cfg.cache_bytes.unwrap_or(if cfg.cache_dir.is_some() {
+            DEFAULT_DISK_BYTES
+        } else {
+            0
+        });
+        let Some(l) = requested else {
+            return Ok(Self {
+                memory: local_memory,
+                disk: local_disk,
+            });
+        };
+        let memory = u64::from(l.memory_mib) << 20;
+        let disk = u64::from(l.disk_mib) << 20;
+        anyhow::ensure!(
+            memory <= cfg.memory_bytes.unwrap_or(MAX_MEMORY_BYTES)
+                && disk <= cfg.cache_bytes.unwrap_or(MAX_DISK_BYTES),
+            "cache budget exceeds machine ceiling"
+        );
+        Ok(Self { memory, disk })
+    }
+}
+
 #[derive(Clone)]
 pub struct Cache {
-    entries: Arc<Mutex<LruCache<Key, Object>>>,
+    entries: Arc<Mutex<Memory>>,
     generations: Arc<Mutex<Generations>>,
     fills: Arc<Semaphore>,
     lookups: Arc<Semaphore>,
-    disk: Option<Arc<DiskCache>>,
+    disk: Arc<OnceLock<Arc<DiskCache>>>,
+    disk_enabled: Arc<AtomicBool>,
+    memory_enabled: Arc<AtomicBool>,
 }
 pub struct Fill {
     version: Version,
@@ -150,31 +230,107 @@ fn freshness(headers: &HeaderMap, site_limit: u32) -> Option<(u64, u64)> {
 impl Cache {
     pub fn new() -> Self {
         Self {
-            entries: Arc::new(Mutex::new(LruCache::new(512.try_into().unwrap()))),
+            entries: Arc::new(Mutex::new(Memory {
+                entries: LruCache::unbounded(),
+                bytes: 0,
+                limit: DEFAULT_MEMORY_BYTES,
+            })),
             generations: Arc::new(Mutex::new(HashMap::new())),
             fills: Arc::new(Semaphore::new(64)),
             lookups: Arc::new(Semaphore::new(64)),
-            disk: None,
+            disk: Arc::new(OnceLock::new()),
+            disk_enabled: Arc::new(AtomicBool::new(false)),
+            memory_enabled: Arc::new(AtomicBool::new(true)),
         }
     }
 
-    /// Enable the bounded persistent layer. The caller owns the dedicated
-    /// directory; an unsafe existing directory is rejected instead of reused.
-    pub fn with_disk(path: &Path, max_bytes: u64) -> io::Result<Self> {
-        if !(MIN_DISK_BYTES..=MAX_DISK_BYTES).contains(&max_bytes) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "disk cache must be between 1 MiB and 16 GiB",
-            ));
+    pub fn configure(
+        &self,
+        cfg: &crate::Config,
+        requested: Option<&crate::artifact::CdnCacheLimits>,
+    ) -> anyhow::Result<()> {
+        let limits = Limits::resolve(cfg, requested)?;
+        let path = cfg
+            .cache_dir
+            .clone()
+            .unwrap_or_else(|| cfg.dir.join("cache"));
+        if requested.is_none()
+            && cfg.cache_bytes.is_none()
+            && cfg.cache_dir.is_none()
+            && self.disk.get().is_none()
+        {
+            // No local opt-in or published disk policy. Leave existing files alone.
+            return Ok(self.resize_memory(limits.memory)?);
         }
-        let disk = DiskCache::open(path, max_bytes, DiskCache::max_entries_for(max_bytes))?;
-        Ok(Self {
-            entries: Arc::new(Mutex::new(LruCache::new(512.try_into().unwrap()))),
-            generations: Arc::new(Mutex::new(HashMap::new())),
-            fills: Arc::new(Semaphore::new(64)),
-            lookups: Arc::new(Semaphore::new(64)),
-            disk: Some(Arc::new(disk)),
-        })
+        if let Err(err) = self.resize(&path, limits) {
+            if requested.is_some() || self.disk.get().is_some() {
+                return Err(err.into());
+            }
+            eprintln!("disk cache unavailable, using memory cache");
+            self.resize_memory(limits.memory)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn with_disk(path: &Path, max_bytes: u64) -> io::Result<Self> {
+        let cache = Self::new();
+        cache.resize(
+            path,
+            Limits {
+                memory: DEFAULT_MEMORY_BYTES,
+                disk: max_bytes,
+            },
+        )?;
+        Ok(cache)
+    }
+
+    // Only startup and the serialized, blocking snapshot applier resize the
+    // shared cache. A late fill must obey the limits at insertion time.
+    pub fn resize(&self, path: &Path, limits: Limits) -> io::Result<()> {
+        if limits.memory > MAX_MEMORY_BYTES
+            || (limits.disk != 0 && !(MIN_DISK_BYTES..=MAX_DISK_BYTES).contains(&limits.disk))
+        {
+            return Err(io::Error::other("invalid cache budget"));
+        }
+        if self.disk.get().is_none() && (limits.disk > 0 || path.try_exists()?) {
+            let disk = DiskCache::open(
+                path,
+                limits.disk.max(1),
+                DiskCache::max_entries_for(limits.disk),
+            )?;
+            self.disk
+                .set(Arc::new(disk))
+                .map_err(|_| io::Error::other("concurrent disk open"))?;
+        }
+        if let Some(disk) = self.disk.get() {
+            disk.resize(limits.disk)?;
+        }
+        self.disk_enabled.store(limits.disk > 0, Ordering::Release);
+        self.resize_memory(limits.memory)
+    }
+    fn resize_memory(&self, limit: u64) -> io::Result<()> {
+        let mut memory = self
+            .entries
+            .lock()
+            .map_err(|_| io::Error::other("memory cache lock poisoned"))?;
+        memory.limit = limit;
+        memory.trim();
+        self.memory_enabled.store(limit > 0, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn memory_enabled(&self) -> bool {
+        self.memory_enabled.load(Ordering::Acquire)
+    }
+    pub fn disk_enabled(&self) -> bool {
+        self.disk_enabled.load(Ordering::Acquire)
+    }
+    pub fn enabled(&self) -> bool {
+        self.memory_enabled() || self.disk_enabled()
+    }
+    fn disk(&self) -> Option<Arc<DiskCache>> {
+        self.disk.get().filter(|_| self.disk_enabled()).cloned()
     }
 
     fn counter(&self, key: Key) -> Option<Arc<AsyncMutex<u64>>> {
@@ -182,9 +338,9 @@ impl Cache {
         if let Some(current) = counters.get(&key).and_then(Weak::upgrade) {
             return Some(current);
         }
-        if counters.len() >= 8192 {
+        if counters.len() >= MAX_MEMORY_ENTRIES + 8192 {
             counters.retain(|_, value| value.strong_count() != 0);
-            if counters.len() >= 8192 {
+            if counters.len() >= MAX_MEMORY_ENTRIES + 8192 {
                 return None;
             }
         }
@@ -195,17 +351,17 @@ impl Cache {
 
     fn lookup_memory(&self, key: &Key) -> Option<Object> {
         let mut guard = self.entries.lock().ok()?;
-        let obj = guard.get(key)?;
+        let obj = guard.entries.get(key)?.0.clone();
         if obj.age() < obj.limit {
-            return Some(obj.clone());
+            return Some(obj);
         }
-        guard.pop(key);
+        guard.remove(key);
         None
     }
 
     fn insert_memory(&self, key: Key, object: Object) {
         if let Ok(mut entries) = self.entries.lock() {
-            entries.put(key, object);
+            entries.insert(key, object);
         }
     }
 
@@ -232,9 +388,9 @@ impl Cache {
         }
         *current += 1;
         if let Ok(mut entries) = self.entries.lock() {
-            entries.pop(&key);
+            entries.remove(&key);
         }
-        if let Some(disk) = self.disk.clone() {
+        if let Some(disk) = self.disk() {
             let _ = tokio::task::spawn_blocking(move || {
                 let _guard = current;
                 disk.evict(&key);
@@ -247,7 +403,7 @@ impl Cache {
         if let Some(hit) = self.lookup_memory(key) {
             return Some(hit);
         }
-        let disk = self.disk.clone()?;
+        let disk = self.disk()?;
         let key = *key;
         self.lookup_disk(key, move || disk.lookup(&key)).await
     }
@@ -283,14 +439,7 @@ impl Cache {
     }
 
     pub fn begin(&self, key: Key, header: &ResponseHeader, ttl: u32) -> Option<Fill> {
-        if header.status != 200
-            || header
-                .headers
-                .iter()
-                .map(|(h, v)| h.as_str().len() + v.as_bytes().len() + 32)
-                .sum::<usize>()
-                > MAX_HEADER_BYTES
-        {
+        if !self.enabled() || header.status != 200 || header_cost(header) > MAX_HEADER_BYTES {
             return None;
         }
         let (age, limit) = freshness(&header.headers, ttl)?;
@@ -356,7 +505,7 @@ impl Cache {
             age: fill.age,
             limit: fill.limit,
         };
-        let Some(disk) = self.disk.clone() else {
+        let Some(disk) = self.disk() else {
             self.insert_memory(key, object);
             return;
         };
@@ -464,6 +613,55 @@ mod tests {
         assert!(f.push(b"abcd"));
         cache.finish_async(f).await;
         assert_eq!(cache.lookup_async(&key).await.unwrap().body, b"abcd"[..]);
+    }
+
+    #[tokio::test]
+    async fn machine_budgets_shrink_promote_and_disable_independently() {
+        let dir = TempDirectory::new("budgets");
+        let cache = Cache::new();
+        let resize = |memory, disk| cache.resize(&dir.0, Limits { memory, disk }).unwrap();
+        let write = |key, data: &[u8]| {
+            let mut fill = cache.begin([key; 32], &public(), 60).unwrap();
+            assert!(fill.push(data));
+            fill
+        };
+        resize(2048, MIN_DISK_BYTES);
+        cache.finish_async(write(1, b"aaaa")).await;
+        cache.finish_async(write(2, b"bbbb")).await;
+        let exact = cache.entries.lock().unwrap().bytes / 2;
+        assert!(exact > 4);
+        assert!(cache.lookup_memory(&[1; 32]).is_some());
+        resize(exact, MIN_DISK_BYTES);
+        assert!(cache.lookup_memory(&[2; 32]).is_none());
+        assert!(cache.lookup_memory(&[1; 32]).is_some());
+        assert_eq!(
+            cache.lookup_async(&[2; 32]).await.unwrap().body,
+            b"bbbb"[..]
+        );
+        assert!(cache.lookup_memory(&[1; 32]).is_none());
+        assert!(cache.lookup_memory(&[2; 32]).is_some());
+        cache.finish_async(write(2, b"new!")).await;
+        assert_eq!(cache.entries.lock().unwrap().bytes, exact);
+        resize(0, MIN_DISK_BYTES);
+        assert_eq!(cache.entries.lock().unwrap().bytes, 0);
+        assert_eq!(
+            cache.lookup_async(&[2; 32]).await.unwrap().body,
+            b"new!"[..]
+        );
+        assert!(cache.lookup_memory(&[2; 32]).is_none());
+        let late = write(3, b"late");
+        resize(0, 0);
+        cache.finish_async(late).await;
+        assert!(cache.begin([1; 32], &public(), 60).is_none());
+        assert!(cache.lookup_async(&[2; 32]).await.is_none());
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+        resize(exact - 1, 0);
+        cache.finish_async(write(1, b"aaaa")).await;
+        assert!(cache.lookup_memory(&[1; 32]).is_none());
+        resize(exact, 0);
+        cache.finish_async(write(1, b"aaaa")).await;
+        assert!(cache.lookup_memory(&[1; 32]).is_some());
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
     }
 
     #[tokio::test]

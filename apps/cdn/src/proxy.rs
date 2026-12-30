@@ -318,6 +318,7 @@ impl ProxyHttp for Cdn {
         // with a response whose inspection can no longer complete.
         let checked = c.crs.is_some() || !route.waf.as_ref().is_some_and(|p| p.requires_crs());
         if checked
+            && self.cache.enabled()
             && route.ttl > 0
             && body_empty
             && let Some(path) = policy_path.as_deref()
