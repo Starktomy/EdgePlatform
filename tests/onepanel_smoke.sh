@@ -67,14 +67,14 @@ for mode in tcp socket; do
     ln -s "$work/socket-dir" db-socket
   fi
   sed -e "s/^EDGE_DB_NETWORK=.*/EDGE_DB_NETWORK=$network/" -e "s/^EDGE_DB_MODE=.*/EDGE_DB_MODE=$mode/" \
-      -e "s/^EDGE_DB_NAME=.*/EDGE_DB_NAME=test_$mode/" .env.example > .env
+      -e "s/^EDGE_DB_NAME=.*/EDGE_DB_NAME=test_$mode/" -e "s/^EDGE_API_IMAGE=.*/EDGE_API_IMAGE=edgeplatform-api:local/" .env.example > .env
   # Check the shipped host mappings before substituting ephemeral test ports.
   for port in 8080 8081; do
     grep -Fq "\"127.0.0.1:$port:$port\"" "$root/deploy/docker/1panel/$source_file"
   done
   # Avoid production names, fixed host ports and public listeners during tests.
   sed -e "s@/opt/edgeplatform/@$dest/@g" -e '/container_name:/d' -e '/0.0.0.0:7443/d' \
-      -e 's/127\.0\.0\.1:808[01]:/127.0.0.1::/' -e 's/restart: unless-stopped/restart: "no"/' \
+      -e 's/pull_policy: missing/pull_policy: never/' -e 's/127\.0\.0\.1:808[01]:/127.0.0.1::/' -e 's/restart: unless-stopped/restart: "no"/' \
       "$root/deploy/docker/1panel/$source_file" > compose.yaml
   export COMPOSE_PROJECT_NAME="$project-$mode"
   if [[ $mode == tcp ]]; then

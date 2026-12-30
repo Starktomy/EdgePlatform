@@ -1,7 +1,7 @@
 services:
   migrate:
-    image: ${EDGE_API_IMAGE:-edgeplatform-api:local}
-    pull_policy: never
+    image: ${EDGE_API_IMAGE:-ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1}
+    pull_policy: missing
     restart: "no"
     environment: &db-environment
       EDGE_DB_HOST: "${EDGE_DB_HOST:?Set EDGE_DB_HOST in .env}"
@@ -22,8 +22,8 @@ services:
           create_host_path: false
 
   edge-api:
-    image: ${EDGE_API_IMAGE:-edgeplatform-api:local}
-    pull_policy: never
+    image: ${EDGE_API_IMAGE:-ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1}
+    pull_policy: missing
     container_name: edgeplatform-api
     environment: *db-environment
     restart: unless-stopped
