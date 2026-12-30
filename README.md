@@ -1,77 +1,109 @@
 # EdgePlatform
 
-EdgePlatform 统一管理代理、CDN 和运营网络。客户通过 EdgePortal 购买套餐、管理项目和使用服务。员工通过 EdgeConsole 管理机器、发布配置、处理订单和工单。BGP 与骨干 WireGuard 由授权的网络管理员操作。
+**用一个控制面管理 BGP 与 WireGuard 骨干网、CDN 和代理服务。** 每台机器只注册一次，可按需启用多个模块，并按配置版本追踪发布结果和节点回执。
 
-**部署入口** · [systemd 一键安装](deploy/README.md#systemd-一键安装) · [EdgeAPI Docker Compose](deploy/docker/edge-api/README.md) · [Alpine OpenRC](deploy/edge-node.README.md#alpine-linux-and-openrc) · [EdgeNode 安装与升级](deploy/edge-node.README.md) · [安全中心](deploy/security.md) · [开发与测试](docs/development.md)
+[![CI](https://github.com/Starktomy/EdgePlatform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Starktomy/EdgePlatform/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/badge/release-v1.0.0-1769aa)](https://github.com/Starktomy/EdgePlatform/releases/tag/v1.0.0)
+[![Go](https://img.shields.io/badge/Go-1.27.5-007d9c)](go.work)
+[![Rust](https://img.shields.io/badge/Rust-1.94.1-a94313)](apps/cdn/Cargo.toml)
+[![Vue](https://img.shields.io/badge/Vue-3-257d5b)](apps/console/package.json)
 
-**上线前检查** · [安全审查、验证范围和升级清单](docs/security-review-2026-12-29.md)。当前版本要求数据库迁移 `025`。CDN 仅接受符合地址策略的固定公网源站，升级前请核对节点许可表及历史站点配置。
+[快速开始](#快速开始) · [三模块节点配置](#统一配置) · [运维与可观测性](#运维与可观测性) · [性能基准](#性能基准) · [开发手册](docs/development.md)
 
-## 生产拓扑
+## 系统架构
 
-EdgeAPI 支持单机和多副本。两种模式都可接入多台 EdgeNode，机器数量与控制面副本数量相互独立。每台 EdgeNode 可按职责启用路由、代理和 CDN。
-
-| 部署方式 | 配置 | 可用性 |
-| --- | --- | --- |
-| 单机 | 一台 EdgeAPI、一个设备控制域名，本机 MariaDB 或外部写库。两个网站可直接使用 HTTPS | 控制机停机期间无法登录或发布新配置 |
-| 多副本 | 两台及以上对等 EdgeAPI，共用网站域名、MariaDB 单写入口、集群主密钥和设备 CA。每台有独立控制地址和证书 | 节点断线时切换其他控制地址。网站入口和数据库需单独部署冗余 |
-
-下图为多副本示例。
+客户通过 **EdgePortal** 管理项目、购买套餐、发布站点和获取代理凭据。员工通过 **EdgeConsole** 管理机器、网络、商品和客户。两个网站使用独立的域名、会话和权限。BGP 与骨干链路仅向获授权的员工开放。
 
 ```mermaid
 flowchart TB
-    Portal[客户域名] -->|HTTPS| LB[冗余网站入口]
-    Console[员工域名] -->|HTTPS| LB
-    LB --> A[EdgeAPI A]
-    LB --> B[EdgeAPI B]
-    A <--> DB[(MariaDB 单写入口)]
-    B <--> DB
-    Node[EdgeNode] -->|双向 gRPC + mTLS| A
-    Node -.->|故障重连| B
-    Node <-->|Unix socket| Router[edge-router]
-    Node <-->|Unix socket| Proxy[edge-proxy · sing-box]
-    Node <-->|Unix socket| CDN[edge-cdn · Pingora]
-    Router --> Bird[BIRD 2]
-    Router --> WG[内核 WireGuard]
-    Bird --> FIB[Linux 路由表]
-    Clients[代理客户端] ==> Proxy
-    Visitors[网站访客] ==> CDN
+    Portal[EdgePortal 客户站] -->|HTTPS| Ingress[网站入口]
+    Console[EdgeConsole 员工站] -->|HTTPS| Ingress
+    subgraph Control[控制面]
+        A[EdgeAPI A] <--> DB[(MariaDB 单写入口)]
+        B[EdgeAPI B] <--> DB
+    end
+    Ingress --> A
+    Ingress --> B
+    subgraph Machine[一台边缘机器]
+        Node[EdgeNode] <-->|Unix socket| Router[edge-router]
+        Node <-->|Unix socket| CDN[edge-cdn · Rust / Pingora]
+        Node <-->|Unix socket| Proxy[edge-proxy · Go / sing-box]
+        Router --> Bird[BIRD 2]
+        Router --> WG[内核 WireGuard]
+        Bird --> FIB[Linux 路由表]
+    end
+    Node <-->|双向 gRPC · mTLS| A
+    Node -.->|断线后重连| B
+    Visitor[网站访客] ==> CDN
+    Client[代理客户端] ==> Proxy
 ```
 
-每台控制机运行一个完整的 `edge-api serve`。每个副本同时提供两站 HTTPS、设备 gRPC、订单履约、证书和配置续期。副本通过 MariaDB 事务和租约协调任务。生产环境建议把至少两个副本放在不同主机上，网站入口、数据库写入口和备份也各自配置冗余与恢复路径。
+- **单机**运行一个 `edge-api serve`，同时提供两个网站、设备控制和后台任务。一台控制机可管理多台节点。控制机停机时，登录和新配置发布会中断。
+- **多副本**按图部署。每个副本都能处理请求，共用 MariaDB 写入口、集群主密钥和设备 CA，各有独立的设备控制域名和服务端证书。任务通过数据库事务和租约协调。网站入口、数据库故障切换和备份需要单独部署。
+- **边缘节点**主动连接 EdgeAPI。管理进程通过本机套接字下发配置、收集状态和持久化回执。网站和代理流量直接到达业务进程。纯 CDN 或纯代理节点只需两个主进程，无需 BGP 或管理隧道。
 
-| 入口 | 默认示例 | 部署要求 |
+三模块节点有五个主进程。`edge-node`、`edge-router`、`edge-bird`、`edge-cdn` 和 `edge-proxy` 由 systemd 或 OpenRC 独立管理。**单独重启 EdgeNode 时，BIRD 会话、内核转发和业务进程继续运行。** 控制通道中断期间，新配置和回执需要等待重连。CDN 仍受快照有效期约束，启用全局连接或设备限制的代理账号在 2 秒内无法取得新租约时会拒绝新连接。
+
+[架构设计](docs/architecture.md) · [部署拓扑与故障恢复](deploy/README.md) · [数据模型](docs/models/README.md)
+
+## 核心特性
+
+| 模块 | 当前能力 | 操作入口 |
 | --- | --- | --- |
-| 客户站 | `portal.example.net` → `8443` | 入口按域名回源，保留 Host 和 SNI |
-| 员工站 | `console.example.net` → `9443` | 独立域名、Cookie 和员工 MFA |
-| 设备控制 | `control-a.example.net:7443`、`control-b.example.net:7443` | EdgeNode 主动连接，注册后使用设备证书，断线后切换副本 |
-| 数据库 | `writer.db.example.net:3306` | 所有副本使用同一可写主库，远程连接使用 TLS |
-| 邮件 | `mail.example.net:465` | 隐式 TLS，支持注册、密码找回和员工验证码 |
+| 机器管理 | 一次性注册、设备证书续签与撤销、控制副本切换、链路探测、模块健康和签名升级 | [节点部署](deploy/edge-node.README.md) |
+| 运营网络 | BIRD 2 管理 BGP、RPKI、BFD 和 ECMP。支持全表、筛选、默认路由和空 FIB 策略，按计划配置内核 WireGuard，支持双端发布和回滚 | [网络变更审批](apps/console/README.md#网络变更审批) |
+| CDN | Rust/Pingora 提供 HTTPS、HTTP/2 和可选 HTTP/3，独立选择回源协议。支持多源站切换、分区部署、DNSPod 与 Bunny 调度、ACME、发布、回滚、预热和按路径清理 | [CDN 运行手册](apps/cdn/README.md) |
+| 缓存与下载 | 各机器独立设置内存与磁盘上限。支持大文件流式写盘、单段 Range、强 ETag 分片复用和本机热点请求合并 | [两级缓存](apps/cdn/README.md#按机器配置两级缓存) |
+| 订阅与正向代理 | sing-box 承载订阅，另有账号密码认证的 HTTP、CONNECT 和 SOCKS5。支持双栈公网出口、出口池、SOCKS5 UDP、线路组、配额、限速与按活跃来源 IP 计数的设备租约 | [代理运营](apps/console/README.md#代理运营) |
+| 安全中心 | 站点 WAF、按 IP 限流、人机验证、服务级拒绝与豁免。可选主机 SSH 失败和端口探测采集、nftables 与 XDP 处置 | [主机防护与恢复](deploy/security.md) |
+| 客户与运营 | 组织与项目权限、账户找回、员工 MFA、商品与套餐、下单、合同、续费、退款、对账、工单、公告、知识库和站内信 | [客户站](apps/portal/README.md) · [员工站](apps/console/README.md) |
 
-## 获取发布包
+**订阅协议**包括 VLESS、VMess、Trojan、Shadowsocks、Hysteria、Hysteria2、TUIC、Naive、AnyTLS 和 Mieru。开通前应使用目标客户端验证订阅格式、传输和证书。
 
-发布工作流面向 Linux `amd64` 和 `arm64`。选择同一版本、与主机架构匹配的文件。EdgeAPI 包包含两个网站、数据库基线、配置模板、密钥脚本、服务定义和 Compose 文件。EdgeNode 按发行版区分安装包，每个包包含控制进程、三个工作进程、对应的服务定义和升级脚本。BIRD 2 由路由主机的软件包管理器安装。
+**WAF 与大文件**需要按站点配置。内置规则支持 SQL 注入、XSS、正文和 JSON 检查。可选的 OWASP CRS 4.25.3 仍有[兼容性差异](docs/spec/fabric.md)。启用 CRS 的站点会跳过媒体缓存，严格响应检查的正文上限为 512 KiB。先用仅记录模式核对误报，再开启拦截。[规则与执行顺序](apps/cdn/README.md#waf-规则与生效顺序)
 
-| 用途 | 交付物 |
-| --- | --- |
-| 控制面 systemd 或 OpenRC | `edge-api-linux-<arch>.tar.gz` |
-| 控制面 Docker，基于 Alpine | `ghcr.io/starktomy/edgeplatform/edge-api:<tag>` |
-| 节点 systemd，glibc | `edge-node-linux-<arch>.tar.gz` |
-| 节点 OpenRC，Alpine musl | `edge-node-alpine-<arch>.tar.gz` |
-| 文件完整性 | Release 的 `SHA256SUMS` 和各包内部的清单 |
+## 环境要求
 
-Alpine 节点使用独立的 OpenRC 服务。EdgeAPI 容器自带 Alpine 用户空间，宿主机可使用其他支持 Docker 的 Linux 发行版。[BuyVM 节点与 EdgeAPI 容器验收记录](docs/live-alpine-2026-12-30.md)
+发布包面向 **Linux amd64 和 arm64**，安装预编译包无需 Go、Rust 或 Node.js。控制面和节点请使用同一发行版本。
 
-以下示例在空目录中使用 GitHub CLI 下载控制面包。将 `VERSION` 替换为实际版本，`ARCH` 对应 `x86_64` 或 `aarch64`。在节点主机将 `COMPONENT` 换为 `node`。Alpine 节点还需将 `TARGET` 改为 `alpine`，并先安装 [GNU 工具及 OpenRC 依赖](deploy/edge-node.README.md#alpine-linux-and-openrc)。安装前对照可信的发布记录核对摘要。
+| 主机 | 交付物 | 运行条件 |
+| --- | --- | --- |
+| EdgeAPI | `edge-api-linux-<arch>.tar.gz` | systemd 或 Alpine OpenRC，持久 MariaDB、两个 HTTPS 网站、设备控制域名、隐式 TLS SMTP 中继 |
+| EdgeAPI 容器 | `ghcr.io/starktomy/edgeplatform/edge-api:v1.0.0` | Docker Compose，外部数据库，挂载配置、密钥和证书。[容器部署](deploy/docker/edge-api/README.md) |
+| 常规节点 | `edge-node-linux-<arch>.tar.gz` | glibc、systemd，工作进程需要 iproute2 的 `ss` |
+| Alpine 节点 | `edge-node-alpine-<arch>.tar.gz` | 持久化 Alpine、musl、OpenRC、Python 3.12+、挂载命名空间、OpenSSL 3 和 libgcc。[依赖安装命令](deploy/edge-node.README.md#alpine-linux-and-openrc) |
+
+- **主机安装器**需要 root。systemd 主机准备 Python 3.11.4+（支持 tarfile 的 data 过滤器）、Bash、OpenSSL、GNU tar、coreutils、awk、diff、util-linux 和 useradd。下载示例另用 curl。安装器不会修改现有 DNS 或开放防火墙端口。
+- **控制机**可使用本机 MariaDB 或支持 TLS 的外部单写入口，已测试 MariaDB 11.8。模板使用客户站 TCP 8443、员工站 TCP 9443、控制通道 TCP 7443。代理到标准 443 时保留 Host 和 SNI，限制员工入口来源。
+- **路由节点**另装 BIRD 2、iproute2 和 WireGuard 工具，内核需支持 WireGuard。接入前确认原有 BIRD 服务、接口和端口无冲突，保留独立救援通道。
+- **CDN 节点**为 HTTPS 开放 TCP 443，访客 HTTP/3 另开同端口 UDP。选择 `h3` 回源还需放行到指定源站的 UDP，并核对源站证书、Host 和 TLS 服务名。
+
+## 快速开始
+
+以下用一台全新 systemd 控制机和一台独立节点示范。全程以 root 在每台主机的空目录中执行。已有环境请先看[升级与恢复](#升级与恢复)。
+
+### 1. 下载并校验
+
+在控制机设 `COMPONENT=api`。随后在节点上重新执行这段命令，将其改为 `COMPONENT=node`。脚本会按 CPU 和发行版选择安装包。先从[发布页](https://github.com/Starktomy/EdgePlatform/releases/tag/v1.0.0)确认版本和来源，独立核对摘要。随包清单用于检测下载及解包损坏。
 
 ```bash
 set -eu
-VERSION=vX.Y.Z
-ARCH=amd64
+VERSION=v1.0.0
 COMPONENT=api
+case "$(uname -m)" in
+  x86_64) ARCH=amd64 ;;
+  aarch64|arm64) ARCH=arm64 ;;
+  *) echo "Unsupported architecture" >&2; exit 1 ;;
+esac
 TARGET=linux
+if [ "$COMPONENT" = node ] && [ -f /etc/alpine-release ]; then
+  TARGET=alpine
+fi
 ARCHIVE="edge-$COMPONENT-$TARGET-$ARCH.tar.gz"
-gh release download "$VERSION" --repo Starktomy/EdgePlatform --pattern "$ARCHIVE" --pattern SHA256SUMS
-EDGE_RELEASE_SHA256=$(awk -v file="$ARCHIVE" '$2 == file {print $1}' SHA256SUMS)
+BASE="https://github.com/Starktomy/EdgePlatform/releases/download/$VERSION"
+curl -fSL "$BASE/SHA256SUMS" -o SHA256SUMS
+curl -fSL "$BASE/$ARCHIVE" -o "$ARCHIVE"
+EDGE_RELEASE_SHA256=$(awk -v f="$ARCHIVE" '$2 == f {print $1}' SHA256SUMS)
 export EDGE_RELEASE_SHA256
 printf '%s  %s\n' "$EDGE_RELEASE_SHA256" "$ARCHIVE" | sha256sum --strict -c -
 mkdir package
@@ -79,111 +111,246 @@ tar --no-same-owner --strip-components=1 -xzf "$ARCHIVE" -C package
 (cd package && sha256sum --strict --quiet -c SHA256SUMS)
 ```
 
-## 部署 EdgeAPI
+### 2. 启动 EdgeAPI
 
-### systemd 一键安装
-
-适用于全新主机。按[输入文件清单](deploy/README.md#systemd-一键安装)准备 root 私有目录，设置域名并放好网站证书、SMTP 凭据及可选的员工初始密码。单机以 `package/edge-api.single.json` 为模板，使用已启动的本机 MariaDB 时会自动建库和创建低权限账号。多副本以 `package/edge-api.example.json` 为模板，使用共享的 TLS 写库和独立的迁移账号。每台主机只执行符合其职责的一条命令。
+在控制机启动 MariaDB，确认 root 可通过本机 Unix socket 登录，已安装 `mariadb` 客户端，模板中的库名和服务账号尚未使用。
 
 ```bash
-# 单机
-package/setup-systemd.py single "$ARCHIVE" "$VERSION" /root/edge-bootstrap --admin-email network-admin@example.net
-
-# 多副本首台
-package/setup-systemd.py init "$ARCHIVE" "$VERSION" /root/edge-bootstrap --control-host control-a.example.net --admin-email network-admin@example.net
-
-# 将首台的 cluster 目录安全分发后，在其他主机分别执行
-package/setup-systemd.py join "$ARCHIVE" "$VERSION" /root/edge-bootstrap --control-host control-b.example.net
+INPUT=/root/edge-bootstrap
+install -d -m 0700 "$INPUT"
+install -m 0600 package/edge-api.single.json "$INPUT/server.json"
 ```
 
-脚本验证发布包、创建服务账号、准备集群密钥与本机证书、按模式迁移或核对数据库，最后启用服务并验证双站就绪。指定 `--admin-email` 时从 `admin-password` 文件读取密码并创建网络超级管理员。省略该选项可稍后手动创建员工。安装完成后备份密钥，核验邮件、设备注册与探测。已有安装请使用[升级流程](deploy/README.md#滚动更新与回退)。
-
-### Docker 或手工准备
-
-以下步骤适用于 Docker Compose 和需要定制的 systemd 部署。一键安装成功后可直接[接入节点](#接入-edgenode)。
-
-1. 准备两个网站域名、每个控制副本的独立设备域名、HTTPS 证书和 SMTP 中继。用 `keys.sh init` 创建一套集群主密钥和设备 CA，再用 `keys.sh issue` 为每个副本签发独立的设备服务证书。加密备份密钥和 CA。[密钥分发](deploy/README.md#生成与分发密钥)
-2. 创建 MariaDB 空库，分别配置迁移和运行账号。用同版本 `edge-api migrate` 在一台部署机上执行一次。现有库先备份并验证恢复。当前迁移版本为 `025`，服务启动会核对迁移和结构摘要。[数据库初始化](deploy/README.md#初始化-mariadb)
-3. 按 `edge-api.example.json` 准备各副本的 `/etc/edge-api/server.json`，使用一致的站点域名、控制地址列表与集群密钥。通过 `create-staff` 创建具名员工，按职责分配角色。[副本配置](deploy/README.md#配置并启动副本)
-4. 选择下面一种方式逐台启动。两个网站的 `/readyz` 均返回 200 后，将该副本加入入口。再验证邮件送达、员工登录、设备注册和控制副本切换。[入口配置](deploy/README.md#接入负载均衡和节点)
-
-### Docker Compose
-
-使用包内 `docker/edge-api/compose.yaml`。容器以 UID 和 GID `10001` 运行，根文件系统只读。配置、证书和密钥通过目录挂载，私钥、密码和主密钥由运行 UID 持有，权限 `0400` 或 `0600`。容器内两个网站分别监听 `0.0.0.0:8443` 和 `0.0.0.0:9443`，主机侧绑定私网地址。迁移和员工创建使用单次容器。[完整命令](deploy/docker/edge-api/README.md)
+将以下安装命令中的邮箱换成能接收 MFA 邮件的地址。编辑 `server.json`，替换客户站、员工站、控制域名、数据库 socket 和邮件参数。保留模板内安装路径。将 `portal.pem`、`portal.key`、`console.pem`、`console.key`、`smtp-password` 和 `admin-password` 放入同一目录，由 root 持有，权限 `0600`。两个网站的证书链须受本机信任，员工密码至少 12 个字符且不超过 72 个 UTF-8 字节。本机模式会生成数据库密码。
 
 ```bash
-export EDGE_VERSION="$VERSION"
-export EDGE_WEB_BIND=192.0.2.11
-cd package/docker/edge-api
-docker compose pull
-docker compose up -d --wait --wait-timeout 120
-docker compose ps
+package/setup-systemd.py single "$ARCHIVE" "$VERSION" "$INPUT" \
+  --admin-email network-admin@example.net
+runuser -u edge-api -- /opt/edge-api/current/edge-api ready \
+  --config /etc/edge-api/server.json
 ```
 
-### 手工配置后的 systemd 安装
+安装器创建数据库、迁移至 `025`、生成集群密钥和设备 CA，再启动服务并检查两个网站。备份数据库和密钥后清理临时密码。按模板直连时，分别访问 `https://portal.example.net:8443` 和 `https://console.example.net:9443` 对应的实际域名。
 
-按手册创建 `edge-api` 服务账号并准备上述配置。在新主机上，包内 `install.sh` 会安装版本目录、切换 `current` 并启动服务。手工安装和脚本安装二选一。[安装与回退](deploy/README.md#systemd-安装)
+**其他部署方式**可选 [Docker Compose](deploy/docker/edge-api/README.md) 或[多副本安装](deploy/README.md#多副本)。容器部署先准备挂载文件、密钥和迁移。若镜像访问受限，请使用有包读取权限的账号[登录 GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。多副本使用 `edge-api.example.json`，首台执行 `init`，其他主机以 `join` 加入同一集群。Alpine 主机使用 `package/setup-openrc.py`。
+
+### 3. 注册第一台机器
+
+初始 `superadmin` 可以管理网络审批和直接发布网络计划。设备管理使用独立的 `machine` 角色。按[员工账号说明](deploy/README.md#配置并启动副本)准备 `/run/edge-staff/password`，文件归 `edge-api` 且权限为 `0400`，将命令中的邮箱替换为操作员邮箱，创建账号后清理临时密码。
 
 ```bash
-package/install.sh api "$ARCHIVE" "$VERSION"
-runuser -u edge-api -- /opt/edge-api/current/edge-api ready --config /etc/edge-api/server.json
+runuser -u edge-api -- /opt/edge-api/current/edge-api create-staff \
+  --config /etc/edge-api/server.json --role machine \
+  --email machine-operator@example.net --password-file /run/edge-staff/password
 ```
 
-`edge-api ready` 直连本副本的两个监听地址，用对应站点的公开域名验证 TLS 和 HTTP 路由。可以在负载均衡器摘除副本后用同一命令确认它何时恢复。
+1. 在节点上将第一步的 `COMPONENT` 改为 `node`，下载并校验节点包。保留同一终端中的 `ARCHIVE`、`VERSION` 和 `EDGE_RELEASE_SHA256`。
+2. 以设备管理员登录员工站，在「边缘节点」创建 Machine，填入名称和故障域。需要账号密码代理时为该机选择正向代理职责。
+3. 在节点执行 `install -d -m 0700 /root/edge-enroll`。通过可信渠道只复制控制机的 `/etc/edge-api/cluster/machine-ca.pem` 公共证书到此目录。CA 私钥留在控制面。
+4. 签发一次性注册令牌，保存为同目录的 `enrollment.token`。两个文件均由 root 持有，权限 `0600`。继续按下一节选择模块，安装器完成注册后会移除输入令牌。
 
-## 接入 EdgeNode
+## 统一配置
 
-机器管理员在员工站创建 Machine，签发一次性注册令牌。每台机器只注册一次。节点持久化机器证书、状态和待确认回执，默认目录为 `/var/lib/edge-node`。注册后删除本地令牌。按主机职责准备环境文件，安装器只启用选定模块。[节点注册、模块参数和安装](deploy/edge-node.README.md)
+**Machine 是统一配置的目标。** 控制面用 [`server.json`](deploy/edge-api.single.json) 管理站点、数据库和控制入口。节点本机限定可启用的模块、源站地址和资源上限。管理员在控制台发布 BGP 计划、CDN 快照和代理线路，EdgeNode 按机器接收并返回实际执行结果。
 
-全新节点使用已校验的 **EdgeNode 包和对应摘要**。将设备 CA 公共证书及一次性令牌放到 `/root/edge-enroll`。下例安装独立控制进程。多副本用逗号分隔控制地址，路由节点增加 `--modules router --router-id 192.0.2.10`，请替换为本机的 Router ID。以下示例使用 [systemd](deploy/edge-node.README.md#automated-systemd-setup)。[Alpine 节点](deploy/edge-node.README.md#alpine-linux-and-openrc)将入口替换为 `package/setup-openrc.py`，参数相同。
+### 最小三模块节点
+
+在**校验完节点包的同一终端**运行以下命令，生成安装器直接读取的 `cdn.env` 和 `proxy.env`。先设置 `NODE_IP` 为本机可绑定的 IPv4，`ORIGIN_IP` 为另一台主机上已获授权的固定公网 IPv4，`CONTROL` 为真实控制地址（含端口）。示例以节点 IPv4 作为 BGP Router ID，需在网络内唯一。公网或私网混合环境可单独指定 `ROUTER_ID`。
 
 ```bash
-package/setup-systemd.py node "$ARCHIVE" "$VERSION" /root/edge-enroll --endpoints control.example.net:7443
+set -eu
+umask 077
+: "${NODE_IP:?请设置本机 IPv4}"
+: "${ORIGIN_IP:?请设置已授权的固定公网源站 IPv4}"
+: "${CONTROL:?请设置控制地址，例如 control.example.net:7443}"
+: "${ARCHIVE:?请在同一终端下载并校验节点包}"
+: "${EDGE_RELEASE_SHA256:?缺少节点包摘要}"
+INPUT=/root/edge-enroll
+cat > "$INPUT/cdn.env" <<EOF
+EDGE_CDN_ARGS="--machine @MACHINE_ID@ --listen $NODE_IP:443 --allow-origin $ORIGIN_IP:443 --http3 --memory-cache-bytes 33554432 --disk-cache-bytes 1073741824"
+EOF
+cat > "$INPUT/proxy.env" <<'EOF'
+EDGE_PROXY_ARGS="--allow-target 127.0.0.1:18080"
+EOF
+INSTALLER=package/setup-systemd.py
+if [ -f /etc/alpine-release ]; then INSTALLER=package/setup-openrc.py; fi
+"$INSTALLER" node "$ARCHIVE" "$VERSION" "$INPUT" \
+  --endpoints "$CONTROL" --modules router,proxy,cdn --router-id "${ROUTER_ID:-$NODE_IP}"
 ```
 
-| 节点职责 | 独立常驻服务 | 业务进程数 |
-| --- | --- | ---: |
-| 设备管理 | `edge-node` | 1 |
-| 代理 | `edge-node`、`edge-proxy` | 2 |
-| CDN | `edge-node`、`edge-cdn` | 2 |
-| 路由 | `edge-node`、`edge-router`、`edge-bird` | 3 |
-| 路由、代理和 CDN | 上述全部服务 | 5 |
+多副本的 `CONTROL` 可用逗号分隔，例如 `control-a.example.net:7443,control-b.example.net:7443`。安装器会用注册结果替换 `@MACHINE_ID@`。注册状态保存在 `/var/lib/edge-node`。只跑 CDN 时保留 `cdn.env` 和 `--modules cdn`，移除 `--router-id`，无需安装 BIRD。
 
-**EdgeNode 统一管理配置和回执，systemd 或 OpenRC 独立管理进程。** 上表只统计业务进程。OpenRC 还为各服务运行监督和日志进程。修改控制连接时只重启 EdgeNode。路由节点可在操作前后核对会话建立时间、隧道握手与内核下一跳。
+| 本机设置 | 初始行为 |
+| --- | --- |
+| `--modules router` 与 `--router-id` | 初始化 BIRD，不自动宣告前缀。默认无需 `router.env`。只有发布启用 BGP 的骨干链路后才配置 WireGuard |
+| `cdn.env` | 允许指定源站的 443 端口，启用访客 HTTP/3。内存 32 MiB、磁盘 1 GiB 是本机默认值及下发上限，进程和文件系统另需预留空间 |
+| `proxy.env` | 仅允许连接本机测试目标 `127.0.0.1:18080`。获准提供公网出口后，将该行替换为 `EDGE_PROXY_ARGS="--public-egress"` 并重启代理工作进程。出口授权与入口监听独立配置 |
 
-按需开启主机防护后，Alpine 会额外运行独立的 `edge-node-security`，通过 rsyslog 接收本机事件。systemd 主机通过套接字按需启动防护任务。[主机防护部署与恢复](deploy/security.md#仅在本机授权主机防护)
+### 首次发布与验收
+
+在「边缘节点」确认机器在线、三个模块可达，执行一次「链路探测」并核对新回执。按职责创建 `network`、`cdn` 和 `proxy` 员工，再分别开通业务。
+
+1. **BGP 与 WireGuard**　由 `network` 员工登记前缀授权，填写本机 ASN、Router ID、邻居、导入策略和导出前缀。生成计划并检查差异。默认一人提交，另两人审批。`superadmin` 可直接发布或切换审批要求。发布后核对 BGP 邻居、双方链路与内核路由。
+2. **CDN**　为具备权益的项目验证域名，配置证书、源站地址与回源 Host。源站必须在本机许可表内，回环、私网、本机地址和[特殊用途地址](contracts/netpolicy/excluded.cidr)会被拒绝。选择该机器放置站点，设置正数缓存 TTL，发布与 `--listen` 一致的整机快照。确认回执为 `verified`，再对可缓存路径连续请求两次，核对 `X-Edge-Cache`。**空快照会将这台机器上的站点全部下线。**
+3. **sing-box**　由 `proxy` 员工新建订阅服务，如 VLESS/TCP，选择已上报 `singbox_v1` 的机器。添加入口、建立线路组、授权项目权益并发布。示例可用回环客户端访问指定的本机测试目标。对外服务前应配置 TLS 证书和受控入口，验证真实客户端连接、流量计量及限额。
+
+<details>
+<summary>查看 BGP、CDN 和 sing-box 的最小 API 请求体</summary>
+
+下面三份 JSON 分别用于创建变更、站点和服务。将示例编号、地址、域名和 ASN 换成自己的值，再按上面的流程绑定机器并发布。认证与写请求头见[常用 API](#常用-api)。
+
+**员工站** `POST /api/v1/admin/bgp/changes` 创建单邻居变更。先建立会话，保持导入、导出列表为空，禁止收发路由，也不写入内核 FIB。
+
+```json
+{
+  "machine_id": "11111111111111111111111111111111",
+  "config": {
+    "enabled": true, "bgp_enabled": true,
+    "local_asn": 64512, "router_id": "192.0.2.10", "fib_mode": "none",
+    "peers": [{
+      "local_ip": "192.0.2.10", "peer_ip": "192.0.2.1", "peer_asn": 64513,
+      "multihop": 1, "max_prefixes": 100, "import_prefixes": [], "export_prefixes": []
+    }]
+  }
+}
+```
+
+**客户站** `POST /api/v1/projects/{project}/cdn/sites` 创建待验证站点。将 `YOUR_PUBLIC_ORIGIN_IP` 换成 `cdn.env` 中许可的源站 IP，保存首次响应中的 TXT 验证值。
+
+```json
+{
+  "entitlement_id": "22222222222222222222222222222222",
+  "domain": "www.example.net",
+  "origins": [{
+    "scheme": "https", "host": "YOUR_PUBLIC_ORIGIN_IP", "port": 443,
+    "host_header": "origin.example.net", "tls_name": "origin.example.net", "weight": 1
+  }]
+}
+```
+
+**员工站** `POST /api/v1/admin/proxy/services` 创建 VLESS/TCP 服务。使用返回的 `resource_id` 建立入口，配置与服务域名匹配的证书并授权线路组。
+
+```json
+{
+  "name": "vless-tls", "protocol": "vless", "min_ready": 1,
+  "template_id": "33333333333333333333333333333333",
+  "link_transport": "tcp", "security_mode": "tls",
+  "client_options": {"server_name": "proxy.example.net"}
+}
+```
+
+</details>
+
+完整配置见[控制面模板和密钥](deploy/README.md#生成与分发密钥)、[多副本模板](deploy/edge-api.example.json)、[节点参数](deploy/edge-node.README.md)、[网络规划](docs/spec/fabric.md)、[CDN 快照与缓存](apps/cdn/README.md#按机器配置两级缓存)和[代理线路与出口](apps/console/README.md#代理运营)。
+
+## 运维与可观测性
+
+### 常用 API
+
+两个网站都提供 `GET /readyz`，应分别探测并检查 HTTP 200。下表业务接口使用相应站点的登录会话和权限。路径中的花括号需替换成真实编号。写请求使用同源 `Origin`、会话 Cookie、`X-CSRF-Token`、`Idempotency-Key` 和 JSON 正文。同一操作重试时保留原键和请求体。
+
+| 目的 | 站点 | 方法与路径 |
+| --- | --- | --- |
+| 检查机器、模块和缓存 | 员工 | `GET /api/v1/admin/machines/{id}` |
+| 发起只读探测并取回执 | 员工 | `POST /api/v1/admin/machines/{id}/probes`，正文为 `{}`，再调用 `GET /api/v1/admin/machines/{id}/probes/{job}` |
+| 核对 Peer 配置与运行健康 | 员工 | `GET /api/v1/admin/bgp/peers` 和 `GET /api/v1/admin/bgp/health` |
+| 查看站点访问与 WAF 命中 | 员工 | `GET /api/v1/admin/cdn/sites/{site}/access-logs` 和 `GET /api/v1/admin/cdn/sites/{site}/waf-events` |
+| 查看代理用量 | 员工 | `GET /api/v1/admin/proxy/usage` |
+| 定向清理缓存 | 客户 | `POST /api/v1/projects/{project}/cdn/sites/{site}/purges` |
+| 预热缓存 | 客户 | `POST /api/v1/projects/{project}/cdn/sites/{site}/prefetches` |
+
+清理与预热共用以下正文。清理先使指定路径失效，预热会主动拉取对象。提交后要检查目标机器执行结果。
+
+```json
+{"paths":["/assets/main.css","/assets/app.js"]}
+```
+
+查阅[接口清单](contracts/http/routes.csv)或 [OpenAPI](contracts/http/openapi.json) 时，选择标记为「本地已实现」或 `x-implementation: local` 的操作。
+
+### 重连、路由与日志
+
+业务配置变更通过控制台发布。修改本机管理进程参数或需要重建控制连接时，只重启 `edge-node`，随后在员工站核对新的会话代次、遥测时间与探测回执。
 
 ```bash
+# 在节点上执行
 if [ -f /etc/alpine-release ]; then
   rc-service edge-node restart
   rc-service edge-node status
 else
   systemctl restart edge-node.service
   systemctl is-active edge-node.service
+  journalctl -u edge-node -u edge-router -u edge-cdn -u edge-proxy -n 100 --no-pager
 fi
+```
+
+```bash
+# 仅在路由节点上执行
 birdc -s /run/edge-bird/bird.ctl show protocols
 birdc -s /run/edge-bird/bird.ctl show bfd sessions
 wg show all latest-handshakes
+ip -6 route show default
 ```
 
-控制连接恢复前，配置发布和回执上报会等待。BIRD 维护 BGP 和 BFD，Linux 内核继续转发。CDN 继续使用有效站点配置。开启全局连接或设备限制的代理账号依赖在线租约，新连接在 2 秒的申请期限内等待控制通道，超时后拒绝接入。已有连接受当前授权和租约期限约束。
+控制机使用 `journalctl -u edge-api -f`，容器部署在 Compose 目录执行 `docker compose logs --tail 100`。OpenRC 查看本机 syslog。CDN 的 `--access-log` 可额外输出访问摘要，默认关闭。启用[主机防护](deploy/security.md)前，先固定策略公钥和救援网段。Alpine 使用 rsyslog 传送本地事件，并独立运行 `edge-node-security`。
 
-## 开通与运营
+### 指标与告警
 
-- **代理**支持订阅和账号密码两类服务。订阅由 sing-box 承载 VLESS、VMess、Trojan、Shadowsocks、Hysteria、Hysteria2、TUIC、Naive、AnyTLS、Mieru。正向代理支持 HTTP、CONNECT 与 SOCKS5，公网出口需显式启用，可用双栈地址和 SOCKS5 UDP。设备数按活跃来源 IP 去重。运营侧可管理线路组和共享出口池，节点本地授权可使用的源地址。[代理运营](apps/console/README.md#代理运营)
-- **CDN**由 Rust/Pingora 处理 HTTPS、HTTP/2、可选 HTTP/3（QUIC）、缓存、WAF 和多源站切换。每台机器可独立设置[内存和磁盘缓存上限](apps/cdn/README.md#按机器配置两级缓存)。小对象可进入两层，大文件支持流式写盘、单段 Range 读取和带强 ETag 的分片复用。相同冷请求可在本机合并。员工在「边缘节点」查看缓存占用、命中率和淘汰次数。访客 HTTP/3 需在节点加 `--http3` 并放行与 HTTPS 同端口的 UDP。HTTP/3 回源单独选择 `h3`，需要可信证书和到源站的 UDP 通路。客户可管理站点、发布、回滚、预热与清理。[WAF](apps/cdn/README.md#waf-规则与生效顺序)支持 SQL 注入和 XSS 特征检测、正文与 JSON、组合条件、按 IP 限流、人机验证及地理规则。先绑定模板并以仅记录模式发布，核对安全事件和近 24 小时统计后再启用拦截。运营侧管理节点放置、证书和日志。自动签发和区域调度依赖 DNS 与 CA，DNSPod、Bunny 的真实线路及外部 ACME 仍需现场验收。[CDN 运行手册](apps/cdn/README.md)
-- **安全中心**由超级管理员查看主机事件、WAF 规则命中与误报、24 小时趋势及各节点回执，可发布和撤销限时拒绝与自动处置豁免。OWASP CRS 4.25.3 在 Rust CDN 内按站点启用。systemd 和 Alpine OpenRC 节点均支持 SSH 失败与端口探测采集、nftables 和 XDP 自动执行。启用前在本机固定策略公钥，配置救援网段与专属入口。[运行边界和验收方法](deploy/security.md)
-- **运营网络**由 `network` 角色管理前缀、邻居和骨干链路。默认由一人提交、另外两人审批。超级管理员可直接发布，也可在[网络变更审批](apps/console/README.md#网络变更审批)中切换全平台审批要求。`edge-router` 校验计划，协调 BIRD 和内核 WireGuard。只有已发布且启用 BGP 的骨干链路启用 WireGuard。BGP 支持 RPKI、BFD、ECMP 及全表、筛选、默认路由和空 FIB 策略。[BuyVM 与 DartNode 联合验收](docs/live-routing-2026-12-29.md)
-- **商业运营**包括组织与项目权限、账号找回、MFA、套餐、下单、合同、续费、退款、工单、公告、知识库与站内信。订单履约后仍需检查节点发布和回执。启用真实扣款前，需完成商户环境的支付方式授权、追加验证和异常对账。[全流程验收记录](docs/review-2026-12-29.md)
+「边缘节点 → 系统与资源 → CDN」显示内存和磁盘占用、命中率、淘汰次数、合并请求及写入状态。EdgeNode 每 30 秒完整采样，每 5 秒检查 CDN 数据变化。页面可见时每 4 秒刷新。累计值会在工作进程重启后重置，判断故障时应同时检查采样时间和进程版本。
 
-## 升级与恢复
+当前版本没有内置 Prometheus `/metrics` 端点或 Grafana 仪表盘。已有监控系统可以分别探测两个 `/readyz`，用主机采集器获取资源指标，再由受控的外部适配器只读采集 `modules[].cdn_cache` 和 BGP 健康数据供 Prometheus 抓取。在 Grafana 关注副本不可用、遥测过期、邻居离线、缓存写入失败和磁盘余量。避免把令牌、完整 URL 或客户 IP 放入指标标签。
 
-控制面先备份数据库和密钥，核对目标版本的迁移兼容性。逐台从入口摘除副本，升级后检查双站就绪、设备重连和新探测回执，再恢复流量。数据库恢复使用独立空库，并对恢复点之后的交易、授权和撤销逐项核对。[滚动升级与恢复](deploy/README.md#滚动更新与回退)
+### 升级与恢复
 
-节点控制热修可从已校验的新包执行 `package/upgrade.sh --controller-only node "$ARCHIVE" "$VERSION"`。脚本核对已启用的工作进程、程序和单元文件，遇到差异会在切换前终止。常规升级按变化重启工作进程，BIRD 继续维护已有会话。脚本回退覆盖程序和单元，数据库、密钥与业务配置按各自恢复流程处理。无人值守升级另用带期限和序号的 Ed25519 签名通道。[自动升级](deploy/updates.md)
+1. 加密备份 MariaDB、集群主密钥、设备 CA 和配置，先在独立空库验证恢复。排空旧副本的任务和写入，由一台部署机执行数据库迁移，核对版本 `025` 与结构摘要。
+2. 启动同版本的 EdgeAPI 副本，逐台确认双站就绪、设备重连和探测回执，再恢复入口流量。数据库版本不兼容时，回退程序还需恢复兼容的数据库。
+3. 分批升级节点。仅更新控制器时使用 `package/upgrade.sh --controller-only node "$ARCHIVE" "$VERSION"`。脚本发现活跃工作进程或单元需要更新时会中止，改用常规升级。无人值守更新另用带序号和期限的签名通道。
 
-## 开发与维护
+[滚动更新与回退](deploy/README.md#滚动更新与回退) · [备份与恢复演练](deploy/README.md#备份与恢复演练) · [签名自动升级](deploy/updates.md)
 
-本地环境、构建、测试矩阵、代码索引和 Tag 发布流程见[开发手册](docs/development.md)。系统边界和协议见[架构设计](docs/architecture.md)、[接口清单](contracts/http/routes.csv)和[数据模型](docs/models/README.md)。
+## 性能基准
 
-[EdgePlatform 与参考项目对照](docs/reference/edge-platform-comparison.md)汇总机器管理、代理、CDN、Alpine 主机防护、BGP 与 WireGuard 的实现取舍，并给出区域 Anycast 和 GeoDNS 的联合验收顺序。
+以下为 [`54fc7f7`](https://github.com/Starktomy/EdgePlatform/commit/54fc7f7805ce5dc0bea72c49174ccc1184e741b9) 的 Linux amd64 发布模式构建在 **同机回环** 上的短测。AMD EPYC 7643，5 个可用逻辑 CPU，工作进程绑定 2 个，负载客户端使用另外 3 个。各场景单独预热，取三轮中位数，吞吐仅计已校验的有效载荷。
+
+| 场景 | 负载 | QPS | 吞吐 |
+| --- | --- | ---: | ---: |
+| CDN 内存热命中 | HTTPS / HTTP/1.1，16 条长连接，4 KiB 正文 | 28,388 | 0.930 Gbit/s |
+| CDN 文件缓存热命中 | 同上，1 MiB 正文，文件位于 tmpfs | 761 | 6.383 Gbit/s |
+| edge-proxy 内嵌 sing-box | VLESS/TCP，4 条并发流，每条 1 GiB，未启用 TLS | — | 27.52 Gbit/s |
+
+CDN 计时未包含握手、冷回源和 CRS 检查。文件缓存结果不代表物理盘性能。部署容量需要在真实网络、存储和加密配置下复测。[环境、校验方法与各轮原始数据](docs/reference/v1-benchmarks.md)
+
+## 路线图与开发
+
+| 状态 | 工作范围 |
+| --- | --- |
+| 已实现 | 对等 EdgeAPI、机器注册和回执、独立工作进程、路由与骨干链路管理、订阅与正向代理、CDN 发布与回滚、分层缓存、安全中心和客户运营 |
+| 已有验证 | [双节点路由](docs/live-routing-2026-12-29.md)、[Alpine 与容器](docs/live-alpine-2026-12-30.md)、[隔离安全策略](docs/live-security-2026-12-30.md)、[本地业务流程](docs/review-2026-12-29.md) |
+| 上线前按环境验收 | 跨主机入口与数据库故障切换、真实 DNS 线路与公网 ACME、商户支付与退款、十种协议的目标客户端、全表容量和持续负载 |
+| 规划中 | 骨干拓扑、区域 Anycast 与 GeoDNS 目前提供只读预览。后续推进跨区域联动和故障演练，评估客户隧道接入与 IPv6 Transit |
+
+### 本地编译与测试
+
+在 Linux 仓库根目录准备 Go 1.27.5、Rust 1.94.1（rustfmt、Clippy）、Node.js 22.12+、npm、Python 3.12+、C 编译环境、Make、CMake、Perl、pkg-config 和 OpenSSL 开发文件。
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install -r tools/requirements.txt
+npm --prefix apps/portal ci
+npm --prefix apps/console ci
+make check docs web
+make cdn-check
+make api-bundle node-bundle
+```
+
+构建产物位于 `dist/`。使用独立、可丢弃的 MariaDB 测试实例设置 `TEST_DB_SOCKET` 后再运行 `make integration`。开发站点、浏览器验收和网络命名空间测试见[开发手册](docs/development.md)。
+
+### 贡献
+
+通过 [Issue 模板](https://github.com/Starktomy/EdgePlatform/issues/new/choose)说明版本、架构、复现条件、预期和实际结果。提交前移除凭据、私钥、客户数据和真实网络配置。按模块拆分提交，为行为变化补充测试，接口和数据结构变化同步更新契约及文档。PR 中说明验证范围、兼容性和回退方式。
+
+[开发规范](docs/spec/standards.md) · [参考项目对照与优化方向](docs/reference/edge-platform-comparison.md)
+
+## 使用与合规声明
+
+仅在获授权的机器、网络、前缀和域名上部署。宣告路由前核实前缀归属、ASN 授权、上游过滤和撤回路径。提供代理或 CDN 服务前，确认客户身份、出口范围、访问控制、滥用响应和日志保留策略符合当地法律及服务商协议。请勿开放匿名代理、宣告未授权前缀或将主机防护用于未经授权的网络。
