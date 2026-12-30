@@ -14,7 +14,7 @@ cleanup() {
   if [[ -n $net_id ]]; then
     for mode in tcp socket; do
       if [[ -f "$work/$mode/compose.yaml" ]]; then
-        (cd "$work/$mode"; docker compose -p "$project-$mode" down) || true
+        (cd "$work/$mode"; docker compose -f compose.yaml -p "$project-$mode" down) || true
       fi
     done
     if [[ -n $db_id ]]; then docker rm -f "$db_id" >/dev/null; fi
@@ -58,7 +58,7 @@ for mode in tcp socket; do
   dest=$work/$mode
   mkdir "$dest"
   cd "$dest"
-  cp "$root"/deploy/docker/1panel/{prepare.py,init-db.sh,.env.example} "$root"/deploy/{keys.sh,install-node-alpine.sh,edge-api.single.json} .
+  cp "$root"/deploy/docker/1panel/{prepare.py,upgrade.py,init-db.sh,.env.example} "$root"/deploy/{keys.sh,install-node-alpine.sh,edge-api.single.json} .
   if [[ $mode == tcp ]]; then
     source_file=docker-compose.yml
     cp "$work/tls/root.pem" db-ca.pem
@@ -135,7 +135,35 @@ PYTHON
       cmp migrator-password state/migrations/db-password
     )
   fi
-  docker compose down
+  # Restore the previous 1Panel HTTP file layout, keeping the same writer
+  # binding and CA. Import must work without either previous website name.
+  docker compose stop edge-api
+  cp compose.yaml "$source_file"
+  bash keys.sh issue state/api/cluster control.example.test state/api/control
+  chown -R 10001:10001 state/api/control
+  python3 - <<'PYTHON'
+import json
+from pathlib import Path
+path = Path("state/api/server.json")
+cfg = json.loads(path.read_text())
+Path("original-id").write_text(cfg.pop("cluster_id"))
+del cfg["control"]["managed"], cfg["control"]["alpine_installer"]
+cfg["control"].update(cert_file="/etc/edge-api/control/server.pem", key_file="/etc/edge-api/control/server.key")
+path.write_text(json.dumps(cfg))
+Path("state/api/install-node-alpine.sh").unlink()
+PYTHON
+  python3 upgrade.py
+  if python3 upgrade.py 2>/dev/null; then exit 1; fi
+  python3 - <<'PYTHON'
+import json
+from pathlib import Path
+cfg = json.loads(Path("state/api/server.json").read_text())
+assert cfg["cluster_id"] == Path("original-id").read_text() and cfg["control"]["managed"]
+assert Path("state/server.before-domains.json").is_file()
+PYTHON
+  docker compose -f compose.yaml up -d --wait --wait-timeout 45
+  docker compose -f compose.yaml exec -T edge-api edge-api check-config --join --config /etc/edge-api/server.json
+  docker compose -f compose.yaml down
   rm compose.yaml
   echo "OK  1Panel $mode migration, EdgeAPI readiness and both HTTP web backends"
 done

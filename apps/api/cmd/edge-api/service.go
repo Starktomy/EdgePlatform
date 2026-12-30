@@ -162,6 +162,9 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	if err = migrations.Check(startup, db); err != nil {
 		return err
 	}
+	if command == "import-1panel" {
+		return cfg.importPanelIdentity(startup, db)
+	}
 	if command == "smtp-setup" {
 		if email == "" {
 			return errors.New("smtp-setup requires --email for an existing superadmin")
