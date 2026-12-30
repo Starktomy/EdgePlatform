@@ -1,5 +1,7 @@
 # 目标架构和业务全流程
 
+当前实现、参考项目和验收边界见[EdgePlatform 与参考项目对照](reference/edge-platform-comparison.md)。
+
 ## 01 两个网站和一个 API 版本
 
 ### 为什么合并 V1 和 V2

@@ -185,3 +185,5 @@ wg show all latest-handshakes
 ## 开发与维护
 
 本地环境、构建、测试矩阵、代码索引和 Tag 发布流程见[开发手册](docs/development.md)。系统边界和协议见[架构设计](docs/architecture.md)、[接口清单](contracts/http/routes.csv)和[数据模型](docs/models/README.md)。
+
+[EdgePlatform 与参考项目对照](docs/reference/edge-platform-comparison.md)汇总机器管理、代理、CDN、Alpine 主机防护、BGP 与 WireGuard 的实现取舍，并给出区域 Anycast 和 GeoDNS 的联合验收顺序。
