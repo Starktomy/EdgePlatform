@@ -12,7 +12,7 @@ import threading
 from time import monotonic, sleep
 
 from cdn_service_smoke import _dev_db_execute
-from cdn_smoke import ORIGIN_IP, isolated_origin, provision
+from cdn_smoke import ORIGIN_IP, isolated_origin, provision, quic_origin
 
 
 def _wait_for(label, read, done, timeout=30):
@@ -73,7 +73,8 @@ def _origin(stack, label):
 
 
 class _RustWorker:
-    def __init__(self, state, machine, port, origins):
+    def __init__(self, state, machine, port, origins, ca):
+        self.ca = ca
         self.state = state
         self.machine = machine
         self.port = port
@@ -89,7 +90,7 @@ class _RustWorker:
         ]
         for origin in self.origins:
             args.extend(["--allow-origin", f"{ORIGIN_IP}:{origin.server_port}"])
-        self.process = subprocess.Popen(args)
+        self.process = subprocess.Popen(args, env=dict(os.environ, SSL_CERT_FILE=str(self.ca)))
         deadline = monotonic() + 10
         while monotonic() < deadline:
             assert self.process.poll() is None, "edge-cdn exited during startup"
@@ -304,7 +305,10 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         assert cert.stat().st_mode & 0o777 == 0o600
         assert (certs / (fingerprint + ".key")).stat().st_mode & 0o777 == 0o600
 
-        rust = _RustWorker(cdn_state, machine, listen_port, [alpha, beta])
+        upstream_key = provision(work, "origin.test")
+        quic = quic_origin(work, upstream_key, beta.server_port)
+        stack.callback(_stop, quic)
+        rust = _RustWorker(cdn_state, machine, listen_port, [alpha, beta], work / (upstream_key + ".crt"))
         stack.callback(rust.stop)
         rust.start()
         node = subprocess.Popen([
@@ -522,11 +526,28 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         rust.restart()
         assert _curl(cert, domain, listen_port, http2=True) == (200, b"beta/", b"bypass")
         print("OK  Rejected an oversized machine budget and persisted both disabled cache tiers across restart")
+        # Switch only the transport on the same IP and port. This exercises
+        # SQL snapshots, leased releases, CRS and the actual QUIC connection.
+        detail = customer.request(site_path)
+        h3 = dict(changed_origin, scheme="h3", tls_name="origin.test")
+        customer.request(site_path + "/origins", {"origins": [h3]}, method="PUT",
+                         headers={"If-Match": detail["revision"]}, key=f"cdn-origin-h3-{suffix}")
+        _publish(cdn_staff, machine, listen, f"cdn-release-quic-{suffix}", revision=8)
+        assert "origin_http3" in features()
+        assert _curl(cert, domain, listen_port, http2=True) == (200, b"quic/", b"miss")
+        assert _curl(cert, domain, listen_port) == (200, b"quic/", b"hit")
+        assert _curl(cert, domain, listen_port, path="/listing")[0] == 403
+        assert _curl(cert, domain, listen_port, path="/oversized")[0] == 413
+        data = b'{"user":{"id":41}}'.ljust(65536)
+        assert _curl(cert, domain, listen_port, path="/echo", data=data, http2=True,
+                     headers=["Content-Type: application/json"])[:2] == (200, data)
+        print("OK  Signed h3 site revisions enforce CRS before returning the origin response")
+
         detail = customer.request(site_path)
         customer.request(site_path, {"enabled": False}, method="PATCH",
                          headers={"If-Match": detail["revision"]},
                          key=f"cdn-delivery-disable-{suffix}")
-        _publish(cdn_staff, machine, listen, f"cdn-delivery-release-8-{suffix}", revision=8)
+        _publish(cdn_staff, machine, listen, f"cdn-delivery-release-9-{suffix}", revision=9)
         assert customer.request(site_path + "/deployment")["state"] == "disabled"
         assert rust.process.poll() is None
         _curl(cert, domain, listen_port, expect_ok=False)

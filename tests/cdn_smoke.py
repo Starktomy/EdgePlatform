@@ -9,6 +9,8 @@ import socket
 import ssl
 import subprocess
 import threading
+import sys
+from pathlib import Path
 from time import monotonic, sleep
 
 
@@ -100,6 +102,25 @@ def provision(directory, host):
     return fingerprint
 
 
+def quic_origin(state, upstream_key, port):
+    key = state / 'quic.key'
+    csr = state / 'quic.csr'
+    leaf = state / 'quic.crt'
+    ext = state / 'quic.ext'
+    ext.write_text("subjectAltName=DNS:origin.test\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n")
+    subprocess.run(['openssl', 'req', '-new', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=origin.test',
+                    '-keyout', key, '-out', csr], check=True, stderr=subprocess.DEVNULL)
+    subprocess.run(['openssl', 'x509', '-req', '-in', csr, '-CA', state / (upstream_key + '.crt'),
+                    '-CAkey', state / (upstream_key + '.key'), '-set_serial', '2', '-days', '1',
+                    '-extfile', ext, '-out', leaf], check=True, stderr=subprocess.DEVNULL)
+    quic = subprocess.Popen(['nsenter', '--net=' + os.environ['EDGE_TEST_ORIGIN_NS'],
+                             sys.executable, Path(__file__).with_name('cdn_h3_origin.py'),
+                             ORIGIN_IP, str(port), leaf, key],
+                            stdout=subprocess.PIPE)
+    assert quic.stdout.readline() == b'ready\n'
+    return quic
+
+
 class CDN:
     def __init__(self, directory, work, machine):
         self.directory = directory
@@ -128,6 +149,9 @@ class CDN:
                     origin.socket = upstream_tls.wrap_socket(origin.socket, server_side=True)
                 threading.Thread(target=origin.serve_forever, daemon=True).start()
                 self.origins.append(origin)
+        # The UDP endpoint shares the TCP TLS origin's port. Distinct
+        # responses make silent downgrade detectable by the test.
+        self.quic = quic_origin(self.state, upstream_key, self.origins[2].server_port)
         self.sites = [
             dict(id=('%02x' % i) * 16, project=('%02x' % (i + 10)) * 16,
                  entitlement=('%02x' % (i + 20)) * 16, hosts=[h], certificate_sha256=self.keys[h],
@@ -185,6 +209,8 @@ class CDN:
 
     def close(self):
         self.stop()
+        self.quic.terminate()
+        self.quic.wait(timeout=5)
         for origin in self.origins:
             origin.shutdown()
             origin.server_close()
@@ -275,7 +301,16 @@ class CDN:
         assert self.get(path='/personal')[1] == b'bypass'
         assert self.get(path='/q?a=1&a=2')[0] == b'alpha/q?a=1&a=2'
         assert self.get(path='/q?a=2&a=1')[0] == b'alpha/q?a=2&a=1'
-        self.sites[0].update(origin=self.address(2), tls_name='origin.test')
+        self.sites[0].update(origin=self.address(2), tls_name='origin.test', http3=True)
+        self.publish(self.sites)
+        assert self.get(path='/h3?q=1', http2=True) == (b'quic/h3?q=1', b'miss')
+        assert self.get(path='/h3?q=1') == (b'quic/h3?q=1', b'hit')
+        assert self.get(path='/unknown-length') == (b'quic/unknown-length', b'bypass')
+        asyncio.run(cdn_http3.upstream(self.certs / (self.keys['a.test'] + '.crt'), self.port))
+        self.publish([dict(self.sites[0], tls_name='wrong.test'), self.sites[1]])
+        self.get(status=502)
+        print('OK  Verified QUIC upstream, certificate mismatch, streaming POST, cache sharing and no TCP downgrade')
+        self.sites[0].update(http3=False)
         self.publish(self.sites)
         assert self.get() == (b'new/', b'miss')
         assert self.get('b.test') == (b'beta/', b'hit')

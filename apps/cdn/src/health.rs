@@ -77,6 +77,20 @@ impl BackgroundService for OriginProbes {
                 let (route, index) = targets[i];
                 let route = Arc::clone(route);
                 let active = Arc::clone(&snapshot);
+                if route.origins[index].quic.is_some() {
+                    jobs.push(tokio::spawn(async move {
+                        if !active.live() || route.expires <= now_ms() {
+                            return;
+                        }
+                        let origin = &route.origins[index];
+                        if crate::proxy::upstream_h3::healthy(origin).await {
+                            route.mark_origin_success(index)
+                        } else {
+                            route.mark_origin_failure(index, now_ms().max(0) as u64)
+                        }
+                    }));
+                    continue;
+                }
                 jobs.push(tokio::task::spawn_blocking(move || {
                     if active.live() && route.expires > now_ms() {
                         probe(route.as_ref(), index);

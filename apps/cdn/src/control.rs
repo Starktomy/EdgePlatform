@@ -328,7 +328,12 @@ impl Workload for Arc<Runtime> {
         r: Request<local::DescribeRequest>,
     ) -> Result<Response<local::Capabilities>, Status> {
         local_request(r)?;
-        let mut features = vec!["cdn_https_v1".into(), "http2".into(), "tls".into()];
+        let mut features = vec![
+            "cdn_https_v1".into(),
+            "http2".into(),
+            "tls".into(),
+            "origin_http3".into(),
+        ];
         if self.h3_ready.load(Ordering::Acquire) {
             features.push("http3".into())
         }

@@ -34,6 +34,14 @@ func TestCDNOriginsValidateWireAddresses(t *testing.T) {
 		t.Fatal("unsafe legacy backend accepted alongside public list")
 	}
 	site.Backend = nil
+	primary.Http3 = true
+	if ValidCDNOrigins(plan) {
+		t.Fatal("HTTP/3 missing a TLS name accepted")
+	}
+	primary.TlsName = "origin.example"
+	if !ValidCDNOrigins(plan) {
+		t.Fatal("authenticated HTTP/3 origin rejected")
+	}
 	primary.TlsName = "metadata.google.internal"
 	if ValidCDNOrigins(plan) {
 		t.Fatal("internal SNI accepted")

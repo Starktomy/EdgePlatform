@@ -31,7 +31,7 @@ var workerFeatureAllowlist = map[pb.Module]map[string]bool{
 	},
 	pb.Module_CDN: {
 		"cdn_https_v1": true, "http2": true, "http3": true, "tls": true,
-		"cache_memory": true, "cache_disk": true, "websocket": true,
+		"cache_memory": true, "cache_disk": true, "websocket": true, "origin_http3": true,
 	},
 	pb.Module_ROUTING: {
 		"bird": true, "wireguard_kernel": true, "routing_v1": true,

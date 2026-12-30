@@ -1,5 +1,7 @@
 #[path = "protected.rs"]
 mod protected;
+#[path = "upstream_h3.rs"]
+pub(crate) mod upstream_h3;
 use crate::cache::range::Slice;
 use crate::waf::crs::{Exchange, MAX_RESPONSE};
 use crate::{
@@ -119,6 +121,7 @@ pub struct Request {
     route: Option<Arc<Route>>,
     origin: Option<crate::snapshot::OriginRoute>,
     origin_index: Option<usize>,
+    selected_tcp: Option<usize>,
     excluded_origins: Vec<usize>,
     origin_attempts: usize,
     meter: Option<crate::metering::MeterContext>,
@@ -447,6 +450,13 @@ impl ProxyHttp for Cdn {
             return reject(s, 503).await;
         };
         c.origin_slot = Some(slot);
+        if c.route
+            .as_ref()
+            .is_some_and(|r| r.origins.iter().any(|o| o.quic.is_some()))
+            && self.dispatch_h3(s, c).await?
+        {
+            return Ok(true);
+        }
         if c.crs.as_ref().is_some_and(|tx| tx.profile.strict()) {
             return self.protected_response(s, c).await;
         }
@@ -457,7 +467,19 @@ impl ProxyHttp for Cdn {
             Error::explain(pingora::ErrorType::InternalError, "route unavailable")
         })?;
         let now = crate::snapshot::now_ms().max(0) as u64;
-        let Some((index, origin)) = r.choose_origin(&c.excluded_origins, now) else {
+        let mut excluded = c.excluded_origins.clone();
+        excluded.extend(
+            r.origins
+                .iter()
+                .enumerate()
+                .filter_map(|(i, o)| o.quic.is_some().then_some(i)),
+        );
+        let Some((index, origin)) = c
+            .selected_tcp
+            .take()
+            .map(|i| (i, &r.origins[i]))
+            .or_else(|| r.choose_origin(&excluded, now))
+        else {
             return Err(Error::explain(
                 pingora::ErrorType::InternalError,
                 "no permitted origin available",

@@ -191,6 +191,7 @@ pub struct PrefetchRule {
 
 #[derive(Clone)]
 pub struct OriginRoute {
+    pub quic: Option<Arc<crate::proxy::upstream_h3::Pool>>,
     pub address: SocketAddr,
     pub host: String,
     pub tls_name: String,
@@ -662,11 +663,13 @@ fn load_route(
             cfg.origins.contains(&address)
                 && crate::origin::allowed(address, cfg.listen, local)
                 && crate::origin::valid_name(&o.host)
+                && (!o.http3 || !o.tls_name.is_empty())
                 && (o.tls_name.is_empty() || crate::origin::valid_name(&o.tls_name))
                 && o.weight <= 1000,
             "origin not allowed"
         );
         origins.push(OriginRoute {
+            quic: o.http3.then(Arc::default),
             address,
             host: o.host.clone(),
             tls_name: o.tls_name.clone(),
@@ -1161,6 +1164,7 @@ mod tests {
                 port: origin_port,
                 host: "origin.test".to_owned(),
                 tls_name: String::new(),
+                http3: false,
                 weight: 1,
             })),
             certificate_sha256: fingerprint.to_vec(),
@@ -1431,12 +1435,14 @@ mod tests {
     fn weighted_origin_selection_skips_cooling_and_retries_through_outage() {
         let origins = vec![
             OriginRoute {
+                quic: None,
                 address: "127.0.0.1:18092".parse().unwrap(),
                 host: "one.test".into(),
                 tls_name: String::new(),
                 weight: 1,
             },
             OriginRoute {
+                quic: None,
                 address: "127.0.0.1:18093".parse().unwrap(),
                 host: "two.test".into(),
                 tls_name: String::new(),

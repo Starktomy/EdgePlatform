@@ -138,3 +138,17 @@ async def waf(cert, host, port):
             assert reply[0] == 403, reply[0]
         assert (await client.request('/echo', headers=fields, data=payload + b' '))[0] == 413
     print('OK  HTTP/3 shares IP rate limits, CRS response inspection and bounded JSON body checks')
+
+
+async def upstream(cert, port):
+    async with session(cert, 'a.test', port) as client:
+        for state in (b'MISS', b'HIT'):
+            code, body, headers = await client.request('/large')
+            assert code == 200 and body == bytes(range(256)) * 2048 and headers[b'x-edge-cache'] == state
+        data = bytes(range(256)) * 600
+        for length in (True, False):
+            reply = await client.request('/echo', data=data, length=length)
+            assert reply[:2] == (200, data), (reply[0], len(reply[1]))
+        replies = await asyncio.gather(*(client.request(f'/h3/{i}') for i in range(8)))
+        for i, (status, body, _) in enumerate(replies):
+            assert (status, body) == (200, f'quic/h3/{i}'.encode())
