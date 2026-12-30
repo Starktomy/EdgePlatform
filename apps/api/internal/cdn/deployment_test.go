@@ -343,9 +343,11 @@ func TestPublishReleaseSnapshotsAndStatus(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	f.exec(`INSERT INTO machine_worker_health(machine_id,module,reachable,ready,build_id,features,reason_code,last_probe_at)
- VALUES(UNHEX(?),3,TRUE,TRUE,'cdn','["cdn_https_v1"]','',UTC_TIMESTAMP(6))
- ON DUPLICATE KEY UPDATE reachable=VALUES(reachable),features=VALUES(features)`, machine)
+	_, err = f.svc.PublishRelease(f.ctx, f.staff, machine, "release-multi-unknown", ReleaseInput{Listen: "127.0.0.1:443", ExpiresInSeconds: 300})
+	requireRule(t, err, "origin_http3_unsupported")
+	f.exec(`INSERT INTO machine_worker_health(machine_id,module,reachable,ready,build_id,features,reason_code,last_probe_unix_ms,updated_at)
+ VALUES(UNHEX(?),3,TRUE,TRUE,'cdn','["cdn_https_v1"]','',?,UTC_TIMESTAMP(6))
+ ON DUPLICATE KEY UPDATE reachable=VALUES(reachable),features=VALUES(features)`, machine, time.Now().UnixMilli())
 	_, err = f.svc.PublishRelease(f.ctx, f.staff, machine, "release-multi-old", ReleaseInput{Listen: "127.0.0.1:443", ExpiresInSeconds: 300})
 	requireRule(t, err, "origin_http3_unsupported")
 	f.exec(`UPDATE machine_worker_health SET features='["cdn_https_v1","origin_http3"]' WHERE machine_id=UNHEX(?) AND module=3`, machine)

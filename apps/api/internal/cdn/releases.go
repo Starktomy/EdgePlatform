@@ -353,15 +353,13 @@ func (s *Service) compileSiteForMachineTx(ctx context.Context, tx *sql.Tx, machi
 	if hasH3 {
 		var reachable bool
 		var rawFeatures sql.NullString
-		err := tx.QueryRowContext(ctx, `SELECT reachable,features FROM machine_worker_health WHERE machine_id=? AND module=3`, machine).Scan(&reachable, &rawFeatures)
-		if err == nil {
-			var features []string
-			supported := reachable && rawFeatures.Valid && json.Unmarshal([]byte(rawFeatures.String), &features) == nil && slices.Contains(features, "origin_http3")
-			if !supported {
-				return nil, ruleError("origin_http3_unsupported", "目标节点 CDN 组件尚未支持 HTTP/3 回源", ErrConflict)
-			}
-		} else if !errors.Is(err, sql.ErrNoRows) {
+		err := tx.QueryRowContext(ctx, `SELECT reachable,features FROM machine_worker_health WHERE machine_id=? AND module=3`, mustBytes16(machine)).Scan(&reachable, &rawFeatures)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
+		}
+		var features []string
+		if !reachable || !rawFeatures.Valid || json.Unmarshal([]byte(rawFeatures.String), &features) != nil || !slices.Contains(features, "origin_http3") {
+			return nil, ruleError("origin_http3_unsupported", "目标节点 CDN 组件尚未支持 HTTP/3 回源", ErrConflict)
 		}
 	}
 	artifactSite.Origins = origins
