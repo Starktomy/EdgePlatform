@@ -50,10 +50,14 @@ func (s *Service) issue(ctx context.Context, purpose, email string, identityID [
 		return LoginResult{}, err
 	}
 	code := fmt.Sprintf("%06d", num.Int64())
-	expires := time.Now().UTC().Add(challengeTTL)
+	ttlSeconds := int64(challengeTTL.Seconds())
 	_, err = s.db.ExecContext(ctx, `INSERT INTO auth_challenges(id,identity_id,purpose,destination_digest,proof_digest,attempts,expires_at)
- VALUES(?,?,?,?,?,0,?)`, id, identityID, purpose, s.mac("destination", email), s.proof(purpose, email, idText, code, epoch), expires)
+ VALUES(?,?,?,?,?,0,UTC_TIMESTAMP(6)+INTERVAL ? SECOND)`, id, identityID, purpose, s.mac("destination", email), s.proof(purpose, email, idText, code, epoch), ttlSeconds)
 	if err != nil {
+		return LoginResult{}, err
+	}
+	var expires time.Time
+	if err = s.db.QueryRowContext(ctx, `SELECT expires_at FROM auth_challenges WHERE id=?`, id).Scan(&expires); err != nil {
 		return LoginResult{}, err
 	}
 	// Factor changes are bound to the initiating session in the database.

@@ -327,11 +327,11 @@ func (s *Service) AddMember(ctx context.Context, actor, org, key, email, role st
 	return user, nil
 }
 
-func ownerCountTx(ctx context.Context, tx *sql.Tx, org string) (int, error) {
-	var count int
-	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM memberships m JOIN identities i ON i.id=m.user_id AND i.audience=m.audience
- WHERE m.org_id=UNHEX(?) AND m.role_key='owner' AND i.state='active'`, org).Scan(&count)
-	return count, err
+func otherActiveOwnerExistsTx(ctx context.Context, tx *sql.Tx, org, excludeMember string) (bool, error) {
+	var exists bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM memberships m JOIN identities i ON i.id=m.user_id AND i.audience=m.audience
+ WHERE m.org_id=UNHEX(?) AND m.user_id<>UNHEX(?) AND m.role_key='owner' AND i.state='active')`, org, excludeMember).Scan(&exists)
+	return exists, err
 }
 
 func (s *Service) SetMemberRole(ctx context.Context, actor, org, key, member, role string) (string, error) {
@@ -367,11 +367,11 @@ func (s *Service) SetMemberRole(ctx context.Context, actor, org, key, member, ro
 		}
 	}
 	if previous == "owner" && role != "owner" {
-		count, countErr := ownerCountTx(ctx, tx, org)
-		if countErr != nil {
-			return "", countErr
+		ok, ownerErr := otherActiveOwnerExistsTx(ctx, tx, org, member)
+		if ownerErr != nil {
+			return "", ownerErr
 		}
-		if count <= 1 {
+		if !ok {
 			return "", ErrConflict
 		}
 	}
@@ -422,11 +422,11 @@ func (s *Service) RemoveMember(ctx context.Context, actor, org, key, member stri
 		if err = requireOwner(ctx, tx, actor, org); err != nil {
 			return "", err
 		}
-		count, countErr := ownerCountTx(ctx, tx, org)
-		if countErr != nil {
-			return "", countErr
+		ok, ownerErr := otherActiveOwnerExistsTx(ctx, tx, org, member)
+		if ownerErr != nil {
+			return "", ownerErr
 		}
-		if count <= 1 {
+		if !ok {
 			return "", ErrConflict
 		}
 	}

@@ -74,6 +74,10 @@ func (s *Service) RecoverPassword(ctx context.Context, challengeID, code, passwo
 	if !validPassword(password) {
 		return ErrInvalid
 	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), passwordCost)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -83,7 +87,7 @@ func (s *Service) RecoverPassword(ctx context.Context, challengeID, code, passwo
 	if err != nil {
 		return err
 	}
-	return s.replacePassword(ctx, tx, user, password, nil)
+	return s.replacePassword(ctx, tx, user, hash, nil)
 }
 
 func (s *Service) ChangePassword(ctx context.Context, token, oldPassword, newPassword string) error {
@@ -94,17 +98,21 @@ func (s *Service) ChangePassword(ctx context.Context, token, oldPassword, newPas
 	if err != nil {
 		return err
 	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), passwordCost)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	return s.replacePassword(ctx, tx, session.verified, newPassword, session.digest)
+	return s.replacePassword(ctx, tx, session.verified, hash, session.digest)
 }
 
 // Bind password replacement, epoch invalidation, session revocation and
 // notification to one commit. The new epoch invalidates every older proof.
-func (s *Service) replacePassword(ctx context.Context, tx *sql.Tx, user verified, password string, session []byte) error {
+func (s *Service) replacePassword(ctx context.Context, tx *sql.Tx, user verified, hash, session []byte) error {
 	if len(s.key) < 32 || s.send == nil {
 		return errConfig
 	}
@@ -121,10 +129,6 @@ func (s *Service) replacePassword(ctx context.Context, tx *sql.Tx, user verified
 		if _, err = lockSession(ctx, tx, user, session); err != nil {
 			return err
 		}
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), passwordCost)
-	if err != nil {
-		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE identities SET password_hash=?,auth_epoch=auth_epoch+1
  WHERE id=? AND audience='customer' AND auth_epoch=? AND state='active'`, hash, user.id, user.epoch); err != nil {

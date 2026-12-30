@@ -67,13 +67,14 @@ func (s *Service) startSession(ctx context.Context, tx *sql.Tx, audience string,
 	if audience == staff {
 		lifetime = 8 * time.Hour
 	}
+	ttlSeconds := int64(lifetime.Seconds())
 	token := base64.RawURLEncoding.EncodeToString(randomBytes(32))
 	digest := sha256.Sum256([]byte(token))
-	expires := time.Now().UTC().Add(lifetime)
+	sessionID := randomBytes(16)
 	// Re-check both identity state and revocation generation after bcrypt or MFA.
 	result, err := tx.ExecContext(ctx, `INSERT INTO login_sessions(id,identity_id,audience,token_digest,auth_epoch,last_seen_at,expires_at)
- SELECT ?,id,audience,?,auth_epoch,UTC_TIMESTAMP(6),? FROM identities
- WHERE id=? AND audience=? AND auth_epoch=? AND state='active'`, randomBytes(16), digest[:], expires, user.id, audience, user.epoch)
+ SELECT ?,id,audience,?,auth_epoch,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)+INTERVAL ? SECOND FROM identities
+ WHERE id=? AND audience=? AND auth_epoch=? AND state='active'`, sessionID, digest[:], ttlSeconds, user.id, audience, user.epoch)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -83,6 +84,10 @@ func (s *Service) startSession(ctx context.Context, tx *sql.Tx, audience string,
 	}
 	if n != 1 {
 		return LoginResult{}, ErrDenied
+	}
+	var expires time.Time
+	if err = tx.QueryRowContext(ctx, `SELECT expires_at FROM login_sessions WHERE id=?`, sessionID).Scan(&expires); err != nil {
+		return LoginResult{}, err
 	}
 	if err = tx.Commit(); err != nil {
 		return LoginResult{}, err

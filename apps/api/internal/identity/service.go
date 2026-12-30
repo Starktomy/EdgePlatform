@@ -105,13 +105,9 @@ func (s *Service) csrf(audience, token string) string {
 	return base64.RawURLEncoding.EncodeToString(s.mac("csrf", audience, token))
 }
 
-func insertIdentity(ctx context.Context, tx *sql.Tx, audience, email, password string) ([]byte, error) {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), passwordCost)
-	if err != nil {
-		return nil, err
-	}
+func insertIdentity(ctx context.Context, tx *sql.Tx, audience, email string, hash []byte) ([]byte, error) {
 	id := randomBytes(16)
-	_, err = tx.ExecContext(ctx, `INSERT INTO identities(id,audience,email_key,password_hash,auth_epoch,state,created_at)
+	_, err := tx.ExecContext(ctx, `INSERT INTO identities(id,audience,email_key,password_hash,auth_epoch,state,created_at)
  VALUES(?,?,?,?,1,'active',UTC_TIMESTAMP(6))`, id, audience, email, hash)
 	var duplicate *mysql.MySQLError
 	if errors.As(err, &duplicate) && duplicate.Number == 1062 {
@@ -177,12 +173,16 @@ func (s *Service) createStaff(ctx context.Context, email, password, role string)
 	if err != nil {
 		return err
 	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), passwordCost)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	id, err := insertIdentity(ctx, tx, staff, normalized, password)
+	id, err := insertIdentity(ctx, tx, staff, normalized, hash)
 	if err != nil {
 		return err
 	}
@@ -199,6 +199,10 @@ func (s *Service) Register(ctx context.Context, email, password, challengeID, co
 	if err != nil || !validPassword(password) {
 		return "", ErrInvalid
 	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), passwordCost)
+	if err != nil {
+		return "", err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -207,7 +211,7 @@ func (s *Service) Register(ctx context.Context, email, password, challengeID, co
 	if _, err = s.consume(ctx, tx, registration, email, challengeID, code); err != nil {
 		return "", err
 	}
-	id, err := insertIdentity(ctx, tx, customer, email, password)
+	id, err := insertIdentity(ctx, tx, customer, email, hash)
 	if err != nil {
 		if errors.Is(err, ErrConflict) {
 			// Consuming a valid proof is final even when another request has just registered.

@@ -164,6 +164,9 @@ func authorizeProject(ctx context.Context, tx *sql.Tx, actor, project string, wr
 	if write && !a.canWrite() {
 		return access{}, ErrDenied
 	}
+	if !write && !a.canRead() {
+		return access{}, ErrDenied
+	}
 	return a, nil
 }
 

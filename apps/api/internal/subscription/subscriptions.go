@@ -268,7 +268,6 @@ func (s *Service) RotateSubscription(ctx context.Context, actor, project, key, i
 	if err != nil {
 		return Issued{}, err
 	}
-	_ = until
 	digest := sha256.Sum256([]byte("subscription.rotate|" + id + "|" + strconv.FormatBool(rotateIdentity)))
 	found, _, err := idempotency(ctx, tx, actor, project, "subscription.rotate", key, digest)
 	if err != nil {
@@ -309,6 +308,8 @@ func (s *Service) RotateSubscription(ctx context.Context, actor, project, key, i
 	if !tokenActive {
 		return Issued{}, ErrExpired
 	}
+	credUntilMs = min(credUntilMs, until)
+	tokenExpiryMs = min(tokenExpiryMs, until)
 	if _, err := tx.ExecContext(ctx, `UPDATE subscription_tokens SET revoked_at=UTC_TIMESTAMP(6)
  WHERE principal_id=UNHEX(?) AND revoked_at IS NULL`, id); err != nil {
 		return Issued{}, err
