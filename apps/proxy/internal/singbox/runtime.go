@@ -130,7 +130,7 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]b
 			static[u.Key] = activeUser{user: u}
 		}
 	}
-	directOutbound := map[string]any{"type": "direct", "tag": "direct"}
+	directOutbound := map[string]any{"type": directType, "tag": "direct"}
 	bind4, bind6 := cfg.EgressBind, cfg.EgressBind6
 	if bind4.Is6() && !bind6.IsValid() {
 		bind6, bind4 = bind4, netip.Addr{}
@@ -226,7 +226,9 @@ func New(cfg *Config, target netip.AddrPort, now time.Time) (*Runtime, error) {
 		return nil, ErrInvalid
 	}
 	quotaLimits(cfg, r.grants, true)
-	r.schedule(time.Now())
+	r.mu.Lock()
+	r.refreshLocked(time.Now())
+	r.mu.Unlock()
 	return r, nil
 }
 
@@ -441,8 +443,8 @@ func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Ch
 		desired := activeUsers(cfg, now)
 		if r.tracker != nil {
 			r.tracker.SetAliases(userAliases(cfg))
-			r.tracker.setActiveUsers(desired)
 			r.tracker.SetQuotaLimits(quotaLimits(cfg, r.grants, true))
+			r.tracker.setActiveUsers(desired)
 		}
 		if err := r.updateUsersLocked(desired); err != nil {
 			// A partially updated inbound set cannot serve as the old revision.

@@ -121,7 +121,7 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 			return authRejected
 		}
 		a := cfg.users[user]
-		if a == nil || len(pass) == 0 || len(pass) > 72 || !a.valid(time.Now()) {
+		if a == nil || len(pass) == 0 || len(pass) > 72 || !a.valid(time.Now()) || (a.quota != nil && a.quota.Remaining() == 0) {
 			select {
 			case w.hashing <- struct{}{}:
 				_ = bcrypt.CompareHashAndPassword(dummyBcryptHash, []byte(pass))
@@ -311,6 +311,7 @@ func relayTunnel(c *connection, reader io.Reader, upWriter, downWriter io.Writer
 		}
 	}()
 	_, _ = io.Copy(observe(downWriter), up)
+	c.cancel()
 	_ = c.client.Close()
 	_ = up.Close()
 	<-done

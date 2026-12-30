@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
+	M "github.com/sagernet/sing/common/metadata"
 )
 
 func TestTrojanClientTransitionsOnOneListener(t *testing.T) {
@@ -113,5 +114,84 @@ func TestImmutableInboundUserTransitions(t *testing.T) {
 				t.Errorf("runtime stopped despite %d valid user(s) for this protocol", len(cfg.ActiveUsers(when)))
 			}
 		})
+	}
+}
+
+func TestLoopbackRejectedUserNeverDialsOrigin(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	accepted := make(chan struct{}, 1)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+			select {
+			case accepted <- struct{}{}:
+			default:
+			}
+		}
+	}()
+
+	cert, key, _ := makeCert(t, t.TempDir())
+	cfg := tcpServerConfig(t, "trojan", freePort(t), cert, key)
+	cfg.PublicEgress = false
+	cfg.Users[0].Until = time.Now().Add(time.Minute)
+	target := ln.Addr().(*net.TCPAddr).AddrPort()
+	r, err := New(cfg, target, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	// Expire user 0 after startup, then route a connection through the loopback outbound.
+	r.mu.Lock()
+	r.refreshLocked(cfg.Users[0].Until.Add(time.Second))
+	r.mu.Unlock()
+
+	raw, peer := net.Pipe()
+	defer raw.Close()
+	defer peer.Close()
+	out, ok := r.box.Outbound().Outbound("direct")
+	if !ok {
+		t.Fatal("missing direct outbound")
+	}
+	handler, ok := out.(adapter.ConnectionHandler)
+	if !ok {
+		t.Fatal("direct outbound does not implement ConnectionHandler")
+	}
+	routed := r.tracker.RoutedConnection(t.Context(), raw, adapter.InboundContext{
+		Inbound: cfg.Inbounds[0].Tag, User: cfg.Users[0].Key,
+	}, nil, nil)
+	closed := make(chan struct{})
+	handler.NewConnection(t.Context(), routed, adapter.InboundContext{
+		Destination: M.SocksaddrFromNet(ln.Addr()),
+	}, func(error) { close(closed) })
+	<-closed
+	select {
+	case <-accepted:
+		t.Fatal("rejected user dialed loopback origin")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestNewEnforcesBoundaryCrossedDuringStartup(t *testing.T) {
+	cert, key, _ := makeCert(t, t.TempDir())
+	cfg := tcpServerConfig(t, "trojan", freePort(t), cert, key)
+	start := time.Now().Add(-time.Second)
+	cfg.Until = start.Add(50 * time.Millisecond)
+	cfg.Users[0].Until = cfg.Until
+	r, err := New(cfg, netip.MustParseAddrPort("127.0.0.1:9119"), start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if r.Active(time.Now()) {
+		t.Fatal("runtime remained active after cfg.Until elapsed before/during startup")
 	}
 }

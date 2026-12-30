@@ -9,27 +9,85 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/log"
+	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-box/protocol/direct"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/service"
 )
 
-const publicType = "edge-public"
+const (
+	publicType = "edge-public"
+	directType = "edge-direct"
+)
 
 // All public sockets go through the same DNS, destination and source-family
 // checks as HTTP and SOCKS. A missing family must never use the host default.
 type publicOutbound struct {
 	outbound.Adapter
 	sources egress.Sources
+	manager adapter.ConnectionManager
+}
+
+type loopbackOutbound struct {
+	*direct.Outbound
+	manager adapter.ConnectionManager
 }
 
 func registerPublic(registry *outbound.Registry, sources egress.Sources) {
-	outbound.Register(registry, publicType, func(_ context.Context, _ adapter.Router, _ log.ContextLogger, tag string, _ struct{}) (adapter.Outbound, error) {
+	outbound.Register(registry, publicType, func(ctx context.Context, _ adapter.Router, _ log.ContextLogger, tag string, _ struct{}) (adapter.Outbound, error) {
 		return &publicOutbound{
 			Adapter: outbound.NewAdapter(publicType, tag, []string{N.NetworkTCP, N.NetworkUDP}, nil),
 			sources: sources,
+			manager: service.FromContext[adapter.ConnectionManager](ctx),
 		}, nil
 	})
+	outbound.Register(registry, directType, func(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.DirectOutboundOptions) (adapter.Outbound, error) {
+		inner, err := direct.NewOutbound(ctx, router, logger, tag, options)
+		if err != nil {
+			return nil, err
+		}
+		d, ok := inner.(*direct.Outbound)
+		if !ok {
+			return nil, egress.ErrDenied
+		}
+		return &loopbackOutbound{
+			Outbound: d,
+			manager:  service.FromContext[adapter.ConnectionManager](ctx),
+		}, nil
+	})
+}
+
+func (o *loopbackOutbound) NewConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
+	if rej, ok := conn.(rejectedConn); ok {
+		N.CloseOnHandshakeFailure(conn, onClose, rej.err)
+		return
+	}
+	manager := o.manager
+	if manager == nil {
+		manager = service.FromContext[adapter.ConnectionManager](ctx)
+	}
+	if manager != nil {
+		manager.NewConnection(ctx, o.Outbound, conn, metadata, onClose)
+		return
+	}
+	N.CloseOnHandshakeFailure(conn, onClose, egress.ErrDenied)
+}
+
+func (o *loopbackOutbound) NewPacketConnection(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
+	if rej, ok := conn.(rejectedPacketConn); ok {
+		N.CloseOnHandshakeFailure(conn, onClose, rej.err)
+		return
+	}
+	manager := o.manager
+	if manager == nil {
+		manager = service.FromContext[adapter.ConnectionManager](ctx)
+	}
+	if manager != nil {
+		manager.NewPacketConnection(ctx, o.Outbound, conn, metadata, onClose)
+		return
+	}
+	N.CloseOnHandshakeFailure(conn, onClose, egress.ErrDenied)
 }
 
 func (o *publicOutbound) NewConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
@@ -37,7 +95,11 @@ func (o *publicOutbound) NewConnection(ctx context.Context, conn net.Conn, metad
 		N.CloseOnHandshakeFailure(conn, onClose, rej.err)
 		return
 	}
-	if manager := service.FromContext[adapter.ConnectionManager](ctx); manager != nil {
+	manager := o.manager
+	if manager == nil {
+		manager = service.FromContext[adapter.ConnectionManager](ctx)
+	}
+	if manager != nil {
 		manager.NewConnection(ctx, o, conn, metadata, onClose)
 		return
 	}
@@ -49,7 +111,11 @@ func (o *publicOutbound) NewPacketConnection(ctx context.Context, conn N.PacketC
 		N.CloseOnHandshakeFailure(conn, onClose, rej.err)
 		return
 	}
-	if manager := service.FromContext[adapter.ConnectionManager](ctx); manager != nil {
+	manager := o.manager
+	if manager == nil {
+		manager = service.FromContext[adapter.ConnectionManager](ctx)
+	}
+	if manager != nil {
 		manager.NewPacketConnection(ctx, o, conn, metadata, onClose)
 		return
 	}

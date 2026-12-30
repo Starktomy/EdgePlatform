@@ -6,6 +6,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"edge.local/platform/apps/proxy/internal/limits"
 )
 
 func TestTunnelIdleClockFollowsEitherDirection(t *testing.T) {
@@ -39,6 +41,32 @@ func TestTunnelIdleClockFollowsEitherDirection(t *testing.T) {
 		case <-done:
 		default:
 			t.Fatal("idle tunnel still open")
+		}
+	})
+}
+
+func TestTunnelDownstreamCloseCancelsRateLimitedUpload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, proxy := net.Pipe()
+		up, origin := net.Pipe()
+		defer client.Close()
+		defer origin.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		limiter := limits.NewRateLimiter(1)
+		_ = limiter.Wait(ctx, 10)
+		c := &connection{client: proxy, upstream: up, ctx: ctx, cancel: cancel}
+		upWriter := countingWriter{writer: up, limiter: limiter, ctx: ctx}
+		done := make(chan struct{})
+		go func() { defer close(done); relayTunnel(c, proxy, upWriter, proxy, time.Minute) }()
+		go func() { _, _ = client.Write([]byte("hello")) }()
+		synctest.Wait()
+		_ = origin.Close()
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("rate-limited upload did not cancel on downstream close")
 		}
 	})
 }

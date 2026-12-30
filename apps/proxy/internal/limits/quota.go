@@ -34,7 +34,7 @@ func (q *Quota) Take(n int) bool {
 }
 
 func (q *Quota) takeLocked(n int) bool {
-	if n < 0 || uint64(n) > q.remaining || q.sealed || q.until > 0 && time.Now().UnixMilli() >= q.until {
+	if n < 0 || q.remaining == 0 || uint64(n) > q.remaining || q.sealed || q.until > 0 && time.Now().UnixMilli() >= q.until {
 		return false
 	}
 	q.remaining -= uint64(n)

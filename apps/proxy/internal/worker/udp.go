@@ -172,11 +172,11 @@ func writeUDPDatagram(c *connection, quota *limits.Quota, remote io.Writer, payl
 		return err
 	}
 	n, err := remote.Write(payload)
-	if n < len(payload) {
+	if err != nil {
 		c.rate.Refund(charge - n)
-		if err == nil {
-			err = io.ErrShortWrite
-		}
+	} else if n < len(payload) {
+		c.rate.Refund(charge - n)
+		err = io.ErrShortWrite
 	}
 	if c.meter != nil {
 		c.meter.addUpload(n)
