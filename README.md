@@ -2,7 +2,7 @@
 
 EdgePlatform 统一管理代理、CDN 和运营网络。客户通过 EdgePortal 购买套餐、管理项目和使用服务。员工通过 EdgeConsole 管理机器、发布配置、处理订单和工单。BGP 与骨干 WireGuard 由授权的网络管理员操作。
 
-**部署入口** · [systemd 一键安装](deploy/README.md#systemd-一键安装) · [EdgeAPI Docker Compose](deploy/docker/edge-api/README.md) · [EdgeNode 安装与升级](deploy/edge-node.README.md) · [安全中心](deploy/security.md) · [开发与测试](docs/development.md)
+**部署入口** · [systemd 一键安装](deploy/README.md#systemd-一键安装) · [EdgeAPI Docker Compose](deploy/docker/edge-api/README.md) · [Alpine OpenRC](deploy/edge-node.README.md#alpine-linux-and-openrc) · [EdgeNode 安装与升级](deploy/edge-node.README.md) · [安全中心](deploy/security.md) · [开发与测试](docs/development.md)
 
 **上线前检查** · [安全审查、验证范围和升级清单](docs/security-review-2026-12-29.md)。当前版本要求数据库迁移 `023`。CDN 仅接受符合地址策略的固定公网源站，升级前请核对节点许可表及历史站点配置。
 
@@ -49,23 +49,27 @@ flowchart TB
 
 ## 获取发布包
 
-发布工作流面向 Linux `amd64` 和 `arm64`。选择同一版本、与主机架构匹配的文件。EdgeAPI 包包含两个网站、数据库基线、配置模板、密钥脚本、systemd 单元和 Compose 文件。EdgeNode 包包含控制进程、三个工作进程、按模块选择的 systemd 单元和升级脚本。BIRD 2 由路由主机的软件包管理器安装。
+发布工作流面向 Linux `amd64` 和 `arm64`。选择同一版本、与主机架构匹配的文件。EdgeAPI 包包含两个网站、数据库基线、配置模板、密钥脚本、服务定义和 Compose 文件。EdgeNode 按发行版区分安装包，每个包包含控制进程、三个工作进程、对应的服务定义和升级脚本。BIRD 2 由路由主机的软件包管理器安装。
 
 | 用途 | 交付物 |
 | --- | --- |
-| 控制面 systemd | `edge-api-linux-<arch>.tar.gz` |
-| 控制面 Docker | `ghcr.io/starktomy/edgeplatform/edge-api:<tag>` |
-| 节点 systemd | `edge-node-linux-<arch>.tar.gz` |
+| 控制面 systemd 或 OpenRC | `edge-api-linux-<arch>.tar.gz` |
+| 控制面 Docker，基于 Alpine | `ghcr.io/starktomy/edgeplatform/edge-api:<tag>` |
+| 节点 systemd，glibc | `edge-node-linux-<arch>.tar.gz` |
+| 节点 OpenRC，Alpine musl | `edge-node-alpine-<arch>.tar.gz` |
 | 文件完整性 | Release 的 `SHA256SUMS` 和各包内部的清单 |
 
-以下示例在空目录中使用 GitHub CLI 下载控制面包。将 `VERSION` 替换为实际版本，`ARCH` 对应 `x86_64` 或 `aarch64`。在节点主机将 `COMPONENT` 换为 `node`。安装前对照可信的发布记录核对摘要。
+Alpine 节点使用独立的 OpenRC 服务。EdgeAPI 容器自带 Alpine 用户空间，宿主机可使用其他支持 Docker 的 Linux 发行版。[BuyVM 节点与 EdgeAPI 容器验收记录](docs/live-alpine-2026-12-30.md)
+
+以下示例在空目录中使用 GitHub CLI 下载控制面包。将 `VERSION` 替换为实际版本，`ARCH` 对应 `x86_64` 或 `aarch64`。在节点主机将 `COMPONENT` 换为 `node`。Alpine 节点还需将 `TARGET` 改为 `alpine`，并先安装 [GNU 工具及 OpenRC 依赖](deploy/edge-node.README.md#alpine-linux-and-openrc)。安装前对照可信的发布记录核对摘要。
 
 ```bash
 set -eu
 VERSION=vX.Y.Z
 ARCH=amd64
 COMPONENT=api
-ARCHIVE="edge-$COMPONENT-linux-$ARCH.tar.gz"
+TARGET=linux
+ARCHIVE="edge-$COMPONENT-$TARGET-$ARCH.tar.gz"
 gh release download "$VERSION" --repo Starktomy/EdgePlatform --pattern "$ARCHIVE" --pattern SHA256SUMS
 EDGE_RELEASE_SHA256=$(awk -v file="$ARCHIVE" '$2 == file {print $1}' SHA256SUMS)
 export EDGE_RELEASE_SHA256
@@ -131,13 +135,13 @@ runuser -u edge-api -- /opt/edge-api/current/edge-api ready --config /etc/edge-a
 
 机器管理员在员工站创建 Machine，签发一次性注册令牌。每台机器只注册一次。节点持久化机器证书、状态和待确认回执，默认目录为 `/var/lib/edge-node`。注册后删除本地令牌。按主机职责准备环境文件，安装器只启用选定模块。[节点注册、模块参数和安装](deploy/edge-node.README.md)
 
-全新节点使用已校验的 **EdgeNode 包和对应摘要**。将设备 CA 公共证书及一次性令牌放到 `/root/edge-enroll`。下例安装独立控制进程。多副本用逗号分隔控制地址，路由节点增加 `--modules router --router-id 192.0.2.10`，请替换为本机的 Router ID。详见[节点一键安装](deploy/edge-node.README.md#automated-systemd-setup)。
+全新节点使用已校验的 **EdgeNode 包和对应摘要**。将设备 CA 公共证书及一次性令牌放到 `/root/edge-enroll`。下例安装独立控制进程。多副本用逗号分隔控制地址，路由节点增加 `--modules router --router-id 192.0.2.10`，请替换为本机的 Router ID。以下示例使用 [systemd](deploy/edge-node.README.md#automated-systemd-setup)。[Alpine 节点](deploy/edge-node.README.md#alpine-linux-and-openrc)将入口替换为 `package/setup-openrc.py`，参数相同。
 
 ```bash
 package/setup-systemd.py node "$ARCHIVE" "$VERSION" /root/edge-enroll --endpoints control.example.net:7443
 ```
 
-| 节点职责 | systemd 常驻服务 | 用户态进程数 |
+| 节点职责 | 独立常驻服务 | 业务进程数 |
 | --- | --- | ---: |
 | 设备管理 | `edge-node` | 1 |
 | 代理 | `edge-node`、`edge-proxy` | 2 |
@@ -145,11 +149,16 @@ package/setup-systemd.py node "$ARCHIVE" "$VERSION" /root/edge-enroll --endpoint
 | 路由 | `edge-node`、`edge-router`、`edge-bird` | 3 |
 | 路由、代理和 CDN | 上述全部服务 | 5 |
 
-**EdgeNode 统一管理配置和回执，systemd 独立管理进程。** 修改控制连接或重启控制进程时，只操作 `edge-node.service`。路由节点可在操作前后核对会话建立时间、隧道握手与内核下一跳。
+**EdgeNode 统一管理配置和回执，systemd 或 OpenRC 独立管理进程。** 上表只统计业务进程。OpenRC 还为各服务运行监督和日志进程。修改控制连接时只重启 EdgeNode。路由节点可在操作前后核对会话建立时间、隧道握手与内核下一跳。
 
 ```bash
-systemctl restart edge-node.service
-systemctl is-active edge-node.service
+if [ -f /etc/alpine-release ]; then
+  rc-service edge-node restart
+  rc-service edge-node status
+else
+  systemctl restart edge-node.service
+  systemctl is-active edge-node.service
+fi
 birdc -s /run/edge-bird/bird.ctl show protocols
 birdc -s /run/edge-bird/bird.ctl show bfd sessions
 wg show all latest-handshakes
@@ -161,7 +170,7 @@ wg show all latest-handshakes
 
 - **代理**支持订阅和账号密码两类服务。订阅由 sing-box 承载 VLESS、VMess、Trojan、Shadowsocks、Hysteria、Hysteria2、TUIC、Naive、AnyTLS、Mieru。正向代理支持 HTTP、CONNECT 与 SOCKS5，公网出口需显式启用，可用双栈地址和 SOCKS5 UDP。设备数按活跃来源 IP 去重。运营侧可管理线路组和共享出口池，节点本地授权可使用的源地址。[代理运营](apps/console/README.md#代理运营)
 - **CDN**由 Rust/Pingora 处理 HTTPS、HTTP/2、缓存、WAF 和多源站切换。客户可管理站点、发布、回滚、预热与清理。[WAF](apps/cdn/README.md#waf-规则与生效顺序)支持 SQL 注入和 XSS 特征检测、正文与 JSON、组合条件、按 IP 限流、人机验证及地理规则。先绑定模板并以仅记录模式发布，核对安全事件和近 24 小时统计后再启用拦截。运营侧管理节点放置、证书和日志。自动签发和区域调度依赖 DNS 与 CA，DNSPod、Bunny 的真实线路及外部 ACME 仍需现场验收。[CDN 运行手册](apps/cdn/README.md)
-- **安全中心**由超级管理员查看主机事件、WAF 规则命中与误报、24 小时趋势及各节点回执，可发布和撤销限时拒绝与自动处置豁免。OWASP CRS 4.25.3 在 Rust CDN 内按站点启用。主机日志采集、nftables 和 XDP 需在本机配置。启用前核对[运行边界和验收方法](deploy/security.md)。
+- **安全中心**由超级管理员查看主机事件、WAF 规则命中与误报、24 小时趋势及各节点回执，可发布和撤销限时拒绝与自动处置豁免。OWASP CRS 4.25.3 在 Rust CDN 内按站点启用。Alpine 节点支持业务层 WAF 和拒绝名单。主机日志采集、nftables 和 XDP 自动执行依赖 systemd 主机执行单元，需在本机配置。启用前核对[运行边界和验收方法](deploy/security.md)。
 - **运营网络**由 `network` 角色管理前缀、邻居和骨干链路。默认由一人提交、另外两人审批。超级管理员可直接发布，也可在[网络变更审批](apps/console/README.md#网络变更审批)中切换全平台审批要求。`edge-router` 校验计划，协调 BIRD 和内核 WireGuard。只有已发布且启用 BGP 的骨干链路启用 WireGuard。BGP 支持 RPKI、BFD、ECMP 及全表、筛选、默认路由和空 FIB 策略。[BuyVM 与 DartNode 联合验收](docs/live-routing-2026-12-29.md)
 - **商业运营**包括组织与项目权限、账号找回、MFA、套餐、下单、合同、续费、退款、工单、公告、知识库与站内信。订单履约后仍需检查节点发布和回执。启用真实扣款前，需完成商户环境的支付方式授权、追加验证和异常对账。[全流程验收记录](docs/review-2026-12-29.md)
 

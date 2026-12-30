@@ -174,6 +174,7 @@ CHROME_PATH=/path/to/chromium make browser
 | `make restore-smoke` | 跨库导入、吊销与注销保留、原设备完成排队任务 | `replica-smoke` 环境和 mariadb-dump |
 | `make api-bundle-smoke` | 构建、解压、校验清单和模板，启动包内两套服务 | `replica-smoke` 环境、Python 3.11.4+ 和 sha256sum |
 | `make node-bundle-smoke` | 构建独立 EdgeNode 包，校验清单、权限、安装升级脚本和 systemd 单元 | Go、Python 3.11.4+、systemd-analyze、CDN 构建依赖 |
+| `make alpine-node-smoke` | 构建 musl 节点包，在无外网的 OpenRC 容器中验证注册、权限、独立重启与失败回滚 | Linux、Docker、Go、Python、readelf，使用原生 amd64 或 arm64 |
 | `make systemd-setup-smoke` | 用两个实际发布包、临时 MariaDB 和模拟的 systemctl 验证单机、双副本、权限、员工 MFA、节点注册和跨副本审批开关 | Linux root、可创建挂载、PID 和网络命名空间，Python 3.11.4+、本机完整 MariaDB 环境及两包构建依赖 |
 | `make release-scripts-smoke` | 执行包内安装和升级脚本，模拟 systemd 和就绪响应，检查目录权限与失败回退 | 两站构建环境、Bash、GNU coreutils、flock、iproute2 |
 | `make backup-smoke` | 验证增量迁移、私有逻辑备份、SHA-256 清单和空库恢复 | 隔离 MariaDB、`TEST_DB_SOCKET`、mariadb 客户端 |
@@ -199,11 +200,13 @@ docker build -f deploy/docker/edge-api/Dockerfile -t ghcr.io/starktomy/edgeplatf
 EDGE_VERSION=local EDGE_WEB_BIND=127.0.0.1 docker compose -f deploy/docker/edge-api/compose.yaml config --quiet
 ```
 
-本地包使用构建机的 glibc。GitHub Actions 在两种原生架构上使用 Debian 12 构建节点包，避免 CDN 引用目标主机缺少的新版 glibc 符号。仓库根目录的 `dist` 是本机输出目录。
+`make node-bundle` 的 CDN 使用构建机的 glibc。GitHub Actions 在两种原生架构上使用 Debian 12 构建 systemd 节点包。EdgeAPI、EdgeNode、路由及代理使用静态 Go 二进制。EdgeAPI 容器基于 Alpine 3.25，包含 MariaDB 客户端和转储工具。
+
+`make alpine-node-bundle` 使用固定摘要的 Rust Alpine 镜像构建 musl 版 CDN，链接系统 OpenSSL 3。打包前校验目标 CPU 和 ELF 加载器。输出为 `dist/edge-node-alpine-<arch>.tar.gz`。运行 `make alpine-node-smoke` 会额外在仅有回环的 Alpine 3.25 容器中启动 OpenRC、独立 BIRD 2 和全部工作进程。测试使用独立的 mTLS 控制端和临时注册令牌。容器需要挂载命名空间、网络管理和检查子进程状态的权限，在隔离的构建机上执行。
 
 ## GitHub Actions 与发版
 
-[CI 工作流](../.github/workflows/ci.yml)检查契约、Go、Rust 和两个网站，构建两种架构的包。在对应架构的 Ubuntu runner 上校验归档、systemd 单元、安装、回退和 EdgeAPI 镜像。主分支推送和拉取请求触发检查，主分支的纯文档及 Issue 模板变更按工作流里的路径规则跳过。
+[CI 工作流](../.github/workflows/ci.yml)检查契约、Go、Rust 和两个网站，构建两种架构的包。在对应架构的 Ubuntu runner 上校验归档、systemd 和 OpenRC 服务、安装、回退和 EdgeAPI 镜像。主分支推送和拉取请求触发检查，主分支的纯文档及 Issue 模板变更按工作流里的路径规则跳过。
 
 [发布工作流](../.github/workflows/release.yml)在推送 `v` 开头的 Tag 后先验证版本，再复用同一套 CI。正式版本采用 `v1.2.3` 格式，预发布版本可用 `v1.2.3-rc.1`。先确认目标提交、两架构的 CI 结果和数据库迁移兼容性，选取未使用的版本号。以下命令将触发对外发布。
 
@@ -212,7 +215,7 @@ git tag -a "$VERSION" -m "Release $VERSION" "$COMMIT"
 git push origin "refs/tags/$VERSION"
 ```
 
-只有发布任务获得仓库内容与 Packages 写权限。它会核对 Tag 指向、包摘要和镜像架构，暂存四个归档和 `SHA256SUMS`，验证 GHCR 的双架构清单后公开 Release。稳定版本成为 GitHub 最新发行版后更新 `latest`，预发布版使用独立版本标签。首次发布后核对 GHCR 包可见性和目标主机的拉取权限。
+只有发布任务获得仓库内容与 Packages 写权限。它会核对 Tag 指向、包摘要和镜像架构，暂存两份 EdgeAPI 包、两份 systemd 节点包、两份 Alpine 节点包和 `SHA256SUMS`，验证 GHCR 的双架构清单后公开 Release。稳定版本成为 GitHub 最新发行版后更新 `latest`，预发布版使用独立版本标签。首次发布后核对 GHCR 包可见性和目标主机的拉取权限。
 
 ```bash
 gh release view "$VERSION" --json isDraft,isPrerelease,assets
