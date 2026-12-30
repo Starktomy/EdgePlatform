@@ -16,22 +16,28 @@
 
 适用于**全新控制端**。使用 root 执行，准备 rootful Docker、Compose v2、Python 3.11+、Bash、GNU coreutils、OpenSSL 3 和已运行的 MariaDB。下文使用 MariaDB 11.8。默认 Docker 未启用用户命名空间重映射。
 
-使用 amd64 离线包时，先确认 `/opt/edgeplatform` 不存在，再将 ZIP 解压到 `/opt`。不要覆盖已有安装。
+下载 [v1.0.1 发布页](https://github.com/Starktomy/EdgePlatform/releases/tag/v1.0.1) 的 `edge-api-1panel.zip` 和 `SHA256SUMS`。同一个 ZIP 适用于 amd64 和 arm64。它包含安装脚本、编排、配置模板与校验清单。Docker 根据宿主机架构拉取对应的 EdgeAPI 镜像。确认 `/opt/edgeplatform` 不存在后执行以下命令。
 
 ```bash
-unzip EdgePlatform-1Panel-Managed-amd64.zip -d /opt
+(
+  set -eu
+  test ! -e /opt/edgeplatform && test ! -L /opt/edgeplatform || exit 1
+  grep '  edge-api-1panel.zip$' SHA256SUMS | sha256sum --strict -c -
+  unzip edge-api-1panel.zip -d /opt
+  cd /opt/edgeplatform
+  chmod 0700 .
+  sha256sum --strict -c SHA256SUMS
+  docker pull ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1
+)
 cd /opt/edgeplatform
-chmod 0700 .
-sha256sum -c SHA256SUMS
-docker load -i edge-api-1panel-amd64.tar.gz
 ```
 
-编排从本机加载 `edgeplatform-api:local`，不会主动拉取镜像。此版本包含迁移 `026`、后台 SMTP 和节点控制设置。已发布的 `v1.0.0` 镜像缺少这些功能。请让迁移任务和常驻服务使用同一个新镜像。
+如果使用附带镜像的 amd64 离线包，按包内说明校验并执行 `docker load -i edge-api-1panel-amd64.tar.gz`，跳过在线拉取。两个服务使用同一镜像，默认仅在缺少对应标签时拉取。部署时请核对镜像版本，`v1.0.0` 缺少迁移 `026`、后台 SMTP 和节点控制设置。
 
 <details>
-<summary>从当前仓库源码构建并复制文件（amd64 或 arm64，使用离线包可跳过）</summary>
+<summary>从当前仓库源码构建并复制文件（使用发布包可跳过）</summary>
 
-在对应架构的 Linux 主机上准备 Go 1.27.5、Node.js 22.12+、npm、Make 和 Docker BuildKit。在仓库根目录使用 Bash 执行。
+在对应架构的 Linux 主机上准备 Go 1.27.5、Node.js 22.12+、npm、Make 和 Docker BuildKit。从发布页下载 `install-node-alpine.sh` 到仓库根目录，按同版 `SHA256SUMS` 校验脚本，再在该目录使用 Bash 执行。
 
 ```bash
 (
@@ -42,7 +48,10 @@ docker load -i edge-api-1panel-amd64.tar.gz
   docker build -t edgeplatform-api:local -f deploy/docker/edge-api/Dockerfile .
   mkdir -m 0700 /opt/edgeplatform
   cp deploy/docker/1panel/{.env.example,docker-compose.yml,docker-compose.socket.yml,prepare.py,upgrade.py,init-db.sh,staff.sh,README.md} /opt/edgeplatform/
-  cp deploy/{keys.sh,edge-api.single.json,install-node-alpine.sh} /opt/edgeplatform/
+  cp deploy/{keys.sh,edge-api.single.json} /opt/edgeplatform/
+  # 使用已核对发布页 SHA256SUMS 的同版安装脚本
+  cp install-node-alpine.sh /opt/edgeplatform/
+  sed -i 's|^EDGE_API_IMAGE=.*|EDGE_API_IMAGE=edgeplatform-api:local|' /opt/edgeplatform/.env.example
 )
 cd /opt/edgeplatform
 ```
@@ -70,7 +79,7 @@ EDGE_DB_PORT=3306
 EDGE_DB_NAME=edgeplatform
 EDGE_DB_USER=edge_service
 EDGE_DB_MIGRATOR_USER=edge_migrator
-EDGE_API_IMAGE=edgeplatform-api:local
+EDGE_API_IMAGE=ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1
 ```
 
 - `EDGE_DB_NETWORK` 填 MariaDB 所在的已有 Docker 网络。脚本读取该网络的 IPv4 网关作为本机反代的可信来源。请勿信任整个容器网段。
@@ -151,7 +160,7 @@ sh /root/install-node-alpine.sh --modules router,proxy,cdn --router-id "${NODE_I
   --cdn-listen "$NODE_IP:443" --allow-origin "${ORIGIN_IP:?}:443" --http3
 ```
 
-使用持久化 Alpine、OpenRC 和可用的 main、community 软件源，需要 Python 3.12+ 与挂载命名空间。脚本会选择 amd64 或 arm64 安装包、校验内置 SHA-256，安装依赖并启动所选服务。无人值守可将令牌预先放到 `/root/edge-enroll/enrollment.token`，目录由 root 持有且权限 0700，文件 0600。成功注册后安装器移除该文件。若注册响应丢失，保留原始输入与节点状态重试。若已注册后启动失败，按[节点恢复与升级说明](https://github.com/Starktomy/EdgePlatform/blob/v1.0.0/deploy/edge-node.README.md)恢复，勿重复注册。
+使用持久化 Alpine、OpenRC 和可用的 main、community 软件源，需要 Python 3.12+ 与挂载命名空间。脚本会选择 amd64 或 arm64 安装包、校验内置 SHA-256，安装依赖并启动所选服务。无人值守可将令牌预先放到 `/root/edge-enroll/enrollment.token`，目录由 root 持有且权限 0700，文件 0600。成功注册后安装器移除该文件。若注册响应丢失，保留原始输入与节点状态重试。若已注册后启动失败，按[节点恢复与升级说明](https://github.com/Starktomy/EdgePlatform/blob/v1.0.1/deploy/edge-node.README.md)恢复，勿重复注册。
 
 节点包包含 `edge-node`、`edge-router`、`edge-proxy` 和 `edge-cdn` 四个可执行文件。路由节点另外安装 Alpine `bird2`，`edge-bird` 是运行系统 BIRD 2 的 OpenRC 服务名。新装不自动宣告前缀，不改动 SSH、防火墙或 XDP。检查 `rc-status default`，在员工站确认在线并发起链路探测。开通业务前仍需在控制台发布相应配置。
 
@@ -169,20 +178,33 @@ sh /root/install-node-alpine.sh --modules router,proxy,cdn --router-id "${NODE_I
 
 沿用原镜像、`.env` 和 `state/`，无需执行 `prepare.py` 或 `upgrade.py`。如需保留旧端口，可继续使用原编排和反代配置。
 
+### 已在后台管理控制域名，升级到 v1.0.1
+
+先备份数据库、安装目录和旧镜像。校验新版 `edge-api-1panel.zip` 后解压至临时目录。将新包内的 `install-node-alpine.sh` 安装到现有目录，保留 `state/` 内的其他文件。后台下载脚本会在服务启动时加载。
+
+```bash
+# 在解压出的 edgeplatform 目录内执行
+docker pull ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1
+install -m 0640 -o root -g 10001 install-node-alpine.sh /opt/edgeplatform/state/api/install-node-alpine.sh
+```
+
+在已有 `.env` 设置 `EDGE_API_IMAGE=ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1`，按上一节调整端口并重新部署。检查就绪状态，重新下载节点脚本核对版本。无需运行初始化或域名迁移脚本。
+
 ### 仍用环境变量配置域名
 
 以下仅适用于使用三项域名变量、已完成数据库迁移 `026` 的 1Panel 单机 HTTP 安装。先备份数据库、安装目录和旧镜像。在 1Panel 中停止旧的 EdgeAPI 编排，保留 MariaDB 运行。新安装跳过本节。
 
-先确认原 `.env` 的镜像名是 `edgeplatform-api:local` 或将其改为这个名称。将新包解压到临时目录，先校验，再只替换编排和辅助脚本。保留原来的 `.env` 和 `state/`。不要重跑 `prepare.py` 或 `init-db.sh`。
+将原 `.env` 的 `EDGE_API_IMAGE` 改为 `ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1`。校验发布包后只替换编排和辅助脚本。保留原来的数据库设置和 `state/`。不要重跑 `prepare.py` 或 `init-db.sh`。
 
 ```bash
 (
   set -eu
   tmp=$(mktemp -d)
-  unzip -q EdgePlatform-1Panel-Managed-amd64.zip -d "$tmp"
+  grep '  edge-api-1panel.zip$' SHA256SUMS | sha256sum --strict -c -
+  unzip -q edge-api-1panel.zip -d "$tmp"
   cd "$tmp/edgeplatform"
   sha256sum -c SHA256SUMS
-  docker load -i edge-api-1panel-amd64.tar.gz
+  docker pull ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1
   cp docker-compose.yml docker-compose.socket.yml upgrade.py install-node-alpine.sh /opt/edgeplatform/
   cd /opt/edgeplatform
   python3 upgrade.py

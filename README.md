@@ -3,7 +3,7 @@
 **用一个控制面管理 BGP 与 WireGuard 骨干网、CDN 和代理服务。** 每台机器只注册一次，可按需启用多个模块，并按配置版本追踪发布结果和节点回执。
 
 [![CI](https://github.com/Starktomy/EdgePlatform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Starktomy/EdgePlatform/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v1.0.0-1769aa)](https://github.com/Starktomy/EdgePlatform/releases/tag/v1.0.0)
+[![Release](https://img.shields.io/badge/release-v1.0.1-1769aa)](https://github.com/Starktomy/EdgePlatform/releases/tag/v1.0.1)
 [![Go](https://img.shields.io/badge/Go-1.27.5-007d9c)](go.work)
 [![Rust](https://img.shields.io/badge/Rust-1.94.1-a94313)](apps/cdn/Cargo.toml)
 [![Vue](https://img.shields.io/badge/Vue-3-257d5b)](apps/console/package.json)
@@ -69,7 +69,7 @@ flowchart TB
 | 主机 | 交付物 | 运行条件 |
 | --- | --- | --- |
 | EdgeAPI | `edge-api-linux-<arch>.tar.gz` | systemd 或 Alpine OpenRC，持久 MariaDB、两个 HTTPS 网站、设备控制域名、隐式 TLS SMTP 中继 |
-| EdgeAPI 容器 | `ghcr.io/starktomy/edgeplatform/edge-api:v1.0.0` | Docker Compose，外部数据库，挂载配置、密钥和证书。[容器部署](deploy/docker/edge-api/README.md) |
+| EdgeAPI 容器 | `ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1` | Docker Compose，外部数据库，挂载配置、密钥和证书。[容器部署](deploy/docker/edge-api/README.md) |
 | 常规节点 | `edge-node-linux-<arch>.tar.gz` | glibc、systemd，工作进程需要 iproute2 的 `ss` |
 | Alpine 节点 | `edge-node-alpine-<arch>.tar.gz` | 持久化 Alpine、musl、OpenRC、Python 3.12+、挂载命名空间、OpenSSL 3 和 libgcc。[依赖安装命令](deploy/edge-node.README.md#alpine-linux-and-openrc) |
 
@@ -82,17 +82,17 @@ flowchart TB
 
 ## 快速开始
 
-**已有 1Panel、MariaDB 和 OpenResty** 可直接使用[单机编排与安装说明](deploy/docker/1panel/README.md)。主分支的 `docker-compose.yml` 默认通过 Docker 网络连接 MariaDB TCP 3306。安装时无需填写域名，节点控制域名在「平台设置 → 节点控制」中填写。客户站与管理站分别提供 `127.0.0.1:8080` 和 `127.0.0.1:8081` 两个 HTTP 回源地址，公网 HTTPS 由你的 OpenResty 处理。
+**已有 1Panel、MariaDB 和 OpenResty** 可直接使用[单机编排与安装说明](deploy/docker/1panel/README.md)。下载 [v1.0.1 的 1Panel 部署包](https://github.com/Starktomy/EdgePlatform/releases/download/v1.0.1/edge-api-1panel.zip)，使用 `docker-compose.yml` 通过 Docker 网络连接 MariaDB TCP 3306。安装时无需填写域名，节点控制域名在「平台设置 → 节点控制」中填写。客户站与管理站分别提供 `127.0.0.1:8080` 和 `127.0.0.1:8081` 两个 HTTP 回源地址，公网 HTTPS 由你的 OpenResty 处理。
 
 以下用一台全新 systemd 控制机和一台独立节点示范。全程以 root 在每台主机的空目录中执行。已有环境请先看[升级与恢复](#升级与恢复)。
 
 ### 1. 下载并校验
 
-在控制机设 `COMPONENT=api`。随后在节点上重新执行这段命令，将其改为 `COMPONENT=node`。脚本会按 CPU 和发行版选择安装包。先从[发布页](https://github.com/Starktomy/EdgePlatform/releases/tag/v1.0.0)确认版本和来源，独立核对摘要。随包清单用于检测下载及解包损坏。
+在控制机设 `COMPONENT=api`。随后在节点上重新执行这段命令，将其改为 `COMPONENT=node`。脚本会按 CPU 和发行版选择安装包。先从[发布页](https://github.com/Starktomy/EdgePlatform/releases/tag/v1.0.1)确认版本和来源，独立核对摘要。随包清单用于检测下载及解包损坏。
 
 ```bash
 set -eu
-VERSION=v1.0.0
+VERSION=v1.0.1
 COMPONENT=api
 case "$(uname -m)" in
   x86_64) ARCH=amd64 ;;
@@ -117,7 +117,7 @@ tar --no-same-owner --strip-components=1 -xzf "$ARCHIVE" -C package
 
 ### 2. 启动 EdgeAPI
 
-**版本提示**　当前主分支的 SMTP 设置页和数据库迁移 `026` 尚未包含在 `v1.0.0` 中。使用 `v1.0.0` 发布包时请按[该版安装说明](https://github.com/Starktomy/EdgePlatform/blob/v1.0.0/deploy/README.md)操作。使用当前源码构建的控制面时，按下文配置。
+**已有控制端升级**　先备份数据库、集群密钥和配置，按[升级说明](deploy/README.md)完成迁移 `026`。原 SMTP 配置和密码文件保留到后台导入并验证发信成功。新装从下文开始。
 
 在控制机启动 MariaDB，确认 root 可通过本机 Unix socket 登录，已安装 `mariadb` 客户端，模板中的库名和服务账号尚未使用。
 

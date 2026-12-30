@@ -7,8 +7,8 @@ An enrolled controller can also operate alone.
 
 ## Alpine Linux and OpenRC
 
-For a fresh host running OpenRC, [install-node-alpine.sh](https://github.com/Starktomy/EdgePlatform/blob/main/deploy/install-node-alpine.sh)
-installs dependencies and downloads the v1.0.0 node archive with pinned
+For a fresh host running OpenRC, [install-node-alpine.sh](https://github.com/Starktomy/EdgePlatform/releases/download/v1.0.1/install-node-alpine.sh)
+installs dependencies and downloads the v1.0.1 node archive with pinned
 SHA-256 digests. Run the downloaded script as root using BusyBox sh.
 The archive contains four executables: `edge-node`, `edge-router`,
 `edge-proxy` and `edge-cdn`. The `edge-bird` OpenRC service runs the
@@ -35,7 +35,7 @@ and at least one `--allow-origin IP:PORT` for a permitted remote public
 origin. Add `--http3` for QUIC. Combine modules with commas. Existing
 root-only `cdn.env` and `proxy.env` files in the enrollment directory can
 supply custom settings instead. Use `--archive FILE` to reuse a local
-v1.0.0 package. Alpine package repositories must still be available.
+v1.0.1 package. Alpine package repositories must still be available.
 The installer leaves host filtering, SSH and route announcements unchanged.
 For an existing installation use the upgrade procedure below.
 
