@@ -68,17 +68,15 @@ func (w *Worker) loadFilter(heartbeat bool) {
 	}
 	w.security.Store(next)
 	w.mu.Lock()
-	var deniedConns []*connection
+	// Connection ownership, expiry timers and the release callback are guarded by w.mu.
 	for c := range w.connections {
 		if c.source.IsValid() && w.sourceDenied(c.source) {
-			deniedConns = append(deniedConns, c)
+			c.close()
+			delete(w.connections, c)
 		}
 	}
 	sb := w.singbox
 	w.mu.Unlock()
-	for _, c := range deniedConns {
-		c.close()
-	}
 	if sb != nil {
 		sb.CloseDenied(w.sourceDenied)
 	}
