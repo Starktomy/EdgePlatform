@@ -123,19 +123,16 @@ fn config() -> Result<Config> {
             _ => bail!("invalid or duplicate option"),
         }
     }
-    let listen = listen.context("missing --listen")?;
+    let listen = listen.unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 443)));
     let machine = machine.context("missing --machine")?;
     ensure!(
-        machine.len() == 16
-            && listen.port() > 0
-            && !listen.ip().is_unspecified()
-            && !listen.ip().is_multicast(),
+        machine.len() == 16 && listen.port() > 0 && !listen.ip().is_multicast(),
         "invalid machine or listener"
     );
     let local = origin::local_addresses()?;
     ensure!(
-        !origins.is_empty() && origins.iter().all(|a| origin::allowed(*a, listen, &local)),
-        "provide an explicit allowlist of non-local public origin IPs and ports"
+        origins.iter().all(|a| origin::allowed(*a, listen, &local)),
+        "allowlisted origins must be non-local public IPs and ports"
     );
     ensure!(
         memory_bytes.is_none_or(|n| n <= cache::MAX_MEMORY_BYTES),

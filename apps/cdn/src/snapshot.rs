@@ -660,7 +660,7 @@ fn load_route(
     for o in &raw_origins {
         let address = addr(&o.address, o.port)?;
         ensure!(
-            cfg.origins.contains(&address)
+            (cfg.origins.is_empty() || cfg.origins.contains(&address))
                 && crate::origin::allowed(address, cfg.listen, local)
                 && crate::origin::valid_name(&o.host)
                 && (!o.http3 || !o.tls_name.is_empty())
@@ -1531,5 +1531,41 @@ mod tests {
         assert_eq!(route.prefetches[0].paths, ["/index.html"]);
         site.prefetches[0].paths = vec!["/assets/*".into()];
         assert!(load_route(&cfg, &HashSet::new(), site, None, None).is_err());
+    }
+
+    #[test]
+    fn empty_origin_allowlist_permits_public_and_blocks_private_origins() {
+        let state = TempState::new("empty-origin-allowlist");
+        let fingerprint = certificate(&state);
+        let mut cfg = config(&state);
+        cfg.listen = "0.0.0.0:443".parse().unwrap();
+        cfg.origins.clear();
+        let r = request(&state, &fingerprint, 1, [0xac; 16], 18092);
+        let raw = fs::read(state.0.join("artifacts").join(hex::encode(r.local_handle))).unwrap();
+        let manifest = artifact::Manifest::decode(raw.as_slice()).unwrap();
+        let Some(artifact::manifest::Payload::Cdn(mut plan)) = manifest.payload else {
+            panic!("missing CDN plan")
+        };
+        let site = &mut plan.sites[0];
+        let local = HashSet::from(["93.184.216.3".parse().unwrap()]);
+        assert!(load_route(&cfg, &local, site, None, None).is_ok());
+
+        let set_origin_addr = |site: &mut artifact::Site, addr: &str| {
+            if let Some(Backend::HttpOrigin(origin)) = site.backend.as_mut() {
+                origin.address = addr.into();
+            }
+            for origin in &mut site.origins {
+                origin.address = addr.into();
+            }
+        };
+
+        for blocked in ["127.0.0.1", "10.0.0.1", "169.254.169.254", "93.184.216.3"] {
+            set_origin_addr(site, blocked);
+            assert!(load_route(&cfg, &local, site, None, None).is_err(), "{blocked}");
+        }
+
+        cfg.origins.insert("93.184.216.99:443".parse().unwrap());
+        set_origin_addr(site, "93.184.216.2");
+        assert!(load_route(&cfg, &local, site, None, None).is_err());
     }
 }
