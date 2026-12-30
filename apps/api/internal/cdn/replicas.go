@@ -216,7 +216,7 @@ func (s *Service) PublishSiteReplicas(ctx context.Context, actor, siteID, key st
 	} else if found {
 		return replicaReceipts(ctx, tx, siteID, result)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(machine_id)) FROM cdn_placements WHERE site_id=UNHEX(?) ORDER BY machine_id FOR UPDATE`, siteID)
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(machine_id)) FROM cdn_placements WHERE site_id=UNHEX(?) ORDER BY machine_id`, siteID)
 	if err != nil {
 		return nil, err
 	}
@@ -234,6 +234,12 @@ func (s *Service) PublishSiteReplicas(ctx context.Context, actor, siteID, key st
 	}
 	if len(machines) == 0 {
 		return nil, ErrNotFound
+	}
+	for _, machine := range machines {
+		var ok int
+		if err = tx.QueryRowContext(ctx, `SELECT 1 FROM machines WHERE id=UNHEX(?) FOR UPDATE`, machine).Scan(&ok); err != nil {
+			return nil, err
+		}
 	}
 	expires := time.Now().UTC().Truncate(time.Second).Add(time.Duration(expiresInSeconds) * time.Second)
 	result := make([]byte, 0, len(machines)*24)

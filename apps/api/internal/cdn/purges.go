@@ -74,7 +74,7 @@ func (s *Service) Purge(ctx context.Context, actor, project, siteID, key string,
 		return PurgeJob{}, ErrInvalid
 	}
 	digest := sha256.Sum256([]byte("cdn.purge|" + project + "|" + siteID + "|" + strings.Join(paths, "\n")))
-	keyDigest := sha256.Sum256([]byte(key))
+	keyDigest := sha256.Sum256([]byte(actor + "|" + project + "|" + siteID + "|" + key))
 	clientKey := "cdn.purge:" + hex.EncodeToString(keyDigest[:])
 	ctx = WithRequestID(ctx, auditRequestID(ctx))
 	tx, err := s.begin(ctx, true)
@@ -105,6 +105,31 @@ func (s *Service) Purge(ctx context.Context, actor, project, siteID, key string,
 		return PurgeJob{}, err
 	}
 
+	rows, err := tx.QueryContext(ctx, `SELECT machine_id FROM cdn_placements WHERE site_id=UNHEX(?) ORDER BY machine_id`, siteID)
+	if err != nil {
+		return PurgeJob{}, err
+	}
+	var machines [][]byte
+	for rows.Next() {
+		var machine []byte
+		if err := rows.Scan(&machine); err != nil {
+			rows.Close()
+			return PurgeJob{}, err
+		}
+		machines = append(machines, machine)
+	}
+	if err := rows.Close(); err != nil {
+		return PurgeJob{}, err
+	}
+	if len(machines) == 0 {
+		return PurgeJob{}, ruleError("site_not_placed", "站点尚未发布到任何 CDN 节点", ErrConflict)
+	}
+	for _, machine := range machines {
+		var ok int
+		if err = tx.QueryRowContext(ctx, `SELECT 1 FROM machines WHERE id=? FOR UPDATE`, machine).Scan(&ok); err != nil {
+			return PurgeJob{}, err
+		}
+	}
 	var siteExists int
 	err = tx.QueryRowContext(ctx, `SELECT 1 FROM cdn_sites WHERE id=UNHEX(?) AND project_id=UNHEX(?) FOR UPDATE`,
 		siteID, project).Scan(&siteExists)
@@ -121,6 +146,25 @@ func (s *Service) Purge(ctx context.Context, actor, project, siteID, key string,
 	}
 	if generation == 0 || generation == ^uint64(0) {
 		return PurgeJob{}, ErrConflict
+	}
+	rows, err = tx.QueryContext(ctx, `SELECT machine_id FROM cdn_placements WHERE site_id=UNHEX(?) ORDER BY machine_id FOR UPDATE`, siteID)
+	if err != nil {
+		return PurgeJob{}, err
+	}
+	machines = machines[:0]
+	for rows.Next() {
+		var machine []byte
+		if err := rows.Scan(&machine); err != nil {
+			rows.Close()
+			return PurgeJob{}, err
+		}
+		machines = append(machines, machine)
+	}
+	if err := rows.Close(); err != nil {
+		return PurgeJob{}, err
+	}
+	if len(machines) == 0 {
+		return PurgeJob{}, ruleError("site_not_placed", "站点尚未发布到任何 CDN 节点", ErrConflict)
 	}
 	jobID, err = hex.DecodeString(mustUUID())
 	if err != nil || len(jobID) != 16 {
@@ -139,26 +183,6 @@ func (s *Service) Purge(ctx context.Context, actor, project, siteID, key string,
  VALUES(?,?,?, 'purge', ?, ?, ?)`, mustBytes16(mustUUID()), mustBytes16(siteID), jobID, pathRaw, generation, deadline)
 	if err != nil {
 		return PurgeJob{}, err
-	}
-
-	rows, err := tx.QueryContext(ctx, `SELECT machine_id FROM cdn_placements WHERE site_id=UNHEX(?) ORDER BY machine_id FOR UPDATE`, siteID)
-	if err != nil {
-		return PurgeJob{}, err
-	}
-	var machines [][]byte
-	for rows.Next() {
-		var machine []byte
-		if err := rows.Scan(&machine); err != nil {
-			rows.Close()
-			return PurgeJob{}, err
-		}
-		machines = append(machines, machine)
-	}
-	if err := rows.Close(); err != nil {
-		return PurgeJob{}, err
-	}
-	if len(machines) == 0 {
-		return PurgeJob{}, ruleError("site_not_placed", "站点尚未发布到任何 CDN 节点", ErrConflict)
 	}
 	for _, machine := range machines {
 		published, err := s.amendPublishedSiteTx(ctx, tx, machine, siteID, func(site *artifact.Site) error {

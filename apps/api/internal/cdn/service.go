@@ -324,10 +324,15 @@ func recordAudit(ctx context.Context, tx *sql.Tx, org, actor, action, resource s
 	if !validID(resource) {
 		return ErrInvalid
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO platform_audit
+	id, err := newID()
+	if err != nil {
+		return err
+	}
+	reqID := auditRequestID(ctx)
+	_, err = tx.ExecContext(ctx, `INSERT INTO platform_audit
  (id,org_id,principal,action,resource_id,request_id,after_digest,recorded_at)
  VALUES(UNHEX(?),UNHEX(?),?,?,UNHEX(?),UNHEX(?),?,UTC_TIMESTAMP(6))`,
-		auditRequestID(ctx), org, actor, action, resource, auditRequestID(ctx), digest)
+		id, org, actor, action, resource, reqID, digest)
 	return err
 }
 

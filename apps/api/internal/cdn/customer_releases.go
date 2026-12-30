@@ -322,6 +322,9 @@ func (s *Service) publishSnapshotAcrossPlacementsTx(ctx context.Context, tx *sql
 				return nil, time.Time{}, err
 			}
 		}
+		if err = s.retainAuthorizedTx(ctx, tx, state.machine, state.plan, false); err != nil {
+			return nil, time.Time{}, err
+		}
 		if err = mergeSiteIntoPlan(state.plan, target); err != nil {
 			return nil, time.Time{}, err
 		}

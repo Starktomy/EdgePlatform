@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -203,14 +202,31 @@ func validateDNSCredentials(provider string, input json.RawMessage) (dnsCredenti
 	return credentials, nil
 }
 
+var excludedDNSPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("168.63.129.16/32"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2002::/16"),
+}
+
 // DNS record values do not open sockets. Update servers have a separate,
 // stricter policy and must be pinned to a public address on port 53.
 func publicDNSAddress(ip netip.Addr) bool {
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Is4In6() || ip.Zone() != "" {
 		return false
 	}
-	for _, block := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4", "168.63.129.16/32", "::/96", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16"} {
-		if netip.MustParsePrefix(block).Contains(ip) {
+	if ip.Is6() && ip.As16()[0]&0xe0 != 0x20 {
+		return false
+	}
+	for _, prefix := range excludedDNSPrefixes {
+		if prefix.Contains(ip) {
 			return false
 		}
 	}
@@ -292,11 +308,38 @@ func (s *Service) CreateDNSConnection(ctx context.Context, actor, project, key s
 	if err != nil {
 		return DNSConnection{}, err
 	}
+	if err = tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		return DNSConnection{}, err
+	}
 	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
 	_, err = provider.Lookup(probe, zone)
 	cancel()
 	if err != nil {
 		return DNSConnection{}, ruleError("dns_probe_failed", "DNS 授权或服务商连接验证失败", ErrConflict)
+	}
+	tx, err = s.begin(ctx, true)
+	if err != nil {
+		return DNSConnection{}, err
+	}
+	defer tx.Rollback()
+	access, err = authorizeProject(ctx, tx, actor, project, true)
+	if err != nil {
+		return DNSConnection{}, err
+	}
+	if err = lockActor(ctx, tx, actor); err != nil {
+		return DNSConnection{}, err
+	}
+	if found, result, lookupErr := idempotency(ctx, tx, actor, project, "cdn.dns.connection", key, digest, true); lookupErr != nil {
+		return DNSConnection{}, lookupErr
+	} else if found {
+		if len(result) != 16 {
+			return DNSConnection{}, ErrConflict
+		}
+		connection, loadErr := loadDNSConnectionTx(ctx, tx, project, hex.EncodeToString(result))
+		if loadErr == nil {
+			_ = tx.Commit()
+		}
+		return connection, loadErr
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO dns_connections
  (id,project_id,zone,provider,credential_ref,state) VALUES(UNHEX(?),UNHEX(?),?,?,?,'valid')`,
@@ -599,10 +642,6 @@ type cloudflareEnvelope struct {
 	Result  json.RawMessage `json:"result"`
 }
 
-func (c *cloudflareDNS) client() *http.Client {
-	return &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}}
-}
-
 func (c *cloudflareDNS) api(ctx context.Context, method, path string, body, out any) error {
 	var reader io.Reader
 	if body != nil {
@@ -618,7 +657,7 @@ func (c *cloudflareDNS) api(ctx context.Context, method, path string, body, out 
 	}
 	request.Header.Set("Authorization", "Bearer "+c.token)
 	request.Header.Set("Content-Type", "application/json")
-	response, err := c.client().Do(request)
+	response, err := providerHTTP.Do(request)
 	if err != nil {
 		return err
 	}
@@ -886,8 +925,19 @@ func makeDNSRR(name, kind, value string, ttl uint32) (dns.RR, error) {
 	case "CNAME":
 		return dns.NewRR(prefix + "CNAME " + dns.Fqdn(value))
 	case "TXT":
-		escaped := strings.ReplaceAll(strings.ReplaceAll(value, "\\", "\\\\"), "\"", "\\\"")
-		return dns.NewRR(prefix + "TXT \"" + escaped + "\"")
+		var chunks []string
+		for rest := value; len(rest) > 0; {
+			n := min(len(rest), 255)
+			chunks = append(chunks, rest[:n])
+			rest = rest[n:]
+		}
+		if len(chunks) == 0 {
+			chunks = []string{""}
+		}
+		return &dns.TXT{
+			Hdr: dns.RR_Header{Name: dns.Fqdn(name), Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: ttl},
+			Txt: chunks,
+		}, nil
 	default:
 		return nil, ErrInvalid
 	}

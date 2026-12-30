@@ -123,7 +123,7 @@ func (s *Service) publishIssuedCertificate(ctx context.Context, id []byte) error
 	err = tx.QueryRowContext(ctx, `SELECT d.site_id,c.fingerprint FROM acme_orders o
  JOIN domain_claims d ON d.id=o.claim_id JOIN certificates c ON c.id=o.certificate_id
  JOIN certificate_materials m ON m.certificate_id=c.id WHERE o.id=? AND o.state='issued' AND o.delivery_pending=TRUE
- AND (o.retry_at IS NULL OR o.retry_at<=UTC_TIMESTAMP(6)) FOR UPDATE`, id).
+ AND (o.retry_at IS NULL OR o.retry_at<=UTC_TIMESTAMP(6))`, id).
 		Scan(&site, &fingerprint)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -135,7 +135,7 @@ func (s *Service) publishIssuedCertificate(ctx context.Context, id []byte) error
  JOIN cdn_releases r ON r.assignment_id=a.id AND r.revision=a.desired_rev
  JOIN cdn_release_sites rs ON rs.operation_id=r.operation_id AND rs.site_id=p.site_id
  WHERE p.site_id=? AND p.certificate_sha256=? AND a.module=3 AND a.retired_at IS NULL AND r.cdn_manifest IS NOT NULL
- AND r.expires_at>UTC_TIMESTAMP(6) AND (r.verified IS NULL OR r.verified=1) ORDER BY p.machine_id FOR UPDATE`, site, fingerprint)
+ AND r.expires_at>UTC_TIMESTAMP(6) AND (r.verified IS NULL OR r.verified=1) ORDER BY p.machine_id`, site, fingerprint)
 	if err != nil {
 		return err
 	}
@@ -153,6 +153,23 @@ func (s *Service) publishIssuedCertificate(ctx context.Context, id []byte) error
 		return err
 	}
 	rows.Close()
+	for _, machine := range machines {
+		var ok int
+		if err = tx.QueryRowContext(ctx, `SELECT 1 FROM machines WHERE id=? FOR UPDATE`, machine).Scan(&ok); err != nil {
+			return err
+		}
+	}
+	err = tx.QueryRowContext(ctx, `SELECT d.site_id,c.fingerprint FROM acme_orders o
+ JOIN domain_claims d ON d.id=o.claim_id JOIN certificates c ON c.id=o.certificate_id
+ JOIN certificate_materials m ON m.certificate_id=c.id WHERE o.id=? AND o.state='issued' AND o.delivery_pending=TRUE
+ AND (o.retry_at IS NULL OR o.retry_at<=UTC_TIMESTAMP(6)) FOR UPDATE`, id).
+		Scan(&site, &fingerprint)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	siteID := hex.EncodeToString(site)
 	alreadyDelivered := errors.New("certificate already in published snapshot")
 	for _, machine := range machines {
@@ -187,7 +204,7 @@ func (s *Service) publishIssuedCertificate(ctx context.Context, id []byte) error
 func (s *Service) clearChallenge(ctx context.Context, id, lease []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	tx, err := s.begin(ctx, true)
+	tx, err := s.begin(ctx, false)
 	if err != nil {
 		return err
 	}
@@ -195,8 +212,8 @@ func (s *Service) clearChallenge(ctx context.Context, id, lease []byte) error {
 	var value string
 	err = tx.QueryRowContext(ctx, `SELECT challenge_value FROM acme_orders WHERE id=? AND challenge_value IS NOT NULL
  AND ((state='validating' AND lease_id=? AND retry_at>UTC_TIMESTAMP(6))
- OR (? IS NULL AND state IN ('issued','failed','expired') AND (retry_at IS NULL OR retry_at<=UTC_TIMESTAMP(6))))
- FOR UPDATE`, id, lease, lease).Scan(&value)
+ OR (? IS NULL AND state IN ('issued','failed','expired') AND (retry_at IS NULL OR retry_at<=UTC_TIMESTAMP(6))))`,
+		id, lease, lease).Scan(&value)
 	if errors.Is(err, sql.ErrNoRows) {
 		if lease == nil {
 			return nil
@@ -218,6 +235,9 @@ func (s *Service) clearChallenge(ctx context.Context, id, lease []byte) error {
 	if !withinDNSZone(domain, zone) || value == "" {
 		return ErrInvalid
 	}
+	if err = tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		return err
+	}
 	creds, err := s.openDNS(connection, sealed)
 	if err != nil {
 		return err
@@ -229,7 +249,14 @@ func (s *Service) clearChallenge(ctx context.Context, id, lease []byte) error {
 	if err = provider.ChallengeTXT(ctx, "_acme-challenge."+domain, value, 0, false); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE acme_orders SET challenge_value=NULL,retry_at=IF(state='validating' OR delivery_pending=TRUE,retry_at,NULL) WHERE id=?`, id); err != nil {
+	tx, err = s.begin(ctx, true)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `UPDATE acme_orders SET challenge_value=NULL,retry_at=IF(state='validating' OR delivery_pending=TRUE,retry_at,NULL)
+ WHERE id=? AND challenge_value=? AND ((state='validating' AND lease_id=?) OR (? IS NULL AND state IN ('issued','failed','expired')))`,
+		id, value, lease, lease); err != nil {
 		return err
 	}
 	return tx.Commit()

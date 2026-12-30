@@ -357,7 +357,11 @@ func siteIDs(ctx context.Context, tx *sql.Tx, where string, args []any, after st
 	query := `SELECT LOWER(HEX(id)) FROM cdn_sites ` + where
 	queryArgs := append([]any{}, args...)
 	if after != "" {
-		query += ` AND id>UNHEX(?)`
+		if strings.TrimSpace(where) == "" {
+			query += ` WHERE id>UNHEX(?)`
+		} else {
+			query += ` AND id>UNHEX(?)`
+		}
 		queryArgs = append(queryArgs, after)
 	}
 	query += ` ORDER BY id LIMIT ?`
@@ -621,7 +625,7 @@ func (s *Service) AdminSitesPage(ctx context.Context, actor, after string, limit
 	if err := authorizeStaff(ctx, tx, actor, false); err != nil {
 		return nil, err
 	}
-	ids, err := siteIDs(ctx, tx, ``, nil, after, limit+1)
+	ids, err := siteIDs(ctx, tx, `WHERE 1=1`, nil, after, limit+1)
 	if err != nil {
 		return nil, err
 	}
