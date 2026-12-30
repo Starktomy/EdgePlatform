@@ -10,10 +10,10 @@ use std::{
     collections::HashMap,
     io,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant, SystemTime},
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
 
 pub type Key = [u8; 32];
 pub(crate) const MAX_BODY: usize = 64 * 1024;
@@ -21,8 +21,19 @@ pub(crate) const MAX_HEADER_BYTES: usize = 8 * 1024;
 pub const MIN_DISK_BYTES: u64 = 1 << 20;
 pub const DEFAULT_DISK_BYTES: u64 = 256 << 20;
 pub const MAX_DISK_BYTES: u64 = 16 << 30;
+// Only users of the same cache key wait for its pending disk commit. Live
+// fills and inspected hits retain their original counter even across LRU churn.
+type Generations = HashMap<Key, Weak<AsyncMutex<u64>>>;
+#[derive(Clone)]
+struct Version {
+    key: Key,
+    current: Arc<AsyncMutex<u64>>,
+    number: u64,
+}
+
 #[derive(Clone)]
 pub struct Object {
+    version: Version,
     pub header: ResponseHeader,
     pub body: Bytes,
     created: Instant,
@@ -37,13 +48,13 @@ impl Object {
 #[derive(Clone)]
 pub struct Cache {
     entries: Arc<Mutex<LruCache<Key, Object>>>,
-    generations: Arc<Mutex<HashMap<Key, u64>>>,
+    generations: Arc<Mutex<Generations>>,
     fills: Arc<Semaphore>,
     lookups: Arc<Semaphore>,
     disk: Option<Arc<DiskCache>>,
 }
 pub struct Fill {
-    key: Key,
+    version: Version,
     header: ResponseHeader,
     body: Vec<u8>,
     expected: usize,
@@ -166,24 +177,20 @@ impl Cache {
         })
     }
 
-    fn generation(&self, key: &Key) -> u64 {
-        self.generations
-            .lock()
-            .ok()
-            .and_then(|g| g.get(key).copied())
-            .unwrap_or(0)
-    }
-
-    fn bump_generation(&self, key: Key) -> u64 {
-        if let Ok(mut g) = self.generations.lock() {
-            if g.len() > 8192 {
-                g.clear();
-            }
-            let next = g.get(&key).copied().unwrap_or(0).saturating_add(1);
-            g.insert(key, next);
-            return next;
+    fn counter(&self, key: Key) -> Option<Arc<AsyncMutex<u64>>> {
+        let mut counters = self.generations.lock().ok()?;
+        if let Some(current) = counters.get(&key).and_then(Weak::upgrade) {
+            return Some(current);
         }
-        0
+        if counters.len() >= 8192 {
+            counters.retain(|_, value| value.strong_count() != 0);
+            if counters.len() >= 8192 {
+                return None;
+            }
+        }
+        let current = Arc::new(AsyncMutex::new(0));
+        counters.insert(key, Arc::downgrade(&current));
+        Some(current)
     }
 
     fn lookup_memory(&self, key: &Key) -> Option<Object> {
@@ -202,8 +209,10 @@ impl Cache {
         }
     }
 
-    fn restore(&self, key: Key, stored: Stored) -> Object {
+    fn restore(&self, version: Version, stored: Stored) -> Object {
+        let key = version.key;
         let object = Object {
+            version,
             header: stored.header,
             body: stored.body,
             created: Instant::now(),
@@ -214,25 +223,23 @@ impl Cache {
         object
     }
 
-    /// Synchronous lookup is retained for focused cache tests. Proxy requests
-    /// use [`Self::lookup_async`] so filesystem stalls never occupy workers.
-    #[cfg(test)]
-    pub fn lookup(&self, key: &Key) -> Option<Object> {
-        if let Some(hit) = self.lookup_memory(key) {
-            return Some(hit);
+    // A WAF verdict applies only to the object that was inspected.
+    pub async fn evict(&self, hit: &Object) {
+        let key = hit.version.key;
+        let mut current = hit.version.current.clone().lock_owned().await;
+        if *current != hit.version.number {
+            return;
         }
-        let disk = self.disk.as_ref()?;
-        let stored = disk.lookup(key)?;
-        Some(self.restore(*key, stored))
-    }
-
-    pub async fn evict(&self, key: Key) {
-        self.bump_generation(key);
+        *current += 1;
         if let Ok(mut entries) = self.entries.lock() {
             entries.pop(&key);
         }
         if let Some(disk) = self.disk.clone() {
-            let _ = tokio::task::spawn_blocking(move || disk.evict(&key)).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                let _guard = current;
+                disk.evict(&key);
+            })
+            .await;
         }
     }
 
@@ -251,19 +258,28 @@ impl Cache {
         read: impl FnOnce() -> Option<Stored> + Send + 'static,
     ) -> Option<Object> {
         let permit = self.lookups.clone().try_acquire_owned().ok()?;
-        let epoch = self.generation(&key);
-        let stored = tokio::time::timeout(
-            Duration::from_millis(500),
-            tokio::task::spawn_blocking(move || {
+        let current = self.counter(key)?;
+        tokio::time::timeout(Duration::from_millis(500), async {
+            let guard = current.lock().await;
+            if let Some(hit) = self.lookup_memory(&key) {
+                return Some(hit);
+            }
+            let stored = tokio::task::spawn_blocking(move || {
                 // A timed-out or cancelled waiter cannot stop blocking I/O.
                 let _permit = permit;
                 read()
-            }),
-        )
+            })
+            .await
+            .ok()??;
+            let version = Version {
+                key,
+                current: current.clone(),
+                number: *guard,
+            };
+            Some(self.restore(version, stored))
+        })
         .await
         .ok()?
-        .ok()??;
-        (self.generation(&key) == epoch).then(|| self.restore(key, stored))
     }
 
     pub fn begin(&self, key: Key, header: &ResponseHeader, ttl: u32) -> Option<Fill> {
@@ -299,8 +315,14 @@ impl Cache {
         ] {
             header.remove_header(h);
         }
+        let current = self.counter(key)?;
+        let number = *current.try_lock().ok()?;
         Some(Fill {
-            key,
+            version: Version {
+                key,
+                current,
+                number,
+            },
             header,
             body: Vec::with_capacity(expected),
             expected,
@@ -310,61 +332,54 @@ impl Cache {
             _permit: permit,
         })
     }
-    #[cfg(test)]
-    pub fn finish(&self, fill: Fill) {
-        if fill.expected != fill.body.len() {
-            return;
-        }
-        let age_at_finish = fill.age.saturating_add(fill.created.elapsed().as_secs());
-        let disk_header = self.disk.as_ref().map(|_| fill.header.clone());
-        let disk_body = self.disk.as_ref().map(|_| fill.body.clone());
-        let obj = Object {
-            header: fill.header,
-            body: Bytes::from(fill.body),
-            age: fill.age,
-            limit: fill.limit,
-            created: fill.created,
-        };
-        self.insert_memory(fill.key, obj);
-        if let (Some(disk), Some(header), Some(body)) = (self.disk.as_ref(), disk_header, disk_body)
-        {
-            let _ = disk.store(&fill.key, &header, &body, age_at_finish, fill.limit);
-        }
-    }
-
-    /// Store the object in memory before the blocking disk write. A full disk,
-    /// failed fsync or unavailable filesystem only loses persistent caching.
+    /// Publish a complete object only if no fill or eviction superseded it.
+    /// Keep the per-key guard inside the blocking task even on cancellation.
     pub async fn finish_async(&self, fill: Fill) {
         if fill.expected != fill.body.len() {
             return;
         }
-        let age_at_finish = fill.age.saturating_add(fill.created.elapsed().as_secs());
-        let disk = self.disk.clone();
-        let disk_header = disk.as_ref().map(|_| fill.header.clone());
-        let disk_body = disk.as_ref().map(|_| fill.body.clone());
-        let key = fill.key;
-        let limit = fill.limit;
-        let obj = Object {
+        let mut version = fill.version;
+        let mut current = version.current.clone().lock_owned().await;
+        if *current != version.number
+            || fill.age.saturating_add(fill.created.elapsed().as_secs()) >= fill.limit
+        {
+            return;
+        }
+        *current += 1;
+        version.number = *current;
+        let key = version.key;
+        let object = Object {
+            version,
             header: fill.header,
             body: Bytes::from(fill.body),
             created: fill.created,
             age: fill.age,
-            limit,
+            limit: fill.limit,
         };
-        let epoch = self.generation(&key);
-        self.insert_memory(key, obj);
-        if let (Some(disk), Some(header), Some(body)) = (disk, disk_header, disk_body) {
-            let permit = fill._permit;
-            let cache = self.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                if cache.generation(&key) != epoch {
-                    return Ok(());
-                }
-                disk.store(&key, &header, &body, age_at_finish, limit)
-            })
-            .await;
-        }
+        let Some(disk) = self.disk.clone() else {
+            self.insert_memory(key, object);
+            return;
+        };
+        self.insert_memory(key, object.clone());
+        let permit = fill._permit;
+        let _ = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let _guard = current;
+            if disk
+                .store(
+                    &key,
+                    &object.header,
+                    &object.body,
+                    object.age(),
+                    object.limit,
+                )
+                .is_err()
+            {
+                // A failed refresh must not expose a previous body on restart.
+                disk.evict(&key);
+            }
+        })
+        .await;
     }
 }
 
@@ -421,8 +436,8 @@ mod tests {
             req.remove_header(name);
         }
     }
-    #[test]
-    fn only_complete_public_objects() {
+    #[tokio::test]
+    async fn only_complete_public_objects() {
         let cache = Cache::new();
         let key = [7; 32];
         for name in ["Vary", "Set-Cookie", "Age", "Content-Range"] {
@@ -443,16 +458,16 @@ mod tests {
         }
         let mut f = cache.begin(key, &public(), 60).unwrap();
         assert!(f.push(b"ab"));
-        cache.finish(f);
-        assert!(cache.lookup(&key).is_none());
+        cache.finish_async(f).await;
+        assert!(cache.lookup_async(&key).await.is_none());
         let mut f = cache.begin(key, &public(), 60).unwrap();
         assert!(f.push(b"abcd"));
-        cache.finish(f);
-        assert_eq!(cache.lookup(&key).unwrap().body, b"abcd"[..]);
+        cache.finish_async(f).await;
+        assert_eq!(cache.lookup_async(&key).await.unwrap().body, b"abcd"[..]);
     }
 
-    #[test]
-    fn disk_layer_survives_restart_and_keeps_keys_separate() {
+    #[tokio::test]
+    async fn disk_layer_survives_restart_and_keeps_keys_separate() {
         let dir = TempDirectory::new("restart");
         let first = [9; 32];
         let second = [10; 32];
@@ -460,8 +475,8 @@ mod tests {
             let cache = Cache::with_disk(&dir.0, MIN_DISK_BYTES).unwrap();
             let mut fill = cache.begin(first, &public(), 60).unwrap();
             assert!(fill.push(b"disk"));
-            cache.finish(fill);
-            assert!(cache.lookup(&second).is_none());
+            cache.finish_async(fill).await;
+            assert!(cache.lookup_async(&second).await.is_none());
         }
         assert_eq!(
             fs::metadata(&dir.0).unwrap().permissions().mode() & 0o777,
@@ -475,10 +490,10 @@ mod tests {
             );
         }
         let reopened = Cache::with_disk(&dir.0, MIN_DISK_BYTES).unwrap();
-        let hit = reopened.lookup(&first).unwrap();
+        let hit = reopened.lookup_async(&first).await.unwrap();
         assert_eq!(hit.body, b"disk"[..]);
         assert_eq!(hit.header.headers.get("content-length").unwrap(), "4");
-        assert!(reopened.lookup(&second).is_none());
+        assert!(reopened.lookup_async(&second).await.is_none());
     }
 
     #[tokio::test]
@@ -528,6 +543,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn late_publications_and_old_waf_verdicts_preserve_same_key_replacements() {
+        let dir = TempDirectory::new("version");
+        let key = [23; 32];
+        let cache = Cache::with_disk(&dir.0, MIN_DISK_BYTES).unwrap();
+        let fill = |body: &[u8]| {
+            let mut f = cache.begin(key, &public(), 60).unwrap();
+            assert!(f.push(body));
+            f
+        };
+        cache.finish_async(fill(b"old!")).await;
+        let stale = cache.lookup_async(&key).await.unwrap();
+        let pending = fill(b"late");
+        cache.evict(&stale).await;
+        for id in 0u64..8300 {
+            let mut other = [0; 32];
+            other[..8].copy_from_slice(&id.to_be_bytes());
+            cache.counter(other).unwrap();
+        }
+        cache.finish_async(pending).await;
+        assert!(cache.lookup_async(&key).await.is_none());
+        let delayed = fill(b"lost");
+        cache.finish_async(fill(b"new!")).await;
+        cache.finish_async(delayed).await;
+        cache.evict(&stale).await;
+        assert_eq!(cache.lookup_async(&key).await.unwrap().body, b"new!"[..]);
+        drop(cache);
+        let reopened = Cache::with_disk(&dir.0, MIN_DISK_BYTES).unwrap();
+        assert_eq!(reopened.lookup_async(&key).await.unwrap().body, b"new!"[..]);
+    }
+
+    #[tokio::test]
     async fn async_lookup_and_finish_use_the_disk_layer() {
         let dir = TempDirectory::new("async");
         let key = [11; 32];
@@ -540,7 +586,7 @@ mod tests {
         let cache = Cache::with_disk(&dir.0, MIN_DISK_BYTES).unwrap();
         let hit = cache.lookup_async(&key).await.unwrap();
         assert_eq!(hit.body, b"sync"[..]);
-        cache.evict(key).await;
+        cache.evict(&hit).await;
         assert!(cache.lookup_async(&key).await.is_none());
         drop(cache);
         let reopened = Cache::with_disk(&dir.0, MIN_DISK_BYTES).unwrap();

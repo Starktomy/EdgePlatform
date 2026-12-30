@@ -337,10 +337,8 @@ impl ProxyHttp for Cdn {
             hit.header.insert_header("Age", age)?;
             hit.header.insert_header("X-Edge-Cache", "HIT")?;
             if let Some(code) = inspect_response(c, &hit.header, hit.body.clone()).await {
-                if matches!(code, 403 | 415)
-                    && let Some(key) = c.key
-                {
-                    self.cache.evict(key).await;
+                if matches!(code, 403 | 415) {
+                    self.cache.evict(&hit).await;
                 }
                 return reject(s, code).await;
             }
