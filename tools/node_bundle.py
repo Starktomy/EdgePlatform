@@ -71,6 +71,9 @@ def build(alpine_cdn=None):
         for filename in (*services, "security.example.json", "security.md", "edge-node.README.md", "install.sh", "upgrade.sh",
                          "auto-update.sh", "updates.md", "rotate-keys.sh"):
             (output / filename).write_bytes((ROOT / "deploy" / filename).read_bytes())
+        # Ship the embedded components' existing notices with both libc variants.
+        shutil.copyfile(ROOT / "apps/proxy/THIRD_PARTY_NOTICES.md", output / "THIRD_PARTY_NOTICES.md")
+        shutil.copyfile(ROOT / "apps/cdn/crs/LICENSE", output / "CRS-LICENSE")
         files = sorted(f for f in output.rglob("*") if f.is_file())
         with (output / "SHA256SUMS").open("w") as sums:
             for file in files:

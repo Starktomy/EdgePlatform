@@ -39,6 +39,8 @@ def exercise():
         assert (release / "edge_filter.bpf.o").read_bytes()[:4] == b"\x7fELF"
         assert (release / "security.example.json").exists()
         assert (release / "security.md").exists()
+        assert (release / "THIRD_PARTY_NOTICES.md").read_bytes() == (ROOT / "apps/proxy/THIRD_PARTY_NOTICES.md").read_bytes()
+        assert (release / "CRS-LICENSE").read_bytes() == (ROOT / "apps/cdn/crs/LICENSE").read_bytes()
         units = []
         for suffix in (".socket", "@.service", "-restore.service"):
             unit = work / ("edge-node-security" + suffix)
