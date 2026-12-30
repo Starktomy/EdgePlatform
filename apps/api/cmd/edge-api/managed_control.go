@@ -59,10 +59,16 @@ func loadInstallerTemplate(path, fallback string, ca *caBundle) (string, error) 
 		return "", err
 	}
 	script := string(raw)
-	if strings.Count(script, `DEFAULT_CA = ""`) != 1 || strings.Count(script, `DEFAULT_ENDPOINTS = ""`) != 1 || strings.Contains(script, "PRIVATE KEY-----") {
+	hasShell := strings.Contains(script, `DEFAULT_ENDPOINTS=""`) && strings.Contains(script, `__EDGE_CA_PLACEHOLDER__`)
+	hasPython := strings.Count(script, `DEFAULT_CA = ""`) == 1 && strings.Count(script, `DEFAULT_ENDPOINTS = ""`) == 1
+	if (!hasShell && !hasPython) || strings.Contains(script, "PRIVATE KEY-----") {
 		return "", errors.New("invalid node installer template")
 	}
-	public, _ := json.Marshal(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Active.Raw})))
+	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Active.Raw}))
+	if hasShell {
+		return strings.Replace(script, `__EDGE_CA_PLACEHOLDER__`, strings.TrimSpace(pemText), 1), nil
+	}
+	public, _ := json.Marshal(pemText)
 	return strings.Replace(script, `DEFAULT_CA = ""`, "DEFAULT_CA = "+string(public), 1), nil
 }
 
@@ -85,7 +91,18 @@ func renderInstallerTemplate(template string, cfg platformsettings.ControlDomain
 		return ""
 	}
 	endpoint, _ := json.Marshal(cfg.Endpoints()[0])
+	if strings.Contains(template, `DEFAULT_ENDPOINTS=""`) {
+		return strings.Replace(template, `DEFAULT_ENDPOINTS=""`, "DEFAULT_ENDPOINTS="+string(endpoint), 1)
+	}
 	return strings.Replace(template, `DEFAULT_ENDPOINTS = ""`, "DEFAULT_ENDPOINTS = "+string(endpoint), 1)
+}
+
+// PublicCA returns the active public machine CA certificate PEM, never private keys.
+func (m *managedControl) PublicCA() string {
+	if m.ca == nil || m.ca.Active == nil {
+		return ""
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: m.ca.Active.Raw}))
 }
 
 // NodeInstaller never contains enrollment tokens or issuer keys.

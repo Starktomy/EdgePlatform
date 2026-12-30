@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log"
@@ -16,6 +17,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -118,7 +120,15 @@ func openDatabase(ctx context.Context, cfg *mysql.Config) (*sql.DB, error) {
 	defer cancel()
 	if err := db.PingContext(check); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("connect to MariaDB: %w", err)
+		lower := strings.ToLower(err.Error())
+		switch {
+		case strings.Contains(lower, "certificate") || strings.Contains(lower, "tls") || strings.Contains(lower, "x509") || strings.Contains(lower, "handshake"):
+			return nil, fmt.Errorf("connect to MariaDB: %w（若连接未配置 TLS 的本地 1Panel MariaDB，请在 .env 设置 EDGE_DB_TLS=local-plain；若使用私有 CA，请配置 db-ca.pem）", err)
+		case strings.Contains(lower, "no such host") || strings.Contains(lower, "connection refused") || strings.Contains(lower, "i/o timeout"):
+			return nil, fmt.Errorf("connect to MariaDB: %w（请检查 EDGE_DB_NETWORK、EDGE_DB_HOST 和 EDGE_DB_PORT 是否与 MariaDB 容器一致）", err)
+		default:
+			return nil, fmt.Errorf("connect to MariaDB: %w", err)
+		}
 	}
 	return db, nil
 }
@@ -279,15 +289,21 @@ func (r *replica) siteHandler(db *sql.DB, audience string, ep site, services *re
 	}
 	var control httpapi.ControlSettings
 	var nodeInstaller func() string
+	var publicCA func() string
 	if r.managed != nil {
 		if audience == httpapi.Staff {
 			control = r.managed
 		}
 		nodeInstaller = func() string { return r.managed.NodeInstaller(r.managed.Current()) }
+		publicCA = r.managed.PublicCA
+	} else if r.keys != nil && r.keys.CA != nil && r.keys.CA.Active != nil {
+		rawCert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: r.keys.CA.Active.Raw})
+		publicCA = func() string { return string(rawCert) }
 	}
 	return httpapi.New(httpapi.Config{
 		Control:       control,
 		NodeInstaller: nodeInstaller,
+		PublicCA:      publicCA,
 		Audience:      audience, Origin: ep.origin, Static: os.DirFS(ep.dist), TrustedProxyIPs: ep.trustedProxyIPs,
 		TLS:      func() *bool { value := ep.tls; return &value }(),
 		Identity: identity.New(db, identityKey, r.send), Commerce: services.shop, Key: cursorKey,

@@ -69,6 +69,7 @@ type Config struct {
 	TLS           *bool
 	Settings      *platformsettings.Service
 	NodeInstaller func() string
+	PublicCA      func() string
 }
 
 type server struct {
@@ -173,6 +174,7 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "GET /api/v1/admin/reconciliations", true, financeStaff(s.adminReconciliations))
 		s.route(routes, "POST /api/v1/admin/reconciliations", true, financeStaff(s.adminCreateReconciliation))
 		s.route(routes, "GET /api/v1/public/node-installer", false, s.publicNodeInstaller)
+		s.route(routes, "GET /api/v1/public/control-ca.pem", false, s.publicMachineCA)
 		if s.Fleet != nil {
 			s.route(routes, "GET /api/v1/admin/machines", true, machineOnly(s.machines))
 			s.route(routes, "POST /api/v1/admin/machines", true, machineOnly(s.createMachine))
@@ -292,6 +294,7 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "DELETE /api/v1/me/sessions/{id}", true, s.logout)
 		s.route(routes, "GET /api/v1/public/catalog", false, s.catalog)
 		s.route(routes, "GET /api/v1/public/node-installer", false, s.publicNodeInstaller)
+		s.route(routes, "GET /api/v1/public/control-ca.pem", false, s.publicMachineCA)
 		s.route(routes, "GET /api/v1/organizations", true, s.organizations)
 		s.route(routes, "GET /api/v1/organizations/{org}/projects", true, s.projects)
 		s.route(routes, "POST /api/v1/organizations/{org}/projects", true, s.createOrganizationProject)

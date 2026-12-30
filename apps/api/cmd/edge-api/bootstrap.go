@@ -176,9 +176,33 @@ func generateMachineCA(now time.Time) (certPEM, keyPEM []byte, err error) {
 	return certPEM, keyPEM, nil
 }
 
+func syncSecretFile(path string, data []byte, mode os.FileMode) error {
+	if cur, err := os.ReadFile(path); err == nil && string(cur) == string(data) {
+		return nil
+	}
+	return writeAtomicFile(path, data, mode)
+}
+
 func bootstrapDeployment(apiDir, migrationsDir, staticRoot string) error {
 	serverPath := filepath.Join(apiDir, "server.json")
 	if _, err := os.Stat(serverPath); err == nil {
+		if pw, pwErr := envSecret("EDGE_DB_PASSWORD", "EDGE_DB_PASSWORD_FILE"); pwErr != nil {
+			return pwErr
+		} else if pw != "" {
+			migrPW, mErr := envSecret("EDGE_DB_MIGRATOR_PASSWORD", "EDGE_DB_MIGRATOR_PASSWORD_FILE")
+			if mErr != nil {
+				return mErr
+			}
+			if migrPW == "" {
+				migrPW = pw
+			}
+			if err := syncSecretFile(filepath.Join(apiDir, "db-password"), []byte(pw+"\n"), 0400); err != nil {
+				return err
+			}
+			if err := syncSecretFile(filepath.Join(migrationsDir, "db-password"), []byte(migrPW+"\n"), 0400); err != nil {
+				return err
+			}
+		}
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -333,9 +357,6 @@ func bootstrapDeployment(apiDir, migrationsDir, staticRoot string) error {
 		}
 		if c.CAFile != "" {
 			m["ca_file"] = c.CAFile
-		}
-		if c.TLS != "" {
-			m["tls"] = c.TLS
 		}
 		return m
 	}

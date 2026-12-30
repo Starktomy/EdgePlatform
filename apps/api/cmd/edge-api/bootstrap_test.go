@@ -53,6 +53,13 @@ func TestBootstrapDeploymentIdempotent(t *testing.T) {
 	if !cfg.Control.Managed || cfg.Control.NodeInstaller == "" || cfg.Database.TLS != "local-plain" {
 		t.Fatalf("unexpected bootstrapped config: %+v", cfg)
 	}
+	// Changing EDGE_DB_TLS later must take effect because server.json does not hardcode tls.
+	t.Setenv("EDGE_DB_TLS", "required")
+	cfgDynamic, err := readConfig(filepath.Join(apiDir, "server.json"))
+	if err != nil || cfgDynamic.Database.TLS != "required" {
+		t.Fatalf("expected runtime EDGE_DB_TLS override, got tls=%q err=%v", cfgDynamic.Database.TLS, err)
+	}
+	t.Setenv("EDGE_DB_TLS", "local-plain")
 	if _, err := cfg.Database.options(); err != nil {
 		t.Fatalf("database options failed: %v", err)
 	}
@@ -78,5 +85,9 @@ func TestBootstrapDeploymentIdempotent(t *testing.T) {
 	}
 	if cfg2.ClusterID != firstID {
 		t.Fatalf("bootstrap was not idempotent: %q != %q", cfg2.ClusterID, firstID)
+	}
+	pwBytes, err := os.ReadFile(filepath.Join(apiDir, "db-password"))
+	if err != nil || string(pwBytes) != "different-password\n" {
+		t.Fatalf("expected db-password sync, got %q err=%v", string(pwBytes), err)
 	}
 }

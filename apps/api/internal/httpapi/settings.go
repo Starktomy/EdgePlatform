@@ -118,6 +118,24 @@ func (s *server) publicNodeInstaller(r *request) (any, error) {
 	return textResponse{contentType: "text/x-shellscript; charset=utf-8", body: script}, nil
 }
 
+func (s *server) publicMachineCA(r *request) (any, error) {
+	ip, ok := s.source(r.Request)
+	if !ok {
+		return nil, invalid
+	}
+	if !s.installerThrottle.allow(ipBucket(ip), time.Now(), 60) {
+		return nil, rateLimited
+	}
+	if s.PublicCA == nil {
+		return nil, problem{503, "control_not_configured", "设备 CA 尚未就绪。"}
+	}
+	pem := s.PublicCA()
+	if pem == "" {
+		return nil, problem{503, "control_not_configured", "设备 CA 尚未就绪。"}
+	}
+	return textResponse{contentType: "application/x-pem-file", body: pem}, nil
+}
+
 func (s *server) getControl(r *request) (any, error) {
 	var current platformsettings.ControlDomain
 	if s.Control != nil {

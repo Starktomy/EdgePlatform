@@ -348,5 +348,26 @@ func TestPublicNodeInstallerEndpoint(t *testing.T) {
 		if w2.Code != http.StatusOK || !strings.HasPrefix(w2.Header().Get("Content-Type"), "text/x-shellscript") || w2.Body.String() != "#!/bin/sh\necho ok\n" {
 			t.Fatalf("%s configured returned %d ct=%q body=%q", audience, w2.Code, w2.Header().Get("Content-Type"), w2.Body.String())
 		}
+
+		rCA := httptest.NewRequest(http.MethodGet, origin+"/api/v1/public/control-ca.pem", nil)
+		rCA.RemoteAddr = "198.51.100.11:1234"
+		wCA := httptest.NewRecorder()
+		hUnconfigured.ServeHTTP(wCA, rCA)
+		if wCA.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s unconfigured CA returned %d, want 503", audience, wCA.Code)
+		}
+		hCA, err := New(Config{
+			Audience: audience, Origin: origin, Key: make([]byte, 32),
+			Identity: &identity.Service{}, Commerce: &commerce.Service{},
+			PublicCA: func() string { return "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n" },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wCA2 := httptest.NewRecorder()
+		hCA.ServeHTTP(wCA2, rCA)
+		if wCA2.Code != http.StatusOK || wCA2.Header().Get("Content-Type") != "application/x-pem-file" || !strings.Contains(wCA2.Body.String(), "BEGIN CERTIFICATE") {
+			t.Fatalf("%s configured CA returned %d ct=%q", audience, wCA2.Code, wCA2.Header().Get("Content-Type"))
+		}
 	}
 }

@@ -187,6 +187,42 @@
         }
       }
     },
+    "/api/v1/public/control-ca.pem": {
+      "get": {
+        "operationId": "get_api_v1_public_control_ca_pem",
+        "tags": [
+          "认证和目录"
+        ],
+        "security": [],
+        "x-audience": "访客",
+        "x-permission": "anonymous.throttled",
+        "x-reserved": false,
+        "x-implementation": "local",
+        "description": "返回当前集群的设备 CA 公共证书 PEM，不含任何私钥或注册令牌。",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/x-pem-file": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/public/knowledge": {
       "get": {
         "operationId": "get_api_v1_public_knowledge",
