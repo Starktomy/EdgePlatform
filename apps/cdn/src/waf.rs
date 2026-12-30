@@ -273,6 +273,9 @@ impl Policy {
             geo,
         })
     }
+    pub fn requires_crs(&self) -> bool {
+        self.crs.is_some()
+    }
     pub fn validate_geo(&self, db: &geo::Databases) -> Result<()> {
         for rule in &self.rules {
             for m in &rule.matchers {

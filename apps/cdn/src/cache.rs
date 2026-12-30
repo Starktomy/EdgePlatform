@@ -190,6 +190,15 @@ impl Cache {
         Some(self.restore(*key, stored))
     }
 
+    pub async fn evict(&self, key: Key) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.pop(&key);
+        }
+        if let Some(disk) = self.disk.clone() {
+            let _ = tokio::task::spawn_blocking(move || disk.evict(&key)).await;
+        }
+    }
+
     pub async fn lookup_async(&self, key: &Key) -> Option<Object> {
         if let Some(hit) = self.lookup_memory(key) {
             return Some(hit);
@@ -429,6 +438,11 @@ mod tests {
         let cache = Cache::with_disk(&dir.0, MIN_DISK_BYTES).unwrap();
         let hit = cache.lookup_async(&key).await.unwrap();
         assert_eq!(hit.body, b"sync"[..]);
+        cache.evict(key).await;
+        assert!(cache.lookup_async(&key).await.is_none());
+        drop(cache);
+        let reopened = Cache::with_disk(&dir.0, MIN_DISK_BYTES).unwrap();
+        assert!(reopened.lookup_async(&key).await.is_none());
     }
 
     #[test]

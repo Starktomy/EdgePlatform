@@ -624,6 +624,16 @@ impl DiskCache {
         requalify_dir(&state.dir)
     }
 
+    pub(crate) fn evict(&self, key: &Key) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if let Some(entry) = state.entries.pop(key) {
+            state.bytes = state.bytes.saturating_sub(entry.size);
+            let _ = unlink_name(&state.dir, &name_for(key));
+        }
+    }
+
     pub(crate) fn lookup(&self, key: &Key) -> Option<Stored> {
         let mut guard = self.state.lock().ok()?;
         let state = &mut *guard;

@@ -308,7 +308,11 @@ impl ProxyHttp for Cdn {
         }
         self.state.inflight.fetch_add(1, Ordering::Relaxed);
         c.counted = Some(self.state.clone());
-        if route.ttl > 0
+        // An observed failure or missing transaction must not seed a cache
+        // with a response whose inspection can no longer complete.
+        let checked = c.crs.is_some() || !route.waf.as_ref().is_some_and(|p| p.requires_crs());
+        if checked
+            && route.ttl > 0
             && body_empty
             && let Some(path) = policy_path.as_deref()
         {
@@ -331,6 +335,11 @@ impl ProxyHttp for Cdn {
             hit.header.insert_header("Age", age)?;
             hit.header.insert_header("X-Edge-Cache", "HIT")?;
             if let Some(code) = inspect_response(c, &hit.header, hit.body.clone()).await {
+                if code == 403
+                    && let Some(key) = c.key
+                {
+                    self.cache.evict(key).await;
+                }
                 return reject(s, code).await;
             }
             s.write_response_header(Box::new(hit.header), false).await?;
