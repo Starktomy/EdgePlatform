@@ -84,6 +84,8 @@ flowchart TB
 
 **已有 1Panel、MariaDB 和 OpenResty** 可直接使用[单机编排与安装说明](deploy/docker/1panel/README.md)。下载 [v1.0.1 的 1Panel 部署包](https://github.com/Starktomy/EdgePlatform/releases/download/v1.0.1/edge-api-1panel.zip)，使用 `docker-compose.yml` 通过 Docker 网络连接 MariaDB TCP 3306。安装时无需填写域名，节点控制域名在「平台设置 → 节点控制」中填写。客户站与管理站分别提供 `127.0.0.1:8080` 和 `127.0.0.1:8081` 两个 HTTP 回源地址，公网 HTTPS 由你的 OpenResty 处理。
 
+**1Panel 首次登录**　服务就绪后，使用 root 执行 `cat /opt/edgeplatform/state/initial-admin/login.json`，在管理站首页输入其中的 `email` 和 `password`。请在「账户安全」修改密码后删除该文件。首次登录无需 SMTP。邮箱二次验证默认关闭，配置邮件后可自行开启。
+
 以下用一台全新 systemd 控制机和一台独立节点示范。全程以 root 在每台主机的空目录中执行。已有环境请先看[升级与恢复](#升级与恢复)。
 
 ### 1. 下载并校验
@@ -127,23 +129,17 @@ install -d -m 0700 "$INPUT"
 install -m 0600 package/edge-api.single.json "$INPUT/server.json"
 ```
 
-将以下安装命令中的邮箱换成能接收 MFA 邮件的地址。编辑 `server.json`，替换客户站、员工站、控制域名和数据库 socket。保留模板内安装路径。将 `portal.pem`、`portal.key`、`console.pem`、`console.key` 和 `admin-password` 放入同一目录，由 root 持有，权限 `0600`。两个网站的证书链须受本机信任，员工密码至少 12 个字符且不超过 72 个 UTF-8 字节。本机模式会生成数据库密码。
+编辑 `server.json`，替换客户站、员工站、控制域名和数据库 socket。保留模板内安装路径。将 `portal.pem`、`portal.key`、`console.pem` 和 `console.key` 放入同一目录，由 root 持有，权限 `0600`。两个网站的证书链须受本机信任。本机模式会生成数据库密码。
 
 ```bash
-package/setup-systemd.py single "$ARCHIVE" "$VERSION" "$INPUT" \
-  --admin-email network-admin@example.net
+package/setup-systemd.py single "$ARCHIVE" "$VERSION" "$INPUT"
 runuser -u edge-api -- /opt/edge-api/current/edge-api ready \
   --config /etc/edge-api/server.json
 ```
 
 安装器创建数据库、迁移至 `026`、生成集群密钥和设备 CA，再启动服务并检查两个网站。备份数据库和密钥后清理临时密码。按模板直连时，分别访问 `https://portal.example.net:8443` 和 `https://console.example.net:9443` 对应的实际域名。
 
-首次部署请在控制机执行以下命令，使用创建超级管理员时的邮箱。打开命令输出的管理站网址，输入管理员邮箱、密码和 10 分钟有效的授权码，在页面[配置 SMTP](deploy/README.md#首次配置邮件)。之后由超级管理员在「平台设置 → 邮件与通知」修改。
-
-```bash
-runuser -u edge-api -- /opt/edge-api/current/edge-api smtp-setup \
-  --config /etc/edge-api/server.json --email network-admin@example.net
-```
+首次部署打开管理站首页，用 `cat "$INPUT/initial-admin.json"` 查看自动生成的管理员登录账号与密码。进入「账户安全」修改密码，确认新密码可用后删除凭据文件。超级管理员可在「平台设置 → 邮件与通知」[配置 SMTP](deploy/README.md#首次配置邮件)，随后在「账户安全」按需绑定真实邮箱并开启二次验证。
 
 **其他部署方式**可选 [Docker Compose](deploy/docker/edge-api/README.md) 或[多副本安装](deploy/README.md#多副本)。容器部署先准备挂载文件、密钥和迁移。若镜像访问受限，请使用有包读取权限的账号[登录 GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。多副本使用 `edge-api.example.json`，首台执行 `init`，其他主机以 `join` 加入同一集群。Alpine 主机使用 `package/setup-openrc.py`。在 1Panel 单独安装 MariaDB 和 OpenResty 时，可用[单机编排与初始化脚本](deploy/docker/1panel/README.md)。
 

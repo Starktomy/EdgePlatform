@@ -114,23 +114,24 @@ docker logs --tail 60 edgeplatform-api
 docker exec edgeplatform-api edge-api ready --config /etc/edge-api/server.json
 ```
 
-## 4. 接入两个网站并配置邮件
+## 4. 接入两个网站并登录管理站
 
 在 OpenResty 中为客户站和管理站分别配置独立的 HTTPS 域名，回源到表中的两个 HTTP 地址。只有受信的本机入口能访问后端。请在反代层限制每个站点允许的域名，拒绝未匹配的 Host，避免默认站点把任意域名转发到后台。
 
 转发时保留公网 `Host`（非标准端口也需保留），覆盖客户端发来的转发头，发送单个 `X-Forwarded-Proto: https` 和只包含真实客户端 IP 的 `X-Forwarded-For`。EdgeAPI 按请求的 Host 校验浏览器写请求的 Origin。通过两个公网域名分别检查 `/readyz` 返回 200。更换网站域名只需调整反代和 DNS，换域名后用户需要重新登录。
 
-将示例邮箱换成能收信的实际地址，在交互式终端创建超级管理员并取得首次邮件配置授权码。
+**首次登录不需要 SMTP、授权码或邮件验证码。** 空库首次迁移时，安装程序会生成独立的超级管理员账号和 256 位随机密码。等 `edgeplatform-api` 显示 `healthy` 后，使用 root 在控制机查看。
 
 ```bash
-cd /opt/edgeplatform
-bash staff.sh superadmin network-admin@example.net
-docker exec -it edgeplatform-api edge-api smtp-setup --config /etc/edge-api/server.json --email network-admin@example.net
+cat /opt/edgeplatform/state/initial-admin/login.json
 ```
 
-在 10 分钟内打开你配置的管理站并在网址后加 `/#smtp-setup`，输入超级管理员邮箱、密码和授权码。填写 SMTP 服务器及端口、发件邮箱、用户名和密码。中继使用隐式 TLS（例如 `smtp.example.net:465`），有认证时需支持 AUTH PLAIN。中继接受测试邮件后保存加密配置。请确认收信，再正常登录并完成邮箱二次验证。
+1. 打开管理站首页，直接使用文件里的 `email` 和 `password` 登录。`admin-…@edge.invalid` 是自动生成的账号，无需注册这个邮箱。
+2. 在「账户安全」修改密码，确认能用新密码登录后删除 `state/initial-admin/login.json`，保留空目录。凭据文件权限为 `0400`，只有迁移容器挂载该目录。不要把文件贴进工单、日志或聊天。重启、升级或重复迁移均不会重建该账号或文件。
+3. 邮箱二次验证（2FA）默认关闭。需要发信时，由超级管理员在「平台设置 → 邮件与通知」填写 SMTP 服务器、发件邮箱和登录凭据。使用隐式 TLS（如 `smtp.example.net:465`），启用认证的中继需支持 AUTH PLAIN。初始账号的测试邮件会发送到发件邮箱，其他账号发往登录邮箱。测试成功后加密保存，其他副本约 5 秒内同步。
+4. 如需 2FA，进入「账户安全 → 开启二次验证」。使用初始账号时填写可收信的真实邮箱，再输入当前密码并验证邮件中的六位码。确认后真实邮箱替换初始账号，所有设备重新登录。关闭 2FA 同样需要当前密码和验证码。保存 SMTP 不会自动开启 2FA。
 
-后续由超级管理员在「平台设置 → 邮件与通知」修改，其他副本约 5 秒内同步。需要管理员工设备时，用另一个可收信地址执行 `bash staff.sh machine machine-operator@example.net` 创建节点操作员。
+添加其他操作员时可运行 `bash staff.sh machine machine-operator@example.net`。该命令只用于手动创建账号。若首次初始化意外中断，请先核对迁移日志和已有员工，再按需用 `bash staff.sh superadmin admin@example.net` 创建管理员。
 
 ## 5. 在后台设置节点控制域名
 
@@ -172,6 +173,8 @@ sh /root/install-node-alpine.sh --modules router,proxy,cdn --router-id "${NODE_I
 
 ## 已有 1Panel 安装升级
 
+v1.0.2 按账户保存 2FA。旧版统一要求的员工邮箱验证不会自动转为已开启。需要邮箱验证时，请在开放管理入口前手动开启。已有库不会生成新管理员。替换新版编排前，若缺少挂载目录，先执行 `install -d -m 0700 -o 10001 -g 10001 /opt/edgeplatform/state/initial-admin`。
+
 ### 已在后台管理控制域名，只改 HTTP 端口
 
 确认宿主机的 `8080` 和 `8081` 可用。在当前编排的 `edge-api.ports` 中，把客户站和管理站的映射分别改成 `127.0.0.1:8080:8080` 和 `127.0.0.1:8081:8081`，保留节点控制端口 `7443`。在 1Panel 重新部署编排，同步修改 OpenResty 的两个回源地址并检查两站的 `/readyz`。仅重启现有容器不会更新端口映射。
@@ -207,6 +210,7 @@ install -m 0640 -o root -g 10001 install-node-alpine.sh /opt/edgeplatform/state/
   docker pull ghcr.io/starktomy/edgeplatform/edge-api:v1.0.1
   cp docker-compose.yml docker-compose.socket.yml upgrade.py install-node-alpine.sh /opt/edgeplatform/
   cd /opt/edgeplatform
+  install -d -m 0700 -o 10001 -g 10001 state/initial-admin
   python3 upgrade.py
 )
 ```

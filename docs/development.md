@@ -183,6 +183,7 @@ CHROME_PATH=/path/to/chromium make browser
 | `make key-rotation-smoke` | 两个运行副本对 web、control 和重叠机器 CA 执行 stage、观察校验、commit、热切换和 retire | 隔离 MariaDB、`TEST_DB_SOCKET`、mariadb 客户端、OpenSSL |
 | `make proxy-egress-integration` | 在两套网络命名空间中验证 IPv4、IPv6 的指定源地址和 HTTP CONNECT、SOCKS5 UDP、VLESS TCP/UDP 的双向收发 | Linux、iproute2、unshare、Python 3 和创建网络命名空间的权限 |
 | `make routing-full-table` | 在隔离网络中以可配置条数测试 BIRD RIB、Linux FIB、收敛时间和进程 RSS | BIRD 2、`birdc`、iproute2、util-linux；默认 100 万条 |
+| `make staff-browser-smoke` | 使用隔离的 MariaDB 和本机 TLS 邮件服务验证初始管理员、改密和邮箱二次验证。设置 `CHROME_PATH` 和 `TEST_DB_SOCKET` | 先执行 `npm --prefix tests/browser ci` |
 | `make browser` | 客户下单、员工二次验证、节点接入等浏览器操作 | 先执行 `npm --prefix tests/browser ci`，用 `CHROME_PATH` 指定 Chromium |
 | `make portal-steering-smoke` | 在浏览器中验证 DNSPod 和 Bunny 的凭据录入、区域规则、移动端布局及停用清理 | 使用本地模拟接口，依赖门户和浏览器测试包，通过 `CHROME_PATH` 指定 Chromium |
 | `make cdn-check` | Rust 格式、Clippy 和单元测试 | Rust / Cargo 1.94.1+ 及 [CDN 构建依赖](../apps/cdn/README.md) |

@@ -35,7 +35,7 @@ Xboard 在[路由注册器](https://github.com/cedar2025/Xboard/blob/d826a3b32f7
 
 两个网站分别构建、配置域名、缓存静态资源、发版和回滚。每个入口把本域名的 `/api/v1` 路由代理给同一组 Go 服务，各自注册允许的 handler。网关校验 SNI 和 Host，清除客户端自带的转发身份头。后端依据受信入口、身份受众和权限再次判定，任意域名不能直接调用管理员接口。门户 CDN 缓存只覆盖带内容摘要的公开静态资源。会话、订阅、凭据、账单一律私有且禁缓存。平台控制入口保留独立于自营 CDN 与 BGP 的恢复路径。
 
-客户和员工使用独立身份域、会话表作用域和签发密钥。`__Host-portal`、`__Host-console` 设 Secure、HttpOnly、Path=/，省略 Domain。SameSite 配合 Origin 校验与 CSRF 令牌，禁用任意来源的凭据跨域。管理员强制 MFA，退款、授权变更、密钥轮换等要求近期认证。跨站支持通过受限的短期支援授权进入，记录原因、时间和资源，不复用客户 Cookie。[Cookie 规则](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie) · [CSRF 防护](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)
+客户和员工使用独立身份域、会话表作用域和签发密钥。`__Host-portal`、`__Host-console` 设 Secure、HttpOnly、Path=/，省略 Domain。SameSite 配合 Origin 校验与 CSRF 令牌，禁用任意来源的凭据跨域。员工可在账户安全中启用邮箱 MFA，默认关闭，退款、授权变更、密钥轮换等要求近期认证。跨站支持通过受限的短期支援授权进入，记录原因、时间和资源，不复用客户 Cookie。[Cookie 规则](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie) · [CSRF 防护](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)
 
 ### 从客户到节点
 

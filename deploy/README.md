@@ -37,7 +37,7 @@ Alpine 主机也可直接使用同一份 `edge-api-linux-<arch>.tar.gz` 中的 `
 | `join` | 其余每台 EdgeAPI | 使用同一集群材料签发独立的控制证书，先核对数据库结构、站点绑定与活动密钥，再启动。无需迁移账号 |
 | `node` | 每台独立的 EdgeNode | 注册机器身份，按需启用路由、代理和 CDN 服务。见[节点安装](edge-node.README.md) |
 
-**准备环境。** 使用 root 和 Linux systemd。需要 Python 3.11.4+（tarfile 支持 data 过滤器）、Bash、OpenSSL、GNU tar、coreutils、awk、diff、util-linux、useradd。脚本不会安装系统软件、更改 DNS、替换既有服务或自动开放端口。准备有效的两个网站域名、证书链与密钥、控制域名和隐式 TLS 的 SMTP 中继。网站证书链需在本机受信任。端口低于 1024 时使用独立入口转发到非特权的 HTTPS 监听。
+**准备环境。** 使用 root 和 Linux systemd。需要 Python 3.11.4+（tarfile 支持 data 过滤器）、Bash、OpenSSL、GNU tar、coreutils、awk、diff、util-linux、useradd。脚本不会安装系统软件、更改 DNS、替换既有服务或自动开放端口。准备有效的两个网站域名、证书链与密钥、控制域名。需要注册、找回密码或邮箱验证时再配置隐式 TLS 的 SMTP 中继。网站证书链需在本机受信任。端口低于 1024 时使用独立入口转发到非特权的 HTTPS 监听。
 
 ### 单机
 
@@ -61,10 +61,11 @@ install -m 0600 package/edge-api.single.json "$INPUT/server.json"
 | `db-password` | 本机 socket 模式会生成该文件，输入目录中先不要创建。远程数据库使用实际运行账号密码 |
 
 ~~~bash
-package/setup-systemd.py single "$ARCHIVE" "$VERSION" "$INPUT" --admin-email network-admin@example.net
+package/setup-systemd.py single "$ARCHIVE" "$VERSION" "$INPUT"
+cat "$INPUT/initial-admin.json"
 ~~~
 
-可省略 `--admin-email`，稍后按[员工创建说明](#配置并启动副本)操作。指定时创建 `superadmin`，可管理网络审批并直接发布网络计划。首次登录前请先[配置邮件](#首次配置邮件)。另建具备 `machine` 等职责的员工，核对登录 MFA 邮件和设备连接。单机模式没有副本接管能力。
+默认生成 `superadmin`，登录凭据保存在首台主机输入目录的 `initial-admin.json`，权限为 `0400`。密码登录后请修改密码，验证成功再删除该文件。也可在安装时指定 `--admin-email` 并提供 `admin-password`，此时没有自动生成的凭据。超级管理员可管理网络审批并直接发布网络计划。设备管理等职责仍需分配相应角色。单机模式没有副本接管能力。
 
 ### 多副本
 
@@ -73,7 +74,8 @@ package/setup-systemd.py single "$ARCHIVE" "$VERSION" "$INPUT" --admin-email net
 ~~~bash
 # A 主机
 package/setup-systemd.py init "$ARCHIVE" "$VERSION" /root/edge-bootstrap \
-  --control-host control-a.example.net --admin-email network-admin@example.net
+  --control-host control-a.example.net
+cat /root/edge-bootstrap/initial-admin.json
 ~~~
 
 加密备份首台输入目录中生成的 `cluster/`。通过安全渠道将其完整分发到其余主机的输入目录，保持目录 `0700`、文件 `0600`。仅复制集群材料，各副本独立生成 `control/server.key`，迁移密码和首次员工密码留在首台。已有集群加入副本时必须使用当前有效的主密钥和设备 CA。先完成正在进行的密钥轮换。
@@ -215,7 +217,7 @@ edge-api restore --config /etc/edge-restore/server.json \
 
 **1Panel 的 HTTP 回源模式**省略两个网站的 `origin`，由 OpenResty 挑选网站并保留公网 Host。两站均需配置 `tls: false` 和可信代理地址，所有副本共享安装时生成的 `cluster_id` 作为数据库绑定标识。网站域名无需写入部署文件。新安装使用 `control.managed: true`，保留控制监听地址及设备 CA 材料，省略静态控制地址与证书。管理员在「平台设置 → 节点控制」保存域名后，副本签发自己的控制证书，端口固定为 7443。未配置时网站可以正常启动，节点注册不可用。固定地址及独立控制证书的多副本部署在设置页只读。详见[1Panel 手册](https://github.com/Starktomy/EdgePlatform/tree/main/deploy/docker/1panel)。
 
-在一台机器上为每位操作员单独创建员工账号。可选角色为 `machine`、`network`、`superadmin`、`cdn`、`proxy`、`finance`、`catalog`、`customers`、`support`。默认由三名不同员工提交和审批网络计划。通过 `create-staff --role superadmin` 创建的超级管理员可直接发布 BGP 和 WireGuard 计划，并在员工站的「BGP 与 WireGuard → 网络变更审批」切换双人审批。关闭后 `network` 也能直接发布，重新开启会立即约束尚未发布的计划。此特权不授予财务等其他业务角色。首次安装请先创建 `superadmin`。下例先将本次员工密码通过受控方式写入 `/run/edge-staff/password`，目录归 `edge-api` 且权限为 `0700`，文件归该账号且权限为 `0400`。密码至少 12 个字符且不超过 72 个 UTF-8 字节。创建后清理该文件。
+在一台机器上为每位操作员单独创建员工账号。可选角色为 `machine`、`network`、`superadmin`、`cdn`、`proxy`、`finance`、`catalog`、`customers`、`support`。默认由三名不同员工提交和审批网络计划。通过 `create-staff --role superadmin` 创建的超级管理员可直接发布 BGP 和 WireGuard 计划，并在员工站的「BGP 与 WireGuard → 网络变更审批」切换双人审批。关闭后 `network` 也能直接发布，重新开启会立即约束尚未发布的计划。此特权不授予财务等其他业务角色。使用安装程序自动生成的管理员时，跳过手动创建。独立运行 `edge-api migrate` 时，可加 `--initial-admin-file /root/edge-bootstrap/initial-admin.json`，该路径须位于迁移账号可写的私有目录中。手动执行 `create-staff` 默认关闭邮箱二次验证，已配置邮件的部署可显式指定 `--email-mfa`。下例先将本次员工密码通过受控方式写入 `/run/edge-staff/password`，目录归 `edge-api` 且权限为 `0700`，文件归该账号且权限为 `0400`。密码至少 12 个字符且不超过 72 个 UTF-8 字节。创建后清理该文件。
 
 ~~~bash
 runuser -u edge-api -- /opt/edge-api/current/edge-api create-staff \
@@ -235,16 +237,11 @@ runuser -u edge-api -- /opt/edge-api/current/edge-api ready --config /etc/edge-a
 
 ### 首次配置邮件
 
-新安装由超级管理员在管理站设置 SMTP。配置前可以检查服务就绪状态，但注册、邮箱找回和员工登录仍需要邮件。请先在任一已启动的控制机上执行以下命令，将邮箱替换为已创建的超级管理员邮箱。
+直接登录管理站，进入「平台设置 → 邮件与通知」填写 SMTP 地址（如 `smtp.example.net:465`）、发件邮箱和认证信息。中继使用隐式 TLS，认证需支持 AUTH PLAIN。免认证中继将用户名与密码都留空。客户注册、邮箱找回和邮箱二次验证依赖邮件。初始密码登录和修改密码可在配置 SMTP 前完成。
 
-~~~bash
-runuser -u edge-api -- /opt/edge-api/current/edge-api smtp-setup \
-  --config /etc/edge-api/server.json --email network-admin@example.net
-~~~
+点击「发送测试邮件并保存」。初始账号将测试邮件发送到发件邮箱，其他账号发送到登录邮箱。只有中继接受测试邮件后才会存储配置。修改地址或用户名时需重新输入密码。其他副本通常约 5 秒内生效。
 
-在受信终端查看输出的管理站地址和 10 分钟有效的授权码。打开管理站的 `/#smtp-setup`，输入超级管理员邮箱、登录密码和授权码，再输入 SMTP 地址（含端口，例如 `smtp.example.net:465`）、发件邮箱和认证信息。中继使用隐式 TLS，认证需支持 AUTH PLAIN。免认证中继将用户名与密码都留空。
-
-点击「发送测试邮件并保存」。只有中继接受发往本人邮箱的测试邮件后才会存储配置。请确认收到邮件，再返回登录页，完成邮箱二次验证。首次配置成功后，所有首次授权码都会失效，后续在「平台设置 → 邮件与通知」修改。修改地址或用户名时需要重新输入密码。正常连接数据库时，其他副本约 5 秒内生效，无需重启。
+邮箱二次验证默认关闭。需要时在「账户安全」中开启。自动生成的账号首次开启时填写真实邮箱，提供当前密码并完成邮件验证，成功后用真实邮箱登录。关闭时也需验证当前密码和邮箱验证码。每次更改密码或二次验证设置都会使该账号的所有会话失效。旧版员工统一验证策略不自动迁移，升级后请核查每个账号的设置。
 
 **旧版本升级**时，先备份数据库和匹配的控制密钥。迁移至 `026` 后，首台启动的 EdgeAPI 会将原有 `smtp` 和 `password_file` 加密导入 MariaDB。已存在的设置不会被部署文件覆盖。核对设置页、测试收信并确认新登录成功后，再移除各副本 `server.json` 的整个 `smtp` 段和原 `smtp-password` 文件。保留与备份时间点匹配的控制密钥。
 
