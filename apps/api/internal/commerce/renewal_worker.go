@@ -16,6 +16,13 @@ type dueRenewal struct {
 	reference           renewalPaymentRef
 }
 
+// A known intent can be retrieved without initiating a new charge. Include
+// attempts created before the dispatch marker was added as well.
+const pendingRenewalIntent = `EXISTS (SELECT 1 FROM orders o
+ JOIN payment_attempts a ON a.order_id=o.id
+ WHERE o.renewal_mandate_id=rm.id AND o.renewal_due_at=rm.next_due_at
+ AND o.state='pending' AND a.state='pending' AND a.provider_ref IS NOT NULL)`
+
 // ProcessRenewals claims individual periods. Retry delays never change the
 // due timestamp, which identifies the same order across workers and restarts.
 func (s *Service) ProcessRenewals(ctx context.Context, limit int) (int, error) {
@@ -25,7 +32,8 @@ func (s *Service) ProcessRenewals(ctx context.Context, limit int) (int, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT LOWER(HEX(rm.id)),LOWER(HEX(rm.contract_id)),rm.payment_ref,
  DATE_FORMAT(rm.next_due_at,'%Y-%m-%d %H:%i:%s.%f')
  FROM renewal_mandates rm JOIN contracts c ON c.id=rm.contract_id
- WHERE rm.revoked_at IS NULL AND rm.next_due_at<=UTC_TIMESTAMP(6) AND c.state='active' AND c.valid_until>UTC_TIMESTAMP(6)
+ WHERE rm.next_due_at<=UTC_TIMESTAMP(6)
+ AND ((rm.revoked_at IS NULL AND c.state='active' AND c.valid_until>UTC_TIMESTAMP(6)) OR `+pendingRenewalIntent+`)
  AND (rm.retry_at IS NULL OR rm.retry_at<=UTC_TIMESTAMP(6))
  ORDER BY COALESCE(rm.retry_at,rm.next_due_at),rm.id LIMIT ?`, limit)
 	if err != nil {
@@ -47,8 +55,8 @@ func (s *Service) ProcessRenewals(ctx context.Context, limit int) (int, error) {
 	var failures error
 	processed := 0
 	for _, item := range queue {
-		result, err := s.db.ExecContext(ctx, `UPDATE renewal_mandates SET retry_at=UTC_TIMESTAMP(6)+INTERVAL 2 MINUTE
- WHERE id=UNHEX(?) AND next_due_at=? AND revoked_at IS NULL
+		result, err := s.db.ExecContext(ctx, `UPDATE renewal_mandates rm SET retry_at=UTC_TIMESTAMP(6)+INTERVAL 2 MINUTE
+ WHERE rm.id=UNHEX(?) AND rm.next_due_at=? AND (rm.revoked_at IS NULL OR `+pendingRenewalIntent+`)
  AND (retry_at IS NULL OR retry_at<=UTC_TIMESTAMP(6))`, item.id, item.due)
 		if err != nil {
 			return processed, errors.Join(failures, err)
@@ -190,7 +198,7 @@ func (s *Service) dispatchRenewal(ctx context.Context, item dueRenewal, orderID 
  COALESCE(a.provider_ref,''),a.expires_at<=UTC_TIMESTAMP(6)
  FROM orders o JOIN payment_attempts a ON a.order_id=o.id
  WHERE o.id=UNHEX(?) AND o.org_id=UNHEX(?) AND o.renewal_mandate_id=UNHEX(?) AND o.renewal_due_at=?
- AND o.state='pending' AND a.state='pending' AND a.merchant_id=UNHEX(?) LOCK IN SHARE MODE`,
+ AND o.state='pending' AND a.state='pending' AND a.merchant_id=UNHEX(?) FOR UPDATE`,
 		orderID, ref.OrgID, item.id, item.due, ref.ChannelID).Scan(&a.ID, &key, &a.AmountMinor, &a.Currency, &existing, &expired)
 	if err != nil {
 		return err
@@ -205,11 +213,18 @@ func (s *Service) dispatchRenewal(ctx context.Context, item dueRenewal, orderID 
  WHERE id=UNHEX(?) AND method='stripe' AND state='enabled' LOCK IN SHARE MODE`, ref.ChannelID).Scan(&signingRef); err != nil {
 		return err
 	}
-	// Verify mandate and contract preconditions before releasing the read transaction.
-	if err = item.lock(ctx, tx, a.AmountMinor); err != nil {
-		return err
+	if existing == "" {
+		// Serialize dispatch with revocation. Every POST, even a retry of the
+		// same idempotency key, requires a currently authorized mandate.
+		if err = item.lock(ctx, tx, a.AmountMinor); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE payment_attempts
+ SET dispatch_started_at=COALESCE(dispatch_started_at,UTC_TIMESTAMP(6)) WHERE id=UNHEX(?)`, a.ID); err != nil {
+			return err
+		}
 	}
-	if err = tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+	if err = tx.Commit(); err != nil {
 		return err
 	}
 	provider, err := loadStripeProvider(signingRef)
@@ -224,16 +239,49 @@ func (s *Service) dispatchRenewal(ctx context.Context, item dueRenewal, orderID 
 		return err
 	}
 
-	tx, err = s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	return s.finishRenewal(ctx, item, a, intent)
+}
+
+// Reconcile the dispatched attempt, even if authorization for future charges
+// expired in flight. Lock in the same order as webhook settlement.
+func (s *Service) finishRenewal(ctx context.Context, item dueRenewal, a Attempt, intent stripePaymentIntent) error {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err = item.lock(ctx, tx, a.AmountMinor); err != nil {
+	var state, saved string
+	err = tx.QueryRowContext(ctx, `SELECT state FROM orders
+ WHERE id=UNHEX(?) AND org_id=UNHEX(?) AND renewal_mandate_id=UNHEX(?) AND renewal_due_at=?
+ AND amount_minor=? AND currency=? FOR UPDATE`, a.OrderID, item.reference.OrgID, item.id, item.due,
+		a.AmountMinor, a.Currency).Scan(&state)
+	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE payment_attempts SET provider_ref=? WHERE id=UNHEX(?) AND state='pending'", intent.ID, a.ID); err != nil {
+	if _, err = lockAttempt(ctx, tx, &a); err != nil {
 		return err
+	}
+	var dispatched bool
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(provider_ref,''),dispatch_started_at IS NOT NULL
+ FROM payment_attempts WHERE id=UNHEX(?)`, a.ID).Scan(&saved, &dispatched); err != nil {
+		return err
+	}
+	if saved != "" && saved != intent.ID || saved == "" && !dispatched {
+		return ErrConflict
+	}
+	if a.State == "succeeded" && saved == intent.ID {
+		// A verified webhook has already booked this intent. A delayed
+		// processing or decline response must never undo that settlement.
+		return tx.Commit()
+	}
+	if state != "pending" || a.State != "pending" {
+		return ErrConflict
+	}
+	if saved == "" {
+		if err = renewalTransition(tx.ExecContext(ctx, `UPDATE payment_attempts SET provider_ref=?
+ WHERE id=UNHEX(?) AND state='pending' AND provider_ref IS NULL`, intent.ID, a.ID)); err != nil {
+			return err
+		}
 	}
 	switch intent.Status {
 	case "succeeded":
@@ -245,7 +293,7 @@ func (s *Service) dispatchRenewal(ctx context.Context, item dueRenewal, orderID 
 		if !intent.collectedInFull() {
 			return ErrConflict
 		}
-		event := PaymentEvent{MethodID: ref.ChannelID, AttemptID: a.ID, OrderID: orderID,
+		event := PaymentEvent{MethodID: a.MethodID, AttemptID: a.ID, OrderID: a.OrderID,
 			EventID: "evt_renew_" + a.ID, TransactionID: intent.ID, AmountMinor: a.AmountMinor, Currency: a.Currency}
 		if _, err = s.bookProviderPayment(ctx, event, "stripe"); err != nil {
 			return err
@@ -257,13 +305,13 @@ func (s *Service) dispatchRenewal(ctx context.Context, item dueRenewal, orderID 
 		if !lifecycle.Allowed("orders", "pending", "cancelled") || !lifecycle.Allowed("payment_attempts", "pending", "failed") {
 			return ErrConflict
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE payment_attempts SET state='failed' WHERE id=UNHEX(?)", a.ID); err != nil {
+		if err = renewalTransition(tx.ExecContext(ctx, "UPDATE payment_attempts SET state='failed' WHERE id=UNHEX(?) AND state='pending'", a.ID)); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE orders SET state='cancelled' WHERE id=UNHEX(?)", orderID); err != nil {
+		if err = renewalTransition(tx.ExecContext(ctx, "UPDATE orders SET state='cancelled' WHERE id=UNHEX(?) AND state='pending'", a.OrderID)); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE renewal_mandates SET revoked_at=UTC_TIMESTAMP(6) WHERE id=UNHEX(?)", item.id); err != nil {
+		if _, err = tx.ExecContext(ctx, "UPDATE renewal_mandates SET revoked_at=UTC_TIMESTAMP(6) WHERE id=UNHEX(?) AND revoked_at IS NULL", item.id); err != nil {
 			return err
 		}
 	default:
@@ -274,4 +322,18 @@ func (s *Service) dispatchRenewal(ctx context.Context, item dueRenewal, orderID 
 		}
 	}
 	return tx.Commit()
+}
+
+func renewalTransition(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrConflict
+	}
+	return nil
 }

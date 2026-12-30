@@ -304,7 +304,8 @@ func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
 }
 
 func TestStripeAutoRenewalChargesOffSessionOnce(t *testing.T) {
-	for _, scenario := range []string{"immediate", "processing", "declined", "revoked", "lost-response", "short-capture"} {
+	for _, scenario := range []string{"immediate", "processing", "declined", "revoked", "lost-response", "short-capture",
+		"cancel-in-flight", "cancel-processing", "cancel-lost-response", "webhook-before-decline"} {
 		t.Run(scenario, func(t *testing.T) { runAutoRenewal(t, scenario) })
 	}
 }
@@ -312,6 +313,9 @@ func TestStripeAutoRenewalChargesOffSessionOnce(t *testing.T) {
 func runAutoRenewal(t *testing.T, scenario string) {
 	var customers, intents, lookups atomic.Int32
 	var captured atomic.Pointer[stripePaymentIntent]
+	cancelInFlight := strings.HasPrefix(scenario, "cancel-")
+	pause := cancelInFlight || scenario == "webhook-before-decline"
+	dispatched, resume := make(chan struct{}), make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/customers":
@@ -342,16 +346,27 @@ func runAutoRenewal(t *testing.T, scenario string) {
 				t.Error("retry changed the provider idempotency key")
 			}
 			captured.Store(&intent)
-			if scenario == "lost-response" && intents.Load() == 1 {
+			if pause && intents.Load() == 1 {
+				close(dispatched)
+				select {
+				case <-resume:
+				case <-r.Context().Done():
+					return
+				case <-time.After(10 * time.Second):
+					t.Error("renewal dispatch held locks during provider request")
+					return
+				}
+			}
+			if (scenario == "lost-response" || scenario == "cancel-lost-response") && intents.Load() == 1 {
 				http.Error(w, "unavailable", http.StatusBadGateway)
 				return
 			}
 			result := intent
-			if scenario == "processing" {
+			if scenario == "processing" || scenario == "cancel-processing" {
 				result.Status = "processing"
 				result.AmountReceived = 0
 			}
-			if scenario == "declined" {
+			if scenario == "declined" || scenario == "webhook-before-decline" {
 				result.Status = "requires_payment_method"
 				result.AmountReceived = 0
 				w.WriteHeader(http.StatusPaymentRequired)
@@ -471,8 +486,52 @@ func runAutoRenewal(t *testing.T, scenario string) {
 	for range 2 {
 		go func() { n, err := New(db).ProcessRenewals(ctx, 1); results <- result{n, err} }()
 	}
+	bookCallback := func() {
+		t.Helper()
+		intent := captured.Load()
+		if _, err := svc.bookProviderPayment(ctx, PaymentEvent{MethodID: channel.ID, AttemptID: intent.Metadata["attempt_id"],
+			OrderID: intent.Metadata["order_id"], EventID: "evt_renew_callback", TransactionID: intent.ID,
+			AmountMinor: quote.AmountMinor, Currency: "CNY"}, "stripe"); err != nil {
+			t.Fatal(err)
+		}
+		if found, err := svc.FulfillNext(ctx); err != nil || !found {
+			t.Fatalf("callback fulfillment = %v %v", found, err)
+		}
+	}
+	if pause {
+		func() {
+			defer close(resume)
+			select {
+			case <-dispatched:
+			case <-time.After(10 * time.Second):
+				t.Fatal("missing provider request")
+			}
+			var recorded bool
+			if err := db.QueryRowContext(ctx, `SELECT dispatch_started_at IS NOT NULL FROM payment_attempts
+ WHERE id=UNHEX(?)`, captured.Load().Metadata["attempt_id"]).Scan(&recorded); err != nil || !recorded {
+				t.Fatalf("dispatch was not committed: %v", err)
+			}
+			if cancelInFlight {
+				if _, err := svc.SetAutoRenew(ctx, user, org, contractID, false, "", newID()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				bookCallback()
+			}
+		}()
+	}
 	first, second := <-results, <-results
 	processed, err := first.n+second.n, errors.Join(first.err, second.err)
+	if scenario == "cancel-lost-response" {
+		if err == nil || processed != 0 {
+			t.Fatal("expected an unknown outcome")
+		}
+		exec("UPDATE renewal_mandates SET retry_at=NULL")
+		if n, err := svc.ProcessRenewals(ctx, 1); err != nil || n != 0 || intents.Load() != 1 || lookups.Load() != 0 {
+			t.Fatalf("revoked charge retried: %d %v POST=%d GET=%d", n, err, intents.Load(), lookups.Load())
+		}
+		bookCallback()
+	}
 	if scenario == "short-capture" {
 		if !errors.Is(err, ErrConflict) || processed != 0 || intents.Load() != 1 {
 			t.Fatalf("partial collection: %d %v, POST=%d", processed, err, intents.Load())
@@ -498,7 +557,7 @@ func runAutoRenewal(t *testing.T, scenario string) {
 		processed, err = svc.ProcessRenewals(ctx, 1)
 		wantRequests = 2
 	}
-	if err != nil || processed != 1 || intents.Load() != wantRequests {
+	if scenario != "cancel-lost-response" && (err != nil || processed != 1 || intents.Load() != wantRequests) {
 		t.Fatalf("renewal processing = %d, %v, intents=%d", processed, err, intents.Load())
 	}
 	if scenario == "declined" {
@@ -509,7 +568,7 @@ func runAutoRenewal(t *testing.T, scenario string) {
 		}
 		return
 	}
-	if scenario == "processing" {
+	if scenario == "processing" || scenario == "cancel-processing" {
 		var autoID string
 		if err = db.QueryRowContext(ctx, `SELECT LOWER(HEX(o.id)) FROM orders o JOIN renewal_mandates rm ON rm.id=o.renewal_mandate_id
  WHERE o.state='pending' AND rm.next_due_at=o.renewal_due_at AND rm.retry_at>UTC_TIMESTAMP(6)`).Scan(&autoID); err != nil {
@@ -535,6 +594,15 @@ func runAutoRenewal(t *testing.T, scenario string) {
 		}
 	}
 	var secondsAfter int64
+	if pause {
+		var settled int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM renewal_mandates rm JOIN orders o ON o.renewal_mandate_id=rm.id
+ JOIN payment_attempts a ON a.order_id=o.id WHERE rm.id=UNHEX(?) AND (rm.revoked_at IS NOT NULL)=?
+ AND o.state='completed' AND a.state='succeeded' AND a.provider_ref='pi_renew_test'`, mandate.ID, cancelInFlight).
+			Scan(&settled); err != nil || settled != 1 {
+			t.Fatalf("in-flight outcome: %d %v", settled, err)
+		}
+	}
 	if err = db.QueryRowContext(ctx, `SELECT TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(6),valid_until) FROM contracts WHERE id=UNHEX(?)`, contractID).
 		Scan(&secondsAfter); err != nil || secondsAfter < secondsBefore+27*86400 {
 		t.Fatalf("renewal expiry before=%d after=%d err=%v", secondsBefore, secondsAfter, err)
