@@ -30,6 +30,7 @@ type RuleInput struct {
 }
 
 var (
+	wafCRS     = regexp.MustCompile("^crs-v4-pl[1-4]$")
 	wafCountry = regexp.MustCompile("^[A-Z]{2}$")
 	wafRegion  = regexp.MustCompile("^[A-Z]{2}-[A-Z0-9]{1,3}$")
 	wafMethod  = regexp.MustCompile("^[A-Z][A-Z0-9_-]{0,15}$")
@@ -78,7 +79,7 @@ func normalizeCondition(c WAFCondition) (WAFCondition, error) {
 			return c, ErrInvalid
 		}
 	case "managed":
-		if x != "sqli-v1" && x != "xss-v1" {
+		if x != "sqli-v1" && x != "xss-v1" && !wafCRS.MatchString(x) {
 			return c, ErrInvalid
 		}
 	case "bot":
@@ -121,6 +122,9 @@ func normalizeWAFRules(input []RuleInput) ([]RuleInput, error) {
 			}
 			list := make([]WAFCondition, 0, len(rule.Conditions))
 			for _, condition := range rule.Conditions {
+				if strings.EqualFold(strings.TrimSpace(condition.Kind), "managed") && wafCRS.MatchString(condition.Expression) {
+					return nil, ErrInvalid
+				}
 				leaf, err := normalizeCondition(condition)
 				if err != nil {
 					return nil, err
@@ -146,6 +150,11 @@ func normalizeWAFRules(input []RuleInput) ([]RuleInput, error) {
 		out = append(out, rule)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Priority < out[j].Priority })
+	for i, rule := range out {
+		if rule.Kind == "managed" && wafCRS.MatchString(rule.Expression) && (i != len(out)-1 || rule.Action == "challenge" || rule.RateLimit != nil) {
+			return nil, ErrInvalid
+		}
+	}
 	return out, nil
 }
 

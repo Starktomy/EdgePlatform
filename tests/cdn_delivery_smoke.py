@@ -147,6 +147,9 @@ def _exercise_waf(cert, domain, port, customer, site, staff, admin, policy):
     def call(path, **kwargs):
         return _curl(cert, domain, port, path=path, **kwargs)
 
+    for h2 in (False, True):
+        result = call("/listing", http2=h2)
+        assert result[0] == 403 and b"Index of" not in result[1] and result[2] != b"hit", result
     assert call("/limited")[0] == 200
     assert call("/limited", headers=["X-Forwarded-For: 192.0.2.99"])[0] == 429
     assert call("/puzzle", anonymous=True)[0] == 200
@@ -184,7 +187,7 @@ def _exercise_waf(cert, domain, port, customer, site, staff, admin, policy):
     counts = {(row["priority"], row["decision"]): int(row["hits"]) for row in stats}
     for k, count in {(2, "rate_limit"): 1, (3, "challenge"): 2, (4, "observe"): 4,
                      (4, "uninspected"): 6, (5, "block"): 4, (5, "reject_body"): 6,
-                     (6, "block"): 1, (7, "block"): 3}.items():
+                     (6, "block"): 1, (7, "block"): 3, (8, "block"): 2}.items():
         assert counts.get(k) == count, counts
     print("OK  Site WAF events and 24h rule statistics agree across customer and staff APIs")
 
@@ -335,6 +338,7 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
                     {"kind": "body_contains", "expression": "blocked-marker"}]},
                 {"priority": 6, "kind": "managed", "expression": "sqli-v1", "action": "block"},
                 {"priority": 7, "kind": "managed", "expression": "xss-v1", "action": "block"},
+                {"priority": 8, "kind": "managed", "expression": "crs-v4-pl1", "action": "block"},
             ],
         }, key=f"cdn-waf-policy-{suffix}")
         binding = customer.request(site_path + "/waf", {

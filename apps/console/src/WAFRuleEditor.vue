@@ -10,6 +10,7 @@ const placeholders: Record<string, string> = {
   json_pair: '/user/id=42', country: 'US', region: 'US-CA', asn: '64500'
 }
 const presets: Record<string, Omit<WAFRule, 'priority'> & { label: string }> = {
+  crs: { label: 'OWASP CRS v4', kind: 'managed', expression: 'crs-v4-pl1', action: 'block' },
   sql: { label: 'SQL 注入', kind: 'managed', expression: 'sqli-v1', action: 'block' },
   xss: { label: '跨站脚本', kind: 'managed', expression: 'xss-v1', action: 'block' },
   cc: { label: '登录限流', kind: 'path_prefix', expression: '/login', action: 'block',
@@ -61,6 +62,7 @@ function toggleLimit(rule: WAFRule) {
 <template>
   <div class="waf-builder">
     <p class="muted">按优先级从小到大检查。建议先用仅记录模式检查误报，再切换到执行模式。</p>
+    <p v-if="rules.some(r=>r.expression?.startsWith('crs-v4-'))" class="muted">CRS 仅能作为最后一条独立规则，支持记录或拦截。建议先试用 PL1。严格模式要求可检查的未压缩正文，请求最大 64 KiB，响应最大 512 KiB。官方用例尚未完全通过。</p>
     <div class="row presets">
       <span class="muted">快捷添加</span>
       <button v-for="(item, key) in presets" :key="key" type="button" class="quiet"

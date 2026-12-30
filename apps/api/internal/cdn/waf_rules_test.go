@@ -46,3 +46,23 @@ func TestWAFAdvancedRuleBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestWAFCRSBoundaries(t *testing.T) {
+	good := RuleInput{Kind: "managed", Expression: "crs-v4-pl1", Action: "block", Priority: 10}
+	if _, err := compileWAFRules("enforce", []RuleInput{good}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []RuleInput{
+		{Kind: "managed", Expression: "crs-v4-pl5", Action: "log"},
+		{Kind: "managed", Expression: good.Expression, Action: "challenge"},
+		{Kind: "managed", Expression: good.Expression, Action: "block", RateLimit: &WAFRateLimit{1, 1}},
+		{Kind: "all", Action: "log", Conditions: []WAFCondition{{"managed", good.Expression}, {"method", "GET"}}},
+	} {
+		if _, err := compileWAFRules("observe", []RuleInput{bad}); err == nil {
+			t.Fatal("unsafe CRS combination")
+		}
+	}
+	if _, err := compileWAFRules("observe", []RuleInput{good, {Priority: 20, Kind: "method", Expression: "GET", Action: "log"}}); err == nil {
+		t.Fatal("nonterminal CRS")
+	}
+}

@@ -19,7 +19,9 @@ export const ruleKinds: Record<string, string> = {
 }
 export const actions = { block: '拦截', log: '仅记录', challenge: '人机验证' }
 export const options: Record<string, Record<string, string>> = {
-  managed: { 'sqli-v1': 'SQL 注入 v1', 'xss-v1': '跨站脚本 XSS v1' },
+  managed: { 'sqli-v1': 'SQL 注入 v1', 'xss-v1': '跨站脚本 XSS v1',
+    'crs-v4-pl1': 'OWASP CRS 4.25.3 PL1', 'crs-v4-pl2': 'OWASP CRS 4.25.3 PL2',
+    'crs-v4-pl3': 'OWASP CRS 4.25.3 PL3', 'crs-v4-pl4': 'OWASP CRS 4.25.3 PL4' },
   bot: { automated: '自动化客户端', crawler: '爬虫', missing: '缺少 User-Agent' }
 }
 

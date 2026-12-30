@@ -56,6 +56,9 @@ class Origin(BaseHTTPRequestHandler):
             return
         body = (self.server.label + self.path).encode()
         self.send_response(200)
+        if self.path == "/listing":
+            self.send_header("Content-Type", "text/html")
+            body = b"<title>Index of /</title><h1>Index of /</h1>"
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "public,max-age=120")
         if self.path == '/personal':
