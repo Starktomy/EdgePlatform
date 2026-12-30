@@ -1,0 +1,192 @@
+package security
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"slices"
+	"time"
+
+	sec "edge.local/platform/contracts/security"
+	"golang.org/x/sys/unix"
+)
+
+const (
+	Socket     = "/run/edge-node-security.sock"
+	configPath = "/etc/edge-node/security.json"
+	workDir    = "/var/lib/edge-security"
+	statePath  = workDir + "/state.json"
+)
+
+type Input struct {
+	Envelope *sec.Envelope `json:"envelope,omitempty"`
+	Ack      []string      `json:"ack,omitempty"`
+}
+
+func trusted(path string) bool {
+	var st unix.Stat_t
+	return unix.Lstat(path, &st) == nil && st.Uid == 0 && st.Mode&unix.S_IFMT == unix.S_IFREG && st.Mode&0022 == 0
+}
+func save(s *State) error {
+	f, err := os.CreateTemp(workDir, ".guard-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = json.NewEncoder(f).Encode(s)
+	if err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); err != nil || e != nil {
+		return errors.Join(err, e)
+	}
+	if err = os.Rename(f.Name(), statePath); err != nil {
+		return err
+	}
+	d, err := os.Open(workDir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+func (s *State) reconcile(ctx context.Context, c Config, in Input, now time.Time) (sec.Report, error) {
+	r := sec.Report{Version: 1, Firewall: "off", XDP: "off", Journal: "off", CDN: "off", Proxy: "off"}
+	if c.validate() != nil || len(in.Ack) > sec.MaxEvents || s.Plan.Revision > 0 && s.Plan.Machine != c.Machine {
+		return r, sec.ErrInvalid
+	}
+	if in.Envelope != nil {
+		pub, _ := hex.DecodeString(c.PublicKey)
+		p, err := in.Envelope.Verify(pub, c.Machine, s.Plan.Revision, now)
+		if err != nil || p.Issued < s.Plan.Issued {
+			return r, sec.ErrInvalid
+		}
+		s.Plan = p
+	}
+	r.Revision = s.Plan.Revision
+	s.expire(now.Unix(), in.Ack)
+	before := len(s.Pending)
+	if c.Journal {
+		r.Journal = "ready"
+		scan, cancel := context.WithTimeout(ctx, 2*time.Second)
+		if err := s.readJournal(scan, c, now.Unix()); err != nil {
+			r.Journal = "error"
+		}
+		cancel()
+	}
+	if c.Firewall {
+		r.Firewall = "ready"
+		if err := s.firewall(ctx, c, now.Unix()); err != nil {
+			r.Firewall = "error"
+			for i := before; i < len(s.Pending); i++ {
+				s.Pending[i].Action = "record"
+				s.Pending[i].Until = 0
+			}
+		} else {
+			for _, entry := range s.Plan.Rules {
+				if entry.Action != "deny" || entry.Expires <= now.Unix() || slices.Contains(entry.Services, "host") {
+					continue
+				}
+				for _, svc := range entry.Services {
+					if !slices.ContainsFunc(c.Listeners, func(l Listener) bool { return l.Service == svc }) {
+						r.Firewall = "partial"
+					}
+				}
+			}
+		}
+	} else if s.Fingerprint != "" {
+		if err := nft(ctx, removeTable); err != nil {
+			r.Firewall = "error"
+		} else {
+			s.Fingerprint = ""
+		}
+	}
+	if c.Mode == "observe" || c.Mode == "enforce" {
+		r.XDP = "ready"
+		if c.Mode == "observe" {
+			r.XDP = "observe"
+		}
+		if err := applyXDP(c, s.Plan, &r, now.Unix(), pinPath, objectPath); err != nil {
+			r.XDP = "error"
+		} else {
+			s.Attached = true
+		}
+	} else if s.Attached {
+		if detach(pinPath) != nil {
+			r.XDP = "error"
+		} else {
+			s.Attached = false
+		}
+	}
+	r.Events = s.Pending[:min(len(s.Pending), sec.MaxEvents)]
+	r.Lost = s.Lost
+	return r, nil
+}
+
+// Run is reached only via the root-owned systemd unit or a local root action.
+// The control process cannot select a path, executable, device or command.
+func Run(ctx context.Context, action string) error {
+	if os.Geteuid() != 0 {
+		return sec.ErrInvalid
+	}
+	if err := os.MkdirAll(workDir, 0700); err != nil {
+		return err
+	}
+	lock, err := os.Open(workDir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
+	defer cancel()
+	if action == "reset" {
+		// The local operator stops the activation socket before this command.
+		return errors.Join(detach(pinPath), nft(ctx, removeTable))
+	}
+	var c Config
+	var s State
+	var in Input
+	if !trusted(configPath) {
+		return sec.ErrInvalid
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil || sec.Decode(raw, &c) != nil {
+		return sec.ErrInvalid
+	}
+	if raw, err = os.ReadFile(statePath); err == nil {
+		if !trusted(statePath) || json.Unmarshal(raw, &s) != nil {
+			return sec.ErrInvalid
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	switch action {
+	case "apply":
+		raw, err = io.ReadAll(io.LimitReader(os.Stdin, 131073))
+		if err != nil || sec.Decode(raw, &in) != nil {
+			return sec.ErrInvalid
+		}
+	case "restore":
+		s.Fingerprint = ""
+	default:
+		return sec.ErrInvalid
+	}
+	r, err := s.reconcile(ctx, c, in, time.Now())
+	if err != nil {
+		return err
+	}
+	if err = save(&s); err != nil {
+		return err
+	}
+	if action == "apply" {
+		return json.NewEncoder(os.Stdout).Encode(r)
+	}
+	return nil
+}

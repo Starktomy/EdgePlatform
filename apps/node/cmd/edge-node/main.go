@@ -12,9 +12,13 @@ import (
 	"syscall"
 
 	"edge.local/platform/apps/node/internal/agent"
+	"edge.local/platform/apps/node/internal/security"
 )
 
 func command(ctx context.Context, args []string) error {
+	if len(args) == 2 && args[0] == "security" {
+		return security.Run(ctx, args[1])
+	}
 	const usage = "usage: edge-node enroll --endpoints host:port[,host:port] --ca FILE --token-file FILE --state DIR | edge-node run --state DIR [--proxy-state PROXY_DIR] [--cdn-state CDN_DIR] [--routing-state ROUTING_DIR] | edge-node renew --state DIR | edge-node trust --ca FILE --state DIR"
 	if len(args) == 0 {
 		return errors.New(usage)

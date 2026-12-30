@@ -1,0 +1,138 @@
+package security
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	sec "edge.local/platform/contracts/security"
+)
+
+func fixture() (Config, State) {
+	key := sec.SigningKey(make([]byte, 32))
+	c := Config{Machine: strings.Repeat("01", 16), PublicKey: hex.EncodeToString(key.Public().(ed25519.PublicKey)), Journal: true, Firewall: true, AutomaticSSH: true, ProtectedUDP: []uint16{51900}, Rescue: []netip.Prefix{netip.MustParsePrefix("192.0.2.4/32")}, Interface: "edge-test", Mode: "observe", Listeners: []Listener{
+		{"ssh", netip.MustParseAddr("192.0.2.1"), "tcp", 22, 5, false},
+		{"cdn", netip.MustParseAddr("192.0.2.1"), "tcp", 443, 100, true},
+		{"proxy", netip.MustParseAddr("2001:db8::1"), "udp", 443, 500, true},
+	}}
+	p := sec.Plan{Version: 1, Machine: c.Machine, Revision: 2, Issued: 1000, Rules: []sec.Rule{
+		{ID: c.Machine, Action: "deny", Services: []string{"host"}, Source: "192.0.2.5/32", Expires: 1060},
+		{ID: strings.Repeat("02", 16), Action: "deny", Services: []string{"proxy"}, Source: "2001:db8:1::/64", Expires: 1200}}}
+	return c, State{Plan: p}
+}
+func TestDetectionAndExemption(t *testing.T) {
+	c, s := fixture()
+	if c.validate() != nil {
+		t.Fatal("config")
+	}
+	l := JournalLine{Executable: "/usr/sbin/sshd", Unit: "ssh.service", PID: "1", Stamp: "1000000000", Message: "Failed password for invalid user guest from 192.0.2.6 port 32101 ssh2"}
+	for i := range 20 {
+		if i > 10 {
+			l.PID = fmt.Sprint(i)
+		}
+		sig, ok := parse(l)
+		if !ok {
+			t.Fatal("parse")
+		}
+		s.observe(sig, c, 1000)
+	}
+	if len(s.Pending) != 1 || s.Bans["192.0.2.6"] != 1600 {
+		t.Fatal(s)
+	}
+	l.Unit = "other.service"
+	if _, ok := parse(l); ok {
+		t.Fatal("spoofed unit")
+	}
+	s.expire(1600, []string{s.Pending[0].ID})
+	if len(s.Bans)+len(s.Pending) != 0 {
+		t.Fatal("expiry or ack")
+	}
+	s.Plan.Rules = []sec.Rule{{Source: "192.0.2.6/32", Action: "exempt", Services: []string{"ssh"}, Expires: 1900}}
+	for i := range 8 {
+		s.observe(Signal{Key: "ssh", At: 1601, Kind: "ssh_failure", Session: fmt.Sprint(i), Source: "192.0.2.6"}, c, 1601)
+	}
+	if len(s.Bans) != 0 || len(s.Pending) != 1 || s.Pending[0].Action != "record" {
+		t.Fatal("exemption")
+	}
+	for i := range 12 {
+		sig, ok := parse(JournalLine{Transport: "kernel", Stamp: "1601000000", Message: fmt.Sprintf("EDGE_PROBE IN=test SRC=192.0.2.7 DST=192.0.2.1 LEN=64 PROTO=TCP SPT=55 DPT=%d SYN", 100+i)})
+		if !ok {
+			t.Fatal("kernel parse")
+		}
+		s.observe(sig, c, 1601)
+		s.observe(sig, c, 1601)
+	}
+	if len(s.Pending) != 2 || s.Pending[1].Kind != "port_probe" || s.Pending[1].Action != "record" || len(s.Bans) != 0 {
+		t.Fatal("port evidence")
+	}
+}
+func TestKernelScopeAndSignature(t *testing.T) {
+	c, s := fixture()
+	script := s.rules(c, 1000)
+	if strings.Contains(script, "forward") || strings.Contains(script, "flush ruleset") || !strings.Contains(script, "timeout 60s") || strings.Contains(s.rules(c, 1060), "192.0.2.5") {
+		t.Fatal(script)
+	}
+	targets, sources := xdpEntries(c, s.Plan, 4, 1000, 0)
+	if len(targets) != 2 || len(sources) != 1 {
+		t.Fatal("not restricted to exact sources and dedicated endpoints")
+	}
+	c.Firewall = false
+	c.AutomaticSSH = false
+	c.Journal = false
+	c.Mode = "off"
+	raw, _ := json.Marshal(s.Plan)
+	e := sec.Envelope{Data: raw, Signature: ed25519.Sign(sec.SigningKey(make([]byte, 32)), raw)}
+	if _, err := s.reconcile(t.Context(), c, Input{Envelope: &e}, time.Unix(1000, 0)); err != nil {
+		t.Fatal(err)
+	}
+	e.Data[0] ^= 1
+	if _, err := s.reconcile(t.Context(), c, Input{Envelope: &e}, time.Unix(1000, 0)); err == nil {
+		t.Fatal("bad signature")
+	}
+}
+
+// Only tests/security_netns.sh supplies this guard and the isolated link.
+func TestIsolatedProtection(t *testing.T) {
+	if os.Getenv("EDGE_GUARD_NETNS") != "1" {
+		t.Skip("requires disposable network and mount namespaces")
+	}
+	c, s := fixture()
+	if !localAddress(nil, c.Listeners[0].Address) {
+		t.Fatal("missing fixture interface")
+	}
+	ctx := context.Background()
+	cmd := exec.CommandContext(ctx, "/usr/sbin/nft", "-f", "-")
+	cmd.Stdin = strings.NewReader(s.rules(c, 1000))
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %s", err, b)
+	}
+	if err := s.firewall(ctx, c, 1000); err != nil {
+		t.Fatal(err)
+	}
+	var r sec.Report
+	const pin = "/sys/fs/bpf/edge_guard_test"
+	defer detach(pin)
+	for _, mode := range []string{"observe", "enforce"} {
+		c.Mode = mode
+		if err := applyXDP(c, s.Plan, &r, 1000, pin, os.Getenv("EDGE_GUARD_OBJECT")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := detach(pin); err != nil {
+		t.Fatal(err)
+	}
+	if err := nft(ctx, removeTable); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("nft", "list", "table", "inet", "fixture").Run(); err != nil {
+		t.Fatal("foreign table disturbed")
+	}
+}
