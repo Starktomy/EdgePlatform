@@ -108,6 +108,9 @@ static void check(int version, int proto)
     }
     if (version == 4) {
         struct iphdr *h = ip;
+        h->tot_len = htons(65535);
+        run(eth, size, XDP_PASS);
+        h->tot_len = htons(len + sizeof(*h));
         h->frag_off = htons(0x2000);
         run(eth, size, XDP_PASS);
         h->frag_off = 0;
@@ -116,6 +119,9 @@ static void check(int version, int proto)
         h->saddr ^= 1;
     } else {
         struct ipv6hdr *h = ip;
+        h->payload_len = htons(65535);
+        run(eth, size, XDP_PASS);
+        h->payload_len = htons(len);
         h->nexthdr = IPPROTO_FRAGMENT;
         run(eth, size, XDP_PASS);
         h->nexthdr = proto;

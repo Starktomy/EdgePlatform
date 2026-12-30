@@ -51,7 +51,9 @@ int edge_filter(struct xdp_md *ctx)
             (ip->frag_off & bpf_htons(0x3fff)))
             return XDP_PASS;
         __u32 total = bpf_ntohs(ip->tot_len);
-        if (total < sizeof(*ip) || (void *)ip + total > end)
+        // Linux 6.1 can lose the scalar bounds after the endian conversion.
+        // Compare lengths without adding a packet-supplied offset to a pointer.
+        if (total < sizeof(*ip) || total > (__u64)(end - (void *)ip))
             return XDP_PASS;
         length = total - sizeof(*ip);
         payload = ip + 1;
@@ -65,7 +67,7 @@ int edge_filter(struct xdp_md *ctx)
             return XDP_PASS;
         payload = ip + 1;
         length = bpf_ntohs(ip->payload_len);
-        if (payload + length > end)
+        if (length > (__u64)(end - payload))
             return XDP_PASS;
         key.listener.ip_version = 6;
         key.listener.protocol = ip->nexthdr;
