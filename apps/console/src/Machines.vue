@@ -284,8 +284,7 @@ const onboardingCommand = computed(() => {
   if (wizMode.value === 'docker') {
     const dockerModules = modules.filter(m => m !== 'router')
     const endpoint = cur.endpoints[0] ?? 'control.example.net:7443'
-    const tag = controlVersion.value ? 'v' + controlVersion.value : 'v1.0.2'
-    const image = `ghcr.io/starktomy/edgeplatform/edge-node:${tag}`
+    const image = `ghcr.io/starktomy/edgeplatform/edge-node:${controlVersion.value ? 'v' + controlVersion.value : 'v1.0.3'}`
     const caUrl = window.location.origin + '/api/v1/public/control-ca.pem'
     const lines = [
       `docker run --rm -i -v edge_node_state:/var/lib/edge-node --entrypoint sh ${image} -ec 'umask 077; cat > /var/lib/edge-node/enrollment.token' <<'EOF'`,
@@ -327,7 +326,7 @@ function isOutdated(m: Machine) {
   return !!controlVersion.value && !!m.inventory?.agent_version && m.inventory.agent_version !== controlVersion.value
 }
 function upgradeCommand(m?: Machine) {
-  const tag = controlVersion.value ? 'v' + controlVersion.value : 'v1.0.2'
+  const tag = controlVersion.value ? 'v' + controlVersion.value : 'v1.0.3'
   const arch = m?.inventory?.arch === 'arm64' ? 'arm64' : 'amd64'
   const isAlpine = m?.inventory?.os?.toLowerCase().includes('alpine')
   const target = isAlpine ? `edge-node-alpine-${arch}.tar.gz` : `edge-node-linux-${arch}.tar.gz`
@@ -565,7 +564,7 @@ function confirmRevoke() {
   <dialog ref="upgradeDialog">
     <form method="dialog">
       <h2>节点升级命令 · {{ upgradeTarget?.name }}</h2>
-      <p>当前版本 {{ upgradeTarget?.inventory?.agent_version || '未知' }}，目标版本 v{{ controlVersion || '1.0.2' }}。</p>
+      <p>当前版本 {{ upgradeTarget?.inventory?.agent_version || '未知' }}，目标版本 v{{ controlVersion || '1.0.3' }}。</p>
       <pre class="cmd-box"><code>{{ upgradeCommand(upgradeTarget) }}</code></pre>
       <div class="row between" style="margin-top: 14px">
         <button type="button" class="quiet" @click="copyText(upgradeCommand(upgradeTarget), '已复制升级命令。')">复制命令</button>
