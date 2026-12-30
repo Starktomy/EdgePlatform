@@ -21,7 +21,7 @@ def unpack(work):
             path = Path(entry.name)
             assert path.parts[0] == name and '..' not in path.parts
             assert entry.isdir() or entry.isfile()
-            assert entry.mode == (0o755 if entry.isdir() or path.name in {'edge-api', 'keys.sh', 'install.sh', 'upgrade.sh', 'auto-update.sh', 'rotate-keys.sh', 'setup-systemd.py'} else 0o644)
+            assert entry.mode == (0o755 if entry.isdir() or path.name in {'edge-api', 'keys.sh', 'install.sh', 'upgrade.sh', 'auto-update.sh', 'rotate-keys.sh', 'setup-systemd.py', 'setup-openrc.py', 'openrc-launch.py'} else 0o644)
             assert path.suffix not in {'.pem', '.key', '.cnf', '.env', '.token'}
         package.extractall(work, filter='data')
     release = work / name
@@ -30,6 +30,7 @@ def unpack(work):
     assert expected == {line[66:] for line in (release / 'SHA256SUMS').read_text().splitlines()}
     subprocess.run(['sha256sum', '--quiet', '-c', 'SHA256SUMS'], cwd=release, check=True)
     assert (release / 'schema.sql').read_bytes() == (ROOT / 'db/schema.sql').read_bytes()
+    assert (release / 'setup-openrc.py').read_bytes() == (ROOT / 'deploy/setup-systemd.py').read_bytes()
     for name in ['compose.yaml', 'README.md']:
         relative = Path('docker/edge-api') / name
         assert (release / relative).read_bytes() == (ROOT / 'deploy' / relative).read_bytes()

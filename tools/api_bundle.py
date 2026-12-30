@@ -14,7 +14,9 @@ def install_mode(info):
     # A restrictive build umask must not break read access for the service UID.
     info.uid = info.gid = 0
     info.uname = info.gname = 'root'
-    info.mode = 0o755 if info.isdir() or Path(info.name).name in {'edge-api', 'keys.sh', 'install.sh', 'upgrade.sh', 'auto-update.sh', 'rotate-keys.sh', 'setup-systemd.py'} else 0o644
+    scripts = {'edge-api', 'keys.sh', 'install.sh', 'upgrade.sh', 'auto-update.sh', 'rotate-keys.sh',
+               'setup-systemd.py', 'setup-openrc.py', 'openrc-launch.py'}
+    info.mode = 0o755 if info.isdir() or Path(info.name).name in scripts else 0o644
     return info
 
 
@@ -43,9 +45,10 @@ def build():
             shutil.copytree(static, output / site)
         shutil.copyfile(ROOT / 'db/schema.sql', output / 'schema.sql')
         for filename in ('README.md', 'edge-node.README.md', 'edge-api.example.json', 'edge-api.single.json', 'migrate.example.json',
-                         'edge-api.service', 'keys.sh', 'haproxy.cfg', 'install.sh',
+                         'edge-api.service', 'edge.openrc', 'openrc-launch.py', 'keys.sh', 'haproxy.cfg', 'install.sh',
                          'upgrade.sh', 'auto-update.sh', 'edge-update@.service', 'edge-update@.timer', 'updates.md', 'rotate-keys.sh', 'setup-systemd.py'):
             shutil.copy(ROOT / 'deploy' / filename, output / filename)
+        shutil.copyfile(output / 'setup-systemd.py', output / 'setup-openrc.py')
         compose = Path('docker/edge-api')
         (output / compose).mkdir(parents=True)
         for filename in ('compose.yaml', 'README.md'):
