@@ -173,8 +173,11 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
           GOTOOLCHAIN: local
+          XDP_CLANG: /usr/bin/clang
         run: |
           test "$(go env GOARCH)" = "$ARCH"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libbpf-dev
           make alpine-node-smoke
           cd dist
           sha256sum "edge-node-alpine-$ARCH.tar.gz" > "checksums-alpine-$ARCH"

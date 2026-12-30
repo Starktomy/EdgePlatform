@@ -119,6 +119,11 @@ if [[ $component == node ]]; then
         new_env=1
     fi
 fi
+# OpenRC host protection is an explicit local opt-in. Only manage a running
+# instance, so an operator's emergency stop survives an automatic upgrade.
+if [[ $component == node && $manager == openrc && $mode == upgrade ]] && manage is-active edge-node-security; then
+    units+=(edge-node-security)
+fi
 units+=("$service")
 if (( ${#units[@]} > 1 )); then
     command -v ss >/dev/null || die 'install iproute2 for worker readiness checks'
@@ -185,8 +190,28 @@ tar --no-same-owner --no-same-permissions -xzf "$stage/package" --strip-componen
 chown -R root:root "$stage/unpacked"
 chmod -R go-w "$stage/unpacked"
 chmod 0755 "$stage/unpacked"
+
+worker_unchanged() {
+    local name=$1 binary=$2
+    [[ ${active[$name]} == yes ]] || return 1
+    cmp -s "$stage/$name.unit" "$unitdir/$name$suffix" || return 1
+    if [[ $manager == openrc ]]; then
+        manage ready "$name" || return 1
+        local dependency=openrc-launch.py
+        if [[ $name == edge-node-security ]]; then dependency=edge_filter.bpf.o; fi
+        cmp -s "$previous/$dependency" "$stage/unpacked/$dependency" || return 1
+    fi
+    [[ $name == edge-bird ]] || cmp -s "$stage/unpacked/$binary" "$previous/$binary"
+}
+
 for u in "${units[@]}"; do
-    [[ $u == edge-bird || -x $stage/unpacked/$u ]] || die "missing $u executable"
+    binary=$u
+    if [[ $u == edge-node-security ]]; then
+        binary=edge-node
+        [[ -s $stage/unpacked/edge_filter.bpf.o && -f $stage/unpacked/edge-node-security.openrc ]] ||
+            die 'release lacks active OpenRC host protection'
+    fi
+    [[ $u == edge-bird || -x $stage/unpacked/$binary ]] || die "missing $binary executable"
     [[ ! -L $unitdir/$u$suffix ]] || die "refusing to replace a symlink for $u"
     if [[ -e $unitdir/$u$suffix ]]; then cp -p "$unitdir/$u$suffix" "$stage/saved/"; fi
     active[$u]=no enabled[$u]=no
@@ -195,7 +220,12 @@ for u in "${units[@]}"; do
         if [[ $mode == install && ( -e $unitdir/$u || -e $root/etc/conf.d/$u || -L $root/etc/conf.d/$u ) ]]; then
             die "existing OpenRC service configuration for $u"
         fi
-        sed "s|@CURRENT@|$prefix/current|g; s|@UNIT@|$u|g" "$stage/unpacked/edge.openrc" > "$stage/$u.unit"
+        if [[ $u == edge-node-security ]]; then
+            cmp -s "$previous/edge-node-security.openrc" "$unitdir/$u" || die 'locally modified host protection service'
+            cp "$stage/unpacked/edge-node-security.openrc" "$stage/$u.unit"
+        else
+            sed "s|@CURRENT@|$prefix/current|g; s|@UNIT@|$u|g" "$stage/unpacked/edge.openrc" > "$stage/$u.unit"
+        fi
     else
         [[ -f $stage/unpacked/$u.service ]] || die "missing $u unit"
         sed "s|/opt/$service/current|$prefix/current|g" "$stage/unpacked/$u.service" > "$stage/$u.unit"
@@ -206,10 +236,7 @@ for u in "${units[@]}"; do
     # current is shared, so even a later service restart must see the same
     # worker payload when the operator requests a controller-only upgrade.
     if [[ $mode == upgrade && $u != "$service" ]]; then
-        if [[ ${active[$u]} == yes ]] && cmp -s "$stage/$u.unit" "$unitdir/$u$suffix" &&
-            { [[ $manager == systemd ]] || cmp -s "$previous/openrc-launch.py" "$stage/unpacked/openrc-launch.py"; } &&
-            { [[ $manager == systemd ]] || manage ready "$u"; } &&
-            { [[ $u == edge-bird ]] || cmp -s "$stage/unpacked/$u" "$previous/$u"; }; then
+        if worker_unchanged "$u" "$binary"; then
             continue
         fi
         (( controller_only == 0 )) || die "$u is inactive or changed, schedule a full node upgrade"
@@ -288,6 +315,7 @@ healthy() {
         manage is-active "$u" || return 1
         if [[ $manager == openrc ]]; then manage ready "$u" || return 1; fi
         case $u in
+            edge-node-security) listening "$root/run/edge-node-security.sock" || return 1 ;;
             edge-bird) listening "$root/run/edge-bird/bird.ctl" || return 1 ;;
             edge-router|edge-proxy|edge-cdn) listening "$state/${u#edge-}/worker.sock" || return 1 ;;
         esac

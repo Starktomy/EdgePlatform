@@ -1,0 +1,31 @@
+#!/sbin/openrc-run
+description="EdgeNode host protection"
+supervisor=supervise-daemon
+required_files="/etc/edge-node/security.json"
+command="/bin/setpriv"
+command_args="--no-new-privs --clear-groups --regid=edge-node
+    --bounding-set=-all,+net_admin,+bpf,+perfmon --
+    /opt/edge-node/current/edge-node security serve"
+respawn_delay=5
+respawn_max=0
+retry="TERM/12/KILL/5"
+umask=0077
+rc_ulimit="-c 0"
+output_logger="logger -t edge-node-security"
+error_logger="logger -t edge-node-security -p daemon.err"
+extra_started_commands="ready"
+
+depend() {
+    need localmount
+    use logger
+    after net firewall rsyslog
+    before edge-node
+}
+
+ready() {
+    local pid
+    pid=$(service_get_value child_pid)
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = edge-node ] &&
+        [ -S /run/edge-node-security.sock ]
+}

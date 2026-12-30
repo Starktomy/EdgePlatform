@@ -55,20 +55,20 @@ def build(alpine_cdn=None):
         if header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != {"amd64": 62, "arm64": 183}.get(arch):
             raise ValueError("CDN executable does not match the target Linux architecture")
         shutil.copyfile(binary, output / "edge-cdn")
+        multiarch = subprocess.check_output(["cc", "-dumpmachine"], text=True).strip()
+        subprocess.run([os.environ.get("XDP_CLANG", "clang"), "-Wall", "-Werror", "-O2", "-g",
+                        "-target", "bpfel", *shlex.split(os.environ.get("CPPFLAGS", "")),
+                        "-I/usr/include/" + multiarch, "-c", "apps/node/bpf/edge_filter.bpf.c",
+                        "-o", output / "edge_filter.bpf.o"], cwd=ROOT, check=True)
         if alpine_cdn:
-            services = ("edge.openrc", "openrc-launch.py")
+            services = ("edge.openrc", "openrc-launch.py", "edge-node-security.openrc", "edge-security.rsyslog.conf")
             shutil.copyfile(ROOT / "deploy/setup-systemd.py", output / "setup-openrc.py")
         else:
-            multiarch = subprocess.check_output(["cc", "-dumpmachine"], text=True).strip()
-            subprocess.run([os.environ.get("XDP_CLANG", "clang"), "-Wall", "-Werror", "-O2", "-g",
-                            "-target", "bpfel", *shlex.split(os.environ.get("CPPFLAGS", "")),
-                            "-I/usr/include/" + multiarch, "-c", "apps/node/bpf/edge_filter.bpf.c",
-                            "-o", output / "edge_filter.bpf.o"], cwd=ROOT, check=True)
             services = ("edge-node-security.socket", "edge-node-security@.service", "edge-node-security-restore.service",
-                        "security.example.json", "security.md", "edge-node.service", "edge-router.service",
+                        "edge-node.service", "edge-router.service",
                         "edge-proxy.service", "edge-bird.service", "edge-cdn.service", "edge-update@.service",
                         "edge-update@.timer", "setup-systemd.py")
-        for filename in (*services, "edge-node.README.md", "install.sh", "upgrade.sh",
+        for filename in (*services, "security.example.json", "security.md", "edge-node.README.md", "install.sh", "upgrade.sh",
                          "auto-update.sh", "updates.md", "rotate-keys.sh"):
             (output / filename).write_bytes((ROOT / "deploy" / filename).read_bytes())
         files = sorted(f for f in output.rglob("*") if f.is_file())
