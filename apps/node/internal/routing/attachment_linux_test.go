@@ -146,6 +146,11 @@ func gatewaySocket(t *testing.T, pid string, link WireGuardLink, service netip.A
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Each gateway has its own loopback. The listener binds immediately,
+	// before Linux can finish asynchronous IPv6 address activation.
+	if service.Is6() {
+		addr.Flags |= unix.IFA_F_NODAD
+	}
 	if err = netlink.AddrAdd(lo, addr); err != nil {
 		t.Fatal(err)
 	}
