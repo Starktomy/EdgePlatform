@@ -95,7 +95,7 @@ def exercise(stack, work):
             command(*verify, '--admin-email', 'invalid', reject=True)
             command(*verify, '--admin-email', operator['email'], '--join', reject=True)
             command(*verify, '--admin-email', operator['email'])
-            command(api, 'create-staff', '--config', path, '--role', 'machine', '--email', operator['email'],
+            command(api, 'create-staff', '--email-mfa', '--config', path, '--role', 'machine', '--email', operator['email'],
                     '--password-file', password)
         command(api, 'check-config', '--config', path)
         command(api, 'check-config', '--config', path, '--empty', reject=True)

@@ -132,7 +132,9 @@
 客户,项目助手,GET,/api/v1/projects/{project}/assistant/runs/{id}/events,assistant.project,预留，需开启并逐工具授权
 客户,项目助手,POST,/api/v1/projects/{project}/assistant/runs/{id}/cancellations,assistant.project,预留，需开启并逐工具授权
 员工,员工登录,POST,/api/v1/admin/auth/sessions,staff.challenge,本地已实现
-员工,员工登录,POST,/api/v1/admin/auth/smtp-setup,staff.challenge,本地已实现
+员工,员工登录,POST,/api/v1/admin/me/password-changes,staff.self,本地已实现
+员工,员工登录,POST,/api/v1/admin/me/mfa/challenges,staff.self,本地已实现
+员工,员工登录,POST,/api/v1/admin/me/mfa,staff.self,本地已实现
 员工,员工登录,POST,/api/v1/admin/auth/mfa,staff.challenge,本地已实现
 员工,员工登录,GET,/api/v1/admin/me,staff.self,本地已实现
 员工,员工登录,DELETE,/api/v1/admin/auth/sessions/{id},staff.self,本地已实现

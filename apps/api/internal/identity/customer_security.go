@@ -87,14 +87,18 @@ func (s *Service) RecoverPassword(ctx context.Context, challengeID, code, passwo
 	if err != nil {
 		return err
 	}
-	return s.replacePassword(ctx, tx, user, hash, nil)
+	return s.replacePassword(ctx, tx, customer, user, hash, nil)
 }
 
 func (s *Service) ChangePassword(ctx context.Context, token, oldPassword, newPassword string) error {
+	return s.ChangeAccountPassword(ctx, customer, token, oldPassword, newPassword)
+}
+
+func (s *Service) ChangeAccountPassword(ctx context.Context, audience, token, oldPassword, newPassword string) error {
 	if !validPassword(newPassword) || newPassword == oldPassword {
 		return ErrInvalid
 	}
-	session, err := s.confirmSession(ctx, token, oldPassword)
+	session, err := s.confirmSession(ctx, audience, token, oldPassword)
 	if err != nil {
 		return err
 	}
@@ -107,18 +111,18 @@ func (s *Service) ChangePassword(ctx context.Context, token, oldPassword, newPas
 		return err
 	}
 	defer tx.Rollback()
-	return s.replacePassword(ctx, tx, session.verified, hash, session.digest)
+	return s.replacePassword(ctx, tx, audience, session.verified, hash, session.digest)
 }
 
 // Bind password replacement, epoch invalidation, session revocation and
 // notification to one commit. The new epoch invalidates every older proof.
-func (s *Service) replacePassword(ctx context.Context, tx *sql.Tx, user verified, hash, session []byte) error {
-	if len(s.key) < 32 || s.send == nil {
+func (s *Service) replacePassword(ctx context.Context, tx *sql.Tx, audience string, user verified, hash, session []byte) error {
+	if len(s.key) < 32 || audience == customer && s.send == nil {
 		return errConfig
 	}
 	var email string
 	err := tx.QueryRowContext(ctx, `SELECT email_key FROM identities
- WHERE id=? AND audience='customer' AND state='active' AND auth_epoch=? FOR UPDATE`, user.id, user.epoch).Scan(&email)
+ WHERE id=? AND audience=? AND state='active' AND auth_epoch=? FOR UPDATE`, user.id, audience, user.epoch).Scan(&email)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrDenied
 	}
@@ -126,16 +130,19 @@ func (s *Service) replacePassword(ctx context.Context, tx *sql.Tx, user verified
 		return err
 	}
 	if session != nil {
-		if _, err = lockSession(ctx, tx, user, session); err != nil {
+		if _, err = lockSession(ctx, tx, audience, user, session); err != nil {
 			return err
 		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE identities SET password_hash=?,auth_epoch=auth_epoch+1
- WHERE id=? AND audience='customer' AND auth_epoch=? AND state='active'`, hash, user.id, user.epoch); err != nil {
+ WHERE id=? AND audience=? AND auth_epoch=? AND state='active'`, hash, user.id, audience, user.epoch); err != nil {
 		return err
 	}
 	if err = revokeSessions(ctx, tx, user.id); err != nil {
 		return err
+	}
+	if audience == staff {
+		return tx.Commit()
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO customer_security_mail
  (id,identity_id,auth_epoch,purpose,destination_digest,state,created_at,expires_at,next_try)

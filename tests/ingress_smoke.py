@@ -148,7 +148,7 @@ def exercise(stack, work):
                    env=env, timeout=30, check=True)
     operator = dict(email='ingress@example.test', password=secrets.token_urlsafe(24))
     password = write(work / 'staff-password', operator['password'])
-    subprocess.run([api, 'create-staff', '--config', paths['api_a'], '--role', 'machine',
+    subprocess.run([api, 'create-staff', '--email-mfa', '--config', paths['api_a'], '--role', 'machine',
                     '--email', operator['email'], '--password-file', password], env=env, timeout=15, check=True)
     sites = [Website(site, cert) for site in HOSTS]
 

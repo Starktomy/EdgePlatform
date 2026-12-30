@@ -139,6 +139,9 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "POST /api/v1/admin/auth/sessions", false, s.login)
 		s.route(routes, "POST /api/v1/admin/auth/mfa", false, s.verifyLogin)
 		s.route(routes, "GET /api/v1/admin/me", true, s.profile)
+		s.route(routes, "POST /api/v1/admin/me/mfa/challenges", true, s.beginMFA)
+		s.route(routes, "POST /api/v1/admin/me/mfa", true, s.changeMFA)
+		s.route(routes, "POST /api/v1/admin/me/password-changes", true, s.changePassword)
 		s.route(routes, "DELETE /api/v1/admin/auth/sessions/{id}", true, s.logout)
 		s.route(routes, "GET /api/v1/admin/customers", true, customerStaff(s.adminCustomers))
 		s.route(routes, "GET /api/v1/admin/customers/{id}", true, customerStaff(s.adminCustomer))
@@ -214,7 +217,6 @@ func New(cfg Config) (http.Handler, error) {
 		if s.Settings != nil {
 			s.route(routes, "GET /api/v1/admin/settings/control", true, settingsStaff(s.getControl))
 			s.route(routes, "PUT /api/v1/admin/settings/control", true, settingsStaff(s.saveControl))
-			s.route(routes, "POST /api/v1/admin/auth/smtp-setup", false, s.setupSMTP)
 			s.route(routes, "GET /api/v1/admin/settings/smtp", true, settingsStaff(s.smtpSettings))
 			s.route(routes, "PUT /api/v1/admin/settings/smtp", true, settingsStaff(s.updateSMTPSettings))
 		}
@@ -463,6 +465,8 @@ func classify(err error) problem {
 		return invalid
 	case errors.Is(err, subscription.ErrInvalid), errors.Is(err, provision.ErrInvalid), errors.Is(err, tenancy.ErrInvalid), errors.Is(err, support.ErrInvalid):
 		return invalid
+	case errors.Is(err, identity.ErrDelivery):
+		return problem{422, "verification_delivery_failed", "验证码发送失败，请检查 SMTP 配置和收件邮箱。"}
 	case errors.Is(err, platformsettings.ErrDelivery):
 		return problem{422, "smtp_test_failed", "SMTP 测试失败，未保存更改。请检查服务器、隐式 TLS 端口、认证信息和发件邮箱。"}
 	case errors.Is(err, platformsettings.ErrInvalid):

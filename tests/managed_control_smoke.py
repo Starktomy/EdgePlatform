@@ -72,7 +72,7 @@ def exercise(stack, work):
         headers.update(extra or {})
         conn = HTTPConnection(host, int(port), timeout=15)
         try:
-            method = 'GET' if body is None else 'PUT' if url == path else 'POST'
+            method = 'GET' if body is None else 'PUT' if url.startswith('/api/v1/admin/settings/') else 'POST'
             conn.request(method, url, body=None if body is None else json.dumps(body), headers=headers)
             res = conn.getresponse()
             raw = res.read()
@@ -95,17 +95,14 @@ def exercise(stack, work):
     call(a, site='portal', want=404)
     call(a, want=401)
     operator = users['superadmin']
-    proof = command('smtp-setup', '--config', configs[0], '--email', operator['email'])
-    assert '/#smtp-setup' in proof and 'https://' not in proof
     auth = '/api/v1/admin/auth/'
-    call(a, auth+'smtp-setup', dict(operator, code=proof.splitlines()[-1], smtp=smtp))
+    superadmin = call(a, auth+'sessions', operator)
+    machine = call(b, auth+'sessions', users['machine'])
+    relay = '/api/v1/admin/settings/smtp'
+    assert call(a, relay, user=superadmin) == {'configured': False, 'revision': 0}
+    call(a, relay, smtp, user=machine, revision=0, want=403)
+    call(a, relay, smtp, user=superadmin, revision=0)
     assert code(operator['email']) == 'smtp_test'
-
-    def login(account):
-        challenge = call(a, auth+'sessions', account)
-        return call(a, auth+'mfa', dict(challenge_id=challenge['challenge_id'], code=code(account['email'])))
-
-    superadmin, machine = login(operator), login(users['machine'])
     call(a, user=machine, want=403)
     call(a, body=dict(domain='node.example.test'), user=machine, revision=0, want=403)
     assert call(a, user=superadmin)['endpoints'] == []
@@ -124,7 +121,7 @@ def exercise(stack, work):
     assert 'BEGIN CERTIFICATE' in created['alpine_installer'] and 'PRIVATE KEY-----' not in created['alpine_installer']
     assert 'DEFAULT_ENDPOINTS = "control.example.test:7443"' in created['alpine_installer']
     call(a, body=dict(domain='other.example.test'), user=superadmin, revision=0, want=412)
-    print('OK  Site access, trusted headers, SMTP setup, MFA, permission checks, CSRF and version guards')
+    print('OK  Site access, trusted headers, password login, SMTP setup, permission checks, CSRF and version guards')
 
     def wait(config, rev):
         until = monotonic()+10

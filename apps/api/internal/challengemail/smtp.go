@@ -128,9 +128,9 @@ func newSenderWithPassword(c Config, password string, roots *x509.CertPool) (fun
 			action = "账户密码已修改"
 		case "customer_mfa":
 			action = "客户登录"
-		case "customer_mfa_enable":
+		case "customer_mfa_enable", "staff_mfa_enable":
 			action = "开启登录二次验证"
-		case "customer_mfa_disable":
+		case "customer_mfa_disable", "staff_mfa_disable":
 			action = "关闭登录二次验证"
 		case "smtp_test":
 			action = "SMTP 测试邮件"

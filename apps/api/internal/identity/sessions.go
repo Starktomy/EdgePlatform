@@ -21,8 +21,7 @@ type passwordCheck struct {
 	mfa   bool
 }
 
-// Shared by login and the narrowly scoped first-mail setup. Callers must
-// complete their own second factor before authorizing an action.
+// The password, authentication epoch and enrolled factors are read together.
 func (s *Service) checkPassword(ctx context.Context, audience, email, password string) (passwordCheck, error) {
 	if len(s.key) < 32 {
 		return passwordCheck{}, errConfig
@@ -58,14 +57,14 @@ func (s *Service) checkPassword(ctx context.Context, audience, email, password s
 	return passwordCheck{verified: user, email: email, mfa: mfa}, nil
 }
 
-// Login never issues a staff session on password verification alone.
+// Login issues an email challenge only for identities with an active factor.
 func (s *Service) Login(ctx context.Context, audience, email, password string) (LoginResult, error) {
 	check, err := s.checkPassword(ctx, audience, email, password)
 	if err != nil {
 		return LoginResult{}, err
 	}
 	user, email, mfa := check.verified, check.email, check.mfa
-	if audience == staff {
+	if audience == staff && mfa {
 		return s.issue(ctx, staffMFA, email, user.id, user.epoch)
 	}
 	if mfa {
@@ -147,7 +146,7 @@ func (s *Service) Authenticate(ctx context.Context, audience, token string) (Pri
 		name, _, _ = strings.Cut(email, "@")
 	}
 	return Principal{ID: hex.EncodeToString(identityID), SessionID: hex.EncodeToString(sessionID),
-		Email: email, Name: name, Locale: locale, ProfileVersion: revision, EmailMFA: audience == staff || mfa, CSRFToken: s.csrf(audience, token), Roles: roles}, nil
+		Email: email, Name: name, Locale: locale, ProfileVersion: revision, EmailMFA: mfa, CSRFToken: s.csrf(audience, token), Roles: roles}, nil
 }
 
 // Customer role labels are for the profile display only. Every resource query

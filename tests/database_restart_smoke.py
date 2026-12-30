@@ -167,7 +167,7 @@ def exercise(stack, work):
 
     operator = dict(email='machine@example.test', password=secrets.token_urlsafe(24))
     password = write(work / 'staff-password', operator['password'])
-    subprocess.run([api, 'create-staff', '--config', configs[0], '--role', 'machine',
+    subprocess.run([api, 'create-staff', '--email-mfa', '--config', configs[0], '--role', 'machine',
                     '--email', operator['email'], '--password-file', password],
                    env=env, check=True, timeout=15)
     portal, staff = Website('portal', cert), Website('console', cert)

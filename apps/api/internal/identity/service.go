@@ -169,6 +169,31 @@ func ValidateStaffCredentials(email, password string) (string, error) {
 }
 
 func (s *Service) createStaff(ctx context.Context, email, password, role string) error {
+	return s.ProvisionStaff(ctx, email, password, role, false)
+}
+
+// CreateInitialAdmin keeps the grant on the exact connection holding the
+// first-install lock, including during writer failover.
+func CreateInitialAdmin(ctx context.Context, conn *sql.Conn, login, password string) error {
+	return provisionStaff(ctx, conn, login, password, "superadmin", false)
+}
+
+type transactionStarter interface {
+	BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
+}
+
+// ProvisionStaff is only for trusted local provisioning. An explicit email
+// factor can be required at creation when the relay is already operational.
+func (s *Service) ProvisionStaff(ctx context.Context, email, password, role string, emailMFA bool) error {
+	return provisionStaff(ctx, s.db, email, password, role, emailMFA)
+}
+
+func provisionStaff(ctx context.Context, db transactionStarter, email, password, role string, emailMFA bool) error {
+	switch role {
+	case "finance", "machine", "cdn", "catalog", "customers", "support", "proxy", "superadmin", "network":
+	default:
+		return ErrInvalid
+	}
 	normalized, err := ValidateStaffCredentials(email, password)
 	if err != nil {
 		return err
@@ -177,7 +202,7 @@ func (s *Service) createStaff(ctx context.Context, email, password, role string)
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -189,6 +214,11 @@ func (s *Service) createStaff(ctx context.Context, email, password, role string)
 	_, err = tx.ExecContext(ctx, `INSERT INTO staff_roles(id,identity_id,audience,role_key,scope_id) VALUES(?,?,'staff',?,?)`, randomBytes(16), id, role, make([]byte, 16))
 	if err != nil {
 		return err
+	}
+	if emailMFA {
+		if err = addEmailFactor(ctx, tx, id); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

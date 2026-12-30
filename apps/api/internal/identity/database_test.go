@@ -136,7 +136,7 @@ func TestIdentityFlow(t *testing.T) {
 	check(t, s.Logout(ctx, customer, login.Token))
 	_, err = s.Authenticate(ctx, customer, login.Token)
 	denied(t, err)
-	check(t, s.CreateStaff(ctx, email, password))
+	check(t, s.ProvisionStaff(ctx, email, password, "finance", true))
 	first, err := s.Login(ctx, staff, email, password)
 	check(t, err)
 	if first.Token != "" || len(first.ChallengeID) != 32 {

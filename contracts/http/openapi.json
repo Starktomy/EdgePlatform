@@ -8179,7 +8179,8 @@
             },
             "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
           }
-        ]
+        ],
+        "description": "未开启邮箱二次验证时，密码验证成功即创建会话。已开启时只返回 mfa_required 和挑战信息，提交邮箱验证码后才能获得会话。"
       }
     },
     "/api/v1/admin/auth/mfa": {
@@ -20002,75 +20003,6 @@
         }
       }
     },
-    "/api/v1/admin/auth/smtp-setup": {
-      "post": {
-        "operationId": "post_api_v1_admin_auth_smtp_setup",
-        "tags": [
-          "员工登录"
-        ],
-        "security": [],
-        "x-audience": "员工",
-        "x-permission": "staff.challenge",
-        "x-reserved": false,
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SMTPSetupInput"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "成功",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "configured": {
-                      "type": "boolean",
-                      "enum": [
-                        true
-                      ]
-                    }
-                  },
-                  "required": [
-                    "configured"
-                  ]
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "错误信息",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        },
-        "x-implementation": "local",
-        "parameters": [
-          {
-            "name": "Origin",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
-          }
-        ],
-        "description": "仅在尚未配置邮件时允许首次创建。验证超级管理员密码和本地授权码，向该员工发送测试邮件。操作不返回 SMTP 凭据，也不创建登录会话。"
-      }
-    },
     "/api/v1/admin/settings/smtp": {
       "get": {
         "operationId": "get_api_v1_admin_settings_smtp",
@@ -20091,7 +20023,33 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SMTPSettings"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/SMTPSettings"
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "configured": {
+                          "type": "boolean",
+                          "enum": [
+                            false
+                          ]
+                        },
+                        "revision": {
+                          "type": "integer",
+                          "enum": [
+                            0
+                          ]
+                        }
+                      },
+                      "required": [
+                        "configured",
+                        "revision"
+                      ]
+                    }
+                  ]
                 }
               }
             },
@@ -20162,7 +20120,7 @@
           }
         },
         "x-implementation": "local",
-        "description": "仅全局 superadmin 可修改。使用当前 ETag，先向本人邮箱发送测试邮件。中继拒收时返回 422，版本过期时返回 412。",
+        "description": "仅全局 superadmin 可修改。初始版本为 0。发送测试邮件到管理员邮箱，自动生成的账号改发至发件地址。中继拒收时返回 422，版本过期时返回 412。",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -20347,6 +20305,246 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/admin/me/mfa/challenges": {
+      "post": {
+        "operationId": "post_api_v1_admin_me_mfa_challenges",
+        "tags": [
+          "员工登录"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.self",
+        "x-reserved": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffEmailFactorRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[!-~]+$"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
+          }
+        ],
+        "x-implementation": "local",
+        "description": "验证当前密码，按操作类型向登录邮箱发送验证码。"
+      }
+    },
+    "/api/v1/admin/me/mfa": {
+      "post": {
+        "operationId": "post_api_v1_admin_me_mfa",
+        "tags": [
+          "员工登录"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.self",
+        "x-reserved": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StaffEmailFactorConfirmation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[!-~]+$"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
+          }
+        ],
+        "x-implementation": "local",
+        "description": "成功后撤销本账号全部会话，需重新登录。"
+      }
+    },
+    "/api/v1/admin/me/password-changes": {
+      "post": {
+        "operationId": "post_api_v1_admin_me_password_changes",
+        "tags": [
+          "员工登录"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.self",
+        "x-reserved": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostApiV1MePasswordChangesBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[!-~]+$"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
+          }
+        ],
+        "x-implementation": "local",
+        "description": "成功后撤销本账号全部会话，需重新登录。"
       }
     }
   },
@@ -30398,37 +30596,6 @@
           "updated_at"
         ]
       },
-      "SMTPSetupInput": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "email": {
-            "type": "string",
-            "format": "email",
-            "maxLength": 254
-          },
-          "password": {
-            "type": "string",
-            "format": "password",
-            "writeOnly": true,
-            "description": "超级管理员的登录密码。"
-          },
-          "code": {
-            "type": "string",
-            "writeOnly": true,
-            "description": "控制机使用 smtp-setup 签发的 10 分钟授权码。"
-          },
-          "smtp": {
-            "$ref": "#/components/schemas/SMTPSettingsInput"
-          }
-        },
-        "required": [
-          "email",
-          "password",
-          "code",
-          "smtp"
-        ]
-      },
       "ControlSettingsInput": {
         "type": "object",
         "additionalProperties": false,
@@ -30488,6 +30655,73 @@
             "description": "填入当前控制地址和设备 CA 公共证书的安装脚本，不含注册令牌或私钥。"
           }
         }
+      },
+      "StaffEmailFactorRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "enable",
+              "disable"
+            ]
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "minLength": 12,
+            "maxLength": 72,
+            "writeOnly": true,
+            "description": "至少 12 个 Unicode 字符，UTF-8 编码后最多 72 字节。"
+          },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 254,
+            "description": "仅初始账号首次开启时填写，申请与确认必须使用同一地址。验证成功后使用该邮箱登录。"
+          }
+        },
+        "required": [
+          "action",
+          "password"
+        ]
+      },
+      "StaffEmailFactorConfirmation": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "enable",
+              "disable"
+            ]
+          },
+          "challenge_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "code": {
+            "type": "string",
+            "format": "password",
+            "minLength": 6,
+            "maxLength": 6,
+            "writeOnly": true,
+            "pattern": "^[0-9]{6}$"
+          },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 254,
+            "description": "仅初始账号首次开启时填写，申请与确认必须使用同一地址。验证成功后使用该邮箱登录。"
+          }
+        },
+        "required": [
+          "action",
+          "challenge_id",
+          "code"
+        ]
       }
     },
     "securitySchemes": {

@@ -79,7 +79,7 @@ def exercise(stack, work):
     paths = [write(work / f'api-{index}.json', cfg) for index, cfg in enumerate(configs)]
     operator = dict(email='machine@example.test', password=secrets.token_urlsafe(24))
     password = write(work / 'password', operator['password'])
-    subprocess.run([api, 'create-staff', '--config', paths[0], '--role', 'machine',
+    subprocess.run([api, 'create-staff', '--email-mfa', '--config', paths[0], '--role', 'machine',
                     '--email', operator['email'], '--password-file', password],
                    env=env, timeout=15, check=True)
 

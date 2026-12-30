@@ -63,8 +63,8 @@ func (s *server) login(r *request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	if s.Audience == Staff || res.ChallengeID != "" {
-		if res.ChallengeID == "" || res.Token != "" {
+	if res.ChallengeID != "" {
+		if res.Token != "" {
 			return nil, forbidden
 		}
 		return map[string]any{"challenge_id": res.ChallengeID, "status": "mfa_required", "expires_at": res.ExpiresAt}, nil
@@ -135,6 +135,7 @@ func (s *server) recoverPassword(r *request) (any, error) {
 
 func (s *server) beginMFA(r *request) (any, error) {
 	var body struct {
+		Email    string `json:"email"`
 		Action   string `json:"action"`
 		Password string `json:"password"`
 	}
@@ -144,12 +145,13 @@ func (s *server) beginMFA(r *request) (any, error) {
 	if !s.accountThrottle.allow("password:"+r.principal.ID, time.Now(), 24) {
 		return nil, rateLimited
 	}
-	id, err := s.Identity.BeginCustomerMFA(r.Context(), r.token, body.Password, body.Action)
+	id, err := s.Identity.BeginMFA(r.Context(), s.Audience, r.token, body.Password, body.Action, body.Email)
 	return receipt(r, id, "challenge_sent"), err
 }
 
 func (s *server) changeMFA(r *request) (any, error) {
 	var body struct {
+		Email       string `json:"email"`
 		Action      string `json:"action"`
 		ChallengeID string `json:"challenge_id"`
 		Code        string `json:"code"`
@@ -157,7 +159,7 @@ func (s *server) changeMFA(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	if err := s.Identity.SetCustomerMFA(r.Context(), r.token, r.principal.SessionID, body.Action, body.ChallengeID, body.Code); err != nil {
+	if err := s.Identity.SetMFA(r.Context(), s.Audience, r.token, r.principal.SessionID, body.Action, body.ChallengeID, body.Code, body.Email); err != nil {
 		return nil, err
 	}
 	s.clearSessionCookie(r)
@@ -175,7 +177,7 @@ func (s *server) changePassword(r *request) (any, error) {
 	if !s.accountThrottle.allow("password:"+r.principal.ID, time.Now(), 24) {
 		return nil, rateLimited
 	}
-	if e := s.Identity.ChangePassword(r.Context(), r.token, body.Old, body.New); e != nil {
+	if e := s.Identity.ChangeAccountPassword(r.Context(), s.Audience, r.token, body.Old, body.New); e != nil {
 		return nil, e
 	}
 	s.clearSessionCookie(r)

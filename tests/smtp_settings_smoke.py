@@ -1,6 +1,7 @@
 """Exercise relay setup, verified updates and MFA across two production replicas."""
 from contextlib import ExitStack
 import os
+import json
 from pathlib import Path
 import secrets
 import signal
@@ -30,36 +31,57 @@ def exercise(stack, work):
         assert out.returncode == int(reject), (args[0], out.returncode)
         return out.stdout.decode().strip()
 
-    command('migrate', '--config', migrate, '--schema', ROOT / 'db/schema.sql')
-    operator = dict(email='admin@example.test', password=secrets.token_urlsafe(24))
+    initial = work / 'initial-admin.json'
+    command('migrate', '--config', migrate, '--schema', ROOT / 'db/schema.sql', '--initial-admin-file', initial)
+    assert initial.stat().st_mode & 0o777 == 0o400
+    operator = json.loads(initial.read_text())
+    assert operator['email'].endswith('@edge.invalid') and len(operator['password']) >= 32
+    initial.unlink()
+    command('migrate', '--config', migrate, '--schema', ROOT / 'db/schema.sql', '--initial-admin-file', initial)
+    assert not initial.exists()
     machine = dict(email='machine@example.test', password=secrets.token_urlsafe(24))
-    for role, account in [('superadmin', operator), ('machine', machine)]:
-        command('create-staff', '--config', path_a, '--role', role, '--email', account['email'],
-                '--password-file', write(work / role, account['password']))
+    command('create-staff', '--config', path_a, '--role', 'machine', '--email', machine['email'],
+            '--email-mfa', '--password-file', write(work / 'machine', machine['password']))
     staff, portal = Website('console', cert), Website('portal', cert)
     sites = (staff, portal)
     first = serve(stack, api, env, path_a, a, sites)
     serve(stack, api, env, path_b, b, sites)
     command('check-config', '--join', '--config', path_b)
-    grant = ('smtp-setup', '--config', path_a, '--email')
-    command(*grant, machine['email'], reject=True)
-    proof = command(*grant, operator['email']).splitlines()[-1]
-    setup = '/api/v1/admin/auth/smtp-setup'
     settings = '/api/v1/admin/settings/smtp'
+    auth = '/api/v1/admin/auth/'
+    me = '/api/v1/admin/me'
+    factor = me+'/mfa'
     relay = dict(smtp, username=username, password=password)
-    body = dict(operator, code=proof, smtp=relay)
-    portal.request(a, setup, body, want=404)
+    portal.request(a, settings, want=404)
     staff.request(a, settings, want=401)
-    staff.request(b, setup, dict(body, code=proof+'x'), want=401)
-    staff.request(b, setup, dict(body, smtp=dict(relay, password='invalid')), want=422)
+    staff.request(a, auth+'smtp-setup', {}, want=404)
+    assert staff.request(a, auth+'sessions', operator)['status'] == 'authenticated'
+    assert staff.profile(b)['email_mfa'] is False
+    assert staff.request(b, settings) == {'configured':False, 'revision':0}
+    changed_pw = secrets.token_urlsafe(30)
+    staff.request(b, me+'/password-changes', dict(old_password=operator['password'], new_password=changed_pw))
+    staff.request(a, me, want=401)
+    staff.request(a, auth+'sessions', operator, want=401)
+    operator['password'] = changed_pw
+    staff.request(b, auth+'sessions', operator)
+    staff.request(a, settings, relay, method='PUT', want=428)
+    staff.request(b, settings, dict(relay, password='invalid'), method='PUT',headers={'If-Match':'"0"'},want=422)
     assert sql('SELECT COUNT(*) FROM platform_settings') == '0'
-    assert staff.request(b, setup, body) == {'configured': True}
-    assert code(operator['email']) == 'smtp_test'
-    staff.request(a, setup, body, want=403)
-    command(*grant, operator['email'], reject=True)
-    assert sql('SELECT COUNT(*) FROM login_sessions') == '0'
+    staff.request(b, settings, relay, method='PUT',headers={'If-Match':'"0"'})
+    assert code(relay['from']) == 'smtp_test'
+    staff.request(a, settings, relay, method='PUT',headers={'If-Match':'"0"'},want=412)
     assert password.encode().hex() not in sql("SELECT HEX(ciphertext) FROM platform_settings").lower()
-    print('OK  Setup without SMTP files, operator proof, rejected relay, no setup session or replay')
+    print('OK  Fresh administrator, no SMTP dependency, rotation, no reissue, rejected relay and insert-only setup')
+    email = 'admin@example.test'
+    enrollment = dict(action='enable', email=email, password=changed_pw)
+    challenge = staff.request(b, factor+'/challenges', enrollment)
+    confirm = dict(action='enable', email=email, challenge_id=challenge['resource_id'], code=code(email))
+    staff.request(a, factor, dict(confirm, email='another@example.test'), want=401)
+    staff.request(a, factor, confirm)
+    staff.request(b, me, want=401)
+    staff.request(a, auth+'sessions', operator, want=401)
+    operator['email'] = email
+    staff = Website('console', cert)
 
     def login(client, replica, account, receive):
         path = '/api/v1/admin/auth/'
@@ -103,6 +125,11 @@ def exercise(stack, work):
     serve(stack, api, env, path_a, a, sites)
     assert staff.request(a, settings) == changed
     login(Website('console', cert), a, operator, other_code)
+    challenge = staff.request(a, factor+'/challenges', dict(action='disable', password=changed_pw))
+    staff.request(b, factor, dict(action='disable', challenge_id=challenge['resource_id'], code=other_code(email)))
+    staff.request(a, me, want=401)
+    assert staff.request(b, auth+'sessions', operator)['status'] == 'authenticated'
+    assert staff.profile(a)['email_mfa'] is False
     print('OK  Restart uses encrypted settings even with a missing legacy secret')
 
 

@@ -152,7 +152,7 @@ def login(stack, base, cfgs, env, cert, code):
         email = f'operator-{i}@example.test'
         password = secrets.token_urlsafe(24)
         password_file = write(base / f'password-{i}', password)
-        subprocess.run([api, 'create-staff', '--config', paths[0], '--role', role, '--email', email,
+        subprocess.run([api, 'create-staff', '--email-mfa', '--config', paths[0], '--role', role, '--email', email,
                         '--password-file', password_file], env=env, timeout=10, capture_output=True, check=True)
         Path(password_file).unlink()
         client = Website('console', cert)

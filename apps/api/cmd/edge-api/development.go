@@ -41,36 +41,36 @@ func seedDevelopment(ctx context.Context, db *sql.DB, dir string) error {
 	if err != nil {
 		return err
 	}
-	if err := staff.CreateStaff(ctx, "finance@example.test", strings.TrimSpace(string(password))); err != nil {
+	if err := staff.ProvisionStaff(ctx, "finance@example.test", strings.TrimSpace(string(password)), "finance", true); err != nil {
 		return fmt.Errorf("create local finance identity: %w", err)
 	}
 	machinePassword, err := os.ReadFile(filepath.Join(dir, "machine-password"))
 	if err != nil {
 		return err
 	}
-	if err := staff.CreateMachineOperator(ctx, "machine@example.test", strings.TrimSpace(string(machinePassword))); err != nil {
+	if err := staff.ProvisionStaff(ctx, "machine@example.test", strings.TrimSpace(string(machinePassword)), "machine", true); err != nil {
 		return fmt.Errorf("create machine operator: %w", err)
 	}
-	if err := staff.CreateCDNOperator(ctx, "cdn@example.test", strings.TrimSpace(string(password))); err != nil {
+	if err := staff.ProvisionStaff(ctx, "cdn@example.test", strings.TrimSpace(string(password)), "cdn", true); err != nil {
 		return fmt.Errorf("create CDN operator: %w", err)
 	}
-	if err := staff.CreateCatalogOperator(ctx, "catalog@example.test", strings.TrimSpace(string(password))); err != nil {
+	if err := staff.ProvisionStaff(ctx, "catalog@example.test", strings.TrimSpace(string(password)), "catalog", true); err != nil {
 		return fmt.Errorf("create catalog operator: %w", err)
 	}
-	if err := staff.CreateCustomerOperator(ctx, "customers@example.test", strings.TrimSpace(string(password))); err != nil {
+	if err := staff.ProvisionStaff(ctx, "customers@example.test", strings.TrimSpace(string(password)), "customers", true); err != nil {
 		return fmt.Errorf("create customer operator: %w", err)
 	}
-	if err := staff.CreateSupportOperator(ctx, "support@example.test", strings.TrimSpace(string(password))); err != nil {
+	if err := staff.ProvisionStaff(ctx, "support@example.test", strings.TrimSpace(string(password)), "support", true); err != nil {
 		return fmt.Errorf("create support operator: %w", err)
 	}
-	if err := staff.CreateProxyOperator(ctx, "proxy@example.test", strings.TrimSpace(string(password))); err != nil {
+	if err := staff.ProvisionStaff(ctx, "proxy@example.test", strings.TrimSpace(string(password)), "proxy", true); err != nil {
 		return fmt.Errorf("create proxy operator: %w", err)
 	}
-	if err := staff.CreateSuperadmin(ctx, "superadmin@example.test", strings.TrimSpace(string(password))); err != nil {
+	if err := staff.ProvisionStaff(ctx, "superadmin@example.test", strings.TrimSpace(string(password)), "superadmin", true); err != nil {
 		return fmt.Errorf("create development superadmin: %w", err)
 	}
 	for _, email := range []string{"network@example.test", "reviewer-one@example.test", "reviewer-two@example.test"} {
-		if err := staff.CreateNetworkOperator(ctx, email, strings.TrimSpace(string(password))); err != nil {
+		if err := staff.ProvisionStaff(ctx, email, strings.TrimSpace(string(password)), "network", true); err != nil {
 			return fmt.Errorf("create network operator: %w", err)
 		}
 	}

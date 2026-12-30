@@ -66,7 +66,7 @@ def database(stack, directory):
     return admin, app, query
 
 
-def certificates(path, dns_names=()):
+def certificates(path, dns_names=(), *, browser=False):
     path.mkdir(mode=0o700)
 
     def openssl(*args):
@@ -77,7 +77,9 @@ def certificates(path, dns_names=()):
             '-subj', '/CN=Temporary EdgeAPI CA', '-keyout', 'ca.key', '-out', 'ca.pem',
             '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0',
             '-addext', 'keyUsage=critical,keyCertSign,cRLSign')
-    openssl('req', '-new', '-newkey', 'ed25519', '-nodes', '-subj', '/CN=localhost',
+    # Chromium needs a supported TLS signature scheme for the leaf key.
+    key = ['ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1'] if browser else ['ed25519']
+    openssl('req', '-new', '-newkey', *key, '-nodes', '-subj', '/CN=localhost',
             '-keyout', 'server.key', '-out', 'server.csr')
     sans = ['DNS:localhost', 'IP:127.0.0.1', *('DNS:' + name for name in dns_names)]
     write(path / 'ext', 'subjectAltName=' + ','.join(sans) + '\n'
@@ -417,7 +419,7 @@ def exercise(stack, directory):
     assert sql('SELECT COUNT(*) FROM machine_pools') == '1'
     operator = dict(email='machine-operator@example.test', password=secrets.token_urlsafe(24))
     password = write(directory / 'staff-password', operator['password'])
-    command('create-staff', '--config', path_a, '--role', 'machine', '--email', operator['email'],
+    command('create-staff', '--email-mfa', '--config', path_a, '--role', 'machine', '--email', operator['email'],
             '--password-file', password)
     portal, staff = Website('portal', cert), Website('console', cert)
     sites = (portal, staff)

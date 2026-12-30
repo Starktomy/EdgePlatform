@@ -23,7 +23,7 @@ func TestCustomerSecurityAcrossReplicas(t *testing.T) {
 	registrationCode := (<-messages).code
 	actor, err := b.Register(ctx, email, first, id, registrationCode)
 	check(t, err)
-	check(t, a.CreateStaff(ctx, email, first))
+	check(t, a.ProvisionStaff(ctx, email, first, "finance", true))
 	admin, err := a.Login(ctx, staff, email, first)
 	check(t, err)
 	adminCode := (<-messages).code

@@ -136,9 +136,8 @@ func (s *Service) insert(ctx context.Context, name string, actor, sealed []byte)
 	return tx.Commit()
 }
 
-// SetSMTP tests only against the authenticated operator's own mailbox. Never
-// hold a database transaction open across an SMTP exchange. A zero revision
-// is reserved for insert-only setup authorized by the local CLI.
+// SetSMTP tests delivery before changing the shared configuration. Never hold
+// a database transaction open across SMTP. Revision zero is insert-only.
 func (s *Service) SetSMTP(ctx context.Context, actor []byte, recipient string, expected uint64, input SMTPInput) (SMTPView, error) {
 	if len(actor) != 16 || recipient == "" {
 		return SMTPView{}, ErrInvalid

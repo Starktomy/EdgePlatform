@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+var ErrDelivery = errors.New("verification delivery failed")
+
 const (
 	registration = "register"
 	staffMFA     = "staff_mfa"
@@ -67,7 +69,7 @@ func (s *Service) issue(ctx context.Context, purpose, email string, identityID [
 		defer cancel()
 		_, _ = s.db.ExecContext(cleanup, `DELETE FROM auth_challenges WHERE id=?`, id)
 		// Mail errors may contain message bodies or provider credentials.
-		return LoginResult{}, errors.New("verification delivery failed")
+		return LoginResult{}, ErrDelivery
 	}
 	return LoginResult{ChallengeID: idText, ExpiresAt: expires}, nil
 }
@@ -103,9 +105,10 @@ func (s *Service) consume(ctx context.Context, tx *sql.Tx, purpose, email, chall
 	}
 	if purpose != registration {
 		audience := customer
-		if purpose == staffMFA {
+		if purpose == staffMFA || strings.HasPrefix(purpose, "staff_mfa_") {
 			audience = staff
 		}
+		target := email
 		err = tx.QueryRowContext(ctx, `SELECT email_key,auth_epoch FROM identities
  WHERE id=? AND audience=? AND state='active' FOR UPDATE`, user.id, audience).Scan(&email, &user.epoch)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -113,6 +116,12 @@ func (s *Service) consume(ctx context.Context, tx *sql.Tx, purpose, email, chall
 		}
 		if err != nil {
 			return verified{}, err
+		}
+		if strings.HasPrefix(purpose, "staff_mfa_enable:") {
+			email, err = factorAddress(staff, email, "enable", target)
+			if err != nil {
+				return verified{}, err
+			}
 		}
 	}
 	if len(code) != 6 || !hmac.Equal(proof, s.proof(purpose, email, challengeID, code, user.epoch)) || !hmac.Equal(destination, s.mac("destination", email)) {

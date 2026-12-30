@@ -109,7 +109,7 @@ class Browser:
                 assert 'Domain=' not in cookie
                 self.cookie = cookie.split(';', 1)[0]
                 self.csrf = data['csrf_token']
-            elif path in ('/me/password-changes','/me/mfa') and res.status == 200:
+            elif path in ('/me/password-changes','/me/mfa','/admin/me/password-changes','/admin/me/mfa') and res.status == 200:
                 assert cookie.startswith(self.name + '=;') and 'Max-Age=0' in cookie
             elif (method == 'DELETE' and res.status == 200
                   and path.startswith(('/admin/auth/sessions/', '/me/sessions/'))):
@@ -424,5 +424,24 @@ exercise_billing(a, staff, order_id)
 exercise_site_controls(a, cdn_staff, site_without_waf)
 for browser in (a, b, staff, machine, cdn_staff, proxy_staff):
     browser.logout()
+# Test settings access on the development replica. Real SMTP delivery and
+# managed control updates run against the paired production replicas.
+admin = security_admin()
+assert not admin.request('/admin/settings/control')['managed']
+admin.request('/admin/settings/control', {'domain':'offline.example.test'}, method='PUT',
+              headers={'If-Match':'"0"'}, want=409)
+assert admin.request('/admin/settings/smtp') == {'configured': False, 'revision': 0}
+admin.request('/admin/settings/smtp', {}, method='PUT', headers={'If-Match':'"0"'}, want=400)
+password = (directory / 'staff-password').read_text().strip()
+mfa = '/admin/me/mfa'
+challenge = admin.request(mfa+'/challenges', dict(action='disable', password=password))
+admin.request(mfa, dict(action='disable', challenge_id=challenge['resource_id'],
+                        code=code('superadmin@example.test', 'staff_mfa_disable')))
+admin.request('/admin/me', want=401)
+login = dict(email='superadmin@example.test', password=password)
+assert admin.request('/admin/auth/sessions', login)['status'] == 'authenticated'
+assert not admin.profile()['email_mfa']
+admin.request('/admin/me/password-changes', dict(old_password=password, new_password=secrets.token_urlsafe(30)))
+admin.request('/admin/me', want=401)
 assert visited == set(operations), set(operations) - visited
 print(f"OK  Staff MFA, session isolation, logout, contract responses for {len(visited)} operations")

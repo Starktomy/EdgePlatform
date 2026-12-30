@@ -97,7 +97,7 @@ func TestProxyProvisioningAdminHTTP(t *testing.T) {
 		codes[destination+":"+purpose] = code
 		return nil
 	})
-	if err := ident.CreateProxyOperator(ctx, email, password); err != nil {
+	if err := ident.ProvisionStaff(ctx, email, password, "proxy", true); err != nil {
 		t.Fatal(err)
 	}
 	login, err := ident.Login(ctx, "staff", email, password)

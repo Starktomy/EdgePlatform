@@ -19,7 +19,6 @@ import (
 	"edge.local/platform/apps/api/internal/challengemail"
 	"edge.local/platform/apps/api/internal/dbwriter"
 	"edge.local/platform/apps/api/internal/fleet"
-	"edge.local/platform/apps/api/internal/httpapi"
 	"edge.local/platform/apps/api/internal/identity"
 	"edge.local/platform/apps/api/internal/migrations"
 	"edge.local/platform/apps/api/internal/platformsettings"
@@ -35,10 +34,10 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	path := flags.String("config", "", "service configuration file")
-	var schema, role, email, password, output, kind, input, checksum string
+	var schema, role, email, password, output, kind, input, checksum, initialAdmin string
 	var keyOperation, keyPurposeText, keyMaterialFile, keyMaterialKeyFile string
 	var keyRevision uint64
-	var join, empty bool
+	var join, empty, emailMFA bool
 	var expires, timeout time.Duration
 	if command == "keys" {
 		keyOperation, args = args[0], args[1:]
@@ -53,6 +52,7 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		flags.StringVar(&email, "admin-email", "", "validate the initial staff login before installation")
 		flags.StringVar(&password, "admin-password-file", "", "private initial staff password file")
 	case "migrate":
+		flags.StringVar(&initialAdmin, "initial-admin-file", "", "write the generated superadmin login to a new private file on first installation")
 		flags.StringVar(&schema, "schema", "", "pinned db/schema.sql")
 	case "backup":
 		flags.StringVar(&output, "output", "", "private backup output")
@@ -61,9 +61,8 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	case "restore":
 		flags.StringVar(&input, "input", "", "backup input")
 		flags.StringVar(&checksum, "sha256", "", "required backup SHA-256")
-	case "smtp-setup":
-		flags.StringVar(&email, "email", "", "superadmin email for the first SMTP configuration")
 	case "create-staff":
+		flags.BoolVar(&emailMFA, "email-mfa", false, "require login by email code in addition to the password")
 		flags.StringVar(&role, "role", "", "finance, catalog, customers, support, machine, cdn, proxy, network or superadmin")
 		flags.StringVar(&email, "email", "", "staff login")
 		flags.StringVar(&password, "password-file", "", "private staff password file")
@@ -154,7 +153,11 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		return nil
 	}
 	if command == "migrate" {
-		if err = migrations.Apply(startup, db, schema); err != nil {
+		var initialize func(*sql.Conn) error
+		if initialAdmin != "" {
+			initialize = func(conn *sql.Conn) error { return bootstrapAdmin(startup, conn, initialAdmin) }
+		}
+		if err = migrations.ApplyWithInitializer(startup, db, schema, initialize); err != nil {
 			return err
 		}
 		return fleet.New(db).EnsureDefaultPool(startup)
@@ -164,43 +167,6 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	}
 	if command == "import-1panel" {
 		return cfg.importPanelIdentity(startup, db)
-	}
-	if command == "smtp-setup" {
-		if email == "" {
-			return errors.New("smtp-setup requires --email for an existing superadmin")
-		}
-		r, err := cfg.prepareGeneration(startup, db, cfg.keyFiles(), randomKey()[:16])
-		if err != nil {
-			return err
-		}
-		defer r.keys.clearSecrets()
-		if err = r.check(startup); err != nil {
-			return err
-		}
-		settings, err := platformsettings.New(db, r.controlKey, nil)
-		if err != nil {
-			return err
-		}
-		if _, err = settings.SMTP(startup); err == nil {
-			return errors.New("SMTP already configured, use the console platform settings")
-		} else if !errors.Is(err, platformsettings.ErrNotConfigured) {
-			return err
-		}
-		staffKey, _, err := webKeys(r.webKey, httpapi.Staff)
-		if err != nil {
-			return err
-		}
-		defer clear(staffKey)
-		proof, err := identity.New(db, staffKey, nil).SMTPSetupCode(startup, email)
-		if err != nil {
-			return err
-		}
-		console := cfg.Console.Origin
-		if console == "" {
-			console = "the admin website at "
-		}
-		fmt.Printf("Open %s/#smtp-setup and enter this setup code within 10 minutes:\n%s\n", cfg.Console.Origin, proof)
-		return nil
 	}
 	if command == "check-config" {
 		// A join must never initialize a second cluster by accident. Only
@@ -225,33 +191,22 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		})
 	}
 	if command == "create-staff" {
-		return createStaff(startup, db, role, email, password)
+		return createStaff(startup, db, role, email, password, emailMFA)
 	}
 	cancel()
 	return cfg.serve(ctx, db, options)
 }
 
-func createStaff(ctx context.Context, db *sql.DB, role, email, path string) error {
+func createStaff(ctx context.Context, db *sql.DB, role, email, path string, emailMFA bool) error {
 	people := identity.New(db, nil, nil)
-	create := map[string]func(context.Context, string, string) error{
-		"machine":    people.CreateMachineOperator,
-		"network":    people.CreateNetworkOperator,
-		"superadmin": people.CreateSuperadmin,
-		"finance":    people.CreateStaff,
-		"support":    people.CreateSupportOperator,
-		"customers":  people.CreateCustomerOperator,
-		"catalog":    people.CreateCatalogOperator,
-		"proxy":      people.CreateProxyOperator,
-		"cdn":        people.CreateCDNOperator,
-	}[role]
-	if create == nil || email == "" || path == "" {
+	if role == "" || email == "" || path == "" {
 		return errors.New("create-staff requires a valid --role, --email and --password-file")
 	}
 	pwd, err := passwordFile(path)
 	if err != nil {
 		return err
 	}
-	return create(ctx, email, pwd)
+	return people.ProvisionStaff(ctx, email, pwd, role, emailMFA)
 }
 
 func (c serviceConfig) prepareWithKeys(keys *loadedKeySet, roots *x509.CertPool, trust [32]byte) (*replica, error) {

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"slices"
+	"strings"
 
 	"edge.local/platform/apps/api/internal/platformsettings"
 )
@@ -18,8 +19,19 @@ func settingsStaff(fn operation) operation {
 	}
 }
 
+func settingsRevision(r *request) (uint64, error) {
+	if tags := r.Header.Values("If-Match"); len(tags) == 1 && tags[0] == revisionTag(0) {
+		return 0, nil
+	}
+	return requiredRevision(r, platformsettings.ErrRevision)
+}
+
 func (s *server) smtpSettings(r *request) (any, error) {
 	view, err := s.Settings.SMTP(r.Context())
+	if errors.Is(err, platformsettings.ErrNotConfigured) {
+		r.w.Header().Set("ETag", revisionTag(0))
+		return map[string]any{"configured": false, "revision": 0}, nil
+	}
 	if err == nil {
 		r.w.Header().Set("ETag", revisionTag(view.Revision))
 	}
@@ -27,7 +39,7 @@ func (s *server) smtpSettings(r *request) (any, error) {
 }
 
 func (s *server) updateSMTPSettings(r *request) (any, error) {
-	expected, err := requiredRevision(r, platformsettings.ErrRevision)
+	expected, err := settingsRevision(r)
 	if err != nil {
 		return nil, err
 	}
@@ -39,42 +51,17 @@ func (s *server) updateSMTPSettings(r *request) (any, error) {
 	if err != nil || len(actor) != 16 {
 		return nil, invalid
 	}
-	view, err := s.Settings.SetSMTP(r.Context(), actor, r.principal.Email, expected, input)
+	recipient := r.principal.Email
+	// Generated account names cannot receive mail. Keep the test bounded to
+	// the proposed sender until the operator verifies their own mailbox.
+	if strings.HasSuffix(recipient, "@edge.invalid") {
+		recipient = strings.TrimSpace(input.From)
+	}
+	view, err := s.Settings.SetSMTP(r.Context(), actor, recipient, expected, input)
 	if err == nil {
 		r.w.Header().Set("ETag", revisionTag(view.Revision))
 	}
 	return view, err
-}
-
-// setupSMTP is confined to an unconfigured database. It never issues a
-// session or returns the relay, even when setup succeeds.
-func (s *server) setupSMTP(r *request) (any, error) {
-	var input struct {
-		Email    string                     `json:"email"`
-		Password string                     `json:"password"`
-		Code     string                     `json:"code"`
-		SMTP     platformsettings.SMTPInput `json:"smtp"`
-	}
-	if err := decode(r, &input); err != nil {
-		return nil, err
-	}
-	if _, err := s.Settings.SMTP(r.Context()); err == nil {
-		return nil, forbidden
-	} else if !errors.Is(err, platformsettings.ErrNotConfigured) {
-		return nil, err
-	}
-	admin, err := s.Identity.VerifySMTPSetup(r.Context(), input.Email, input.Password, input.Code)
-	if err != nil {
-		return nil, err
-	}
-	actor, err := hex.DecodeString(admin.ID)
-	if err != nil {
-		return nil, invalid
-	}
-	if _, err = s.Settings.SetSMTP(r.Context(), actor, admin.Email, 0, input.SMTP); err != nil {
-		return nil, err
-	}
-	return map[string]bool{"configured": true}, nil
 }
 
 // ControlSettings is implemented by each replica's live certificate manager.
@@ -115,13 +102,9 @@ func (s *server) saveControl(r *request) (any, error) {
 	if s.Control == nil {
 		return nil, problem{409, "static_control", "当前部署使用固定控制地址。"}
 	}
-	var expected uint64
-	if tags := r.Header.Values("If-Match"); len(tags) != 1 || tags[0] != revisionTag(0) {
-		revision, err := requiredRevision(r, platformsettings.ErrRevision)
-		if err != nil {
-			return nil, err
-		}
-		expected = revision
+	expected, err := settingsRevision(r)
+	if err != nil {
+		return nil, err
 	}
 	var body struct {
 		Domain         string `json:"domain"`
