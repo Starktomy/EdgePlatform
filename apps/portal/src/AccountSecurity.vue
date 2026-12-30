@@ -5,7 +5,7 @@ import { collection } from '../../../packages/ui/pager'
 import { localTime } from '../../../packages/ui/format'
 import ProfileEditor from '../../../packages/ui/ProfileEditor.vue'
 import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
-import { passwordProblem } from './password'
+import { passwordProblem } from '../../../packages/ui/password'
 
 type Session = { id: string; last_seen_at: string; expires_at: string }
 const props = defineProps<{ csrf: string; profile: { email_mfa: boolean; name: string; locale: string; revision: string; session_id: string } }>()

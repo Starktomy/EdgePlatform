@@ -5,7 +5,7 @@ import Brand from '../../../packages/ui/Brand.vue'
 import { request, message, RequestError } from '../../../packages/ui/http'
 import HelpCenter from './HelpCenter.vue'
 import AccountSecurity from './AccountSecurity.vue'
-import { passwordProblem } from './password'
+import { passwordProblem } from '../../../packages/ui/password'
 import Workspace from './Workspace.vue'
 
 type Profile = { email_mfa: boolean; name: string; locale: string; revision: string; email: string; csrf_token: string; session_id: string }

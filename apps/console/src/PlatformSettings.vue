@@ -3,11 +3,10 @@ import { computed, onMounted, ref } from 'vue'
 import ControlSettings from './ControlSettings.vue'
 import { message, request, RequestError } from '../../../packages/ui/http'
 
-type SMTP = { address: string; from: string; username: string; revision: number; updated_at: string }
-const props = defineProps<{ csrf?: string; bootstrap?: boolean }>()
-const emit = defineEmits<{ expired: [] }>()
+type SMTP = { address?: string; from?: string; username?: string; revision: number; configured: boolean; updated_at?: string }
+const props = defineProps<{ csrf: string; generated: boolean }>()
+const emit = defineEmits<{ expired: []; security: [] }>()
 const data = ref<SMTP>()
-const email = ref(''), adminPassword = ref(''), code = ref('')
 const address = ref(''), from = ref(''), username = ref(''), password = ref('')
 const busy = ref(false), error = ref(''), notice = ref('')
 const needsPassword = computed(() => !!username.value &&
@@ -15,17 +14,15 @@ const needsPassword = computed(() => !!username.value &&
 const endpoint = '/api/v1/admin/settings/smtp'
 
 function fail(err: unknown) {
-  if (err instanceof RequestError && err.status === 401 && !props.bootstrap) emit('expired')
-  else if (err instanceof RequestError && err.status === 403 && props.bootstrap) {
-    error.value = '无法进行首次配置。若已设置 SMTP，请登录后进入平台设置。'
-  } else error.value = message(err)
+  if (err instanceof RequestError && err.status === 401) emit('expired')
+  else error.value = message(err)
 }
 
 function populate(value: SMTP) {
   data.value = value
-  address.value = value.address
-  from.value = value.from
-  username.value = value.username
+  address.value = value.address ?? ''
+  from.value = value.from ?? ''
+  username.value = value.username ?? ''
   password.value = ''
 }
 
@@ -43,55 +40,36 @@ async function save() {
   error.value = notice.value = ''
   const smtp = { address: address.value, from: from.value, username: username.value, password: password.value }
   try {
-    if (props.bootstrap) {
-      await request('/api/v1/admin/auth/smtp-setup', {
-        method: 'POST', body: { email: email.value, password: adminPassword.value, code: code.value, smtp }
-      })
-      code.value = adminPassword.value = password.value = ''
-      notice.value = 'SMTP 已配置。请确认收到测试邮件，随后用员工账号登录并完成邮箱二次验证。'
-    } else if (data.value && props.csrf) {
+    if (data.value) {
       populate(await request<SMTP>(endpoint, {
         method: 'PUT', csrf: props.csrf, ifMatch: '"' + data.value.revision + '"', body: smtp
       }))
-      notice.value = 'SMTP 设置已保存。请检查收件箱，其他控制副本将在约 5 秒内自动更新。'
+      notice.value = 'SMTP 已保存。请确认收到测试邮件，再到「账户安全」按需开启邮箱二次验证。'
     }
   } catch (err) {
-    if (err instanceof RequestError && err.status === 412 && !props.bootstrap) {
+    if (err instanceof RequestError && err.status === 412) {
       await load()
       if (!error.value) error.value = '其他管理员已修改设置。已载入最新配置，请核对后再保存。'
     } else fail(err)
   } finally { busy.value = false }
 }
 
-onMounted(() => { if (!props.bootstrap) void load() })
+onMounted(load)
 </script>
 
 <template>
   <section class="settings">
-    <ControlSettings v-if="!bootstrap && csrf" :csrf="csrf" @expired="emit('expired')"/>
+    <div v-if="generated" class="panel row between">
+      <span>当前使用初始账号，建议先修改登录密码。</span>
+      <button type="button" class="quiet" @click="emit('security')">修改密码</button>
+    </div>
+    <ControlSettings :csrf="csrf" @expired="emit('expired')"/>
     <header class="row between">
-      <div>
-        <div v-if="bootstrap" class="eyebrow">平台设置</div>
-        <h1>{{ bootstrap ? '首次配置邮件' : '邮件与通知' }}</h1>
-      </div>
-      <a v-if="bootstrap" href="/">返回登录</a>
-      <button v-else class="quiet" :disabled="busy" @click="load">刷新</button>
+      <h1>邮件与通知</h1>
+      <button class="quiet" :disabled="busy" @click="load">刷新</button>
     </header>
-    <p v-if="bootstrap && !notice" class="muted">使用超级管理员账号和控制机生成的 10 分钟授权码完成首次配置。授权码仅能设置邮件服务，不能用于登录。</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-    <form v-if="bootstrap ? !notice : data" class="panel" @submit.prevent="save">
-      <fieldset v-if="bootstrap" :disabled="busy">
-        <legend>验证管理员身份</legend>
-        <label>超级管理员邮箱
-          <input v-model.trim="email" name="email" type="email" maxlength="254" required autocomplete="username">
-        </label>
-        <label>管理员密码
-          <input v-model="adminPassword" name="admin-password" type="password" required autocomplete="current-password">
-        </label>
-        <label class="wide">首次配置授权码
-          <input v-model.trim="code" name="setup-code" type="password" required maxlength="128" autocomplete="one-time-code">
-        </label>
-      </fieldset>
+    <form v-if="data" class="panel" @submit.prevent="save">
       <fieldset :disabled="busy">
         <legend>SMTP 服务器</legend>
         <label>服务器地址与端口
@@ -109,10 +87,10 @@ onMounted(() => { if (!props.bootstrap) void load() })
         </label>
         <p class="wide muted">使用隐式 TLS，通常为 465 端口。凭据加密保存，密码不会回显。更换服务器地址或用户名时，请重新输入密码。清空用户名和密码可关闭认证。</p>
       </fieldset>
-      <p class="muted">测试邮件会发到你的管理员邮箱。中继接受邮件后，新设置才会生效。</p>
+      <p class="muted">测试邮件将发往{{ generated ? '上方填写的发件邮箱' : '你的登录邮箱' }}。中继接受邮件后保存配置，登录二次验证需单独开启。</p>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <div class="row between">
-        <span class="muted">{{ data ? '版本 ' + data.revision + ' · ' + new Date(data.updated_at).toLocaleString() : '' }}</span>
+        <span class="muted">{{ data.updated_at ? '版本 ' + data.revision + ' · ' + new Date(data.updated_at).toLocaleString() : '未配置' }}</span>
         <button type="submit" :disabled="busy">{{ busy ? '正在测试…' : '发送测试邮件并保存' }}</button>
       </div>
     </form>
