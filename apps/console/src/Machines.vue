@@ -56,6 +56,19 @@ type WorkerHealth = {
   last_probe_unix_ms: number
 }
 type Token = { id: string; value: string; expires_at: string; endpoints: string[] }
+type DiscoveryToken = {
+  id: string
+  name_prefix: string
+  fault_domain: string
+  max_uses: number
+  used_count: number
+  expires_at: string
+  revoked_at?: string
+  created_at: string
+  value?: string
+  endpoints?: string[]
+}
+type ControlMeta = { control_version?: string; endpoints?: string[] }
 type Receipt = { resource_id: string }
 type Probe = { id: string; state: string; receipt_id?: string; executed_under_epoch?: string; received_at?: string }
 const states: Record<string, string> = {
@@ -115,6 +128,25 @@ const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 const token = ref<Token>()
+const issuedDiscovery = ref<DiscoveryToken>()
+const discoveryTokens = ref<DiscoveryToken[]>([])
+const controlVersion = ref('')
+const controlEndpoints = ref<string[]>([])
+const discPrefix = ref('edge')
+const discDomain = ref('local-a')
+const discMaxUses = ref(10)
+const discHours = ref(6)
+const wizMode = ref<'linux' | 'docker'>('linux')
+const wizCdn = ref(true)
+const wizProxy = ref(false)
+const wizRouter = ref(false)
+const wizRouterId = ref('')
+const wizPublicEgress = ref(false)
+const wizHttp3 = ref(false)
+const wizCdnListen = ref('')
+const wizAllowOrigin = ref('')
+const upgradeTarget = ref<Machine>()
+const upgradeDialog = ref<HTMLDialogElement>()
 const probe = ref<Probe>()
 const target = ref('')
 const removal = ref<Machine>()
@@ -132,7 +164,29 @@ onScopeDispose(() => {
   clearTimeout(timer)
   clearTimeout(tokenExpiry)
   token.value = undefined
+  issuedDiscovery.value = undefined
 })
+
+async function loadMeta() {
+  try {
+    const ctrl = await request<ControlMeta>('/api/v1/admin/settings/control', { signal })
+    controlVersion.value = ctrl.control_version ?? ''
+    controlEndpoints.value = ctrl.endpoints ?? []
+  } catch { /* non-superadmin machine operators ignore 403 */ }
+}
+
+async function loadDiscoveryTokens() {
+  try {
+    const res = await request<{ items: DiscoveryToken[] }>(base + '/discovery-tokens', { signal })
+    discoveryTokens.value = res.items
+  } catch (err) {
+    if (!(err instanceof RequestError && err.status === 401)) return
+    emit('expired')
+  }
+}
+
+void loadMeta()
+void loadDiscoveryTokens()
 
 function failure(err: unknown) {
   if (signal.aborted) return
@@ -172,11 +226,122 @@ async function create() {
 }
 async function issue(m: Machine) {
   token.value = undefined
+  issuedDiscovery.value = undefined
   clearTimeout(tokenExpiry)
   token.value = await write<Token>('/' + m.id + '/enrollments', {
     expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString()
   })
   tokenExpiry = window.setTimeout(() => { token.value = undefined }, 600000)
+}
+async function createDiscovery() {
+  token.value = undefined
+  issuedDiscovery.value = undefined
+  const issued = await write<DiscoveryToken>('/discovery-tokens', {
+    name_prefix: discPrefix.value,
+    fault_domain: discDomain.value,
+    max_uses: Number(discMaxUses.value),
+    expires_at: new Date(Date.now() + Number(discHours.value) * 3600 * 1000).toISOString()
+  })
+  issuedDiscovery.value = issued
+  notice.value = '已签发受限批量令牌，请复制下方接入命令。'
+  await loadDiscoveryTokens()
+}
+async function revokeDiscovery(d: DiscoveryToken) {
+  await write<Receipt>('/discovery-tokens/' + d.id + '/revocations', {})
+  if (issuedDiscovery.value?.id === d.id) issuedDiscovery.value = undefined
+  notice.value = '批量令牌 ' + d.name_prefix + ' 已撤销。'
+  await loadDiscoveryTokens()
+}
+function discoveryStatus(d: DiscoveryToken) {
+  if (d.revoked_at) return '已撤销'
+  if (new Date(d.expires_at).getTime() <= Date.now()) return '已过期'
+  if (d.used_count >= d.max_uses) return '已用尽'
+  return '有效'
+}
+const activeOnboarding = computed(() => {
+  if (token.value) {
+    return { kind: 'single', label: '单机令牌 ' + token.value.id, value: token.value.value, expiresAt: token.value.expires_at, endpoints: token.value.endpoints }
+  }
+  if (issuedDiscovery.value?.value) {
+    return {
+      kind: 'discovery',
+      label: '批量令牌 ' + issuedDiscovery.value.name_prefix + '（最多 ' + issuedDiscovery.value.max_uses + ' 台）',
+      value: issuedDiscovery.value.value,
+      expiresAt: issuedDiscovery.value.expires_at,
+      endpoints: issuedDiscovery.value.endpoints ?? controlEndpoints.value
+    }
+  }
+  return undefined
+})
+const onboardingCommand = computed(() => {
+  const cur = activeOnboarding.value
+  if (!cur) return ''
+  const modules: string[] = []
+  if (wizRouter.value && wizMode.value === 'linux') modules.push('router')
+  if (wizProxy.value) modules.push('proxy')
+  if (wizCdn.value) modules.push('cdn')
+  const installerUrl = window.location.origin + '/api/v1/public/node-installer'
+  if (wizMode.value === 'docker') {
+    const dockerModules = modules.filter(m => m !== 'router')
+    const endpoint = cur.endpoints[0] ?? 'control.example.net:7443'
+    const tag = controlVersion.value ? 'v' + controlVersion.value : 'v1.0.2'
+    const lines = [
+      'install -d -m 700 /opt/edge-node && umask 077 && cat > /opt/edge-node/enrollment.token <<\'EOF\'',
+      cur.value,
+      'EOF',
+      'docker run -d --name edge-node --restart unless-stopped --network host --read-only \\',
+      '  --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges:true \\',
+      `  -e EDGE_ENDPOINTS="${endpoint}" \\`,
+      `  -e EDGE_MODULES="${dockerModules.join(',') || 'cdn'}" \\`,
+    ]
+    if (wizHttp3.value || wizCdnListen.value) {
+      const cdnArgs = ['--listen', wizCdnListen.value || '0.0.0.0:443']
+      if (wizHttp3.value) cdnArgs.push('--http3')
+      lines.push(`  -e EDGE_CDN_ARGS="${cdnArgs.join(' ')}" \\`)
+    }
+    if (wizProxy.value && wizPublicEgress.value) {
+      lines.push('  -e EDGE_PROXY_ARGS="--public-egress" \\')
+    }
+    lines.push(`  -v /opt/edge-node:/var/lib/edge-node ghcr.io/starktomy/edgeplatform/edge-node:${tag}`)
+    return lines.join('\n')
+  }
+  const args: string[] = []
+  if (modules.length) args.push('--modules', modules.join(','))
+  if (wizRouter.value && wizRouterId.value) args.push('--router-id', wizRouterId.value)
+  if (wizProxy.value && wizPublicEgress.value) args.push('--public-egress')
+  if (wizCdn.value && wizCdnListen.value) args.push('--cdn-listen', wizCdnListen.value)
+  if (wizCdn.value && wizAllowOrigin.value) args.push('--allow-origin', wizAllowOrigin.value)
+  if (wizCdn.value && wizHttp3.value) args.push('--http3')
+  const suffix = args.length ? ' -s -- ' + args.join(' ') : ''
+  return [
+    'install -d -m 700 /root/edge-enroll && umask 077 && cat > /root/edge-enroll/enrollment.token <<\'EOF\'',
+    cur.value,
+    'EOF',
+    `curl -fsSL ${installerUrl} | sh${suffix}`
+  ].join('\n')
+})
+function isOutdated(m: Machine) {
+  return !!controlVersion.value && !!m.inventory?.agent_version && m.inventory.agent_version !== controlVersion.value
+}
+function upgradeCommand(m?: Machine) {
+  const tag = controlVersion.value ? 'v' + controlVersion.value : 'v1.0.2'
+  const arch = m?.inventory?.arch === 'arm64' ? 'arm64' : 'amd64'
+  const isAlpine = m?.inventory?.os?.toLowerCase().includes('alpine')
+  const target = isAlpine ? `edge-node-alpine-${arch}.tar.gz` : `edge-node-linux-${arch}.tar.gz`
+  return [
+    `curl -fsSLO https://github.com/Starktomy/EdgePlatform/releases/download/${tag}/${target}`,
+    `curl -fsSLO https://github.com/Starktomy/EdgePlatform/releases/download/${tag}/SHA256SUMS`,
+    `grep "  ${target}$" SHA256SUMS | sha256sum --strict -c -`,
+    `/opt/edge-node/current/upgrade.sh node ${target} ${tag}`
+  ].join('\n')
+}
+async function copyText(text: string, msg: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    notice.value = msg
+  } catch {
+    error.value = '浏览器未授权剪贴板，请手动复制。'
+  }
 }
 function download() {
   const issued = token.value
@@ -286,7 +451,9 @@ function confirmRevoke() {
             </div>
             <div v-if="m.inventory" class="telemetry">
               <div class="resource-head"><b>{{ m.inventory.hostname }}</b>
-                <span>{{ m.inventory.os }}/{{ m.inventory.arch }} · {{ m.inventory.agent_version }}</span></div>
+                <span>{{ m.inventory.os }}/{{ m.inventory.arch }} · {{ m.inventory.agent_version }}
+                  <span v-if="isOutdated(m)" class="tag outdated">可升级 v{{ controlVersion }}</span>
+                </span></div>
               <div class="resource-line"><span>CPU</span><b>{{ m.inventory.logical_cpus }} 核</b></div>
               <div class="cpu-model muted" :title="m.inventory.cpu_model">{{ m.inventory.cpu_model }}</div>
               <template v-if="m.capacity">
@@ -315,6 +482,7 @@ function confirmRevoke() {
             <div v-if="m.lifecycle !== 'revoked'" class="row actions">
               <button v-if="m.lifecycle === 'created'" :disabled="busy" @click="submit(() => issue(m))">签发令牌</button>
               <button v-else :disabled="busy" @click="submit(() => startProbe(m))">链路探测</button>
+              <button v-if="m.lifecycle !== 'created'" type="button" class="quiet" :disabled="busy" @click="upgradeTarget = m; upgradeDialog?.showModal()">升级命令</button>
               <button class="quiet danger" :disabled="busy" @click="removal = m; reason = ''; dialog?.showModal()">撤销</button>
             </div>
             <span v-else>—</span>
@@ -323,14 +491,64 @@ function confirmRevoke() {
       </tbody>
     </table>
   </RecordsPanel>
-  <section class="panel records" v-if="token">
+  <section class="panel records" v-if="activeOnboarding">
     <div class="row between">
-      <h2>注册文件</h2>
-      <button @click="download">下载一次性令牌</button>
+      <h2>一键接入向导 · {{ activeOnboarding.label }}</h2>
+      <div class="row">
+        <button type="button" @click="copyText(onboardingCommand, '已复制节点接入命令。')">复制接入命令</button>
+        <button v-if="token" type="button" class="quiet" @click="download">下载一次性令牌</button>
+      </div>
     </div>
-    <p>节点 <code>{{ token.id }}</code> · 有效至 {{ localTime(token.expires_at) }}</p>
-    <p>控制地址 <code>{{ token.endpoints.join(',') }}</code></p>
-    <p class="muted">仅可下载一次。重新签发将立即作废旧令牌。请妥善保管文件，注册成功后删除。</p>
+    <p>控制地址 <code>{{ activeOnboarding.endpoints.join(',') }}</code> · 有效至 {{ localTime(activeOnboarding.expiresAt) }}</p>
+    <div class="wizard-controls">
+      <div class="row">
+        <button type="button" :class="wizMode === 'linux' ? '' : 'quiet'" @click="wizMode = 'linux'">Linux 一键脚本 (Debian/Ubuntu/Alpine)</button>
+        <button type="button" :class="wizMode === 'docker' ? '' : 'quiet'" @click="wizMode = 'docker'">Docker 容器 (纯 CDN/代理)</button>
+      </div>
+      <div class="row wizard-modules">
+        <label class="inline-check"><input type="checkbox" v-model="wizCdn"/> CDN 节点</label>
+        <label class="inline-check"><input type="checkbox" v-model="wizProxy"/> 代理节点</label>
+        <label v-if="wizMode === 'linux'" class="inline-check"><input type="checkbox" v-model="wizRouter"/> 路由节点 (BGP/WG)</label>
+      </div>
+      <div class="row wizard-options">
+        <label v-if="wizMode === 'linux' && wizRouter">Router ID<input v-model.trim="wizRouterId" placeholder="192.0.2.10"/></label>
+        <label v-if="wizProxy" class="inline-check"><input type="checkbox" v-model="wizPublicEgress"/> 允许公网出口 (--public-egress)</label>
+        <label v-if="wizCdn" class="inline-check"><input type="checkbox" v-model="wizHttp3"/> 启用 HTTP/3</label>
+        <label v-if="wizCdn">CDN 监听 (可选)<input v-model.trim="wizCdnListen" placeholder="0.0.0.0:443"/></label>
+        <label v-if="wizMode === 'linux' && wizCdn">源站白名单 (可选)<input v-model.trim="wizAllowOrigin" placeholder="留空表示放行控制台下发的公网源站"/></label>
+      </div>
+    </div>
+    <pre class="cmd-box"><code>{{ onboardingCommand }}</code></pre>
+    <p class="muted">令牌通过文件写入目标机器，不会出现在命令行参数或进程列表，注册成功后自动清除。</p>
+  </section>
+  <section class="panel records">
+    <div class="row between">
+      <h2>受限批量接入令牌 (Discovery Token)</h2>
+      <span class="muted">仅限指定前缀、故障域、次数上限与有效期</span>
+    </div>
+    <form class="create" style="margin-top: 8px" @submit.prevent="submit(createDiscovery)">
+      <label>名称前缀<input v-model.trim="discPrefix" required maxlength="48" pattern="[a-z0-9][a-z0-9-]{0,47}" placeholder="edge-hk" :disabled="busy"/></label>
+      <label>故障域<input v-model.trim="discDomain" required maxlength="96" placeholder="hk-a" :disabled="busy"/></label>
+      <label>最大台数<input type="number" min="1" max="100" v-model="discMaxUses" required :disabled="busy"/></label>
+      <label>有效小时<input type="number" min="1" max="24" v-model="discHours" required :disabled="busy"/></label>
+      <button :disabled="busy">签发批量令牌</button>
+    </form>
+    <table v-if="discoveryTokens.length" class="machines-table" style="margin-top: 12px">
+      <thead><tr><th>前缀</th><th>故障域</th><th>已用 / 上限</th><th>过期时间</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody>
+        <tr v-for="d in discoveryTokens" :key="d.id">
+          <td><code>{{ d.name_prefix }}</code></td>
+          <td>{{ d.fault_domain }}</td>
+          <td>{{ d.used_count }} / {{ d.max_uses }}</td>
+          <td>{{ localTime(d.expires_at) }}</td>
+          <td><span class="tag">{{ discoveryStatus(d) }}</span></td>
+          <td>
+            <button v-if="discoveryStatus(d) === '有效'" type="button" class="quiet danger" :disabled="busy" @click="submit(() => revokeDiscovery(d))">撤销</button>
+            <span v-else>—</span>
+          </td>
+        </tr>
+      </tbody>
+    </table>
   </section>
   <section class="panel records" v-if="probe" aria-label="探测结果">
     <div class="row between">
@@ -341,6 +559,17 @@ function confirmRevoke() {
     <p v-if="probe.receipt_id">回执编号 <code>{{ probe.receipt_id }}</code></p>
     <p v-if="probe.received_at" class="muted">第 {{ probe.executed_under_epoch }} 代会话 · 收到于 {{ localTime(probe.received_at) }}</p>
   </section>
+  <dialog ref="upgradeDialog">
+    <form method="dialog">
+      <h2>节点升级命令 · {{ upgradeTarget?.name }}</h2>
+      <p>当前版本 {{ upgradeTarget?.inventory?.agent_version || '未知' }}，目标版本 v{{ controlVersion || '1.0.2' }}。</p>
+      <pre class="cmd-box"><code>{{ upgradeCommand(upgradeTarget) }}</code></pre>
+      <div class="row between" style="margin-top: 14px">
+        <button type="button" class="quiet" @click="copyText(upgradeCommand(upgradeTarget), '已复制升级命令。')">复制命令</button>
+        <button>关闭</button>
+      </div>
+    </form>
+  </dialog>
   <dialog ref="dialog">
     <form @submit.prevent="confirmRevoke">
       <h2>撤销节点</h2>
@@ -396,7 +625,13 @@ td { white-space: normal; }
 .worker-health .down { background: #fde8eb; color: #ad2738; }
 .online { background: #e5f7f1; color: #016152; }
 .unknown, .revoked { background: #eef1f4; color: var(--muted); }
-dialog { border: none; padding: 24px; border-radius: 14px; max-width: min(440px, 90%); color: var(--ink); }
+.outdated { background: #fff3d6; color: #805900; margin-left: 6px; }
+.wizard-controls { display: grid; gap: 10px; margin: 10px 0; }
+.wizard-modules, .wizard-options { flex-wrap: wrap; gap: 12px; align-items: end; }
+.inline-check { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; font-size: 14px; }
+.inline-check input { width: 16px; min-height: 16px; margin: 0; }
+.cmd-box { margin: 8px 0; padding: 12px; border-radius: 10px; background: #102637; color: #eef5f9; overflow-x: auto; font-size: 13px; line-height: 1.5; }
+dialog { border: none; padding: 24px; border-radius: 14px; max-width: min(560px, 92%); color: var(--ink); }
 dialog::backdrop { background: #10263788; }
 dialog label { margin: 20px 0; }
 @media (max-width: 780px) {

@@ -8,6 +8,8 @@ type Control = {
   previous_domain: string
   revision: number
   endpoints: string[]
+  control_version?: string
+  node_installer?: string
   alpine_installer?: string
 }
 
@@ -17,6 +19,7 @@ const settings = ref<Control>()
 const domain = ref(''), error = ref(''), notice = ref('')
 const busy = ref(false), confirmRetire = ref(false)
 const changed = computed(() => domain.value.toLowerCase() !== settings.value?.domain)
+const publicInstallerUrl = computed(() => window.location.origin + '/api/v1/public/node-installer')
 const endpoint = '/api/v1/admin/settings/control'
 
 function apply(value: Control) {
@@ -48,14 +51,24 @@ async function update(action: 'load' | 'save' | 'retire') {
   } finally { busy.value = false }
 }
 
-function download() {
-  if (!settings.value?.alpine_installer) return
-  const url = URL.createObjectURL(new Blob([settings.value.alpine_installer], { type: 'text/plain;charset=utf-8' }))
+function download(kind: 'node' | 'alpine') {
+  const content = kind === 'node' ? (settings.value?.node_installer || settings.value?.alpine_installer) : settings.value?.alpine_installer
+  if (!content) return
+  const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }))
   const link = document.createElement('a')
   link.href = url
-  link.download = 'install-node-alpine.sh'
+  link.download = kind === 'node' ? 'install-node.sh' : 'install-node-alpine.sh'
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+async function copyInstallerUrl() {
+  try {
+    await navigator.clipboard.writeText(publicInstallerUrl.value)
+    notice.value = '已复制公开安装脚本地址。'
+  } catch {
+    error.value = '浏览器未授权剪贴板，请手动复制地址。'
+  }
 }
 
 onMounted(() => void update('load'))
@@ -91,9 +104,18 @@ onMounted(() => void update('load'))
         </div>
         <button v-else type="button" class="quiet" :disabled="busy || changed" @click="confirmRetire = true">停用旧域名</button>
       </div>
-      <div v-if="settings.alpine_installer" class="row between download">
-        <span class="muted">包含当前控制地址和设备 CA 公共证书。</span>
-        <button type="button" class="quiet" :disabled="busy || changed" @click="download">下载 Alpine 安装脚本</button>
+      <div v-if="settings.node_installer || settings.alpine_installer" class="download-box">
+        <div class="row between">
+          <span class="muted">包含当前控制地址和设备 CA 公共证书，不含令牌或私钥。</span>
+          <div class="row">
+            <button v-if="settings.node_installer" type="button" class="quiet" :disabled="busy || changed" @click="download('node')">下载通用 Linux/Alpine 脚本</button>
+            <button v-if="settings.alpine_installer" type="button" class="quiet" :disabled="busy || changed" @click="download('alpine')">仅下载 Alpine 脚本</button>
+          </div>
+        </div>
+        <div v-if="settings.domain" class="row between installer-url">
+          <code>{{ publicInstallerUrl }}</code>
+          <button type="button" class="quiet" :disabled="busy || changed" @click="copyInstallerUrl">复制链接</button>
+        </div>
       </div>
     </form>
     <div v-else-if="settings" class="panel">
@@ -111,7 +133,9 @@ onMounted(() => void update('load'))
 form.panel { display: grid; gap: 14px; min-width: 0; margin: 0; }
 p { margin: 0; }
 .address { min-width: 0; overflow-wrap: anywhere; }
-.download, .transition { padding-top: 14px; border-top: 1px solid var(--rule); }
+.download, .download-box, .transition { padding-top: 14px; border-top: 1px solid var(--rule); }
+.download-box { display: grid; gap: 10px; }
+.installer-url code { overflow-wrap: anywhere; font-size: 13px; }
 .transition { display: grid; justify-items: start; gap: 10px; }
 @media (max-width: 640px) {
   form button { width: 100%; }
