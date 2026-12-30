@@ -118,7 +118,7 @@ func (s *Service) serve(ctx context.Context, p *transport, machineID, certDigest
 	}
 	defer s.release(c)
 	seconds := func(d time.Duration) uint32 { return uint32((d + time.Second - 1) / time.Second) }
-	welcome := &pb.Welcome{Session: c.wire, HeartbeatSeconds: seconds(s.heartbeat), LeaseSeconds: seconds(s.lease), Endpoints: s.endpoints}
+	welcome := &pb.Welcome{Session: c.wire, HeartbeatSeconds: seconds(s.heartbeat), LeaseSeconds: seconds(s.lease), Endpoints: slices.Clone(s.endpoints())}
 	if err := p.send(ctx, c, &pb.ControlFrame{Body: &pb.ControlFrame_Welcome{Welcome: welcome}}); err != nil {
 		return err
 	}

@@ -47,6 +47,7 @@ type site struct {
 	trustedProxyIPs []netip.Addr
 }
 type replica struct {
+	managed            *managedControl
 	clusterID          []byte
 	sites              [2]site
 	control            net.Listener
@@ -316,7 +317,7 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 	}()
 	owner := randomKey()[:16]
 	ownerID := hex.EncodeToString(owner)
-	rpc, err := newControlServer(db, r.ca, r.trustedCAs, r.server, owner, r.endpoints, r.controlKey)
+	rpc, err := newControlServer(db, r.ca, r.trustedCAs, r.server, owner, r.endpoints, r.controlKey, r.managed)
 	if err != nil {
 		return err
 	}
@@ -380,7 +381,7 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 	workers.Go(func() { services.cdn.RunACME(ctx, 15*time.Second) })
 	workers.Go(func() { services.cdn.RunLeaseRenewals(ctx) })
 	workers.Go(func() { services.cdn.RunSteering(ctx, 15*time.Second) })
-	workers.Go(func() { runPlatformSettingsRefresh(ctx, services.settings) })
+	workers.Go(func() { runPlatformSettingsRefresh(ctx, services.settings, r.managed) })
 	for i, s := range servers {
 		go func(i int, server *http.Server) {
 			if r.sites[i].tls {
@@ -439,7 +440,7 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 	return runErr
 }
 
-func runPlatformSettingsRefresh(ctx context.Context, settings *platformsettings.Service) {
+func runPlatformSettingsRefresh(ctx context.Context, settings *platformsettings.Service, managed *managedControl) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -448,6 +449,11 @@ func runPlatformSettingsRefresh(ctx context.Context, settings *platformsettings.
 			return
 		case <-ticker.C:
 			call, cancel := context.WithTimeout(ctx, 2*time.Second)
+			if managed != nil {
+				if err := managed.reload(call); err != nil {
+					log.Printf("control domain refresh failed (%T)", err)
+				}
+			}
 			if err := settings.Reload(call); err != nil && !errors.Is(err, platformsettings.ErrNotConfigured) {
 				log.Printf("platform settings refresh failed (%T)", err)
 			}

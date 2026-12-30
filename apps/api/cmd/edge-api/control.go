@@ -308,7 +308,7 @@ func (s *controlAPI) Fetch(in *pb.ArtifactRequest, stream pb.MachineControl_Fetc
 	return nil
 }
 
-func newControlServer(db *sql.DB, authority tls.Certificate, roots *x509.CertPool, serving tls.Certificate, owner []byte, endpoints []string, secret []byte) (*grpc.Server, error) {
+func newControlServer(db *sql.DB, authority tls.Certificate, roots *x509.CertPool, serving tls.Certificate, owner []byte, endpoints []string, secret []byte, managed *managedControl) (*grpc.Server, error) {
 	ca, err := x509.ParseCertificate(authority.Certificate[0])
 	if err != nil {
 		return nil, err
@@ -324,11 +324,18 @@ func newControlServer(db *sql.DB, authority tls.Certificate, roots *x509.CertPoo
 	roots.AddCert(ca)
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{serving},
 		ClientCAs: roots, ClientAuth: tls.VerifyClientCertIfGiven}
+	addresses := func() []string { return endpoints }
+	if managed != nil {
+		addresses = managed.endpoints
+		cfg.Certificates = nil
+		cfg.GetCertificate = managed.certificate
+		cfg.SessionTicketsDisabled = true
+	}
 	rpc := grpc.NewServer(grpc.Creds(credentials.NewTLS(cfg)), grpc.WaitForHandlers(true), grpc.MaxRecvMsgSize(5<<20), grpc.MaxSendMsgSize(256<<10),
 		grpc.MaxConcurrentStreams(64), grpc.ConnectionTimeout(5*time.Second))
 	api := &controlAPI{
-		auth:     machineauth.NewWithRoots(db, ca, roots, signer, endpoints),
-		streams:  machinestream.NewWithSecret(db, owner, endpoints, 2*time.Second, 8*time.Second, secret),
+		auth:     machineauth.NewWithEndpointSource(db, ca, roots, signer, addresses),
+		streams:  machinestream.NewWithEndpointSource(db, owner, addresses, 2*time.Second, 8*time.Second, secret),
 		metering: metering.New(db),
 		cdnlogs:  cdnlogs.New(db),
 	}

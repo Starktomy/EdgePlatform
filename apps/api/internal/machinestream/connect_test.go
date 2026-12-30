@@ -150,7 +150,7 @@ func (f *fixture) open(s *Service, epoch uint64) *peer {
 	w := m.GetWelcome()
 	if w == nil || len(m.GetSession().GetSessionId()) != 16 || m.Session.Epoch != epoch ||
 		!bytes.Equal(m.Session.SessionId, w.GetSession().GetSessionId()) || w.Session.Epoch != epoch ||
-		w.HeartbeatSeconds == 0 || w.LeaseSeconds == 0 || len(w.Endpoints) != len(s.endpoints) {
+		w.HeartbeatSeconds == 0 || w.LeaseSeconds == 0 || len(w.Endpoints) != len(s.endpoints()) {
 		f.t.Fatalf("welcome %v", m)
 	}
 	return &peer{f.t, stream, m.Session}

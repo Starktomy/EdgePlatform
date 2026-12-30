@@ -297,6 +297,15 @@ func (c serviceConfig) prepareWithKeys(keys *loadedKeySet, roots *x509.CertPool,
 		}
 		r.sites[i] = site{origin: cfg.Origin, dist: cfg.StaticDir, cert: cert, tls: cfg.tlsEnabled(), trustedProxyIPs: cfg.TrustedProxyIPs}
 	}
+	if c.Control.Managed {
+		if err = c.Control.validateManaged(); err != nil {
+			return nil, err
+		}
+		return r, nil
+	}
+	if c.Control.AlpineInstaller != "" {
+		return nil, errors.New("Alpine installer requires managed control")
+	}
 	r.server, err = c.Control.servingCertificate(roots)
 	if err != nil {
 		return nil, err
@@ -405,7 +414,11 @@ func (r *replica) configureCheck(db *sql.DB) {
 				return errors.New("machine CA certificate expired")
 			}
 		}
-		if !now.Before(r.server.Leaf.NotAfter) {
+		if r.managed != nil {
+			if active := r.managed.active.Load(); active != nil && !now.Before(active.cert.Leaf.NotAfter) {
+				return errors.New("managed control certificate expired")
+			}
+		} else if !now.Before(r.server.Leaf.NotAfter) {
 			return errors.New("replica certificate expired")
 		}
 		for _, site := range r.sites {
@@ -451,6 +464,21 @@ func (c serviceConfig) prepareGeneration(ctx context.Context, db *sql.DB, files 
 		keys.clearSecrets()
 		return nil, err
 	}
+	if c.Control.Managed {
+		store, e := platformsettings.New(db, keys.Control, nil)
+		if e != nil {
+			keys.clearSecrets()
+			return nil, e
+		}
+		r.managed, err = newManagedControl(store, keys.CA, c.Control.AlpineInstaller)
+		if err == nil {
+			err = r.managed.reload(ctx)
+		}
+		if err != nil {
+			keys.clearSecrets()
+			return nil, err
+		}
+	}
 	r.activeKeys = state
 	r.keyFiles = files
 	r.replicaID = replicaID
@@ -461,6 +489,13 @@ func (c serviceConfig) prepareGeneration(ctx context.Context, db *sql.DB, files 
 			return err
 		}
 		defer nextKeys.clearSecrets()
+		if c.Control.Managed {
+			if current := r.managed.Current(); current.Domain != "" {
+				candidate := &managedControl{ca: nextKeys.CA}
+				_, err = candidate.issue(current, time.Now())
+			}
+			return err
+		}
 		_, err = c.Control.servingCertificate(nextRoots)
 		return err
 	}

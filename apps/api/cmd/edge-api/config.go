@@ -60,6 +60,8 @@ type siteConfig struct {
 	TLS *bool `json:"tls"`
 }
 type controlConfig struct {
+	Managed         bool   `json:"managed"`
+	AlpineInstaller string `json:"alpine_installer"`
 	listenerConfig
 	CAFile    string   `json:"ca_file"`
 	CAKeyFile string   `json:"ca_key_file"`

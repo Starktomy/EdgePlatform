@@ -25,7 +25,7 @@ type Service struct {
 	ca        *x509.Certificate
 	roots     *x509.CertPool
 	signer    crypto.Signer
-	endpoints []string
+	endpoints func() []string
 }
 
 func New(db *sql.DB, ca *x509.Certificate, signer crypto.Signer, endpoints []string) *Service {
@@ -36,13 +36,19 @@ func New(db *sql.DB, ca *x509.Certificate, signer crypto.Signer, endpoints []str
 // credentials against the complete trusted bundle. During a CA rotation the
 // bundle contains both the new signing CA and each retiring verification CA.
 func NewWithRoots(db *sql.DB, ca *x509.Certificate, roots *x509.CertPool, signer crypto.Signer, endpoints []string) *Service {
+	fixed := slices.Clone(endpoints)
+	return NewWithEndpointSource(db, ca, roots, signer, func() []string { return fixed })
+}
+
+// NewWithEndpointSource advertises the current control address on enrollment and renewal.
+func NewWithEndpointSource(db *sql.DB, ca *x509.Certificate, roots *x509.CertPool, signer crypto.Signer, endpoints func() []string) *Service {
 	if roots == nil {
 		roots = x509.NewCertPool()
 	}
 	if ca != nil {
 		roots.AddCert(ca)
 	}
-	return &Service{db: db, ca: ca, roots: roots, signer: signer, endpoints: slices.Clone(endpoints)}
+	return &Service{db: db, ca: ca, roots: roots, signer: signer, endpoints: endpoints}
 }
 
 var (
@@ -136,5 +142,5 @@ func (s *Service) sign(machineID []byte, key ed25519.PublicKey) (*leaf, error) {
 func (s *Service) response(c *leaf) *pb.Certificate {
 	t := c.cert.NotBefore.Add(c.cert.NotAfter.Sub(c.cert.NotBefore) / 2)
 	return &pb.Certificate{MachineId: c.machineID, CertificateChainDer: [][]byte{c.cert.Raw},
-		Endpoints: slices.Clone(s.endpoints), RenewAfterUnix: t.Unix()}
+		Endpoints: slices.Clone(s.endpoints()), RenewAfterUnix: t.Unix()}
 }

@@ -22,7 +22,7 @@ import (
 type Service struct {
 	db               *sql.DB
 	owner            []byte
-	endpoints        []string
+	endpoints        func() []string
 	heartbeat, lease time.Duration
 	secret           []byte
 	routing          *routing.Service
@@ -35,7 +35,13 @@ func New(db *sql.DB, owner []byte, endpoints []string, heartbeat, lease time.Dur
 // NewWithSecret additionally enables subscription sing-box release compilation.
 // Existing forward-proxy and CDN callers continue to use New without a secret.
 func NewWithSecret(db *sql.DB, owner []byte, endpoints []string, heartbeat, lease time.Duration, secret []byte) *Service {
-	service := &Service{db: db, owner: bytes.Clone(owner), endpoints: slices.Clone(endpoints),
+	fixed := slices.Clone(endpoints)
+	return NewWithEndpointSource(db, owner, func() []string { return fixed }, heartbeat, lease, secret)
+}
+
+// NewWithEndpointSource reads the current endpoint set during each handshake.
+func NewWithEndpointSource(db *sql.DB, owner []byte, endpoints func() []string, heartbeat, lease time.Duration, secret []byte) *Service {
+	service := &Service{db: db, owner: bytes.Clone(owner), endpoints: endpoints,
 		heartbeat: heartbeat, lease: lease, secret: bytes.Clone(secret)}
 	if router, err := routing.New(db, secret); err == nil {
 		service.routing = router
