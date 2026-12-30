@@ -23,6 +23,9 @@ api-bundle: web
 	python3 tools/api_bundle.py
 api-bundle-smoke: api-bundle
 	python3 -u tests/api_bundle_smoke.py
+.PHONY: onepanel-smoke
+onepanel-smoke:
+	bash tests/onepanel_smoke.sh
 node-bundle:
 	python3 tools/node_bundle.py
 .PHONY: alpine-node-bundle alpine-node-smoke

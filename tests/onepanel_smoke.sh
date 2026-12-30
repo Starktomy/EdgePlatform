@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Run with local EdgeAPI and MariaDB images. No existing database is used.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ $(id -u) == 0 ]] || { echo 'Run as root on an isolated Docker test host.' >&2; exit 1; }
+umask 077
+root=$PWD
+work=$(mktemp -d)
+project="edgepanel$(openssl rand -hex 6)"
+network="$project-db"
+db_id=
+net_id=
+cleanup() {
+  if [[ -n $net_id ]]; then
+    for mode in tcp socket; do
+      if [[ -f "$work/$mode/compose.yaml" ]]; then
+        (cd "$work/$mode"; docker compose -p "$project-$mode" down) || true
+      fi
+    done
+    if [[ -n $db_id ]]; then docker rm -f "$db_id" >/dev/null; fi
+    docker network rm "$net_id" >/dev/null
+  fi
+  rm -r --one-file-system -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+unset EDGE_DB_HOST EDGE_DB_PORT EDGE_DB_NETWORK EDGE_DB_NAME EDGE_DB_MODE EDGE_DB_USER EDGE_DB_MIGRATOR_USER
+unset EDGE_DB_CLIENT_IP EDGE_PORTAL_DOMAIN EDGE_CONSOLE_DOMAIN EDGE_CONTROL_DOMAIN EDGE_API_IMAGE
+mkdir "$work/tls" "$work/socket-dir"
+cd "$work/tls"
+openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -days 1 \
+    -subj /CN=Test-CA -keyout root.key -out root.pem 2>/dev/null
+openssl req -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -subj /CN=mariadb \
+    -keyout db.key -out db.csr 2>/dev/null
+printf 'subjectAltName=DNS:mariadb\nextendedKeyUsage=serverAuth\n' > extensions
+openssl x509 -req -in db.csr -CA root.pem -CAkey root.key -days 1 -set_serial 3 -extfile extensions -out db.pem 2>/dev/null
+rm root.key
+chmod 755 . "$work/socket-dir"
+chmod 644 root.pem db.pem
+mysql_uid=$(docker run --rm --pull never --entrypoint id mariadb:11.8 -u mysql)
+chown "$mysql_uid" db.key
+openssl rand -hex 32 > "$work/db-root-password"
+net_id=$(docker network create "$network")
+db_id=$(docker run --pull never -d --name "$project-mariadb" --network "$network" --network-alias mariadb \
+    -v "$work/tls:/tls:ro" -v "$work/socket-dir:/run/mysqld" \
+    -v "$work/db-root-password:/db-root-password:ro" -e MARIADB_ROOT_PASSWORD_FILE=/db-root-password \
+    --tmpfs /var/lib/mysql:size=512m mariadb:11.8 --skip-name-resolve --require-secure-transport \
+    --ssl-ca=/tls/root.pem --ssl-cert=/tls/db.pem --ssl-key=/tls/db.key --innodb-buffer-pool-size=64M)
+for i in {1..50}; do
+  if docker exec "$db_id" healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then break; fi
+  if [[ $i == 50 ]] || [[ $(docker inspect --format '{{.State.Running}}' "$db_id") != true ]]; then
+    docker logs "$db_id" --tail 15
+    exit 1
+  fi
+  sleep 1
+done
+for mode in tcp socket; do
+  dest=$work/$mode
+  mkdir "$dest"
+  cd "$dest"
+  cp "$root"/deploy/docker/1panel/{prepare.py,init-db.sh,.env.example} "$root"/deploy/{keys.sh,install-node-alpine.sh,edge-api.single.json} .
+  if [[ $mode == tcp ]]; then
+    source_file=docker-compose.yml
+    cp "$work/tls/root.pem" db-ca.pem
+  else
+    source_file=docker-compose.socket.yml
+    ln -s "$work/socket-dir" db-socket
+  fi
+  sed -e "s/^EDGE_DB_NETWORK=.*/EDGE_DB_NETWORK=$network/" -e "s/^EDGE_DB_MODE=.*/EDGE_DB_MODE=$mode/" \
+      -e "s/^EDGE_DB_NAME=.*/EDGE_DB_NAME=test_$mode/" .env.example > .env
+  # Avoid production names, fixed host ports and public listeners during tests.
+  sed -e "s@/opt/edgeplatform/@$dest/@g" -e '/container_name:/d' -e '/0.0.0.0:7443/d' \
+      -e 's/127.0.0.1:1[89]443:/127.0.0.1::/' -e 's/restart: unless-stopped/restart: "no"/' \
+      "$root/deploy/docker/1panel/$source_file" > compose.yaml
+  export COMPOSE_PROJECT_NAME="$project-$mode"
+  if EDGE_CONTROL_DOMAIN=portal.example.net python3 prepare.py </dev/null 2>/dev/null; then exit 1; fi
+  if [[ $mode == tcp ]]; then
+    for endpoint in EDGE_DB_HOST=127.0.0.1 EDGE_DB_HOST=mariadb:3306 EDGE_DB_PORT=65536; do
+      if env "$endpoint" python3 prepare.py </dev/null 2>/dev/null; then exit 1; fi
+    done
+  fi
+  [[ ! -e state ]]
+  python3 prepare.py </dev/null
+  [[ ! -e state/portal.conf && ! -e state/console.conf && ! -e state/api/smtp-password ]]
+  if grep -Eq '"(smtp|origin|endpoints)"' state/api/server.json; then exit 1; fi
+  openssl verify -CAfile state/api/cluster/machine-ca.pem -verify_hostname control.example.net state/api/control/server.pem
+  if [[ $mode == tcp ]]; then
+    [[ ! -e db-socket ]]
+    if grep -Eq 'mysqld|db-socket' compose.yaml state/api/server.json state/migrations/migrate.json; then exit 1; fi
+    if bash init-db.sh "$project-unknown" 2>/dev/null; then exit 1; fi
+    [[ -s state/create-db.sql ]]
+  fi
+  bash init-db.sh "$project-mariadb"
+  [[ ! -e state/create-db.sql ]]
+  docker compose config -q
+  docker compose up -d --wait --wait-timeout 45
+  docker compose exec -T edge-api edge-api ready --config /etc/edge-api/server.json
+  for role in portal console; do
+    port=8080
+    if [[ $role == console ]]; then port=8081; fi
+    addr=$(docker compose port edge-api "$port")
+    probe=(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' -H "Host: $role.example.net" "http://$addr/readyz")
+    [[ $("${probe[@]}" -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-For: 192.0.2.31') == 200 ]]
+    [[ $("${probe[@]}") == 421 ]]
+  done
+  if [[ $mode == tcp ]]; then
+    if docker compose exec -T -e "EDGE_DB_HOST=$project-mariadb" edge-api edge-api check-config --join --config /etc/edge-api/server.json > "$work/mismatch" 2>&1; then
+      echo 'Accepted a MariaDB host outside the certificate' >&2
+      exit 1
+    fi
+    grep -qi 'certificate' "$work/mismatch"
+    # A 1Panel administrator can also provision the accounts separately.
+    (
+      mkdir "$work/existing"
+      cp prepare.py keys.sh install-node-alpine.sh edge-api.single.json db-ca.pem .env "$work/existing/"
+      cd "$work/existing"
+      install -m 0600 "$dest/state/api/db-password" db-password
+      if python3 prepare.py </dev/null 2>/dev/null; then exit 1; fi
+      [[ ! -e state ]]
+      install -m 0400 "$dest/state/migrations/db-password" migrator-password
+      python3 prepare.py </dev/null
+      [[ ! -e state/create-db.sql && ! -e state/db-target.json ]]
+      cmp db-password state/api/db-password
+      cmp migrator-password state/migrations/db-password
+    )
+  fi
+  docker compose down
+  rm compose.yaml
+  echo "OK  1Panel $mode migration, EdgeAPI readiness and both HTTP web backends"
+done
