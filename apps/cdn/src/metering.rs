@@ -610,9 +610,16 @@ mod tests {
         };
         reopened.record(context, [3; 16], [4; 16], true, 25);
         reopened.record(other, [3; 16], [4; 16], true, 30);
-        fs::set_permissions(&reopened.dir, fs::Permissions::from_mode(0o500)).unwrap();
+        // Fail the sequence rename, not the earlier batch write. Removing
+        // directory write permission changes which operation fails by UID.
+        let checkpoint = sequence_path(&reopened.dir);
+        fs::remove_file(&checkpoint).unwrap();
+        fs::create_dir(&checkpoint).unwrap();
         assert!(reopened.flush().is_err());
-        fs::set_permissions(&reopened.dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let pending = pending_batches(&reopened.dir).unwrap();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[1].sequence, 3);
+        fs::remove_dir(&checkpoint).unwrap();
         assert_eq!(reopened.flush().unwrap(), 1);
         let batches = pending_batches(&reopened.dir).unwrap();
         assert_eq!(
