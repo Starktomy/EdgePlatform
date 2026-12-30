@@ -154,3 +154,51 @@ func TestDomainEnvironment(t *testing.T) {
 		t.Fatal("silently replaced configured web origin")
 	}
 }
+
+func TestDatabaseEndpointEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "db.json")
+	secret := filepath.Join(dir, "db-password")
+	if err := os.WriteFile(secret, []byte("test-only"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	write := func(extra string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(`{"database":{"name":"edge","user":"runner","password_file":"`+secret+`"`+extra+`}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("")
+	t.Setenv("EDGE_DB_HOST", "MariaDB")
+	t.Setenv("EDGE_DB_PORT", "")
+	c, err := readConfig(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := c.Database.options()
+	if err != nil || cfg.Net != "tcp" || cfg.Addr != "mariadb:3306" || cfg.TLS == nil ||
+		cfg.TLS.ServerName != "mariadb" || cfg.TLS.InsecureSkipVerify {
+		t.Fatalf("expected verified TCP database connection: %v", err)
+	}
+	t.Setenv("EDGE_DB_HOST", "2001:db8::1")
+	t.Setenv("EDGE_DB_PORT", "3307")
+	if c, err = readConfig(file); err != nil || c.Database.Address != "[2001:db8::1]:3307" {
+		t.Fatal("incorrect IPv6 database address")
+	}
+	t.Setenv("EDGE_DB_PORT", "65536")
+	c, err = readConfig(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Database.options(); err == nil {
+		t.Fatal("invalid database port accepted")
+	}
+	write(`,"socket":"/run/mysqld/mysqld.sock"`)
+	if c, err = readConfig(file); err != nil || c.Database.Address != "" {
+		t.Fatal("environment overrode an explicit database socket")
+	}
+	write(`,"address":"writer.example.net:3310"`)
+	if c, err = readConfig(file); err != nil || c.Database.Address != "writer.example.net:3310" {
+		t.Fatal("environment overrode an explicit database address")
+	}
+}

@@ -79,6 +79,17 @@ func readConfig(path string) (serviceConfig, error) {
 	if err := strictjson.Decode(b, &c); err != nil {
 		return serviceConfig{}, err
 	}
+	// The 1Panel runtime and the one-shot migrator share this TCP endpoint.
+	// Explicit socket and address configurations are never overridden.
+	if c.Database.Socket == "" && c.Database.Address == "" {
+		if host := strings.ToLower(strings.TrimSpace(os.Getenv("EDGE_DB_HOST"))); host != "" {
+			port := os.Getenv("EDGE_DB_PORT")
+			if port == "" {
+				port = "3306"
+			}
+			c.Database.Address = net.JoinHostPort(host, port)
+		}
+	}
 	if c.Portal.Listen != "" || c.Console.Listen != "" {
 		if err = c.applyDomainEnvironment(); err != nil {
 			return serviceConfig{}, err
