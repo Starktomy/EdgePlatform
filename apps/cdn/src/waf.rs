@@ -300,7 +300,7 @@ fn bot(headers: &HeaderMap, class: &str) -> bool {
     let mut agents = headers
         .get_all("user-agent")
         .iter()
-        .filter_map(|v| v.to_str().ok())
+        .map(|v| String::from_utf8_lossy(v.as_bytes()))
         .filter(|v| !v.trim().is_empty())
         .peekable();
     if class == "missing" {
@@ -348,8 +348,7 @@ impl Rule {
                     .headers
                     .get_all(name.as_str())
                     .iter()
-                    .filter_map(|v| v.to_str().ok())
-                    .any(|s| s.contains(value)),
+                    .any(|v| String::from_utf8_lossy(v.as_bytes()).contains(value)),
                 Matcher::ClientCidr { network, bits } => {
                     f.peer.is_some_and(|ip| cidr_contains(*network, *bits, ip))
                 }
@@ -485,7 +484,7 @@ impl Policy {
                 ctx.peer,
             )
         });
-        if s.req_header().uri.path() == VERIFY_PATH {
+        if ctx.path == Some(VERIFY_PATH) || s.req_header().uri.path() == VERIFY_PATH {
             let Some(who) = who else {
                 return crate::proxy::reject(s, 403).await;
             };
@@ -615,6 +614,9 @@ fn parse_cidr(value: &str) -> Result<(IpAddr, u8)> {
         .split_once('/')
         .ok_or_else(|| anyhow::anyhow!("invalid CIDR"))?;
     let network = IpAddr::from_str(address)?;
+    if let IpAddr::V6(v6) = network {
+        ensure!(v6.to_ipv4_mapped().is_none(), "invalid IPv4-mapped IPv6 CIDR");
+    }
     let bits: u8 = bits.parse()?;
     let maximum = if network.is_ipv4() { 32 } else { 128 };
     ensure!(bits <= maximum, "invalid CIDR prefix length");

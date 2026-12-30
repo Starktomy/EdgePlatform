@@ -7,11 +7,18 @@ use bytes::Bytes;
 use flate2::read::ZlibDecoder;
 use pingora::http::{RequestHeader, ResponseHeader};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, io::Read, net::SocketAddr, sync::OnceLock, time::Duration};
-use tokio::sync::{Semaphore, SemaphorePermit};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Read,
+    net::SocketAddr,
+    sync::Mutex,
+    time::Duration,
+};
+use tokio::sync::Semaphore;
 use zentinel_modsec::{ModSecurity, Transaction};
 
-static ENGINES: [OnceLock<Option<ModSecurity>>; 4] = [const { OnceLock::new() }; 4];
+static ENGINES: Mutex<[Option<&'static ModSecurity>; 4]> = Mutex::new([None; 4]);
 static SLOTS: Semaphore = Semaphore::const_new(32);
 pub const MAX_RESPONSE: usize = 512 * 1024;
 
@@ -24,7 +31,7 @@ fn compile(level: usize) -> Result<ModSecurity> {
     let files: BTreeMap<String, String> = serde_json::from_slice(&raw)?;
     let dir = tempfile::Builder::new()
         .prefix("edge-crs-")
-        .tempdir_in("/tmp")?;
+        .tempdir_in(std::env::temp_dir())?;
     fs::create_dir(dir.path().join("rules"))?;
     let mut manifest = String::new();
     for (name, text) in &files {
@@ -62,7 +69,6 @@ pub struct Profile {
 }
 pub struct Exchange {
     tx: Transaction,
-    _permit: SemaphorePermit<'static>,
     pub profile: Profile,
     pub body: Bytes,
 }
@@ -107,10 +113,27 @@ impl Profile {
             .iter()
             .position(|x| *x == name)
             .ok_or_else(|| anyhow::anyhow!("unknown CRS profile"))?;
-        let engine = ENGINES[i]
-            .get_or_init(|| compile(i + 1).ok())
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("CRS package validation failed"))?;
+        let engine = {
+            let guard = ENGINES
+                .lock()
+                .map_err(|_| anyhow::anyhow!("CRS engine lock poisoned"))?;
+            guard[i]
+        };
+        let engine = match engine {
+            Some(e) => e,
+            None => {
+                let compiled: &'static ModSecurity = Box::leak(Box::new(compile(i + 1)?));
+                let mut guard = ENGINES
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("CRS engine lock poisoned"))?;
+                if let Some(existing) = guard[i] {
+                    existing
+                } else {
+                    guard[i] = Some(compiled);
+                    compiled
+                }
+            }
+        };
         Ok(Self {
             priority,
             enforce,
@@ -148,14 +171,15 @@ impl Profile {
         host: &str,
     ) -> Result<Exchange, Failure> {
         let permit = SLOTS.try_acquire().map_err(|_| 503u16)?;
-        let body = match body {
-            Body::Empty => Bytes::new(),
-            Body::Ready { raw, .. } => raw.clone(),
-            Body::Unavailable(code) => return Err((*code).into()),
+        let (body, body_err) = match body {
+            Body::Empty => (Bytes::new(), None),
+            Body::Ready { raw, .. } => (raw.clone(), None),
+            Body::Unavailable(code) => (Bytes::new(), Some(*code)),
         };
         let req = req.clone();
         let host = host.to_string();
         run(move || {
+            let _permit = permit;
             let mut tx = self.engine.new_transaction();
             tx.set_client_addr(&peer.ip().to_canonical().to_string(), peer.port());
             tx.set_server_addr(&local.ip().to_string(), local.port());
@@ -177,16 +201,22 @@ impl Profile {
                 tx.add_request_header("Host", &host)?;
             }
             tx.process_request_headers()?;
-            let phase = if tx.has_intervention() { 1 } else { 2 };
-            if !tx.has_intervention() {
-                if !body.is_empty() {
-                    tx.append_request_body(&body)?;
-                }
-                tx.process_request_body()?;
+            if tx.has_intervention() {
+                let code = Failure::intervention(&tx, 1, 0);
+                tx.process_logging()?;
+                return Ok(Err(code));
             }
+            if let Some(code) = body_err {
+                tx.process_logging()?;
+                return Ok(Err(code.into()));
+            }
+            if !body.is_empty() {
+                tx.append_request_body(&body)?;
+            }
+            tx.process_request_body()?;
             if tx.has_intervention() || tx.request_body_error().is_some() {
                 let code = if tx.has_intervention() {
-                    Failure::intervention(&tx, phase, 0)
+                    Failure::intervention(&tx, 2, 0)
                 } else {
                     400u16.into()
                 };
@@ -197,7 +227,6 @@ impl Profile {
                 tx,
                 profile: self,
                 body,
-                _permit: permit,
             }))
         })
         .await
@@ -224,10 +253,10 @@ impl Exchange {
         {
             return Err(415u16.into());
         }
+        let permit = SLOTS.try_acquire().map_err(|_| 503u16)?;
         let h = head.clone();
         run(move || {
-            // Move the entire exchange, including the admission permit.
-            let _permit = self._permit;
+            let _permit = permit;
             let tx = &mut self.tx;
             tx.set_response_status(h.status.as_u16(), "HTTP/1.1");
             for (k, v) in &h.headers {

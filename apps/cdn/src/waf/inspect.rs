@@ -166,7 +166,7 @@ impl Body {
             .to_ascii_lowercase();
         let mut json = None;
         let mut normalized = None;
-        if mime == "application/json" || mime.ends_with("+json") {
+        if mime == "application/json" || mime == "text/json" || mime.ends_with("+json") {
             let Ok(Unique(value)) = serde_json::from_slice::<Unique>(&raw) else {
                 return Self::Unavailable(400);
             };
@@ -176,6 +176,17 @@ impl Body {
             json = Some(value);
         } else if mime == "application/x-www-form-urlencoded" {
             normalized = Some(decode_form(&String::from_utf8_lossy(&raw)));
+        } else if raw
+            .iter()
+            .copied()
+            .find(|b| !b.is_ascii_whitespace())
+            .is_some_and(|b| b == b'{' || b == b'[')
+            && let Ok(Unique(value)) = serde_json::from_slice::<Unique>(&raw)
+        {
+            let mut text = String::new();
+            json_strings(&value, &mut text);
+            normalized = Some(text);
+            json = Some(value);
         }
         Self::Ready {
             raw,
@@ -219,7 +230,7 @@ impl Body {
     }
 }
 
-fn size(h: &HeaderMap) -> Result<usize, u16> {
+fn size(h: &HeaderMap) -> Result<Option<usize>, u16> {
     if h.get_all("content-encoding")
         .iter()
         .any(|v| !v.as_bytes().eq_ignore_ascii_case(b"identity"))
@@ -232,17 +243,23 @@ fn size(h: &HeaderMap) -> Result<usize, u16> {
         return Err(400);
     }
     if h.contains_key("transfer-encoding") {
-        return Err(413);
+        if h.contains_key("content-length") {
+            return Err(400);
+        }
+        return Ok(None);
     }
-    let len = h
-        .get("content-length")
-        .and_then(|v| v.to_str().ok())
+    let Some(cl) = h.get("content-length") else {
+        return Ok(None);
+    };
+    let len = cl
+        .to_str()
+        .ok()
         .and_then(|s| s.parse::<usize>().ok())
-        .ok_or(413u16)?;
+        .ok_or(400u16)?;
     if len > MAX {
         return Err(413);
     }
-    Ok(len)
+    Ok(Some(len))
 }
 
 pub(super) async fn inspect(s: &mut Session) -> Result<Body, u16> {
@@ -267,24 +284,32 @@ pub(super) async fn inspect(s: &mut Session) -> Result<Body, u16> {
     }
     s.enable_retry_buffering();
     let read = async {
-        let mut seen = 0;
+        let mut seen = 0usize;
         while let Some(chunk) = s.read_request_body().await.map_err(|_| 400u16)? {
-            seen += chunk.len();
-            if seen > expected || s.as_ref().retry_buffer_truncated() {
-                return Err(400);
+            seen = seen.saturating_add(chunk.len());
+            if let Some(limit) = expected {
+                if seen > limit || s.as_ref().retry_buffer_truncated() {
+                    return Err(400);
+                }
+            } else if seen > MAX || s.as_ref().retry_buffer_truncated() {
+                return Err(413);
             }
         }
         let bytes = s.as_ref().get_retry_buffer().unwrap_or_default();
-        if seen != expected || bytes.len() != expected {
-            return Err(400);
+        if let Some(limit) = expected {
+            if seen != limit || bytes.len() != limit {
+                return Err(400);
+            }
+        } else if bytes.len() > MAX {
+            return Err(413);
         }
         let mime = s
             .req_header()
             .headers
             .get("content-type")
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("");
-        Ok(Body::from_bytes(bytes, mime))
+            .map(|h| String::from_utf8_lossy(h.as_bytes()).into_owned())
+            .unwrap_or_default();
+        Ok(Body::from_bytes(bytes, &mime))
     };
     tokio::time::timeout(Duration::from_secs(10), read)
         .await
@@ -338,9 +363,9 @@ mod tests {
     #[test]
     fn inspection_limits_are_explicit() {
         let mut h = HeaderMap::new();
-        assert_eq!(size(&h), Err(413));
+        assert_eq!(size(&h), Ok(None));
         h.insert("content-length", "65536".parse().unwrap());
-        assert_eq!(size(&h), Ok(MAX));
+        assert_eq!(size(&h), Ok(Some(MAX)));
         h.insert("content-length", "65537".parse().unwrap());
         assert_eq!(size(&h), Err(413));
         h.insert("content-encoding", "gzip".parse().unwrap());

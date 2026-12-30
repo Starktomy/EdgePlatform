@@ -133,13 +133,30 @@ impl Challenges {
             return None;
         }
         let id = random_token()?;
-        let mut random = [0u8; 64];
+        let mut random = [0u8; 80];
         rand_bytes(&mut random).ok()?;
-        let code: String = random[..5]
-            .iter()
-            .map(|b| char::from(b'0' + b % 10))
-            .collect();
-        let image = image(&code, &random[5..]);
+        let mut code = String::with_capacity(5);
+        for &b in &random[..21] {
+            if b < 250 {
+                code.push(char::from(b'0' + b % 10));
+                if code.len() == 5 {
+                    break;
+                }
+            }
+        }
+        while code.len() < 5 {
+            let mut extra = [0u8; 16];
+            rand_bytes(&mut extra).ok()?;
+            for &b in &extra {
+                if b < 250 {
+                    code.push(char::from(b'0' + b % 10));
+                    if code.len() == 5 {
+                        break;
+                    }
+                }
+            }
+        }
+        let image = image(&code, &random[21..]);
         self.puzzles.lock().ok()?.put(
             id.clone(),
             Puzzle {

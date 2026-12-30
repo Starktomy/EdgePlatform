@@ -20,29 +20,57 @@ pub(super) struct Key {
 }
 
 const CAPACITY: usize = 65_536;
+const SITE_CAPACITY: usize = 8_192;
+
+fn bucket_peer(peer: IpAddr) -> IpAddr {
+    match peer {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                IpAddr::V4(v4)
+            } else {
+                let mut octets = v6.octets();
+                octets[8..].fill(0);
+                IpAddr::V6(octets.into())
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Windows {
     counts: HashMap<Key, u32>,
+    site_counts: HashMap<[u8; 16], usize>,
     expiry: BinaryHeap<Reverse<(Instant, Key)>>,
 }
 
 #[derive(Default)]
 pub(super) struct Counters(Mutex<Windows>);
 impl Counters {
-    pub fn exceeded(&self, key: Key, limit: Limit, now: Instant) -> bool {
+    pub fn exceeded(&self, mut key: Key, limit: Limit, now: Instant) -> bool {
+        key.peer = bucket_peer(key.peer);
         let Ok(mut state) = self.0.lock() else {
             return true;
         };
         while state.expiry.peek().is_some_and(|e| (e.0).0 <= now) {
             let Reverse((_, expired)) = state.expiry.pop().unwrap();
-            state.counts.remove(&expired);
+            if state.counts.remove(&expired).is_some()
+                && let Some(n) = state.site_counts.get_mut(&expired.site)
+            {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    state.site_counts.remove(&expired.site);
+                }
+            }
         }
         if let Some(count) = state.counts.get_mut(&key) {
             *count = count.saturating_add(1);
             return *count > limit.requests;
         }
         // Do not evict a live window under churn and accidentally reset a hot IP.
-        if state.counts.len() >= CAPACITY {
+        if state.counts.len() >= CAPACITY
+            || state.site_counts.get(&key.site).copied().unwrap_or(0) >= SITE_CAPACITY
+        {
             return true;
         }
         state.expiry.push(Reverse((
@@ -50,6 +78,7 @@ impl Counters {
             key,
         )));
         state.counts.insert(key, 1);
+        *state.site_counts.entry(key.site).or_default() += 1;
         false
     }
 }
