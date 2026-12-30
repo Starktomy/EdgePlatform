@@ -3,12 +3,60 @@ package singbox
 import (
 	"net"
 	"net/netip"
-
 	"testing"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
 )
+
+func TestTrojanClientTransitionsOnOneListener(t *testing.T) {
+	cert, key, _ := makeCert(t, t.TempDir())
+	target, stop := startEcho(t)
+	defer stop()
+	port := freePort(t)
+	cfg := tcpServerConfig(t, "trojan", port, cert, key)
+	cfg.Users = append(cfg.Users, userFor("trojan", cfg.Users[0], 5, 6, 1, alternativeMaterial("trojan")))
+	cfg.Users = append(cfg.Users, userFor("trojan", cfg.Users[0], 7, 8, 1, rotatedMaterial("trojan")))
+	cfg.Users[0].Until = time.Now().Add(time.Minute)
+	cfg.Users[2].From = cfg.Users[0].Until
+	r, err := New(cfg, netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), target), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	var clients []uint16
+	for _, user := range cfg.Users {
+		client := freePort(t)
+		startProtocolClient(t, client, tcpClientOutbound(t, "trojan", port, cert, user.Material), outboundRegistrar("trojan"))
+		clients = append(clients, client)
+	}
+	connect := func(index int, allowed bool) net.Conn {
+		t.Helper()
+		c, err := socksDial(clients[index], target)
+		if err == nil {
+			t.Cleanup(func() { _ = c.Close() })
+			err = echoRoundTrip(c, "trojan")
+		}
+		if (err == nil) != allowed {
+			t.Fatalf("user %d forwarding, allowed=%v, error=%v", index, allowed, err)
+		}
+		return c
+	}
+	expiring := connect(0, true)
+	surviving := connect(1, true)
+	connect(2, false)
+	r.mu.Lock()
+	r.refreshLocked(cfg.Users[2].From)
+	r.mu.Unlock()
+	if err := echoRoundTrip(expiring, "expired"); err == nil {
+		t.Fatal("expired session continued to forward")
+	}
+	if err := echoRoundTrip(surviving, "unaffected"); err != nil {
+		t.Fatalf("unrelated session interrupted: %v", err)
+	}
+	connect(0, false)
+	connect(2, true)
+}
 
 func TestImmutableInboundUserTransitions(t *testing.T) {
 	cert, key, _ := makeCert(t, t.TempDir())
