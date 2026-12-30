@@ -183,11 +183,14 @@ assert (result == 0) == (sys.argv[2] == "true"), result`
 	if err := detach(pin); err != nil {
 		t.Fatal(err)
 	}
-	if err := nft(ctx, removeTable); err != nil {
-		t.Fatal(err)
-	}
-	if err := exec.Command("nft", "list", "table", "inet", "fixture").Run(); err != nil {
-		t.Fatal("foreign table disturbed")
+	for range 2 {
+		if err := nft(ctx, removeTable); err != nil {
+			t.Fatal(err)
+		}
+		tables, err := exec.CommandContext(ctx, "/usr/sbin/nft", "list", "tables").Output()
+		if err != nil || strings.Contains(string(tables), table) || !strings.Contains(string(tables), "table inet fixture\n") {
+			t.Fatal("managed table left behind or foreign table disturbed", err)
+		}
 	}
 }
 

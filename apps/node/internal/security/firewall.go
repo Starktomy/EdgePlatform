@@ -117,7 +117,10 @@ func localAddress(iface *net.Interface, ip netip.Addr) bool {
 }
 
 const table = "edge_node_guard_v1"
-const removeTable = "destroy table inet " + table + "\n"
+
+// nft 1.0.6 lacks "destroy table". Unlike create, add succeeds when the
+// table exists. Both commands and any replacement run in one transaction.
+const removeTable = "add table inet " + table + "\ndelete table inet " + table + "\n"
 
 func family(ip netip.Addr) string {
 	if ip.Is4() {
