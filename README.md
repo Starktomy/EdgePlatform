@@ -82,7 +82,7 @@ flowchart TB
 
 ## 快速开始
 
-**已有 1Panel、MariaDB 和 OpenResty** 可直接使用[单机编排与安装说明](deploy/docker/1panel/README.md)。主分支的 `docker-compose.yml` 默认通过 Docker 网络连接 MariaDB TCP 3306。安装时无需填写域名，节点控制域名在「平台设置 → 节点控制」中填写。客户站与管理站分别提供 `127.0.0.1:18443` 和 `127.0.0.1:19443` 两个 HTTP 回源地址，公网 HTTPS 由你的 OpenResty 处理。
+**已有 1Panel、MariaDB 和 OpenResty** 可直接使用[单机编排与安装说明](deploy/docker/1panel/README.md)。主分支的 `docker-compose.yml` 默认通过 Docker 网络连接 MariaDB TCP 3306。安装时无需填写域名，节点控制域名在「平台设置 → 节点控制」中填写。客户站与管理站分别提供 `127.0.0.1:8080` 和 `127.0.0.1:8081` 两个 HTTP 回源地址，公网 HTTPS 由你的 OpenResty 处理。
 
 以下用一台全新 systemd 控制机和一台独立节点示范。全程以 root 在每台主机的空目录中执行。已有环境请先看[升级与恢复](#升级与恢复)。
 

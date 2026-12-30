@@ -4,13 +4,13 @@
 
 | 服务 | 本机入口 | 对外访问示例 |
 | --- | --- | --- |
-| 客户站 | `http://127.0.0.1:18443` | `https://portal.example.net`，由你的 OpenResty 反代 |
-| 管理站 | `http://127.0.0.1:19443` | `https://console.example.net`，建议限制管理来源 |
+| 客户站 | `http://127.0.0.1:8080` | `https://portal.example.net`，由你的 OpenResty 反代 |
+| 管理站 | `http://127.0.0.1:8081` | `https://console.example.net`，建议限制管理来源 |
 | 节点控制 | TCP `7443` | `control.example.net:7443`，EdgeNode 直连，注册后使用 mTLS gRPC |
 
 **安装时无需填写任何公网域名**。客户站和管理站只提供 HTTP 回源，域名、HTTPS 证书与反代规则全部由你的 OpenResty 管理。上表中的域名仅为示例。节点控制域名在超级管理员登录后设置。未设置时，两个网站正常运行，节点 TLS 握手和注册令牌签发关闭。
 
-从上一个使用域名环境变量的 1Panel 安装包升级，请直接看[已有 1Panel 安装升级](#已有-1panel-安装升级)。
+已有安装请看[已有 1Panel 安装升级](#已有-1panel-安装升级)，按当前配置选择只改端口或迁移域名设置。
 
 ## 1. 准备目录和镜像
 
@@ -163,7 +163,15 @@ sh /root/install-node-alpine.sh --modules router,proxy,cdn --router-id "${NODE_I
 
 ## 已有 1Panel 安装升级
 
-以下仅适用于上一版使用三项域名变量、已完成数据库迁移 `026` 的 1Panel 单机 HTTP 安装。先备份数据库、安装目录和旧镜像。在 1Panel 中停止旧的 EdgeAPI 编排，保留 MariaDB 运行。新安装跳过本节。
+### 已在后台管理控制域名，只改 HTTP 端口
+
+确认宿主机的 `8080` 和 `8081` 可用。在当前编排的 `edge-api.ports` 中，把客户站和管理站的映射分别改成 `127.0.0.1:8080:8080` 和 `127.0.0.1:8081:8081`，保留节点控制端口 `7443`。在 1Panel 重新部署编排，同步修改 OpenResty 的两个回源地址并检查两站的 `/readyz`。仅重启现有容器不会更新端口映射。
+
+沿用原镜像、`.env` 和 `state/`，无需执行 `prepare.py` 或 `upgrade.py`。如需保留旧端口，可继续使用原编排和反代配置。
+
+### 仍用环境变量配置域名
+
+以下仅适用于使用三项域名变量、已完成数据库迁移 `026` 的 1Panel 单机 HTTP 安装。先备份数据库、安装目录和旧镜像。在 1Panel 中停止旧的 EdgeAPI 编排，保留 MariaDB 运行。新安装跳过本节。
 
 先确认原 `.env` 的镜像名是 `edgeplatform-api:local` 或将其改为这个名称。将新包解压到临时目录，先校验，再只替换编排和辅助脚本。保留原来的 `.env` 和 `state/`。不要重跑 `prepare.py` 或 `init-db.sh`。
 
@@ -183,7 +191,7 @@ sh /root/install-node-alpine.sh --modules router,proxy,cdn --router-id "${NODE_I
 
 脚本按现有数据库连接方式选择编排，核对原密钥、数据库和有效的旧控制证书，将证书中的控制域名导入后台并保留原集群标识。已存在的控制设置不会被覆盖。原配置备份在 `state/server.before-domains.json`。
 
-移除旧 `.env` 中的三个域名变量，重新部署对应的新版编排并检查就绪状态、平台设置和现有节点连接。若需回退，停止应用后恢复旧编排、旧镜像、旧配置和原环境文件。请勿删除设备 CA 或重建节点身份。使用固定多副本地址的其他部署继续按[通用运维手册](https://github.com/Starktomy/EdgePlatform/blob/main/deploy/README.md)处理。
+移除旧 `.env` 中的三个域名变量，重新部署对应的新版编排，将 OpenResty 的客户站和管理站回源端口分别更新为 `8080` 和 `8081`，检查就绪状态、平台设置和现有节点连接。若需回退，停止应用后恢复旧编排、旧镜像、旧配置、反代端口和原环境文件。请勿删除设备 CA 或重建节点身份。使用固定多副本地址的其他部署继续按[通用运维手册](https://github.com/Starktomy/EdgePlatform/blob/main/deploy/README.md)处理。
 
 ## 持久化与维护
 

@@ -214,7 +214,7 @@ def prepare():
     if (STATE / "create-db.sql").exists():
         print("请先在目标 MariaDB 执行 state/create-db.sql，或使用 bash init-db.sh 容器名。")
     print("编排文件", "docker-compose.yml" if network else "docker-compose.socket.yml")
-    print("客户站 http://127.0.0.1:18443  管理站 http://127.0.0.1:19443")
+    print("客户站 http://127.0.0.1:8080  管理站 http://127.0.0.1:8081")
     print("超级管理员登录后，在平台设置中填写节点控制域名，下载 Alpine 安装脚本。")
     print("创建超级管理员后，在管理站首次配置邮件。安装目录无需保存 SMTP 密码。")
     print("请妥善备份 state 的配置和密钥，数据库需另做一致性备份。")

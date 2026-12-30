@@ -68,9 +68,13 @@ for mode in tcp socket; do
   fi
   sed -e "s/^EDGE_DB_NETWORK=.*/EDGE_DB_NETWORK=$network/" -e "s/^EDGE_DB_MODE=.*/EDGE_DB_MODE=$mode/" \
       -e "s/^EDGE_DB_NAME=.*/EDGE_DB_NAME=test_$mode/" .env.example > .env
+  # Check the shipped host mappings before substituting ephemeral test ports.
+  for port in 8080 8081; do
+    grep -Fq "\"127.0.0.1:$port:$port\"" "$root/deploy/docker/1panel/$source_file"
+  done
   # Avoid production names, fixed host ports and public listeners during tests.
   sed -e "s@/opt/edgeplatform/@$dest/@g" -e '/container_name:/d' -e '/0.0.0.0:7443/d' \
-      -e 's/127.0.0.1:1[89]443:/127.0.0.1::/' -e 's/restart: unless-stopped/restart: "no"/' \
+      -e 's/127\.0\.0\.1:808[01]:/127.0.0.1::/' -e 's/restart: unless-stopped/restart: "no"/' \
       "$root/deploy/docker/1panel/$source_file" > compose.yaml
   export COMPOSE_PROJECT_NAME="$project-$mode"
   if [[ $mode == tcp ]]; then
@@ -88,6 +92,8 @@ import json
 from pathlib import Path
 cfg = json.loads(Path("state/api/server.json").read_text())
 assert len(bytes.fromhex(cfg['cluster_id'])) == 32
+assert cfg['portal']['listen'] == '0.0.0.0:8080' and cfg['portal']['tls'] is False
+assert cfg['console']['listen'] == '0.0.0.0:8081' and cfg['console']['tls'] is False
 assert cfg['control']['managed'] and cfg['control']['listen'] == '0.0.0.0:7443'
 for key in ('portal','console','control'):
     assert not {'cert_file','key_file','origin','endpoints'}.intersection(cfg[key])
