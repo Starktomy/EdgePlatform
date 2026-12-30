@@ -1,4 +1,5 @@
 """Optional end-to-end CDN delivery through the real control plane and Rust worker."""
+import asyncio
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import os
@@ -83,7 +84,7 @@ class _RustWorker:
         assert self.process is None
         args = [
             os.environ["EDGE_CDN_BIN"], "--state", str(self.state),
-            "--machine", self.machine, "--listen", f"127.0.0.1:{self.port}",
+            "--machine", self.machine, "--http3", "--listen", f"127.0.0.1:{self.port}",
             "--cache-dir", str(self.state / "cache"), "--cache-bytes", str(1024 * 1024),
         ]
         for origin in self.origins:
@@ -192,6 +193,13 @@ def _exercise_waf(cert, domain, port, customer, site, staff, admin, policy):
                      (6, "block"): 1, (7, "block"): 3, (8, "block"): 2}.items():
         assert counts.get(k) == count, counts
     print("OK  Site WAF events and 24h rule statistics agree across customer and staff APIs")
+    import cdn_http3
+    asyncio.run(cdn_http3.waf(cert, domain, port))
+    logs = _wait_for("QUIC access log", lambda: customer.request(site + "/access-logs")["items"],
+                     lambda rows: any(row["path"] == "/quic-logged" for row in rows))
+    row, = [row for row in logs if row["path"] == "/quic-logged"]
+    assert row["status"] == 200 and int(row["delivered_bytes"]) == len(b"alpha/quic-logged?omit=sensitive")
+    assert "omit=sensitive" not in str(logs)
 
 
 def _create_site(customer, grants, origin_port, suffix):
@@ -249,10 +257,11 @@ def _enroll_node(directory, operator, work, suffix):
     return machine
 
 
-def _publish(cdn_staff, machine, listen, key, *, revision, renew=False):
+def _publish(cdn_staff, machine, listen, key, *, revision, renew=False, memory=1, disk=1, expect_error=False):
+    limits = {"memory_mib": memory, "disk_mib": disk}
     initial = cdn_staff.request(
         f"/admin/cdn/machines/{machine}/releases",
-        {"listen": listen, "expires_in_seconds": 300, "auto_renew": renew}, key=key,
+        {"listen": listen, "expires_in_seconds": 300, "auto_renew": renew, "cache_limits": limits}, key=key,
     )
     assert initial["revision"] == str(revision) and initial["auto_renew"] is renew, initial
     release = _wait_for(
@@ -260,6 +269,11 @@ def _publish(cdn_staff, machine, listen, key, *, revision, renew=False):
         lambda: cdn_staff.request(f"/admin/cdn/machines/{machine}/releases"),
         lambda value: not value["pending"] and value["revision"] == str(revision),
     )
+    assert release["cache_limits"] == limits and release["listen"] == listen, release
+    assert release.get("renew_seconds", 0) == (300 if renew else 0)
+    if expect_error:
+        assert release["state"] == "failed" and release["error_code"] and not release["verified"], release
+        return release
     assert release["state"] == "verified" and release["verified"] and not release["expired"], release
     assert not release.get("error_code"), release
     return release
@@ -358,7 +372,7 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         assert placement["machine_id"] == machine
         assert customer.request(site_path + "/deployment")["state"] == "pending"
 
-        first = _publish(cdn_staff, machine, listen, f"cdn-delivery-release-1-{suffix}", revision=1)
+        first = _publish(cdn_staff, machine, listen, f"cdn-delivery-release-1-{suffix}", revision=1, memory=0)
         deployment = customer.request(site_path + "/deployment")
         assert deployment["state"] == "verified" and deployment["release_revision"] == first["revision"]
         assert _curl(cert, domain, listen_port) == (200, b"alpha/", b"miss")
@@ -387,6 +401,11 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         assert rust.process.poll() is None
         assert _curl(cert, domain, listen_port) == (200, b"alpha/", b"hit")
 
+        def features():
+            return next((set(row["features"]) for row in node_state().get("modules", [])
+                         if row["module"] == "cdn" and row["ready"]), set())
+        _wait_for("disk-only cache and QUIC", features, lambda value:
+                  {"http2", "http3", "cache_disk"} <= value and "cache_memory" not in value)
         assert _curl(cert, domain, listen_port, path="/other") == (200, b"alpha/other", b"miss")
         expected_units = {"cdn_request": "requests", "cdn_delivery": "bytes",
                           "cdn_bandwidth_sample": "bytes_per_second"}
@@ -475,15 +494,25 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
             lambda: cdn_staff.request(f"/admin/cdn/machines/{machine}/releases"),
             lambda status: status["revision"] == "5" and status["verified"],
         )
+        assert renewed["cache_limits"] == {"memory_mib": 1, "disk_mib": 1}
+        _wait_for("both cache tiers", features, lambda value: {"cache_memory", "cache_disk"} <= value)
         assert renewed["auto_renew"] and renewed["expires_at"] > published["expires_at"]
         assert _curl(cert, domain, listen_port) == (200, b"beta/", b"hit")
         print("OK  Verified CDN lease renews through EdgeNode and preserves the cached object")
 
+        _publish(cdn_staff, machine, listen, f"cdn-over-budget-{suffix}", revision=6, disk=2, expect_error=True)
+        assert _curl(cert, domain, listen_port) == (200, b"beta/", b"hit")
+        _publish(cdn_staff, machine, listen, f"cdn-no-cache-{suffix}", revision=7, memory=0, disk=0)
+        assert _curl(cert, domain, listen_port) == (200, b"beta/", b"bypass")
+        assert not list((cdn_state / "cache").glob("*.cache"))
+        rust.restart()
+        assert _curl(cert, domain, listen_port, http2=True) == (200, b"beta/", b"bypass")
+        print("OK  Rejected an oversized machine budget and persisted both disabled cache tiers across restart")
         detail = customer.request(site_path)
         customer.request(site_path, {"enabled": False}, method="PATCH",
                          headers={"If-Match": detail["revision"]},
                          key=f"cdn-delivery-disable-{suffix}")
-        _publish(cdn_staff, machine, listen, f"cdn-delivery-release-6-{suffix}", revision=6)
+        _publish(cdn_staff, machine, listen, f"cdn-delivery-release-8-{suffix}", revision=8)
         assert customer.request(site_path + "/deployment")["state"] == "disabled"
         assert rust.process.poll() is None
         _curl(cert, domain, listen_port, expect_ok=False)

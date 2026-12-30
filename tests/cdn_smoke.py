@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import asyncio
 import json
 import os
 import socket
@@ -32,7 +33,8 @@ class Origin(BaseHTTPRequestHandler):
         # Echo the exact wire body so pre-proxy consumption, alteration and
         # truncation cannot be mistaken for a successful inspection.
         self.connection.settimeout(3)
-        if self.headers.get("Host") != "origin.test" or "__Host-EdgeClearance" in self.headers.get("Cookie", ""):
+        if (self.headers.get("Host") != "origin.test" or "__Host-EdgeClearance" in self.headers.get("Cookie", "")
+                or self.headers.get("X-Forwarded-For") != "127.0.0.1"):
             self.send_error(400)
             return
         size = int(self.headers["Content-Length"])
@@ -56,11 +58,14 @@ class Origin(BaseHTTPRequestHandler):
             return
         body = (self.server.label + self.path).encode()
         self.send_response(200)
+        if self.path == "/streaming":
+            body = b"x" * (256 * 1024)
         if self.path == "/listing":
             self.send_header("Content-Type", "text/html")
             body = b"<title>Index of /</title><h1>Index of /</h1>"
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "public,max-age=120")
+        self.send_header("Alt-Svc", 'h3="origin.test:9443"')
         if self.path == '/personal':
             self.send_header("Set-Cookie", "private=1")
         self.end_headers()
@@ -122,10 +127,13 @@ class CDN:
     def address(self, i):
         return f'{ORIGIN_IP}:{self.origins[i].server_port}'
 
-    def start(self):
+    def start(self, http3=True):
+        self.http3 = http3
         args = [os.environ['EDGE_CDN_BIN'], '--state', self.state, '--listen', self.listen,
                 '--machine', self.machine, '--cache-dir', self.cache,
                 '--cache-bytes', str(1024 * 1024)]
+        if http3:
+            args.append('--http3')
         for i in range(len(self.origins)):
             args.extend(['--allow-origin', self.address(i)])
         self.process = subprocess.Popen(args, env=dict(os.environ, SSL_CERT_FILE=str(self.upstream_ca)))
@@ -207,6 +215,9 @@ class CDN:
         if http2:
             assert head.startswith(b'HTTP/2 '), head
         fields = dict(line.lower().split(b': ', 1) for line in head.split(b'\r\n')[1:] if b': ' in line)
+        if status == 200:
+            expected = f'h3=":{self.port}"; ma=300'.encode() if self.http3 else b'clear'
+            assert fields.get(b'alt-svc') == expected, fields
         return body, fields.get(b'x-edge-cache')
 
     def assert_no_tls(self, host):
@@ -225,8 +236,15 @@ class CDN:
         assert self.get('b.test') == (b'beta/', b'miss')
         assert self.get('b.test', http2=True)[0] == b'beta/'
         self.wait_for_cache(2)
+        import cdn_http3
+        asyncio.run(cdn_http3.exercise(self.certs / (self.keys['a.test'] + '.crt'), self.port))
+        assert self.get(path='/quic?lang=en', http2=True) == (b'alpha/quic?lang=en', b'hit')
         # Both objects must survive a real worker restart through the disk
         # layer; a memory-only fallback would return miss here.
+        self.stop()
+        self.start(http3=False)
+        assert self.get() == (b'alpha/', b'hit')
+        assert self.get(path='/disabled', http2=True)[1] == b'miss'
         self.stop()
         self.start()
         assert self.get() == (b'alpha/', b'hit')

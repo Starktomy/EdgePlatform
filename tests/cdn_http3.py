@@ -1,0 +1,108 @@
+"""Independent HTTP/3 client for the isolated CDN smoke test."""
+import asyncio
+from contextlib import asynccontextmanager
+import ssl
+import subprocess
+
+from aioquic.asyncio import QuicConnectionProtocol, connect
+from aioquic.h3.connection import H3Connection
+from aioquic.h3.events import DataReceived, HeadersReceived
+from aioquic.quic.configuration import QuicConfiguration
+from aioquic.quic.events import ConnectionTerminated, HandshakeCompleted, StreamReset
+
+
+class Client(QuicConnectionProtocol):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.h3 = H3Connection(self._quic)
+        self.requests = {}
+        self.negotiated = None
+
+    def quic_event_received(self, event):
+        if isinstance(event, HandshakeCompleted):
+            self.negotiated = event.alpn_protocol
+        elif isinstance(event, (ConnectionTerminated, StreamReset)):
+            for stream_id, (done, _, _) in self.requests.items():
+                if not done.done() and (isinstance(event, ConnectionTerminated) or event.stream_id == stream_id):
+                    done.set_exception(ConnectionError(str(event)))
+            return
+        for frame in self.h3.handle_event(event):
+            if not isinstance(frame, (HeadersReceived, DataReceived)) or frame.stream_id not in self.requests:
+                continue
+            done, headers, body = self.requests[frame.stream_id]
+            if isinstance(frame, HeadersReceived):
+                headers.update(frame.headers)
+            else:
+                body.extend(frame.data)
+            if frame.stream_ended and not done.done():
+                done.set_result((int(headers[b':status']), bytes(body), headers))
+
+    async def request(self, path, *, authority=None, headers=(), data=None, length=True):
+        stream_id = self._quic.get_next_available_stream_id()
+        fields = [(b':method', b'GET' if data is None else b'POST'), (b':scheme', b'https'),
+                  (b':authority', authority or self.authority), (b':path', path.encode()),
+                  (b'accept', b'*/*'), (b'user-agent', self.user_agent), *headers]
+        if data is not None and length:
+            fields.append((b'content-length', str(len(data)).encode()))
+        done = asyncio.get_running_loop().create_future()
+        self.requests[stream_id] = (done, {}, bytearray())
+        try:
+            self.h3.send_headers(stream_id, fields, end_stream=data is None)
+            if data is not None:
+                self.h3.send_data(stream_id, data, end_stream=True)
+            self.transmit()
+            return await asyncio.wait_for(done, 6)
+        finally:
+            del self.requests[stream_id]
+
+
+@asynccontextmanager
+async def session(cert, host, port):
+    config = QuicConfiguration(is_client=True, alpn_protocols=['h3'], server_name=host,
+                               cafile=str(cert), verify_mode=ssl.CERT_REQUIRED)
+    async with asyncio.timeout(18):
+        async with connect('127.0.0.1', port, configuration=config, create_protocol=Client) as client:
+            assert client.negotiated == 'h3'
+            client.authority = f'{host}:{port}'.encode()
+            client.user_agent = b'curl/' + subprocess.check_output(['curl', '--version']).split()[1]
+            yield client
+
+
+async def exercise(cert, port):
+    async with session(cert, 'a.test', port) as client:
+        status, body, headers = await client.request('/')
+        assert (status, body, headers.get(b'x-edge-cache')) == (200, b'alpha/', b'HIT'), (status, body, headers)
+        assert headers[b'alt-svc'] == f'h3=":{port}"; ma=300'.encode()
+        assert b'connection' not in headers and b'transfer-encoding' not in headers
+        assert (await client.request('/', authority=b'b.test'))[0] == 421
+        assert (await client.request('/denied/file'))[0] == 403
+        for header in [(b'cookie', b'test=1'), (b'authorization', b'Bearer test')]:
+            assert (await client.request('/', headers=[header]))[2][b'x-edge-cache'] == b'BYPASS'
+        for state in (b'MISS', b'HIT'):
+            status, body, headers = await client.request('/quic?lang=en')
+            assert (status, body, headers.get(b'x-edge-cache')) == (200, b'alpha/quic?lang=en', state)
+        assert (await client.request('/echo', data=b'post body'))[:2] == (200, b'post body')
+        status, body, headers = await client.request('/streaming')
+        assert status == 200 and body == b'x' * (256 * 1024) and headers[b'x-edge-cache'] == b'BYPASS'
+        paths = [f'/stream/{i}' for i in range(8)]
+        replies = await asyncio.gather(*(client.request(path) for path in paths))
+        for path, (status, body, _) in zip(paths, replies):
+            assert status == 200 and body == b'alpha' + path.encode(), (path, status, body)
+    print('OK  Verified QUIC, shared cache, SNI isolation, denial, bypass and concurrent HTTP/3 streams')
+
+
+async def waf(cert, host, port):
+    async with session(cert, host, port) as client:
+        assert (await client.request('/limited'))[0] == 429
+        assert (await client.request('/pr%69vate'))[0] == 403
+        assert (await client.request('/listing'))[0] == 403
+        assert (await client.request('/quic-logged?omit=sensitive'))[:2] == (200, b'alpha/quic-logged?omit=sensitive')
+        fields = [(b'content-type', b'application/json'), (b'x-forwarded-for', b'192.0.2.158')]
+        for length in (True, False):
+            payload = b'{"user":{"id":41}}'.ljust(65536)
+            reply = await client.request('/echo', headers=fields, data=payload, length=length)
+            assert reply[:2] == (200, payload), (reply[0], len(reply[1]))
+            reply = await client.request('/echo', headers=fields, data=b'{"user":{"id":42}}', length=length)
+            assert reply[0] == 403, reply[0]
+        assert (await client.request('/echo', headers=fields, data=payload + b' '))[0] == 413
+    print('OK  HTTP/3 shares IP rate limits, CRS response inspection and bounded JSON body checks')
