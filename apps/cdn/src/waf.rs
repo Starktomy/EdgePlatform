@@ -532,6 +532,7 @@ impl Policy {
                 hits.push(WafHit {
                     priority: rule.priority,
                     decision: decision.name().into(),
+                    ..Default::default()
                 });
             }
             match decision {

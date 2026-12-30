@@ -66,6 +66,41 @@ pub struct Exchange {
     pub profile: Profile,
     pub body: Bytes,
 }
+#[derive(Debug, PartialEq)]
+pub struct Failure {
+    code: u16,
+    phase: u32,
+    ids: Vec<u32>,
+}
+impl From<u16> for Failure {
+    fn from(code: u16) -> Self {
+        Self {
+            code,
+            phase: 0,
+            ids: Vec::new(),
+        }
+    }
+}
+impl Failure {
+    fn intervention(tx: &Transaction, phase: u32, skip: usize) -> Self {
+        let mut ids = Vec::new();
+        for value in tx.matched_rules().iter().skip(skip) {
+            if let Ok(id @ 910000..=999999) = value.parse::<u32>()
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+                if ids.len() == 16 {
+                    break;
+                }
+            }
+        }
+        Self {
+            code: 403,
+            phase: if ids.is_empty() { 0 } else { phase },
+            ids,
+        }
+    }
+}
 impl Profile {
     pub fn new(name: &str, priority: u32, enforce: bool, report: bool) -> Result<Self> {
         let i = ["crs-v4-pl1", "crs-v4-pl2", "crs-v4-pl3", "crs-v4-pl4"]
@@ -86,7 +121,8 @@ impl Profile {
     pub fn strict(&self) -> bool {
         self.enforce
     }
-    pub fn outcome(&self, hits: &mut Vec<WafHit>, code: u16) -> Option<u16> {
+    pub fn outcome(&self, hits: &mut Vec<WafHit>, failure: impl Into<Failure>) -> Option<u16> {
+        let Failure { code, phase, ids } = failure.into();
         if self.report && !hits.iter().any(|h| h.priority == self.priority) {
             let decision = match (self.enforce, code) {
                 (true, 403) => "block",
@@ -97,6 +133,8 @@ impl Profile {
             hits.push(WafHit {
                 priority: self.priority,
                 decision: decision.into(),
+                crs_phase: phase,
+                crs_rule_ids: ids,
             });
         }
         self.enforce.then_some(code)
@@ -108,12 +146,12 @@ impl Profile {
         peer: SocketAddr,
         local: SocketAddr,
         host: &str,
-    ) -> Result<Exchange, u16> {
+    ) -> Result<Exchange, Failure> {
         let permit = SLOTS.try_acquire().map_err(|_| 503u16)?;
         let body = match body {
             Body::Empty => Bytes::new(),
             Body::Ready { raw, .. } => raw.clone(),
-            Body::Unavailable(code) => return Err(*code),
+            Body::Unavailable(code) => return Err((*code).into()),
         };
         let req = req.clone();
         let host = host.to_string();
@@ -139,6 +177,7 @@ impl Profile {
                 tx.add_request_header("Host", &host)?;
             }
             tx.process_request_headers()?;
+            let phase = if tx.has_intervention() { 1 } else { 2 };
             if !tx.has_intervention() {
                 if !body.is_empty() {
                     tx.append_request_body(&body)?;
@@ -146,7 +185,11 @@ impl Profile {
                 tx.process_request_body()?;
             }
             if tx.has_intervention() || tx.request_body_error().is_some() {
-                let code = if tx.has_intervention() { 403 } else { 400 };
+                let code = if tx.has_intervention() {
+                    Failure::intervention(&tx, phase, 0)
+                } else {
+                    400u16.into()
+                };
                 tx.process_logging()?;
                 return Ok(Err(code));
             }
@@ -163,15 +206,15 @@ impl Profile {
 
 // Own the permit in the blocking task, including after a timeout.
 async fn run<T: Send + 'static>(
-    job: impl FnOnce() -> Result<Result<T, u16>> + Send + 'static,
-) -> Result<T, u16> {
+    job: impl FnOnce() -> Result<Result<T, Failure>> + Send + 'static,
+) -> Result<T, Failure> {
     match tokio::time::timeout(Duration::from_secs(3), tokio::task::spawn_blocking(job)).await {
         Ok(Ok(Ok(v))) => v,
-        _ => Err(503),
+        _ => Err(503u16.into()),
     }
 }
 impl Exchange {
-    pub async fn response(mut self, head: &ResponseHeader, body: Bytes) -> Result<(), u16> {
+    pub async fn response(mut self, head: &ResponseHeader, body: Bytes) -> Result<(), Failure> {
         if body.len() > MAX_RESPONSE
             || head
                 .headers
@@ -179,7 +222,7 @@ impl Exchange {
                 .iter()
                 .any(|v| !v.as_bytes().eq_ignore_ascii_case(b"identity"))
         {
-            return Err(415);
+            return Err(415u16.into());
         }
         let h = head.clone();
         run(move || {
@@ -190,16 +233,20 @@ impl Exchange {
             for (k, v) in &h.headers {
                 tx.add_response_header_bytes(k.as_str().as_bytes(), v.as_bytes())?;
             }
+            let skip = tx.matched_rules().len();
             tx.process_response_headers()?;
+            let phase = if tx.has_intervention() { 3 } else { 4 };
             if !tx.has_intervention() {
                 if !body.is_empty() {
                     tx.append_response_body(&body)?;
                 }
                 tx.process_response_body()?;
             }
-            let deny = tx.has_intervention();
+            let denial = tx
+                .has_intervention()
+                .then(|| Failure::intervention(tx, phase, skip));
             tx.process_logging()?;
-            Ok(if deny { Err(403) } else { Ok(()) })
+            Ok(denial.map_or(Ok(()), Err))
         })
         .await
     }
@@ -237,19 +284,25 @@ mod tests {
                 .request(&req, &Body::Empty, a, a, "example.org")
                 .await
                 .unwrap();
-            assert_eq!(
-                bad.response(
+            let err = bad
+                .response(
                     &header,
-                    Bytes::from_static(b"<title>Index of /</title><h1>Index of /</h1>")
+                    Bytes::from_static(b"<title>Index of /</title><h1>Index of /</h1>"),
                 )
-                .await,
-                Err(403)
-            );
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, 403);
+            assert_eq!(err.phase, 4);
+            assert!(!err.ids.is_empty());
             req.set_raw_path(b"/?q=%3Cscript%3Ealert(1)%3C/script%3E")
                 .unwrap();
             assert!(matches!(
                 p.request(&req, &Body::Empty, a, a, "example.org").await,
-                Err(403)
+                Err(Failure {
+                    code: 403,
+                    phase: 2,
+                    ..
+                })
             ));
         }
     }

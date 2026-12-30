@@ -435,6 +435,7 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         info = admin.request(sec)
         assert "security_v1" in online["capabilities"]
         hit = next(x for x in info["waf"] if x["priority"] == 8 and x["machine"] == machine)
+        assert hit["crs_phase"] == 4 and hit["crs_rule_ids"]
         change(operation="review", id=hit["id"], priority=8)
         assert any(x["review"] for x in admin.request(sec)["waf"] if x["id"] == hit["id"])
         change(operation="unreview", id=hit["id"], priority=8)

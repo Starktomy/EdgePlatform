@@ -2805,9 +2805,12 @@ func (x *CDNAccessLine) GetWafHits() []*WAFHit {
 
 // No raw input. Policy identity is resolved against the dispatched release.
 type WAFHit struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Priority      uint32                 `protobuf:"varint,1,opt,name=priority,proto3" json:"priority,omitempty"`
-	Decision      string                 `protobuf:"bytes,2,opt,name=decision,proto3" json:"decision,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Priority uint32                 `protobuf:"varint,1,opt,name=priority,proto3" json:"priority,omitempty"`
+	Decision string                 `protobuf:"bytes,2,opt,name=decision,proto3" json:"decision,omitempty"`
+	// Only numeric IDs from the pinned managed package. Never include matched input.
+	CrsPhase      uint32   `protobuf:"varint,3,opt,name=crs_phase,json=crsPhase,proto3" json:"crs_phase,omitempty"`
+	CrsRuleIds    []uint32 `protobuf:"varint,4,rep,packed,name=crs_rule_ids,json=crsRuleIds,proto3" json:"crs_rule_ids,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2854,6 +2857,20 @@ func (x *WAFHit) GetDecision() string {
 		return x.Decision
 	}
 	return ""
+}
+
+func (x *WAFHit) GetCrsPhase() uint32 {
+	if x != nil {
+		return x.CrsPhase
+	}
+	return 0
+}
+
+func (x *WAFHit) GetCrsRuleIds() []uint32 {
+	if x != nil {
+		return x.CrsRuleIds
+	}
+	return nil
 }
 
 type CDNAccessAck struct {
@@ -4083,10 +4100,13 @@ const file_control_proto_rawDesc = "" +
 	"\x18CACHE_STATUS_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10CACHE_STATUS_HIT\x10\x01\x12\x15\n" +
 	"\x11CACHE_STATUS_MISS\x10\x02\x12\x17\n" +
-	"\x13CACHE_STATUS_BYPASS\x10\x03\"@\n" +
+	"\x13CACHE_STATUS_BYPASS\x10\x03\"\x7f\n" +
 	"\x06WAFHit\x12\x1a\n" +
 	"\bpriority\x18\x01 \x01(\rR\bpriority\x12\x1a\n" +
-	"\bdecision\x18\x02 \x01(\tR\bdecision\"i\n" +
+	"\bdecision\x18\x02 \x01(\tR\bdecision\x12\x1b\n" +
+	"\tcrs_phase\x18\x03 \x01(\rR\bcrsPhase\x12 \n" +
+	"\fcrs_rule_ids\x18\x04 \x03(\rR\n" +
+	"crsRuleIds\"i\n" +
 	"\fCDNAccessAck\x12\x19\n" +
 	"\bbatch_id\x18\x01 \x01(\fR\abatchId\x12>\n" +
 	"\vdisposition\x18\x02 \x01(\x0e2\x1c.edge.control.v1.DispositionR\vdisposition\"\xe0\x01\n" +

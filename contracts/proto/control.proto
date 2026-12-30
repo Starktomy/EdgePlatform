@@ -275,6 +275,9 @@ message CDNAccessLine {
 message WAFHit {
   uint32 priority = 1;
   string decision = 2;
+  // Only numeric IDs from the pinned managed package. Never include matched input.
+  uint32 crs_phase = 3;
+  repeated uint32 crs_rule_ids = 4;
 }
 message CDNAccessAck { bytes batch_id = 1; Disposition disposition = 2; }
 message ConnectionLeaseRequest {

@@ -2,7 +2,29 @@
 // the durable node queue and the authenticated control-plane receiver.
 package wafevidence
 
-import control "edge.local/platform/contracts/gen/control/v1"
+import (
+	_ "embed"
+	"slices"
+	"strconv"
+	"strings"
+
+	control "edge.local/platform/contracts/gen/control/v1"
+)
+
+//go:embed crs-4.25.3.txt
+var ids string
+
+var managedIDs = func() map[uint32]bool {
+	result := make(map[uint32]bool)
+	for _, s := range strings.Fields(ids) {
+		n, err := strconv.ParseUint(s, 10, 32)
+		if err != nil {
+			panic("bad embedded CRS rule ID")
+		}
+		result[uint32(n)] = true
+	}
+	return result
+}()
 
 func Valid(line *control.CDNAccessLine) bool {
 	if line == nil || len(line.WafHits) > 128 {
@@ -14,6 +36,14 @@ func Valid(line *control.CDNAccessLine) bool {
 			return false
 		}
 		prev = h.Priority
+		if h.CrsPhase > 4 || len(h.CrsRuleIds) > 16 || (len(h.CrsRuleIds) == 0) != (h.CrsPhase == 0) || h.CrsPhase != 0 && h.Decision != "block" && h.Decision != "observe" {
+			return false
+		}
+		for i, id := range h.CrsRuleIds {
+			if !managedIDs[id] || slices.Contains(h.CrsRuleIds[:i], id) {
+				return false
+			}
+		}
 		switch h.Decision {
 		case "observe", "cleared", "uninspected":
 		case "block", "challenge":

@@ -82,7 +82,7 @@ func (s *Service) Security(ctx context.Context, actor string) (SecurityOverview,
 		{&out.Events, `SELECT JSON_OBJECT('machine',LOWER(HEX(machine_id)),'time',sampled_unix,'kind',kind,'network',source_network,'count',occurrences,'action',action,'until',until_unix)
  FROM security_events ORDER BY sampled_unix DESC,event_id LIMIT 100`},
 		{&out.WAF, `SELECT JSON_OBJECT('id',LOWER(HEX(e.request_id)),'site',LOWER(HEX(e.site_id)),'machine',LOWER(HEX(b.machine_id)),'policy',LOWER(HEX(e.policy_id)),'time',FLOOR(UNIX_TIMESTAMP(e.sampled_at)),
- 'priority',e.priority,'action',e.decision,'review',v.reason) FROM cdn_waf_events e
+ 'priority',e.priority,'action',e.decision,'review',v.reason,'crs_phase',e.crs_phase,'crs_rule_ids',JSON_EXTRACT(e.crs_rule_ids,'$')) FROM cdn_waf_events e
  JOIN cdn_access_logs l ON l.request_id=e.request_id JOIN cdn_access_batches b ON b.batch_id=l.batch_id
  LEFT JOIN security_reviews v ON v.request_id=e.request_id AND v.priority=e.priority
  WHERE e.sampled_at>UTC_TIMESTAMP()-INTERVAL 1 DAY ORDER BY e.sampled_at DESC,e.request_id,e.priority LIMIT 100`},

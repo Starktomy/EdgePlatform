@@ -3,19 +3,22 @@ package cdnlogs
 import (
 	"context"
 	"database/sql"
-	control "edge.local/platform/contracts/gen/control/v1"
 	"encoding/json"
 	"errors"
 	"strings"
 	"time"
+
+	control "edge.local/platform/contracts/gen/control/v1"
 )
 
 var errBadWAF = errors.New("WAF evidence does not match the dispatched site policy")
 
 type evidenceRule struct {
-	Priority uint32          `json:"priority"`
-	Action   string          `json:"action"`
-	Limit    json.RawMessage `json:"rate_limit"`
+	Kind       string          `json:"kind"`
+	Expression string          `json:"expression"`
+	Priority   uint32          `json:"priority"`
+	Action     string          `json:"action"`
+	Limit      json.RawMessage `json:"rate_limit"`
 }
 
 func (r evidenceRule) accepts(mode, decision string) bool {
@@ -68,11 +71,11 @@ func storeWAF(ctx context.Context, tx *sql.Tx, site []byte, revision uint64, lin
 	for _, rule := range rules {
 		byPriority[rule.Priority] = rule
 	}
-	const tuple = "(?,?,?,?,?,?)"
-	args := make([]any, 0, 6*min(512, count))
+	const tuple = "(?,?,?,?,?,?,?,?)"
+	args := make([]any, 0, 8*min(512, count))
 	flush := func() error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO cdn_waf_events(request_id,priority,site_id,policy_id,sampled_at,decision) VALUES `+
-			strings.Repeat(tuple+",", len(args)/6-1)+tuple, args...)
+		_, err := tx.ExecContext(ctx, `INSERT INTO cdn_waf_events(request_id,priority,site_id,policy_id,sampled_at,decision,crs_phase,crs_rule_ids) VALUES `+
+			strings.Repeat(tuple+",", len(args)/8-1)+tuple, args...)
 		args = args[:0]
 		return err
 	}
@@ -82,8 +85,15 @@ func storeWAF(ctx context.Context, tx *sql.Tx, site []byte, revision uint64, lin
 			if !ok || !rule.accepts(mode, hit.Decision) {
 				return errBadWAF
 			}
-			args = append(args, line.RequestId, hit.Priority, site, id, time.UnixMilli(line.SampledAtUnixMs).UTC(), hit.Decision)
-			if len(args) == 6*512 {
+			var ids any
+			if hit.CrsPhase != 0 {
+				if rule.Kind != "managed" || !strings.HasPrefix(rule.Expression, "crs-v4-pl") {
+					return errBadWAF
+				}
+				ids, _ = json.Marshal(hit.CrsRuleIds)
+			}
+			args = append(args, line.RequestId, hit.Priority, site, id, time.UnixMilli(line.SampledAtUnixMs).UTC(), hit.Decision, hit.CrsPhase, ids)
+			if len(args) == 8*512 {
 				if err := flush(); err != nil {
 					return err
 				}
