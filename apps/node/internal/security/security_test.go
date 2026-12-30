@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -122,6 +123,35 @@ func TestIsolatedProtection(t *testing.T) {
 	if err := s.firewall(ctx, c, 1000); err != nil {
 		t.Fatal(err)
 	}
+	listener, err := net.Listen("tcp4", "192.0.2.1:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			conn.Close()
+		}
+	}()
+	check := func(ip string, allowed bool) {
+		t.Helper()
+		py := `import socket, sys
+s = socket.socket()
+s.settimeout(0.5)
+s.bind((sys.argv[1], 0))
+result = s.connect_ex(("192.0.2.1",443))
+assert (result == 0) == (sys.argv[2] == "true"), result`
+		b, err := exec.CommandContext(t.Context(), "nsenter", "--net="+os.Getenv("EDGE_SECURITY_PEER_NS"), "python3", "-c", py, ip, fmt.Sprint(allowed)).CombinedOutput()
+		if err != nil {
+			t.Fatalf("isolated admission failed for %s: %s %s", ip, b, err)
+		}
+	}
+	check("192.0.2.4", true)
+	check("192.0.2.5", false)
 	var r sec.Report
 	const pin = "/sys/fs/bpf/edge_guard_test"
 	defer detach(pin)
@@ -130,7 +160,26 @@ func TestIsolatedProtection(t *testing.T) {
 		if err := applyXDP(c, s.Plan, &r, 1000, pin, os.Getenv("EDGE_GUARD_OBJECT")); err != nil {
 			t.Fatal(err)
 		}
+		check("192.0.2.4", true)
+		check("192.0.2.5", false)
 	}
+	r = sec.Report{}
+	if err := applyXDP(c, s.Plan, &r, 1000, pin, os.Getenv("EDGE_GUARD_OBJECT")); err != nil {
+		t.Fatal(err)
+	}
+	if r.Dropped == 0 || r.Observed == 0 {
+		t.Fatalf("missing XDP evidence %+v", r)
+	}
+	// Explicit withdrawal must clear both packet and connection filters.
+	s.Plan.Revision++
+	s.Plan.Rules = nil
+	if err := s.firewall(ctx, c, 1001); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyXDP(c, s.Plan, &r, 1001, pin, os.Getenv("EDGE_GUARD_OBJECT")); err != nil {
+		t.Fatal(err)
+	}
+	check("192.0.2.5", true)
 	if err := detach(pin); err != nil {
 		t.Fatal(err)
 	}
