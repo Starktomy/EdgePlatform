@@ -31,12 +31,54 @@ pub const DEFAULT_DISK_BYTES: u64 = 256 << 20;
 pub const MAX_DISK_BYTES: u64 = 16 << 30;
 // Only users of the same cache key wait for its pending disk commit. Live
 // fills and inspected hits retain their original counter even across LRU churn.
-type Generations = HashMap<Key, Weak<AsyncMutex<u64>>>;
+type Generations = HashMap<Key, Weak<AsyncMutex<Generation>>>;
+#[derive(Default)]
+struct Generation {
+    issued: u64,
+    published: u64,
+    media: Option<(Key, u64)>,
+}
+impl Generation {
+    fn next(&mut self) -> u64 {
+        self.issued += 1;
+        self.issued
+    }
+}
 #[derive(Clone)]
 struct Version {
     key: Key,
-    current: Arc<AsyncMutex<u64>>,
+    current: Arc<AsyncMutex<Generation>>,
     number: u64,
+}
+
+pub(crate) struct MediaTicket {
+    version: Version,
+    memory: Arc<Mutex<Memory>>,
+}
+impl MediaTicket {
+    // Called only by the blocking writer after fsync. Compatible ranges can
+    // complete out of order, but a slow previous version cannot replace a
+    // newer representation or resurrect a former memory entry.
+    pub(crate) fn publish(
+        self,
+        identity: Option<(Key, u64)>,
+        commit: impl FnOnce() -> io::Result<bool>,
+    ) -> io::Result<bool> {
+        let v = self.version;
+        let mut current = v.current.blocking_lock();
+        if current.published > v.number && (identity.is_none() || current.media != identity) {
+            return Ok(false);
+        }
+        if !commit()? {
+            return Ok(false);
+        }
+        current.published = current.published.max(v.number);
+        current.media = identity;
+        if let Ok(mut memory) = self.memory.lock() {
+            memory.remove(&v.key);
+        }
+        Ok(true)
+    }
 }
 
 #[derive(Clone)]
@@ -439,7 +481,7 @@ impl Cache {
         self.disk.get().filter(|_| self.disk_enabled()).cloned()
     }
 
-    fn counter(&self, key: Key) -> Option<Arc<AsyncMutex<u64>>> {
+    fn counter(&self, key: Key) -> Option<Arc<AsyncMutex<Generation>>> {
         let mut counters = self.generations.lock().ok()?;
         if let Some(current) = counters.get(&key).and_then(Weak::upgrade) {
             return Some(current);
@@ -450,7 +492,7 @@ impl Cache {
                 return None;
             }
         }
-        let current = Arc::new(AsyncMutex::new(0));
+        let current = Arc::new(AsyncMutex::new(Generation::default()));
         counters.insert(key, Arc::downgrade(&current));
         Some(current)
     }
@@ -491,10 +533,11 @@ impl Cache {
     pub async fn evict(&self, hit: &Object) {
         let key = hit.version.key;
         let mut current = hit.version.current.clone().lock_owned().await;
-        if *current != hit.version.number {
+        if current.published != hit.version.number {
             return;
         }
-        *current += 1;
+        current.published = current.next();
+        current.media = None;
         if let Ok(mut entries) = self.entries.lock() {
             entries.remove(&key);
         }
@@ -512,6 +555,9 @@ impl Cache {
             return Some(hit);
         }
         let disk = self.disk()?;
+        if !disk.may_contain(key) {
+            return None;
+        }
         let key = *key;
         self.lookup_disk(key, move || disk.lookup(&key)).await
     }
@@ -538,7 +584,7 @@ impl Cache {
             let version = Version {
                 key,
                 current: current.clone(),
-                number: *guard,
+                number: guard.published,
             };
             Some(self.restore(version, stored))
         })
@@ -556,7 +602,17 @@ impl Cache {
         let disk = self.disk()?;
         let plan = crate::disk::media::Plan::new(key, range, h, ttl)?;
         let slot = self.streams.clone().try_acquire_owned().ok()?;
-        crate::disk::media::Writer::start(disk, plan, slot).await
+        let current = self.counter(key)?;
+        let number = current.try_lock().ok()?.next();
+        let ticket = MediaTicket {
+            version: Version {
+                key,
+                current,
+                number,
+            },
+            memory: self.entries.clone(),
+        };
+        crate::disk::media::Writer::start(disk, plan, slot, ticket).await
     }
     pub async fn media(&self, key: Key, range: range::Slice) -> Option<crate::disk::media::Reader> {
         let disk = self.disk()?;
@@ -591,7 +647,7 @@ impl Cache {
             header.remove_header(h);
         }
         let current = self.counter(key)?;
-        let number = *current.try_lock().ok()?;
+        let number = current.try_lock().ok()?.next();
         Some(Fill {
             version: Version {
                 key,
@@ -613,15 +669,15 @@ impl Cache {
         if fill.expected != fill.body.len() {
             return;
         }
-        let mut version = fill.version;
+        let version = fill.version;
         let mut current = version.current.clone().lock_owned().await;
-        if *current != version.number
+        if current.published > version.number
             || fill.age.saturating_add(fill.created.elapsed().as_secs()) >= fill.limit
         {
             return;
         }
-        *current += 1;
-        version.number = *current;
+        current.published = version.number;
+        current.media = None;
         let key = version.key;
         let object = Object {
             from_disk: false,

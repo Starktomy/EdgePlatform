@@ -1,7 +1,7 @@
 // Persistent, seekable representations. Each response is one atomic file
 // with a checksummed descriptor and independently verifiable data blocks.
 use super::*;
-use crate::cache::range::Slice;
+use crate::cache::{MediaTicket, range::Slice};
 use std::{
     collections::HashMap,
     os::unix::fs::FileExt,
@@ -24,7 +24,7 @@ fn file_len(head: u64, len: u64) -> Option<u64> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Span {
-    base: Key,
+    pub(super) base: Key,
     start: u64,
     end: u64,
     total: u64,
@@ -152,7 +152,9 @@ impl Plan {
             200 if len > MAX_BODY as u64 || range != Slice::Full => (0, len, len),
             206 if validator.is_some() => {
                 let bounds = range.validate(&h.headers, len)?;
-                h.remove_header("content-range");
+                for name in ["content-range", "content-digest", "content-md5", "digest"] {
+                    h.remove_header(name);
+                }
                 bounds
             }
             _ => return None,
@@ -283,7 +285,6 @@ impl State {
     pub(super) fn install(&mut self, dir: &File, key: Key, entry: Entry) -> io::Result<()> {
         if let Some(span) = entry.span.as_ref() {
             let base = span.base;
-            self.retire(dir, &base, Some(span))?;
             if let Some(ids) = self.media.parts.get(&base)
                 && ids.len() >= MAX_PARTS
                 && !ids.contains(&key)
@@ -296,8 +297,6 @@ impl State {
             if !ids.contains(&key) {
                 ids.push(key);
             }
-        } else {
-            self.retire(dir, &key, None)?;
         }
         self.bytes += entry.size;
         if let Some(old) = self.entries.put(key, Arc::new(entry)) {
@@ -382,7 +381,11 @@ impl Reservation {
             .write_all(&result.plan.prefix)?;
         Ok(Some(result))
     }
-    fn consume(&mut self, mut rx: mpsc::Receiver<Message>) -> io::Result<bool> {
+    fn consume(
+        &mut self,
+        mut rx: mpsc::Receiver<Message>,
+        ticket: MediaTicket,
+    ) -> io::Result<bool> {
         let span = &self.plan.span;
         let mut remaining = span.end - span.start;
         let mut i = 0;
@@ -418,7 +421,18 @@ impl Reservation {
                 return Err(bad());
             }
         }
+        let committed =
+            ticket.publish(span.validator.map(|v| (v, span.total)), || self.publish())?;
+        if committed {
+            requalify_dir(&self.disk.dir)?;
+            self.elapsed += t.elapsed();
+        }
+        Ok(committed)
+    }
+
+    fn publish(&self) -> io::Result<bool> {
         let disk = &self.disk;
+        let span = &self.plan.span;
         let _writer = disk.writer.lock().map_err(|_| bad())?;
         let mut state = disk.state.lock().map_err(|_| bad())?;
         if !state.media.pending.contains_key(&self.name) || span.expires <= now_ms() {
@@ -440,9 +454,6 @@ impl Reservation {
             let _ = unlink_name(&disk.dir, &name_for(&id));
             return Err(e);
         }
-        drop(state);
-        requalify_dir(&disk.dir)?;
-        self.elapsed += t.elapsed();
         Ok(true)
     }
 }
@@ -461,6 +472,7 @@ impl Writer {
         disk: Arc<DiskCache>,
         plan: Plan,
         slot: OwnedSemaphorePermit,
+        ticket: MediaTicket,
     ) -> Option<Self> {
         let remaining = plan.span.end - plan.span.start;
         let (ready, wait) = tokio::sync::oneshot::channel();
@@ -478,7 +490,7 @@ impl Writer {
             if ready.send(()).is_err() {
                 return false;
             }
-            match reservation.consume(rx) {
+            match reservation.consume(rx, ticket) {
                 Ok(true) => {
                     disk.write_result(reservation.elapsed, true);
                     true
@@ -558,6 +570,11 @@ impl Reader {
         range: Slice,
         permit: OwnedSemaphorePermit,
     ) -> Option<Self> {
+        if let Ok(state) = disk.state.try_lock()
+            && !state.media.parts.contains_key(&base)
+        {
+            return None;
+        }
         tokio::time::timeout(
             Duration::from_millis(500),
             tokio::task::spawn_blocking(move || {
@@ -721,6 +738,41 @@ mod tests {
         assert_eq!(cache.stats().disk_bytes, 0);
         assert_eq!(cache.stats().disk_pending_bytes, 0);
         assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn concurrent_fills_keep_compatible_parts_and_retire_older_representations() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::with_disk(&root.path().join("objects"), MIN_DISK_BYTES).unwrap();
+        let start = |a: u64, v: &'static str| {
+            let cache = cache.clone();
+            async move {
+                let b = a + 99999;
+                let mut w = cache
+                    .begin_media(KEY, Slice::From(a, Some(b)), &partial(a, b, v), 60)
+                    .await
+                    .unwrap();
+                assert!(w.push(&vec![v.as_bytes()[1]; 100000]));
+                w
+            }
+        };
+        let old = start(0, "\"a\"").await;
+        let first = start(0, "\"b\"").await;
+        let last = start(100000, "\"b\"").await;
+        assert!(last.finish().await);
+        assert!(first.finish().await);
+        assert!(!old.finish().await);
+        assert!(cache.media(KEY, Slice::Full).await.is_some());
+        let late = start(0, "\"c\"").await;
+        let mut small = cache.begin(KEY, &head(4), 60).unwrap();
+        assert!(small.push(b"tiny"));
+        cache.finish_async(small).await;
+        assert!(!late.finish().await);
+        assert!(cache.media(KEY, Slice::Full).await.is_none());
+        assert_eq!(cache.lookup_async(&KEY).await.unwrap().body, b"tiny"[..]);
+        let newer = start(0, "\"d\"").await;
+        assert!(newer.finish().await);
+        assert!(cache.lookup_async(&KEY).await.is_none());
     }
 
     #[tokio::test]

@@ -369,61 +369,71 @@ impl ProxyHttp for Cdn {
             Some(key) => {
                 c.cache_status = CacheStatus::Miss;
                 use cache::flight::Admission;
-                let admission = self.cache.flights.enter(c.range.flight(key)).await;
-                match admission {
-                    Admission::Lead(leader) => c.leader = Some(leader),
-                    Admission::Recheck => c.joined = true,
-                    Admission::Direct => {}
-                }
-                if !snap.live()
-                    || self.state.draining.load(Ordering::Acquire)
-                    || snap.route(&name).is_none()
-                    || (c.joined
-                        && self
-                            .state
-                            .current
-                            .load_full()
-                            .is_none_or(|current| !Arc::ptr_eq(&current, &snap)))
-                {
-                    return reject(s, 503).await;
-                }
-                let mut hit = self.cache.lookup_async(&key).await;
-                if c.range != Slice::Full {
-                    hit = hit.and_then(|mut item| {
-                        if item.header.headers.contains_key("content-encoding") {
-                            return None;
+                // Only collapse cold misses. A hit needs no flight, and a
+                // new leader rechecks after election to close the miss race.
+                let mut checked_flight = false;
+                loop {
+                    if !snap.live()
+                        || self.state.draining.load(Ordering::Acquire)
+                        || snap.route(&name).is_none()
+                        || (c.joined
+                            && self
+                                .state
+                                .current
+                                .load_full()
+                                .is_none_or(|current| !Arc::ptr_eq(&current, &snap)))
+                    {
+                        return reject(s, 503).await;
+                    }
+                    let mut hit = self.cache.lookup_async(&key).await;
+                    if c.range != Slice::Full {
+                        hit = hit.and_then(|mut item| {
+                            if item.header.headers.contains_key("content-encoding") {
+                                return None;
+                            }
+                            let (from, to) =
+                                c.range.response(&mut item.header, item.body.len() as u64)?;
+                            item.body = item.body.slice(from as usize..to as usize);
+                            Some(item)
+                        });
+                    }
+                    if hit.is_none()
+                        && c.crs.is_none()
+                        && let Some(reader) = self.cache.media(key, c.range).await
+                        && let Ok((mut reader, mut chunk)) = reader.next().await
+                    {
+                        c.leader = None;
+                        c.hit = true;
+                        c.disk_hit = true;
+                        c.cache_status = CacheStatus::Hit;
+                        reader.header.insert_header("X-Edge-Cache", "HIT")?;
+                        self.advertise(&mut reader.header)?;
+                        s.write_response_header(Box::new(reader.header.clone()), false)
+                            .await?;
+                        loop {
+                            let done = reader.done();
+                            s.write_response_body(Some(chunk), done).await?;
+                            if done {
+                                return Ok(true);
+                            }
+                            (reader, chunk) = reader.next().await.map_err(|_| {
+                                Error::explain(
+                                    pingora::ErrorType::ReadError,
+                                    "cache block unavailable",
+                                )
+                            })?;
                         }
-                        let (from, to) =
-                            c.range.response(&mut item.header, item.body.len() as u64)?;
-                        item.body = item.body.slice(from as usize..to as usize);
-                        Some(item)
-                    });
-                }
-                if hit.is_none()
-                    && c.crs.is_none()
-                    && let Some(reader) = self.cache.media(key, c.range).await
-                    && let Ok((mut reader, mut chunk)) = reader.next().await
-                {
-                    c.leader = None;
-                    c.hit = true;
-                    c.disk_hit = true;
-                    c.cache_status = CacheStatus::Hit;
-                    reader.header.insert_header("X-Edge-Cache", "HIT")?;
-                    self.advertise(&mut reader.header)?;
-                    s.write_response_header(Box::new(reader.header.clone()), false)
-                        .await?;
-                    loop {
-                        let done = reader.done();
-                        s.write_response_body(Some(chunk), done).await?;
-                        if done {
-                            return Ok(true);
-                        }
-                        (reader, chunk) = reader.next().await.map_err(|_| {
-                            Error::explain(pingora::ErrorType::ReadError, "cache block unavailable")
-                        })?;
+                    }
+                    if hit.is_some() || checked_flight {
+                        break hit;
+                    }
+                    checked_flight = true;
+                    match self.cache.flights.enter(c.range.flight(key)).await {
+                        Admission::Lead(leader) => c.leader = Some(leader),
+                        Admission::Recheck => c.joined = true,
+                        Admission::Direct => break None,
                     }
                 }
-                hit
             }
             None => None,
         };

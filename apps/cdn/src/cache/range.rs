@@ -57,10 +57,24 @@ impl Slice {
     }
     pub fn response(self, h: &mut ResponseHeader, total: u64) -> Option<(u64, u64)> {
         let (a, b) = self.bounds(total)?;
-        h.insert_header("Accept-Ranges", "bytes").ok()?;
+        let disabled = h
+            .headers
+            .get_all("accept-ranges")
+            .iter()
+            .any(|v| v.as_bytes().eq_ignore_ascii_case(b"none"));
+        if disabled && self != Self::Full {
+            return None;
+        }
+        if !disabled {
+            h.insert_header("Accept-Ranges", "bytes").ok()?;
+        }
         h.insert_header("Content-Length", (b - a).to_string())
             .ok()?;
         if self != Self::Full {
+            // A digest of the full message is invalid for a byte slice.
+            for name in ["content-digest", "content-md5", "digest"] {
+                h.remove_header(name);
+            }
             h.set_status(206).ok()?;
             h.insert_header("Content-Range", format!("bytes {a}-{}/{total}", b - 1))
                 .ok()?;
@@ -88,6 +102,17 @@ impl Slice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn slices_honor_range_opt_out_and_drop_message_digests() {
+        let mut h = ResponseHeader::build(200, None).unwrap();
+        h.insert_header("Accept-Ranges", "none").unwrap();
+        let slice = Slice::Suffix(5);
+        assert!(slice.response(&mut h, 10).is_none());
+        h.remove_header("Accept-Ranges");
+        h.insert_header("Content-Digest", "complete").unwrap();
+        assert_eq!(slice.response(&mut h, 10), Some((5, 10)));
+        assert!(!h.headers.contains_key("content-digest"));
+    }
     #[test]
     fn single_ranges_clamp_without_wrapping() {
         for (raw, expected) in [

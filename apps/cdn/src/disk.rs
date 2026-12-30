@@ -575,6 +575,8 @@ impl DiskCache {
                 state.media.forget(&old_key, &old);
                 state.bytes = state.bytes.saturating_sub(old.size);
             }
+            let span = entry.span.as_deref();
+            state.retire(&dir, span.map_or(&key, |s| &s.base), span)?;
             state.install(&dir, key, entry)?;
         }
         Ok(Self {
@@ -740,6 +742,13 @@ impl DiskCache {
             state.bytes = state.bytes.saturating_sub(entry.size);
             drop(state);
             let _ = requalify_dir(&self.dir);
+        }
+    }
+
+    pub(crate) fn may_contain(&self, key: &Key) -> bool {
+        match self.state.try_lock() {
+            Ok(s) => s.entries.contains(key),
+            Err(_) => true,
         }
     }
 
