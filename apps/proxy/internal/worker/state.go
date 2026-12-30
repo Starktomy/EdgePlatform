@@ -183,7 +183,7 @@ func (w *Worker) restore() error {
 		if !time.Now().Before(cfg.until) {
 			return nil
 		}
-		w.singbox, err = singbox.New(cfg.singbox, w.target, time.Now())
+		w.singbox, err = singbox.New(cfg.singbox, w.singboxTarget(), time.Now())
 		if err != nil {
 			return err
 		}

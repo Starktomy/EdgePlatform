@@ -44,7 +44,7 @@ func newLeaseClient(dir string) (*leaseClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &leaseClient{conn: conn, rpc: local.NewAgentIngestClient(conn), releasing: make(chan struct{}, 32)}, nil
+	return &leaseClient{conn: conn, rpc: local.NewAgentIngestClient(conn), releasing: make(chan struct{}, 512)}, nil
 }
 
 // Anchor the database's remaining TTL to the monotonic time before the RPC.

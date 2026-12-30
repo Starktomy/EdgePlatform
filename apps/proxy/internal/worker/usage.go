@@ -160,7 +160,7 @@ func (u *usageStore) persist(batch *control.UsageBatch) error {
 	failed := true
 	defer func() {
 		if failed {
-			_ = root.Remove(tmp.Name())
+			_ = root.Remove(filepath.Base(tmp.Name()))
 		}
 	}()
 	if _, err = tmp.Write(raw); err == nil {
@@ -335,8 +335,10 @@ func (w *Worker) captureTrafficLocked(now time.Time) error {
 		}
 		var period []byte
 		if w.quotaLedger != nil {
-			if id, ok := settingsID(w.quotaLedger.grants[key.grant].Period); ok {
-				period = id[:]
+			if rawPeriod, ok := w.quotaLedger.periodFor(key.grant); ok {
+				if id, ok := settingsID(rawPeriod); ok {
+					period = id[:]
+				}
 			}
 		}
 		lines = append(lines, &control.UsageLine{

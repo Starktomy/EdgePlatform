@@ -26,6 +26,7 @@ type connection struct {
 	client   net.Conn
 	upstream net.Conn
 	listener net.Listener
+	source   netip.Addr
 	account  *account
 	meter    *usageCounter
 	timer    *time.Timer
@@ -35,6 +36,10 @@ type connection struct {
 	release  func()
 	once     sync.Once
 }
+
+var dummyBcryptHash, _ = bcrypt.GenerateFromPassword([]byte("edge-dummy-password"), bcrypt.DefaultCost)
+
+const forwardIdleTimeout = 5 * time.Minute
 
 func (c *connection) close() {
 	c.cancel()
@@ -58,14 +63,25 @@ func (w *Worker) accept(l net.Listener) {
 		if err != nil {
 			return
 		}
+		source := connectionSource(client)
 		w.mu.Lock()
-		if w.stopped || len(w.connections) >= 256 {
+		preAuth := 0
+		sameIP := 0
+		for existing := range w.connections {
+			if existing.account == nil {
+				preAuth++
+				if existing.source == source {
+					sameIP++
+				}
+			}
+		}
+		if w.stopped || len(w.connections) >= 256 || preAuth >= 64 || sameIP >= 16 {
 			w.mu.Unlock()
 			client.Close()
 			continue
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		c := &connection{client: client, listener: l, cancel: cancel, ctx: ctx}
+		c := &connection{client: client, listener: l, source: source, cancel: cancel, ctx: ctx}
 		w.connections[c] = struct{}{}
 		w.mu.Unlock()
 		go w.serve(ctx, c)
@@ -86,11 +102,14 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 	if cfg == nil || protocol == "" {
 		return
 	}
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	handshake, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	_ = c.client.SetDeadline(deadline)
-	source := connectionSource(c.client)
+	source := c.source
+	if !source.IsValid() {
+		source = connectionSource(c.client)
+	}
 	if w.sourceDenied(source) {
 		return
 	}
@@ -103,6 +122,12 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 		}
 		a := cfg.users[user]
 		if a == nil || len(pass) == 0 || len(pass) > 72 || !a.valid(time.Now()) {
+			select {
+			case w.hashing <- struct{}{}:
+				_ = bcrypt.CompareHashAndPassword(dummyBcryptHash, []byte(pass))
+				<-w.hashing
+			case <-handshake.Done():
+			}
 			return authRejected
 		}
 		select {
@@ -212,7 +237,8 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 	quota := c.account.quota
 	rate := c.rate
 	w.mu.Unlock()
-	_ = c.client.SetDeadline(time.Time{})
+	_ = c.client.SetDeadline(time.Now().Add(forwardIdleTimeout))
+	_ = up.SetDeadline(time.Now().Add(forwardIdleTimeout))
 	upWriter := io.Writer(up)
 	downWriter := io.Writer(c.client)
 	if c.meter != nil || quota != nil || rate != nil {

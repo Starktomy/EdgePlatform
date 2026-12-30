@@ -246,6 +246,16 @@ func (w *Worker) commitQuotasLocked(cfg *configuration, now time.Time) error {
 	return nil
 }
 
+func (l *quotaLedger) periodFor(id [16]byte) (string, bool) {
+	if l == nil {
+		return "", false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rec, ok := l.grants[id]
+	return rec.Period, ok
+}
+
 func (l *quotaLedger) commitPlans(plans []quotaGrantPlan, limits map[[16]byte]uint64, epoch []byte, sequence uint64, now time.Time) error {
 	if l == nil {
 		return nil
@@ -253,7 +263,15 @@ func (l *quotaLedger) commitPlans(plans []quotaGrantPlan, limits map[[16]byte]ui
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	nextGrants := make(map[[16]byte]quotaRecord, len(l.grants)+len(plans))
+	activeSet := make(map[[16]byte]bool, len(plans))
+	for _, plan := range plans {
+		activeSet[plan.id] = true
+	}
 	for id, record := range l.grants {
+		if len(l.grants)+len(plans) >= maxQuotaGrantCount-1024 &&
+			!activeSet[id] && record.SealedUntil > 0 && record.SealedUntil < now.UnixMilli() && record.Remaining == 0 {
+			continue
+		}
 		nextGrants[id] = record
 	}
 	nextPending := make(map[[16]byte]uint64, len(l.pendingDeductions))

@@ -12,7 +12,8 @@ import (
 type denySnapshot struct {
 	revision uint64
 	machine  string
-	blocked  map[netip.Prefix]int64
+	hosts    map[netip.Addr]int64
+	cidrs    map[netip.Prefix]int64
 }
 
 func (w *Worker) sourceDenied(ip netip.Addr) bool {
@@ -20,9 +21,13 @@ func (w *Worker) sourceDenied(ip netip.Addr) bool {
 	if p == nil {
 		return false
 	}
+	ip = ip.Unmap()
 	now := time.Now().Unix()
-	for prefix, end := range p.blocked {
-		if end > now && prefix.Contains(ip.Unmap()) {
+	if end := p.hosts[ip]; end > now {
+		return true
+	}
+	for prefix, end := range p.cidrs {
+		if end > now && prefix.Contains(ip) {
 			return true
 		}
 	}
@@ -46,12 +51,37 @@ func (w *Worker) loadFilter(heartbeat bool) {
 			return
 		}
 	}
-	next := &denySnapshot{revision: f.Revision, machine: f.Machine, blocked: make(map[netip.Prefix]int64)}
+	next := &denySnapshot{
+		revision: f.Revision,
+		machine:  f.Machine,
+		hosts:    make(map[netip.Addr]int64),
+		cidrs:    make(map[netip.Prefix]int64),
+	}
 	for _, s := range f.Sources {
 		p := netip.MustParsePrefix(s.Source)
-		next.blocked[p] = max(next.blocked[p], s.Expires)
+		if p.Bits() == p.Addr().BitLen() {
+			addr := p.Addr().Unmap()
+			next.hosts[addr] = max(next.hosts[addr], s.Expires)
+		} else {
+			next.cidrs[p] = max(next.cidrs[p], s.Expires)
+		}
 	}
 	w.security.Store(next)
+	w.mu.Lock()
+	var deniedConns []*connection
+	for c := range w.connections {
+		if c.source.IsValid() && w.sourceDenied(c.source) {
+			deniedConns = append(deniedConns, c)
+		}
+	}
+	sb := w.singbox
+	w.mu.Unlock()
+	for _, c := range deniedConns {
+		c.close()
+	}
+	if sb != nil {
+		sb.CloseDenied(w.sourceDenied)
+	}
 	ack, err := os.CreateTemp(w.dir, ".security-*")
 	if err != nil {
 		return

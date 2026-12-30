@@ -75,6 +75,7 @@ func (w *Worker) serveUDP(ctx context.Context, c *connection, dial udpDialer, re
 	}()
 	buf := make([]byte, 64<<10)
 	for ctx.Err() == nil {
+		_ = relay.SetReadDeadline(time.Now().Add(forwardIdleTimeout))
 		n, source, err := relay.ReadFromUDP(buf)
 		if err != nil {
 			return
@@ -159,17 +160,18 @@ func writeUDPDatagram(c *connection, quota *limits.Quota, remote io.Writer, payl
 	if err := c.ctx.Err(); err != nil {
 		return err
 	}
-	transfer, ok := quota.Reserve(len(payload))
+	charge := max(len(payload), 28)
+	transfer, ok := quota.Reserve(charge)
 	if !ok {
 		return errQuotaExceeded
 	}
-	if err := c.rate.Wait(c.ctx, len(payload)); err != nil {
+	if err := c.rate.Wait(c.ctx, charge); err != nil {
 		transfer.Finish(0)
 		return err
 	}
 	n, err := remote.Write(payload)
 	if n < len(payload) {
-		c.rate.Refund(len(payload) - n)
+		c.rate.Refund(charge - n)
 		if err == nil {
 			err = io.ErrShortWrite
 		}
@@ -177,6 +179,13 @@ func writeUDPDatagram(c *connection, quota *limits.Quota, remote io.Writer, payl
 	if c.meter != nil {
 		c.meter.addUpload(n)
 	}
-	transfer.Finish(n)
+	transfer.Finish(max(n, 28*(boolToInt(err == nil))))
 	return err
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

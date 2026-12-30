@@ -116,10 +116,7 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		}
 	}
 	if singbox.Handles(p) {
-		target := w.target
-		if !target.IsValid() {
-			target = netip.MustParseAddrPort("127.0.0.1:1")
-		}
+		target := w.singboxTarget()
 		cfg, err := singbox.ParseConfig(p, t.ResourceId, v.Revision, m.ExpiresAtMs,
 			time.Unix(i.ExecuteBeforeUnix, 0), w.dir, target, time.Now())
 		if err != nil {

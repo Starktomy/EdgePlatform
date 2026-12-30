@@ -115,6 +115,13 @@ func (w *Worker) nextScopes(users []singbox.User) map[string]subscriptionScope {
 	return scopes
 }
 
+func (w *Worker) singboxTarget() netip.AddrPort {
+	if w.target.IsValid() {
+		return w.target
+	}
+	return netip.AddrPortFrom(loopback, 1)
+}
+
 func (w *Worker) executeSingbox(ctx context.Context, req *local.ExecuteRequest, cfg *configuration, result *control.Result) (*control.Result, error) {
 	i := req.GetInstruction()
 	now := time.Now()
@@ -143,10 +150,7 @@ func (w *Worker) executeSingbox(ctx context.Context, req *local.ExecuteRequest, 
 			}
 			w.listeners = make(map[string]net.Listener)
 		}
-		target := w.target
-		if !target.IsValid() {
-			target = netip.MustParseAddrPort("127.0.0.1:1")
-		}
+		target := w.singboxTarget()
 		runtime, err := singbox.New(cfg.singbox, target, now)
 		if err != nil {
 			if oldForward != nil {
@@ -162,10 +166,7 @@ func (w *Worker) executeSingbox(ctx context.Context, req *local.ExecuteRequest, 
 		w.singbox = runtime
 	} else if !replay {
 		var err error
-		target := w.target
-		if !target.IsValid() {
-			target = netip.MustParseAddrPort("127.0.0.1:1")
-		}
+		target := w.singboxTarget()
 		changes, err = w.singbox.Apply(cfg.singbox, target, now)
 		if err != nil {
 			// Apply can already have restored the previous listener set.

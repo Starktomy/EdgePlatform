@@ -100,20 +100,25 @@ func (l *quotaLedger) seal(reports []*control.GrantReturn, epoch []byte, sequenc
 	if err != nil {
 		return err
 	}
+	nextGrants := make(map[[16]byte]quotaRecord, len(l.grants))
+	for id, record := range l.grants {
+		nextGrants[id] = record
+	}
 	for _, report := range reports {
 		id := [16]byte(report.GrantId)
-		record, ok := l.grants[id]
+		record, ok := nextGrants[id]
 		if !ok || record.SealedUntil > report.ValidUntilMs {
 			return errInvalid
 		}
 		record.Remaining = min(record.Remaining, report.RemainingUnits)
 		record.SealedUntil = report.ValidUntilMs
 		record.UpdatedAt = now.UnixMilli()
-		l.grants[id] = record
+		nextGrants[id] = record
 	}
-	if err := writeQuotaDocument(l.dir, l.grants, nextEpoch, hasEpoch, sequence); err != nil {
+	if err := writeQuotaDocument(l.dir, nextGrants, nextEpoch, hasEpoch, sequence); err != nil {
 		return err
 	}
+	l.grants = nextGrants
 	l.epoch, l.hasEpoch, l.sequence = nextEpoch, hasEpoch, sequence
 	return nil
 }
