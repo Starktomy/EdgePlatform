@@ -251,7 +251,7 @@ func (s *Service) sealedCertificateForMachineTx(ctx context.Context, tx *sql.Tx,
 	var leafDER []byte
 	err = tx.QueryRowContext(ctx, `SELECT k.leaf_der FROM machine_credentials k JOIN machines m
  ON m.id=k.machine_id AND k.auth_epoch=m.auth_epoch
- LEFT JOIN machine_sessions ms ON ms.machine_id=k.machine_id AND ms.cert_digest=k.cert_digest AND ms.lease_until>UTC_TIMESTAMP(6)
+ LEFT JOIN machine_sessions ms ON ms.machine_id=k.machine_id AND ms.cert_digest=k.cert_digest AND ms.epoch=m.session_epoch AND m.lifecycle='online' AND ms.lease_until>UTC_TIMESTAMP(6)
  WHERE k.machine_id=UNHEX(?) AND k.revoked_at IS NULL AND k.expires_at>UTC_TIMESTAMP(6)
  ORDER BY (ms.cert_digest IS NOT NULL) DESC, k.expires_at DESC,k.cert_digest DESC LIMIT 1`, machineID).Scan(&leafDER)
 	if errors.Is(err, sql.ErrNoRows) {

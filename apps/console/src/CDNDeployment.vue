@@ -220,6 +220,7 @@ async function loadPlacement() {
   }
 }
 
+const releaseLoadFailed = ref(false)
 async function loadLatestRelease(id: string, initialize = false) {
   if (!id || releaseBusy.value) return
   const read = ++releaseRead
@@ -228,6 +229,7 @@ async function loadLatestRelease(id: string, initialize = false) {
     const latest = await request<Release>(base + '/machines/' + id + '/releases', { signal })
     if (signal.aborted || releaseMachineID.value !== id || read !== releaseRead) return
     release.value = latest
+    releaseLoadFailed.value = false
     if (initialize) {
       listen.value = latest.listen ?? listen.value
       autoRenew.value = latest.auto_renew
@@ -237,8 +239,10 @@ async function loadLatestRelease(id: string, initialize = false) {
     if (signal.aborted || releaseMachineID.value !== id || read !== releaseRead) return
     if (err instanceof RequestError && err.status === 404) {
       release.value = undefined
+      releaseLoadFailed.value = false
       return
     }
+    if (initialize) releaseLoadFailed.value = true
     if (err instanceof RequestError && err.status === 401) emit('expired')
     else error.value = handle(err)
   } finally {
@@ -283,8 +287,12 @@ async function loadCatalog() {
 }
 
 async function refresh() {
+  const previous = releaseMachineID.value
+  stopPolling()
   await loadCatalog()
-  if (releaseMachineID.value) await loadLatestRelease(releaseMachineID.value)
+  if (releaseMachineID.value && releaseMachineID.value === previous) {
+    await loadLatestRelease(releaseMachineID.value)
+  }
 }
 
 async function loadReplicas() {
@@ -486,6 +494,7 @@ async function publish() {
 watch(releaseMachineID, id => {
   stopPolling()
   release.value = undefined
+  releaseLoadFailed.value = false
   cacheEdit.value = false
   autoRenew.value = false
   listen.value = '127.0.0.1:18443'
@@ -654,7 +663,7 @@ onScopeDispose(() => {
               <p class="muted small">此节点的全部站点共享额度。填 0 关闭该层。发布后立即淘汰超额对象，超过本机允许的上限会拒绝发布。</p>
             </template>
           </fieldset>
-          <button type="submit" :disabled="releaseBusy || releaseLoading || releasePolling || !releaseMachineID">{{ releaseBusy ? '提交中…' : '发布完整快照' }}</button>
+          <button type="submit" :disabled="releaseBusy || releaseLoading || releasePolling || releaseLoadFailed || !releaseMachineID">{{ releaseBusy ? '提交中…' : '发布完整快照' }}</button>
         </form>
         <p v-if="autoRenew" class="muted small">仅续期在线节点已验证的非空快照。待发布的改动不会随续期上线。各站点受各自的合同和证书有效期限制。</p>
         <p v-if="releaseMachine" class="muted small">发布目标 {{ releaseMachine.name }} · {{ releaseMachine.id }}</p>

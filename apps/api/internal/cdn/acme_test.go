@@ -96,11 +96,11 @@ func TestACMEDNS01IssuesStoresAndSealsCertificateMaterial(t *testing.T) {
 	f.svc = NewWithSecret(f.db, f.resolver, secret)
 	provider := &fakeDNSProvider{}
 	f.svc.providers = func(string, string, dnsCredentials) (dnsProvider, error) { return provider, nil }
-	machine := f.machine("acme-machine", "enrolled", `["cdn_https_v1"]`)
+	machine := f.machine("acme-machine", "online", `["cdn_https_v1"]`)
 	machinePrivate := installTestMachineCertificate(t, f, machine)
 	// Rotation can issue a newer credential before the live session reconnects.
 	f.exec(`INSERT INTO machine_sessions(machine_id,session_id,epoch,owner_api,cert_digest,lease_until)
- SELECT machine_id,RANDOM_BYTES(16),1,RANDOM_BYTES(16),cert_digest,UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE
+ SELECT machine_id,RANDOM_BYTES(16),0,RANDOM_BYTES(16),cert_digest,UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE
  FROM machine_credentials WHERE machine_id=UNHEX(?)`, machine)
 	installTestMachineCertificate(t, f, machine)
 	f.exec(`UPDATE machine_credentials k JOIN machine_sessions s ON k.machine_id=s.machine_id

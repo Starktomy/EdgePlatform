@@ -50,4 +50,16 @@ func TestCDNOriginsValidateWireAddresses(t *testing.T) {
 	if !ValidCDNOrigins(plan) {
 		t.Fatal("withdrawal blocked")
 	}
+	plan.CacheLimits = &artifact.CDNCacheLimits{MemoryMib: 4097}
+	if ValidCDNOrigins(plan) {
+		t.Fatal("oversized memory cache limit accepted")
+	}
+	plan.CacheLimits = &artifact.CDNCacheLimits{MemoryMib: 256, DiskMib: 16385}
+	if ValidCDNOrigins(plan) {
+		t.Fatal("oversized disk cache limit accepted")
+	}
+	plan.CacheLimits = &artifact.CDNCacheLimits{MemoryMib: 256, DiskMib: 1024}
+	if !ValidCDNOrigins(plan) {
+		t.Fatal("valid cache limits rejected")
+	}
 }

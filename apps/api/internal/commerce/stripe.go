@@ -449,6 +449,16 @@ func (p *stripeProvider) verifyWebhook(payload []byte, signature string) (Paymen
 		return PaymentEvent{AttemptID: object.Metadata["attempt_id"], OrderID: object.Metadata["order_id"], EventID: event.ID,
 			TransactionID: object.ID, AmountMinor: strconv.FormatInt(object.AmountReceived, 10),
 			Currency: strings.ToUpper(object.Currency)}, nil
+	case "payment_intent.payment_failed", "payment_intent.canceled":
+		var object stripePaymentIntent
+		if json.Unmarshal(event.Data.Object, &object) != nil || object.Amount <= 0 ||
+			object.Currency == "" || !validID(object.Metadata["attempt_id"]) ||
+			!validID(object.Metadata["order_id"]) || !stripeResourceID(object.ID, "pi_") {
+			return PaymentEvent{}, ErrInvalid
+		}
+		return PaymentEvent{AttemptID: object.Metadata["attempt_id"], OrderID: object.Metadata["order_id"], EventID: event.ID,
+			TransactionID: object.ID, AmountMinor: strconv.FormatInt(object.Amount, 10),
+			Currency: strings.ToUpper(object.Currency), Failed: true}, nil
 	default:
 		return PaymentEvent{}, ErrInvalid
 	}
@@ -531,6 +541,9 @@ func (s *Service) HandlePaymentWebhook(ctx context.Context, channelID string, pa
 			return "", err
 		}
 		event.MethodID = channelID
+		if event.Failed {
+			return s.failProviderPayment(ctx, event, "stripe")
+		}
 		return s.bookProviderPayment(ctx, event, "stripe")
 	default:
 		return "", ErrNotFound

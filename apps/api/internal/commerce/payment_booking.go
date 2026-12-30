@@ -145,6 +145,67 @@ func (s *Service) bookProviderPaymentOnce(ctx context.Context, event PaymentEven
 	return id, nil
 }
 
+func (s *Service) failProviderPayment(ctx context.Context, event PaymentEvent, expectedMethod string) (string, error) {
+	if !validID(event.MethodID) || !validID(event.AttemptID) || !validID(event.OrderID) ||
+		event.Currency != "CNY" || !validExternalRef(event.EventID) || !validExternalRef(event.TransactionID) {
+		return "", ErrInvalid
+	}
+	if _, err := paymentAmount(event.AmountMinor); err != nil {
+		return "", err
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var orderState string
+	var mandateID sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT state,LOWER(HEX(renewal_mandate_id)) FROM orders WHERE id=UNHEX(?) FOR UPDATE`,
+		event.OrderID).Scan(&orderState, &mandateID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	channel, err := loadPaymentChannel(ctx, tx, event.MethodID)
+	if err != nil {
+		return "", err
+	}
+	if channel.method != expectedMethod {
+		return "", ErrNotFound
+	}
+	a := Attempt{ID: event.AttemptID, MethodID: event.MethodID, OrderID: event.OrderID, Provider: channel.method}
+	if _, err := lockAttempt(ctx, tx, &a); err != nil {
+		return "", err
+	}
+	if a.State == "succeeded" {
+		return "", ErrConflict
+	}
+	raw, err := json.Marshal(event)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(raw)
+	if err := acceptEvent(ctx, tx, event, digest[:]); err != nil {
+		return "", err
+	}
+	if a.State == "pending" {
+		if _, err := tx.ExecContext(ctx, `UPDATE payment_attempts SET state='failed' WHERE id=UNHEX(?) AND state='pending'`, a.ID); err != nil {
+			return "", err
+		}
+	}
+	if orderState == "pending" && mandateID.Valid {
+		if _, err := tx.ExecContext(ctx, `UPDATE orders SET state='cancelled' WHERE id=UNHEX(?) AND state='pending'`, event.OrderID); err != nil {
+			return "", err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return event.EventID, nil
+}
+
 // The unique index serializes a reused event ID across orders. A delivered
 // event must match the full original payload, including the transaction ID.
 func acceptEvent(ctx context.Context, tx *sql.Tx, event PaymentEvent, digest []byte) error {

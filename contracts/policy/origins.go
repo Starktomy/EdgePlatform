@@ -13,6 +13,9 @@ func ValidCDNOrigins(plan *artifact.CDNPlan) bool {
 	if plan == nil || len(plan.Listeners) != 1 {
 		return false
 	}
+	if l := plan.GetCacheLimits(); l != nil && (l.MemoryMib > 4096 || l.DiskMib > 16384) {
+		return false
+	}
 	listen, ok := netip.AddrFromSlice(plan.Listeners[0].GetAddress())
 	if !ok {
 		return false

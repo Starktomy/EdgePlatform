@@ -37,6 +37,7 @@ type PaymentEvent struct {
 	TransactionID string `json:"transaction_id"`
 	AmountMinor   string `json:"amount_minor"`
 	Currency      string `json:"currency"`
+	Failed        bool   `json:"failed,omitempty"`
 }
 
 type paymentChannel struct {

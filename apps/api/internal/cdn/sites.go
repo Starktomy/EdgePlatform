@@ -62,7 +62,7 @@ func loadOrigins(ctx context.Context, tx *sql.Tx, versionID string) ([]Origin, e
 		return []Origin{}, nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT IF(http3,'h3',scheme) AS transport,host,port,weight,COALESCE(tls_name,''),COALESCE(host_header,'')
- FROM origins WHERE version_id=UNHEX(?) ORDER BY transport,host,port,weight,tls_name,host_header`, versionID)
+ FROM origins WHERE version_id=UNHEX(?) ORDER BY transport,host,port,host_header,weight,tls_name`, versionID)
 	if err != nil {
 		return nil, err
 	}

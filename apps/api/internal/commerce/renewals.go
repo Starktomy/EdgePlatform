@@ -173,6 +173,9 @@ func (s *Service) ConfigureRenewalMandate(ctx context.Context, userID, orgID, co
  WHERE contract_id=UNHEX(?) AND revoked_at IS NULL`, contractID); err != nil {
 		return RenewalMandate{}, err
 	}
+	if err = cancelUndispatchedRenewalsTx(ctx, tx, contractID); err != nil {
+		return RenewalMandate{}, err
+	}
 	id := newID()
 	dueSeconds := seconds - 3*24*60*60
 	if dueSeconds < 60 {
@@ -275,6 +278,9 @@ func (s *Service) SetAutoRenew(ctx context.Context, userID, orgID, contractID st
  WHERE contract_id=UNHEX(?) AND revoked_at IS NULL`, contractID); err != nil {
 			return AutoRenewState{}, err
 		}
+		if err = cancelUndispatchedRenewalsTx(ctx, tx, contractID); err != nil {
+			return AutoRenewState{}, err
+		}
 		mandateID = ""
 	}
 	result := AutoRenewState{ContractID: contractID, AutoRenew: autoRenew, MandateID: mandateID}
@@ -298,4 +304,40 @@ func (s *Service) SetAutoRenew(ctx context.Context, userID, orgID, contractID st
 		return AutoRenewState{}, err
 	}
 	return result, nil
+}
+
+func cancelUndispatchedRenewalsTx(ctx context.Context, tx *sql.Tx, contractID string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(o.id)),LOWER(HEX(a.id))
+ FROM orders o
+ JOIN renewal_mandates rm ON rm.id=o.renewal_mandate_id
+ JOIN payment_attempts a ON a.order_id=o.id
+ WHERE rm.contract_id=UNHEX(?) AND rm.revoked_at IS NOT NULL
+ AND o.state='pending' AND a.state='pending'
+ AND a.dispatch_started_at IS NULL AND a.provider_ref IS NULL FOR UPDATE`, contractID)
+	if err != nil {
+		return err
+	}
+	type pair struct{ orderID, attemptID string }
+	var pending []pair
+	for rows.Next() {
+		var p pair
+		if err := rows.Scan(&p.orderID, &p.attemptID); err != nil {
+			rows.Close()
+			return err
+		}
+		pending = append(pending, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, p := range pending {
+		if _, err := tx.ExecContext(ctx, `UPDATE payment_attempts SET state='failed' WHERE id=UNHEX(?) AND state='pending'`, p.attemptID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE orders SET state='cancelled' WHERE id=UNHEX(?) AND state='pending'`, p.orderID); err != nil {
+			return err
+		}
+	}
+	return nil
 }

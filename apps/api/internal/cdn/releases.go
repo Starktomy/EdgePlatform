@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/netip"
+	"slices"
 	"strconv"
 	"time"
 
@@ -214,7 +216,7 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, machine string, l
 	// Rebuilding placements, including replica publication, must not reset
 	// the machine budget. Only an explicit staff release can change it.
 	var prior []byte
-	err = tx.QueryRowContext(ctx, `SELECT cdn_manifest FROM cdn_releases WHERE machine_id=? AND cdn_manifest IS NOT NULL ORDER BY revision DESC LIMIT 1`, machineRaw).Scan(&prior)
+	err = tx.QueryRowContext(ctx, `SELECT cdn_manifest FROM cdn_releases WHERE machine_id=? AND cdn_manifest IS NOT NULL AND (verified IS NULL OR verified=1) ORDER BY COALESCE(verified,0) DESC, revision DESC LIMIT 1`, machineRaw).Scan(&prior)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -319,8 +321,12 @@ func (s *Service) compileSiteForMachineTx(ctx context.Context, tx *sql.Tx, machi
 		return nil, err
 	}
 	artifactSite.SealedCertificateRef = sealedCertificate
+	hasH3 := false
 	origins := make([]*artifact.CDNOrigin, 0, len(site.Origins))
 	for _, origin := range site.Origins {
+		if origin.Scheme == "h3" {
+			hasH3 = true
+		}
 		if origin.Scheme != "http" && origin.Scheme != "https" && origin.Scheme != "h3" {
 			return nil, ruleError("invalid_origin", "源站协议无效", ErrConflict)
 		}
@@ -343,6 +349,20 @@ func (s *Service) compileSiteForMachineTx(ctx context.Context, tx *sql.Tx, machi
 			Address: originAddr.AsSlice(), Port: origin.Port, Host: origin.HostHeader,
 			TlsName: origin.TLSName, Weight: origin.Weight, Http3: origin.Scheme == "h3",
 		})
+	}
+	if hasH3 {
+		var reachable bool
+		var rawFeatures sql.NullString
+		err := tx.QueryRowContext(ctx, `SELECT reachable,features FROM machine_worker_health WHERE machine_id=? AND module=3`, machine).Scan(&reachable, &rawFeatures)
+		if err == nil {
+			var features []string
+			supported := reachable && rawFeatures.Valid && json.Unmarshal([]byte(rawFeatures.String), &features) == nil && slices.Contains(features, "origin_http3")
+			if !supported {
+				return nil, ruleError("origin_http3_unsupported", "目标节点 CDN 组件尚未支持 HTTP/3 回源", ErrConflict)
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
 	}
 	artifactSite.Origins = origins
 	artifactSite.Backend = &artifact.Site_HttpOrigin{HttpOrigin: origins[0]}

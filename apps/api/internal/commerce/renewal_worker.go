@@ -29,28 +29,49 @@ func (s *Service) ProcessRenewals(ctx context.Context, limit int) (int, error) {
 	if limit < 1 || limit > 32 {
 		return 0, ErrInvalid
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT LOWER(HEX(rm.id)),LOWER(HEX(rm.contract_id)),rm.payment_ref,
+	var queue []dueRenewal
+	seen := make(map[string]struct{})
+	scanQueue := func(query string) error {
+		rows, err := s.db.QueryContext(ctx, query, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var item dueRenewal
+			if err = rows.Scan(&item.id, &item.contractID, &item.raw, &item.due); err != nil {
+				return err
+			}
+			if _, ok := seen[item.id]; ok || len(queue) >= limit {
+				continue
+			}
+			seen[item.id] = struct{}{}
+			queue = append(queue, item)
+		}
+		return rows.Err()
+	}
+	if err := scanQueue(`SELECT LOWER(HEX(rm.id)),LOWER(HEX(rm.contract_id)),rm.payment_ref,
  DATE_FORMAT(rm.next_due_at,'%Y-%m-%d %H:%i:%s.%f')
  FROM renewal_mandates rm JOIN contracts c ON c.id=rm.contract_id
- WHERE rm.next_due_at<=UTC_TIMESTAMP(6)
- AND ((rm.revoked_at IS NULL AND c.state='active' AND c.valid_until>UTC_TIMESTAMP(6)) OR `+pendingRenewalIntent+`)
+ WHERE rm.revoked_at IS NULL AND rm.next_due_at<=UTC_TIMESTAMP(6)
+ AND c.state='active' AND c.valid_until>UTC_TIMESTAMP(6)
  AND (rm.retry_at IS NULL OR rm.retry_at<=UTC_TIMESTAMP(6))
- ORDER BY COALESCE(rm.retry_at,rm.next_due_at),rm.id LIMIT ?`, limit)
-	if err != nil {
+ ORDER BY COALESCE(rm.retry_at,rm.next_due_at),rm.id LIMIT ?`); err != nil {
 		return 0, err
 	}
-	var queue []dueRenewal
-	for rows.Next() {
-		var item dueRenewal
-		if err = rows.Scan(&item.id, &item.contractID, &item.raw, &item.due); err != nil {
-			rows.Close()
+	if len(queue) < limit {
+		if err := scanQueue(`SELECT LOWER(HEX(rm.id)),LOWER(HEX(rm.contract_id)),rm.payment_ref,
+ DATE_FORMAT(rm.next_due_at,'%Y-%m-%d %H:%i:%s.%f')
+ FROM payment_attempts a
+ JOIN orders o ON o.id=a.order_id
+ JOIN renewal_mandates rm ON rm.id=o.renewal_mandate_id
+ WHERE a.state='pending' AND a.provider_ref IS NOT NULL
+ AND o.state='pending' AND o.renewal_due_at=rm.next_due_at
+ AND rm.next_due_at<=UTC_TIMESTAMP(6)
+ AND (rm.retry_at IS NULL OR rm.retry_at<=UTC_TIMESTAMP(6))
+ ORDER BY COALESCE(rm.retry_at,rm.next_due_at),rm.id LIMIT ?`); err != nil {
 			return 0, err
 		}
-		queue = append(queue, item)
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
-		return 0, err
 	}
 	var failures error
 	processed := 0

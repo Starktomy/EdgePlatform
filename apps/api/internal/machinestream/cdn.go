@@ -147,7 +147,11 @@ func PublishCDNPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, base uint
 			return PublishedCDN{}, err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE cdn_releases SET cdn_manifest=NULL,renew_at=NULL WHERE machine_id=? AND revision<? AND cdn_manifest IS NOT NULL`, machine, revision); err != nil {
+	var lastVerified uint64
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision),0) FROM cdn_releases WHERE machine_id=? AND verified=1 AND cdn_manifest IS NOT NULL`, machine).Scan(&lastVerified); err != nil {
+		return PublishedCDN{}, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE cdn_releases SET cdn_manifest=NULL,renew_at=NULL WHERE machine_id=? AND revision<? AND revision<>? AND cdn_manifest IS NOT NULL`, machine, revision, lastVerified); err != nil {
 		return PublishedCDN{}, err
 	}
 	return PublishedCDN{AssignmentID: bytes.Clone(assignment), ResourceID: bytes.Clone(resource), Revision: revision}, nil

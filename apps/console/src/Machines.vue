@@ -386,7 +386,7 @@ td { white-space: normal; }
 .telemetry p { margin: 3px 0 0; font-size: 13px; }
 .worker-health { display: grid; gap: 6px; margin-bottom: 10px; padding-bottom: 9px; border-bottom: 1px solid #dbe6ed; }
 .cache-metrics { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; line-height: 1.7; padding: 6px 0; }
-.cache-metrics strong { color: var(--text); }
+.cache-metrics strong { color: var(--ink); }
 .worker-row { display: grid; gap: 2px; }
 .worker-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .worker-meta, .worker-time { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
