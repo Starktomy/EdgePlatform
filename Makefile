@@ -25,6 +25,16 @@ api-bundle-smoke: api-bundle
 	python3 -u tests/api_bundle_smoke.py
 node-bundle:
 	python3 tools/node_bundle.py
+.PHONY: alpine-node-bundle alpine-node-smoke
+alpine-node-bundle:
+	mkdir -p dist
+	docker run --rm -v "$(CURDIR):/src" -w /src \
+		rust:1.94.1-alpine3.23@sha256:77237dd363a0b127bb5ef532c2d64c0deb380b738e43a9c4bdac73398d6d0a08 \
+		sh tools/build-alpine-cdn.sh
+	python3 tools/node_bundle.py --alpine-cdn dist/edge-cdn-musl
+alpine-node-smoke: alpine-node-bundle
+	python3 tests/openrc_launcher_test.py
+	bash tests/alpine_node_ci.sh
 node-bundle-smoke: node-bundle
 	python3 -u tests/node_bundle_smoke.py
 .PHONY: systemd-setup-smoke
