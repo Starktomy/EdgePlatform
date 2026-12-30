@@ -157,6 +157,14 @@ Republish and check the receipt. Use an external HTTP/3-capable client
 with `curl --http3-only` to verify the public path. Remove the flag and
 restart the worker to withdraw HTTP/3 advertisements.
 
+For HTTP/3 upstreams select `h3` on the site independently of the visitor
+listener. Allow the exact public origin IP and port with `--allow-origin`,
+permit outbound UDP and set the origin Host and TLS server name. Ensure
+`/etc/ssl/certs/ca-certificates.crt` is current. Check for `origin_http3`
+in the CDN worker features before publishing. Verify a cold fetch against
+the origin access log. A local listener receipt cannot prove UDP egress.
+To change back, publish an explicit `https` origin revision.
+
 Set machine-wide memory and disk budgets in the console's CDN machine
 release form. Each tier accepts a separate MiB value and zero turns it off.
 Without a published budget the worker defaults to 32 MiB of memory and
@@ -165,9 +173,22 @@ Use `--memory-cache-bytes` and `--disk-cache-bytes` to set local defaults
 and enforce lower ceilings than 4 GiB and 16 GiB respectively. The old
 `--cache-bytes` option sets the disk ceiling. The limits apply to cached
 objects. Leave headroom for process memory, filesystem overhead, logs and
-durable usage records. Site TTL must be positive. Both tiers accept only
-eligible public GET responses up to 64 KiB. Upgrade the worker before
-publishing the new settings.
+durable usage records. Set a positive site TTL. Eligible public GETs up to
+64 KiB can use both tiers. Larger identity-encoded responses stream to disk
+when their declared length plus metadata fits the budget. Single byte ranges
+can reuse complete files or validated 206 responses with matching strong
+ETags. Sites using CRS skip media caching. Strict response inspection still
+limits a response to 512 KiB. Upgrade the worker before publishing changes.
+
+On Alpine, keep the cache on a persistent filesystem. The OpenRC launcher
+uses private tmpfs for `/tmp` and a non-recursive bind for worker state.
+For a separate disk mount it outside the masked state tree, for example
+at `/var/cache/edge-cdn`, then point `--cache-dir` at a dedicated, empty
+`objects` subdirectory owned by the service user with mode 0700. Check
+the mount before starting OpenRC. Under systemd, allow any external
+directory explicitly in `ReadWritePaths=`. The worker warns about RAM-backed
+storage and declines fills near the block or inode reserve. Review cache
+usage, evictions, pending bytes and failed writes on the Machines page.
 
 For country and subdivision rules append `--geo-mmdb /usr/share/GeoIP/GeoLite2-City.mmdb`
 to `EDGE_CDN_ARGS`. A Country database works for country rules alone.
@@ -178,7 +199,7 @@ needs read access outside the masked `/etc/edge-node` directory. Restart
 `edge-cdn` after refreshing the files. A missing required database prevents
 activation of the new snapshot.
 
-Upgrade the API to migration 023, then the controller and CDN worker, before
+Upgrade the API to migration 025, then the controller and CDN worker, before
 republishing sites to collect WAF events. Limits and browser clearance are
 local to the worker. Keep a browser on one worker while it completes a
 challenge. Review body rules in observe mode before enforcing them. Enforcing
@@ -307,6 +328,6 @@ Both packages include `security.example.json` and the precompiled
 `edge_filter.bpf.o`. The systemd archive includes the socket, service
 template and restoration unit. The Alpine archive includes the OpenRC
 service and rsyslog output. The controller keeps an empty capability set.
-After migration 023, enable only the local mechanisms authorized for this host.
+After migration 025, enable only the local mechanisms authorized for this host.
 See [security deployment and recovery](security.md) for the pinned key, rescue
 addresses, exclusive listener inventory, XDP modes and local rollback.

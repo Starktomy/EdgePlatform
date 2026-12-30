@@ -4,7 +4,7 @@ EdgePlatform 统一管理代理、CDN 和运营网络。客户通过 EdgePortal 
 
 **部署入口** · [systemd 一键安装](deploy/README.md#systemd-一键安装) · [EdgeAPI Docker Compose](deploy/docker/edge-api/README.md) · [Alpine OpenRC](deploy/edge-node.README.md#alpine-linux-and-openrc) · [EdgeNode 安装与升级](deploy/edge-node.README.md) · [安全中心](deploy/security.md) · [开发与测试](docs/development.md)
 
-**上线前检查** · [安全审查、验证范围和升级清单](docs/security-review-2026-12-29.md)。当前版本要求数据库迁移 `023`。CDN 仅接受符合地址策略的固定公网源站，升级前请核对节点许可表及历史站点配置。
+**上线前检查** · [安全审查、验证范围和升级清单](docs/security-review-2026-12-29.md)。当前版本要求数据库迁移 `025`。CDN 仅接受符合地址策略的固定公网源站，升级前请核对节点许可表及历史站点配置。
 
 ## 生产拓扑
 
@@ -103,7 +103,7 @@ package/setup-systemd.py join "$ARCHIVE" "$VERSION" /root/edge-bootstrap --contr
 以下步骤适用于 Docker Compose 和需要定制的 systemd 部署。一键安装成功后可直接[接入节点](#接入-edgenode)。
 
 1. 准备两个网站域名、每个控制副本的独立设备域名、HTTPS 证书和 SMTP 中继。用 `keys.sh init` 创建一套集群主密钥和设备 CA，再用 `keys.sh issue` 为每个副本签发独立的设备服务证书。加密备份密钥和 CA。[密钥分发](deploy/README.md#生成与分发密钥)
-2. 创建 MariaDB 空库，分别配置迁移和运行账号。用同版本 `edge-api migrate` 在一台部署机上执行一次。现有库先备份并验证恢复。当前迁移版本为 `023`，服务启动会核对迁移和结构摘要。[数据库初始化](deploy/README.md#初始化-mariadb)
+2. 创建 MariaDB 空库，分别配置迁移和运行账号。用同版本 `edge-api migrate` 在一台部署机上执行一次。现有库先备份并验证恢复。当前迁移版本为 `025`，服务启动会核对迁移和结构摘要。[数据库初始化](deploy/README.md#初始化-mariadb)
 3. 按 `edge-api.example.json` 准备各副本的 `/etc/edge-api/server.json`，使用一致的站点域名、控制地址列表与集群密钥。通过 `create-staff` 创建具名员工，按职责分配角色。[副本配置](deploy/README.md#配置并启动副本)
 4. 选择下面一种方式逐台启动。两个网站的 `/readyz` 均返回 200 后，将该副本加入入口。再验证邮件送达、员工登录、设备注册和控制副本切换。[入口配置](deploy/README.md#接入负载均衡和节点)
 
@@ -171,7 +171,7 @@ wg show all latest-handshakes
 ## 开通与运营
 
 - **代理**支持订阅和账号密码两类服务。订阅由 sing-box 承载 VLESS、VMess、Trojan、Shadowsocks、Hysteria、Hysteria2、TUIC、Naive、AnyTLS、Mieru。正向代理支持 HTTP、CONNECT 与 SOCKS5，公网出口需显式启用，可用双栈地址和 SOCKS5 UDP。设备数按活跃来源 IP 去重。运营侧可管理线路组和共享出口池，节点本地授权可使用的源地址。[代理运营](apps/console/README.md#代理运营)
-- **CDN**由 Rust/Pingora 处理 HTTPS、HTTP/2、可选 HTTP/3（QUIC）、缓存、WAF 和多源站切换。每台机器可独立设置[内存和磁盘缓存上限](apps/cdn/README.md#按机器配置两级缓存)。当前两层只缓存符合条件且正文不超过 64 KiB 的公共对象。启用 HTTP/3 需在节点加 `--http3` 并放行与 HTTPS 同端口的 UDP。客户可管理站点、发布、回滚、预热与清理。[WAF](apps/cdn/README.md#waf-规则与生效顺序)支持 SQL 注入和 XSS 特征检测、正文与 JSON、组合条件、按 IP 限流、人机验证及地理规则。先绑定模板并以仅记录模式发布，核对安全事件和近 24 小时统计后再启用拦截。运营侧管理节点放置、证书和日志。自动签发和区域调度依赖 DNS 与 CA，DNSPod、Bunny 的真实线路及外部 ACME 仍需现场验收。[CDN 运行手册](apps/cdn/README.md)
+- **CDN**由 Rust/Pingora 处理 HTTPS、HTTP/2、可选 HTTP/3（QUIC）、缓存、WAF 和多源站切换。每台机器可独立设置[内存和磁盘缓存上限](apps/cdn/README.md#按机器配置两级缓存)。小对象可进入两层，大文件支持流式写盘、单段 Range 读取和带强 ETag 的分片复用。相同冷请求可在本机合并。员工在「边缘节点」查看缓存占用、命中率和淘汰次数。访客 HTTP/3 需在节点加 `--http3` 并放行与 HTTPS 同端口的 UDP。HTTP/3 回源单独选择 `h3`，需要可信证书和到源站的 UDP 通路。客户可管理站点、发布、回滚、预热与清理。[WAF](apps/cdn/README.md#waf-规则与生效顺序)支持 SQL 注入和 XSS 特征检测、正文与 JSON、组合条件、按 IP 限流、人机验证及地理规则。先绑定模板并以仅记录模式发布，核对安全事件和近 24 小时统计后再启用拦截。运营侧管理节点放置、证书和日志。自动签发和区域调度依赖 DNS 与 CA，DNSPod、Bunny 的真实线路及外部 ACME 仍需现场验收。[CDN 运行手册](apps/cdn/README.md)
 - **安全中心**由超级管理员查看主机事件、WAF 规则命中与误报、24 小时趋势及各节点回执，可发布和撤销限时拒绝与自动处置豁免。OWASP CRS 4.25.3 在 Rust CDN 内按站点启用。systemd 和 Alpine OpenRC 节点均支持 SSH 失败与端口探测采集、nftables 和 XDP 自动执行。启用前在本机固定策略公钥，配置救援网段与专属入口。[运行边界和验收方法](deploy/security.md)
 - **运营网络**由 `network` 角色管理前缀、邻居和骨干链路。默认由一人提交、另外两人审批。超级管理员可直接发布，也可在[网络变更审批](apps/console/README.md#网络变更审批)中切换全平台审批要求。`edge-router` 校验计划，协调 BIRD 和内核 WireGuard。只有已发布且启用 BGP 的骨干链路启用 WireGuard。BGP 支持 RPKI、BFD、ECMP 及全表、筛选、默认路由和空 FIB 策略。[BuyVM 与 DartNode 联合验收](docs/live-routing-2026-12-29.md)
 - **商业运营**包括组织与项目权限、账号找回、MFA、套餐、下单、合同、续费、退款、工单、公告、知识库与站内信。订单履约后仍需检查节点发布和回执。启用真实扣款前，需完成商户环境的支付方式授权、追加验证和异常对账。[全流程验收记录](docs/review-2026-12-29.md)
