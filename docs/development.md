@@ -188,7 +188,7 @@ CHROME_PATH=/path/to/chromium make browser
 
 ## 构建 Linux 包和容器
 
-使用原生 Linux `amd64` 或 `arm64` 构建机。先完成两个网站的 `npm ci`。节点包还需要 Rust 1.94.1+、C 编译器、Perl、Make、CMake、pkg-config、OpenSSL 和 protoc。`make node-bundle` 会校验 `edge-cdn` 的 ELF 架构。构建镜像前先生成同架构的 API 包，镜像构建上下文只包含 API 归档。
+使用原生 Linux `amd64` 或 `arm64` 构建机。先完成两个网站的 `npm ci`。节点包还需要支持 BPF 的 Clang、libbpf 开发头文件、Rust 1.94.1+、C 编译器、Perl、Make、CMake、pkg-config、OpenSSL 和 protoc。`make node-bundle` 会校验 `edge-cdn` 的 ELF 架构。构建镜像前先生成同架构的 API 包，镜像构建上下文只包含 API 归档。
 
 ```bash
 make api-bundle node-bundle
@@ -242,3 +242,8 @@ Release 摘要用于校验文件。自动更新使用单独的 Ed25519 签名、
 - `make browser` 使用隔离的 API 和 MariaDB，验证员工创建模板及桌面、手机界面。`make portal-steering-smoke` 使用本地 HTTP 模拟数据，验证客户选择模板、查看历史事件、翻页和保存绑定。
 - `make cdn-check` 覆盖验证码的一次性提交、Cookie 范围、后续拦截、组合条件、JSON 重复键和限流窗口。`make cdn-smoke` 通过隔离源站核对允许请求按原字节到达、拒绝原因和两端统计。
 - 可选地准备 [MaxMind 测试数据](https://github.com/maxmind/MaxMind-DB/tree/main/test-data)中的 `GeoIP2-City-Test.mmdb`、`GeoIP2-Country-Test.mmdb` 和 `GeoLite2-ASN-Test.mmdb`。把 `EDGE_TEST_MMDB` 指向该目录，执行 `cargo test --locked --manifest-path apps/cdn/Cargo.toml -- --include-ignored`。测试数据只用于本地验证，禁止作为生产地址库。
+
+
+## 安全中心验收
+
+运行 `make cdn-check` 和 `make cdn-smoke` 检查 CRS、缓存、HTTPS 与机器签名名单。浏览器验收覆盖操作预览、双端布局和撤销。在有权限的隔离 Linux 主机执行 `make xdp-check` 和 `bash tests/security_netns.sh`。前者使用合成数据，后者在新建网络及挂载命名空间内验证连接。工具和生产授权边界见[主机防护手册](../deploy/security.md)。官方规则语义回归单独运行，结果与限制见[规则回归记录](../tools/crs/README.md)。

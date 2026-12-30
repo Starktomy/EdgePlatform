@@ -50,7 +50,7 @@ def build():
                         "-I/usr/include/" + multiarch, "-c", "apps/node/bpf/edge_filter.bpf.c",
                         "-o", output / "edge_filter.bpf.o"], cwd=ROOT, check=True)
         for filename in ("edge-node-security.socket", "edge-node-security@.service",
-                         "edge-node-security-restore.service", "security.example.json", "edge-node.service", "edge-router.service", "edge-proxy.service", "edge-bird.service",
+                         "edge-node-security-restore.service", "security.example.json", "security.md", "edge-node.service", "edge-router.service", "edge-proxy.service", "edge-bird.service",
                          "edge-cdn.service", "edge-node.README.md", "install.sh", "upgrade.sh", "auto-update.sh", "edge-update@.service", "edge-update@.timer", "updates.md", "rotate-keys.sh", "setup-systemd.py"):
             (output / filename).write_bytes((ROOT / "deploy" / filename).read_bytes())
         files = sorted(f for f in output.rglob("*") if f.is_file())
