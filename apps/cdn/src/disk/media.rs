@@ -350,6 +350,7 @@ impl Reservation {
             let Some(count) = state.max_entries.checked_sub(state.media.count() + 1) else {
                 return Ok(None);
             };
+            check_space(&disk.dir, plan.size + state.media.reserved())?;
             disk.make_room(&mut state, bytes, count)?;
             let fd = openat(
                 &disk.dir,

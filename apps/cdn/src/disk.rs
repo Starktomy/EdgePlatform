@@ -166,6 +166,29 @@ fn open_private_dir(path: &Path) -> io::Result<File> {
     Ok(dir)
 }
 
+// Check the actual cache mount, including on Alpine diskless installations.
+// Pending files may already occupy some of their reservation. Counting the
+// entire reservation again is deliberately conservative on a shared volume.
+fn room_for_fill(fs: &rfs::StatVfs, bytes: u64) -> bool {
+    let unit = fs.f_frsize.max(1);
+    let total = fs.f_blocks.saturating_mul(unit);
+    let reserve = (total / 50).clamp(1 << 20, 256 << 20);
+    let needed = bytes.div_ceil(unit).saturating_mul(unit);
+    fs.f_bavail.saturating_mul(unit) >= needed.saturating_add(reserve)
+        && (fs.f_files == 0 || fs.f_favail > 32)
+}
+
+fn check_space(dir: &File, bytes: u64) -> io::Result<()> {
+    let stats = rfs::fstatvfs(dir).map_err(rerr)?;
+    if !room_for_fill(&stats, bytes) {
+        return Err(io::Error::new(
+            io::ErrorKind::StorageFull,
+            "cache filesystem reserve",
+        ));
+    }
+    Ok(())
+}
+
 fn valid_name(name: &str) -> Option<Key> {
     let stem = name.strip_suffix(SUFFIX)?;
     if stem.len() != 64
@@ -493,6 +516,13 @@ impl DiskCache {
             ));
         }
         let dir = open_private_dir(path)?;
+        #[cfg(target_os = "linux")]
+        if max_bytes > 1
+            && rfs::fstatfs(&dir)
+                .is_ok_and(|s| matches!(s.f_type as u32, 0x0102_1994 | 0x8584_58f6))
+        {
+            eprintln!("disk cache is on tmpfs or ramfs and will consume memory");
+        }
         let mut loaded: Vec<(u64, Key, Entry)> = Vec::new();
         for item in fs::read_dir(path)? {
             let item = item?;
@@ -692,6 +722,7 @@ impl DiskCache {
             {
                 return Ok(false);
             }
+            check_space(&self.dir, new_size + state.media.reserved())?;
             let available = state.max_bytes - new_size - state.media.reserved();
             let count =
                 state.max_entries - state.media.count() - usize::from(!state.entries.contains(key));
@@ -736,6 +767,7 @@ impl DiskCache {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
+        let _ = state.retire(&self.dir, key, None);
         if unlink_name(&self.dir, &name_for(key)).is_ok()
             && let Some(entry) = state.entries.pop(key)
         {
@@ -821,6 +853,25 @@ mod tests {
             .unwrap();
         h.insert_header("Content-Length", "4").unwrap();
         h
+    }
+
+    #[test]
+    fn reserve_space_for_the_host_and_decline_inode_exhaustion() {
+        let root = tempfile::tempdir().unwrap();
+        let mut stats = rfs::fstatvfs(File::open(root.path()).unwrap()).unwrap();
+        stats.f_frsize = 4096;
+        stats.f_blocks = 25600; // 100 MiB, preserve 2 MiB
+        stats.f_bavail = 768;
+        stats.f_files = 10000;
+        stats.f_favail = 33;
+        assert!(room_for_fill(&stats, 1 << 20));
+        assert!(!room_for_fill(&stats, (1 << 20) + 1));
+        stats.f_favail = 32;
+        assert!(!room_for_fill(&stats, 1));
+        stats.f_files = 0;
+        assert!(room_for_fill(&stats, 1));
+        stats.f_bavail = 0;
+        assert!(!room_for_fill(&stats, 1));
     }
 
     #[test]
