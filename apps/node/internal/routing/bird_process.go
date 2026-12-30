@@ -3,11 +3,14 @@ package routing
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 type CommandRunner func(context.Context, string, ...string) ([]byte, error)
@@ -36,13 +39,24 @@ func (s BIRDSpeaker) Prepare(ctx context.Context, cfg Config) ([]byte, error) {
 	var site []byte
 	if s.SitePath != "" && cfg.BGPEnabled {
 		// Only a host administrator can supply native BIRD declarations.
-		// Snapshot the exact bytes before validation and activation.
-		info, err := os.Lstat(s.SitePath)
-		if err != nil || !filepath.IsAbs(s.SitePath) || !info.Mode().IsRegular() ||
-			info.Mode().Perm()&0022 != 0 || info.Size() <= 0 || info.Size() > 1<<20 {
+		// Open with O_NOFOLLOW and verify root ownership on the fd.
+		if !filepath.IsAbs(s.SitePath) {
 			return nil, fmt.Errorf("invalid BIRD site policy")
 		}
-		if site, err = os.ReadFile(s.SitePath); err != nil {
+		fd, openErr := unix.Open(s.SitePath, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if openErr != nil {
+			return nil, fmt.Errorf("invalid BIRD site policy")
+		}
+		f := os.NewFile(uintptr(fd), s.SitePath)
+		var st unix.Stat_t
+		if fstatErr := unix.Fstat(fd, &st); fstatErr != nil || st.Uid != 0 || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0022 != 0 || st.Size <= 0 || st.Size > 1<<20 {
+			_ = f.Close()
+			return nil, fmt.Errorf("invalid BIRD site policy")
+		}
+		var readErr error
+		site, readErr = io.ReadAll(io.LimitReader(f, (1<<20)+1))
+		_ = f.Close()
+		if readErr != nil || len(site) > 1<<20 {
 			return nil, fmt.Errorf("cannot read BIRD site policy")
 		}
 	}
@@ -65,7 +79,7 @@ func (s BIRDSpeaker) Prepare(ctx context.Context, cfg Config) ([]byte, error) {
 }
 
 func (s BIRDSpeaker) Activate(ctx context.Context, candidate []byte) error {
-	if !filepath.IsAbs(s.ConfigPath) || strings.ContainsAny(s.ConfigPath, "\\\"\x00\r\n") || s.Socket == "" || len(candidate) == 0 {
+	if !filepath.IsAbs(s.ConfigPath) || !isPrintableASCII(s.ConfigPath) || strings.ContainsAny(s.ConfigPath, "\\\"\x00\r\n") || s.Socket == "" || len(candidate) == 0 {
 		return fmt.Errorf("invalid BIRD activation request")
 	}
 	previous, previousErr := os.ReadFile(s.ConfigPath)
@@ -116,7 +130,7 @@ func (s BIRDSpeaker) confirmConfiguration(ctx context.Context) error {
 				return ctx.Err()
 			case <-time.After(100 * time.Millisecond):
 			}
-			if s.Status(ctx) == nil {
+			if err := s.Status(ctx); err == nil {
 				break
 			}
 		}
@@ -128,7 +142,8 @@ func (s BIRDSpeaker) Status(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(string(output), "Daemon is up and running") {
+	text := string(output)
+	if !strings.Contains(text, "Daemon is up and running") || strings.Contains(text, "Reconfiguration in progress") {
 		return fmt.Errorf("unexpected BIRD status")
 	}
 	return nil
@@ -157,6 +172,13 @@ func writePrivate(path string, content []byte) error {
 	if err = os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
+	}
+	if d, openErr := os.Open(dir); openErr == nil {
+		syncErr := d.Sync()
+		_ = d.Close()
+		if syncErr != nil {
+			return syncErr
+		}
 	}
 	return nil
 }

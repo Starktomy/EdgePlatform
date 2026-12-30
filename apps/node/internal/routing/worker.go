@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	control "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
+	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -154,7 +156,21 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 		result.ErrorCode = "invalid_instruction"
 		return result, nil
 	}
-	raw, err := os.ReadFile(filepath.Join(w.dir, "artifacts", hex.EncodeToString(i.ArtifactSha256)))
+	artifactPath := filepath.Join(w.dir, "artifacts", hex.EncodeToString(i.ArtifactSha256))
+	afd, err := unix.Open(artifactPath, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		result.ErrorCode = "invalid_artifact"
+		return result, nil
+	}
+	af := os.NewFile(uintptr(afd), artifactPath)
+	info, statErr := af.Stat()
+	var raw []byte
+	if statErr == nil && info.Mode().IsRegular() && info.Mode().Perm()&0077 == 0 && info.Size() > 0 && info.Size() <= 4<<20 {
+		raw, err = io.ReadAll(io.LimitReader(af, (4<<20)+1))
+	} else {
+		err = errors.New("unsafe artifact")
+	}
+	_ = af.Close()
 	if err != nil || len(raw) == 0 || len(raw) > 4<<20 {
 		result.ErrorCode = "invalid_artifact"
 		return result, nil
@@ -222,6 +238,13 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 			}
 		}
 		for _, link := range w.active {
+			if wanted[link.Name] {
+				tmp := *link
+				tmp.ListenPort = 0
+				_ = w.kernel.Apply(tmp)
+			}
+		}
+		for _, link := range w.active {
 			rollbackErr = errors.Join(rollbackErr, w.kernel.Apply(*link))
 		}
 		if restoreBird {
@@ -242,6 +265,11 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 		if !wanted[old.Name] && w.kernel.Remove(old.Name) != nil {
 			return fail("wireguard_remove_failed", false)
 		}
+		if wanted[old.Name] {
+			tmp := *old
+			tmp.ListenPort = 0
+			_ = w.kernel.Apply(tmp)
+		}
 	}
 	for i := range links {
 		applied = append(applied, &links[i])
@@ -259,7 +287,7 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	if observeErr != nil {
 		return fail("bird_protocols_failed", true)
 	}
-	if _, err = w.verifyFIB(ctx, expectedFIB); err != nil {
+	if _, err = w.verifyFIB(ctx, expectedFIB, plan.Peers); err != nil {
 		return fail("kernel_fib_mismatch", true)
 	}
 	committed := proto.Clone(result).(*control.Result)
@@ -321,7 +349,7 @@ func (w *Worker) Status(ctx context.Context) *control.Health {
 	return h
 }
 
-func (w *Worker) verifyFIB(ctx context.Context, expected uint64) (FIBObservation, error) {
+func (w *Worker) verifyFIB(ctx context.Context, expected uint64, peers []*artifact.Peer) (FIBObservation, error) {
 	observer, ok := w.kernel.(FIBObserver)
 	if !ok {
 		return FIBObservation{}, nil
@@ -329,6 +357,11 @@ func (w *Worker) verifyFIB(ctx context.Context, expected uint64) (FIBObservation
 	var last FIBObservation
 	var lastErr error
 	for attempt := 0; attempt < 10; attempt++ {
+		if attempt > 0 {
+			if _, refreshed, err := w.speaker.observeWithKernel(ctx, peers); err == nil {
+				expected = refreshed
+			}
+		}
 		last, lastErr = observer.ObserveFIB()
 		if lastErr == nil && last.KernelRoutes == expected {
 			return last, nil

@@ -84,6 +84,22 @@ func applyTunnel(link WireGuardLink, owner string) error {
 	if err != nil {
 		return err
 	}
+	if existingAddrs, listErr := netlink.AddrList(netlinkLink, netlink.FAMILY_ALL); listErr == nil {
+		for _, existing := range existingAddrs {
+			if !existing.Equal(*address) {
+				_ = netlink.AddrDel(netlinkLink, &existing)
+			}
+		}
+	}
+	if existingRoutes, routeErr := netlink.RouteList(netlinkLink, netlink.FAMILY_V6); routeErr == nil {
+		for _, r := range existingRoutes {
+			if r.Protocol == netlink.RouteProtocol(unix.RTPROT_STATIC) && r.Dst != nil {
+				if !link.PeerTunnel.Is6() || r.Dst.String() != address.Peer.String() {
+					_ = netlink.RouteDel(&r)
+				}
+			}
+		}
+	}
 	if err = netlink.AddrReplace(netlinkLink, address); err != nil {
 		return err
 	}
@@ -135,11 +151,31 @@ func removeTunnel(name, owner string) error {
 func (KernelWireGuard) ObserveFIB() (FIBObservation, error) {
 	var observation FIBObservation
 	for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
-		// Count as netlink streams the dump. Retaining a Route per prefix here
-		// would rebuild an entire Internet FIB on every health probe.
+		// Count as netlink streams the dump. For IPv6 ECMP, Linux emits one
+		// RTM_NEWROUTE per nexthop, so deduplicate sibling routes by (Table, Dst).
+		var v6Counts map[string]uint8
+		if family == unix.AF_INET6 {
+			v6Counts = make(map[string]uint8)
+		}
 		err := netlink.RouteListFilteredIter(family,
 			&netlink.Route{Protocol: netlink.RouteProtocol(unix.RTPROT_BIRD)}, netlink.RT_FILTER_PROTOCOL,
 			func(route netlink.Route) bool {
+				if family == unix.AF_INET6 && route.Dst != nil {
+					key := fmt.Sprintf("%d/%s", route.Table, route.Dst.String())
+					prev := v6Counts[key]
+					if prev == 0 {
+						observation.KernelRoutes++
+						if len(route.MultiPath) > 0 {
+							observation.MultipathRoutes++
+						}
+					} else if prev == 1 {
+						observation.MultipathRoutes++
+					}
+					if prev < 2 {
+						v6Counts[key] = prev + 1
+					}
+					return true
+				}
 				observation.KernelRoutes++
 				if len(route.MultiPath) > 0 {
 					observation.MultipathRoutes++

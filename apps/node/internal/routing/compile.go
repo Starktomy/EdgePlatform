@@ -9,6 +9,7 @@ import (
 
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	control "edge.local/platform/contracts/gen/control/v1"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 type WireGuardLink struct {
@@ -106,6 +107,7 @@ func CompileWireGuard(plan *artifact.RouterPlan) ([]WireGuardLink, error) {
 	links := make([]WireGuardLink, 0, len(plan.Links))
 	names := make(map[string]bool)
 	ports := make(map[uint32]bool)
+	peerKeys := make(map[[32]byte]bool)
 	for i, link := range plan.Links {
 		if link == nil || link.Intent == nil || len(link.Intent.LinkId) != 16 || link.Intent.KeyGeneration == 0 ||
 			len(link.Intent.PeerRoutingAssignmentId) != 16 || i >= len(plan.Intent.EnabledWireguardLinks) ||
@@ -115,6 +117,13 @@ func CompileWireGuard(plan *artifact.RouterPlan) ([]WireGuardLink, error) {
 			len(link.AllowedPrefixes) == 0 || link.LocalAddress == "" {
 			return nil, fmt.Errorf("invalid WireGuard link")
 		}
+		var privKey, pubKey wgtypes.Key
+		copy(privKey[:], link.PrivateKey)
+		copy(pubKey[:], link.PeerPublicKey)
+		if privKey == (wgtypes.Key{}) || pubKey == (wgtypes.Key{}) || privKey.PublicKey() == pubKey || peerKeys[pubKey] {
+			return nil, fmt.Errorf("invalid WireGuard key")
+		}
+		peerKeys[pubKey] = true
 		digest := sha256.Sum256(link.Intent.LinkId)
 		name := "edgewg" + fmt.Sprintf("%x", digest[:4])
 		if names[name] {
@@ -137,7 +146,8 @@ func CompileWireGuard(plan *artifact.RouterPlan) ([]WireGuardLink, error) {
 		covered := false
 		for _, raw := range link.AllowedPrefixes {
 			prefix, err := netip.ParsePrefix(raw)
-			if err != nil || prefix.Bits() == 0 || prefix != prefix.Masked() || prefix.Addr().Is4In6() {
+			if err != nil || prefix.Bits() == 0 || prefix != prefix.Masked() || prefix.Addr().Is4In6() ||
+				prefix.Addr().IsUnspecified() || prefix.Addr().IsMulticast() {
 				return nil, fmt.Errorf("invalid WireGuard allowed prefix")
 			}
 			allowed = append(allowed, prefix)

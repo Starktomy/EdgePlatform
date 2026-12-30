@@ -176,7 +176,10 @@ func validFibMode(mode string) bool {
 
 func validatePeer(peer Peer, allowDefault bool) error {
 	if !peer.LocalIP.IsValid() || !peer.RemoteIP.IsValid() || peer.LocalIP.IsUnspecified() ||
-		peer.RemoteIP.IsUnspecified() || peer.LocalIP.Is6() != peer.RemoteIP.Is6() ||
+		peer.RemoteIP.IsUnspecified() || peer.LocalIP.Is4In6() || peer.RemoteIP.Is4In6() ||
+		peer.LocalIP.Zone() != "" || peer.RemoteIP.Zone() != "" ||
+		peer.LocalIP.IsMulticast() || peer.RemoteIP.IsMulticast() ||
+		peer.LocalIP == peer.RemoteIP || peer.LocalIP.Is6() != peer.RemoteIP.Is6() ||
 		peer.RemoteASN == 0 || peer.MaxPrefixes == 0 || peer.MaxPrefixes > 10_000_000 ||
 		peer.Multihop < 1 || peer.Multihop > 255 {
 		return fmt.Errorf("invalid endpoints, ASN, multihop, or prefix limit")
@@ -271,7 +274,28 @@ func writeFullTableFilter(out *bytes.Buffer, name, family string, rpki, site boo
 	fmt.Fprintln(out, "}")
 }
 
+func dedupPrefixes(prefixes []netip.Prefix) []netip.Prefix {
+	if len(prefixes) <= 1 {
+		return prefixes
+	}
+	sorted := slices.Clone(prefixes)
+	slices.SortFunc(sorted, func(a, b netip.Prefix) int {
+		if c := a.Addr().Compare(b.Addr()); c != 0 {
+			return c
+		}
+		return a.Bits() - b.Bits()
+	})
+	out := sorted[:0]
+	for _, p := range sorted {
+		if len(out) == 0 || out[len(out)-1] != p {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 func writeImportFilter(out *bytes.Buffer, name, family string, rpki bool, prefixes []netip.Prefix) {
+	prefixes = dedupPrefixes(prefixes)
 	if len(prefixes) == 0 {
 		fmt.Fprintf(out, "filter %s { reject; }\n", name)
 		return
@@ -311,6 +335,7 @@ func writeOrigin(out *bytes.Buffer, name, family string, prefixes []netip.Prefix
 }
 
 func writeFilter(out *bytes.Buffer, name, condition string, prefixes []netip.Prefix) {
+	prefixes = dedupPrefixes(prefixes)
 	if len(prefixes) == 0 {
 		fmt.Fprintf(out, "filter %s { reject; }\n", name)
 		return
@@ -350,17 +375,19 @@ func writePeerExport(out *bytes.Buffer, cfg Config, dst Peer, name, localConditi
 		}
 		sources = append(sources, fmt.Sprintf(`proto = "%s"`, birdPeerName(src.RemoteIP)))
 	}
-	reflected := make([]string, len(dst.Reflect))
-	for i, p := range dst.Reflect {
+	reflect := dedupPrefixes(dst.Reflect)
+	reflected := make([]string, len(reflect))
+	for i, p := range reflect {
 		if !permitted[p] || slices.Contains(cfg.Origin, p) {
 			return fmt.Errorf("missing iBGP source or conflicting local origin")
 		}
 		reflected[i] = p.String()
 	}
 	fmt.Fprintf(out, "filter %s {\n", name)
-	if len(dst.Export) > 0 {
-		prefixes := make([]string, len(dst.Export))
-		for i, p := range dst.Export {
+	export := dedupPrefixes(dst.Export)
+	if len(export) > 0 {
+		prefixes := make([]string, len(export))
+		for i, p := range export {
 			prefixes[i] = p.String()
 		}
 		fmt.Fprintf(out, "  if %snet ~ [%s] then accept;\n", localCondition, strings.Join(prefixes, ", "))

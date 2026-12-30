@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"strconv"
 	"strings"
 
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
@@ -60,7 +61,25 @@ func (s BIRDSpeaker) observeWithKernel(ctx context.Context, peers []*artifact.Pe
 		}
 		if fields[0] == "Routes:" && (kernel || current != nil) {
 			var imported, exported uint64
-			if n, _ := fmt.Sscanf(strings.TrimSpace(line), "Routes: %d imported, %d exported,", &imported, &exported); n != 2 {
+			var seenImported, seenExported bool
+			rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "Routes:"))
+			for _, part := range strings.Split(rest, ",") {
+				kv := strings.Fields(strings.TrimSpace(part))
+				if len(kv) != 2 {
+					continue
+				}
+				n, convErr := strconv.ParseUint(kv[0], 10, 64)
+				if convErr != nil {
+					continue
+				}
+				switch kv[1] {
+				case "imported":
+					imported, seenImported = n, true
+				case "exported":
+					exported, seenExported = n, true
+				}
+			}
+			if !seenImported || !seenExported {
 				return nil, 0, fmt.Errorf("unexpected BIRD counters")
 			}
 			if kernel {
