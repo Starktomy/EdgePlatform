@@ -7,10 +7,11 @@ use lru::LruCache;
 use pingora::http::{RequestHeader, ResponseHeader};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     io,
     path::Path,
     sync::{Arc, Mutex},
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -36,7 +37,9 @@ impl Object {
 #[derive(Clone)]
 pub struct Cache {
     entries: Arc<Mutex<LruCache<Key, Object>>>,
+    generations: Arc<Mutex<HashMap<Key, u64>>>,
     fills: Arc<Semaphore>,
+    lookups: Arc<Semaphore>,
     disk: Option<Arc<DiskCache>>,
 }
 pub struct Fill {
@@ -71,16 +74,20 @@ pub fn key(req: &RequestHeader, namespace: Key, host: &str) -> Option<Key> {
         h.update((raw.len() as u64).to_be_bytes());
         h.update(raw);
     }
-    for (name, value) in &req.headers {
+    for name in ["accept", "accept-encoding", "accept-language", "user-agent"] {
+        for value in req.headers.get_all(name) {
+            h.update(name);
+            h.update([0]);
+            h.update((value.as_bytes().len() as u64).to_be_bytes());
+            h.update(value);
+        }
+    }
+    for (name, _) in &req.headers {
         match name.as_str() {
-            "host" | "connection" => continue,
-            "accept" | "accept-encoding" | "accept-language" | "user-agent" => {}
+            "host" | "connection" | "accept" | "accept-encoding" | "accept-language"
+            | "user-agent" => {}
             _ => return None,
         }
-        h.update(name.as_str());
-        h.update([0]);
-        h.update((value.as_bytes().len() as u64).to_be_bytes());
-        h.update(value);
     }
     Some(h.finalize().into())
 }
@@ -117,6 +124,11 @@ fn freshness(headers: &HeaderMap, site_limit: u32) -> Option<(u64, u64)> {
         }
     }
     let limit = max_age?.min(site_limit as u64);
+    if headers.get_all("date").iter().count() != 1
+        || headers.get_all("content-length").iter().count() != 1
+    {
+        return None;
+    }
     let date = httpdate::parse_http_date(headers.get("date")?.to_str().ok()?).ok()?;
     let age = SystemTime::now()
         .duration_since(date)
@@ -128,7 +140,9 @@ impl Cache {
     pub fn new() -> Self {
         Self {
             entries: Arc::new(Mutex::new(LruCache::new(512.try_into().unwrap()))),
+            generations: Arc::new(Mutex::new(HashMap::new())),
             fills: Arc::new(Semaphore::new(64)),
+            lookups: Arc::new(Semaphore::new(64)),
             disk: None,
         }
     }
@@ -145,9 +159,31 @@ impl Cache {
         let disk = DiskCache::open(path, max_bytes, DiskCache::max_entries_for(max_bytes))?;
         Ok(Self {
             entries: Arc::new(Mutex::new(LruCache::new(512.try_into().unwrap()))),
+            generations: Arc::new(Mutex::new(HashMap::new())),
             fills: Arc::new(Semaphore::new(64)),
+            lookups: Arc::new(Semaphore::new(64)),
             disk: Some(Arc::new(disk)),
         })
+    }
+
+    fn generation(&self, key: &Key) -> u64 {
+        self.generations
+            .lock()
+            .ok()
+            .and_then(|g| g.get(key).copied())
+            .unwrap_or(0)
+    }
+
+    fn bump_generation(&self, key: Key) -> u64 {
+        if let Ok(mut g) = self.generations.lock() {
+            if g.len() > 8192 {
+                g.clear();
+            }
+            let next = g.get(&key).copied().unwrap_or(0).saturating_add(1);
+            g.insert(key, next);
+            return next;
+        }
+        0
     }
 
     fn lookup_memory(&self, key: &Key) -> Option<Object> {
@@ -191,6 +227,7 @@ impl Cache {
     }
 
     pub async fn evict(&self, key: Key) {
+        self.bump_generation(key);
         if let Ok(mut entries) = self.entries.lock() {
             entries.pop(&key);
         }
@@ -204,13 +241,24 @@ impl Cache {
             return Some(hit);
         }
         let disk = self.disk.clone()?;
+        let Ok(_permit) = self.lookups.try_acquire() else {
+            return None;
+        };
         let key = *key;
+        let epoch = self.generation(&key);
         let cache = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let stored = disk.lookup(&key)?;
-            Some(cache.restore(key, stored))
-        })
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            tokio::task::spawn_blocking(move || {
+                let stored = disk.lookup(&key)?;
+                if cache.generation(&key) != epoch {
+                    return None;
+                }
+                Some(cache.restore(key, stored))
+            }),
+        )
         .await
+        .ok()?
         .ok()
         .flatten()
     }
@@ -300,11 +348,16 @@ impl Cache {
             age: fill.age,
             limit,
         };
+        let epoch = self.generation(&key);
         self.insert_memory(key, obj);
         if let (Some(disk), Some(header), Some(body)) = (disk, disk_header, disk_body) {
             let permit = fill._permit;
+            let cache = self.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
+                if cache.generation(&key) != epoch {
+                    return Ok(());
+                }
                 disk.store(&key, &header, &body, age_at_finish, limit)
             })
             .await;

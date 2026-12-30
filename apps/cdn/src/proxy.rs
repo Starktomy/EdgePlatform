@@ -196,16 +196,20 @@ impl ProxyHttp for Cdn {
     }
     async fn request_filter(&self, s: &mut Session, c: &mut Request) -> Result<bool> {
         c.started = Some(Instant::now());
-        let Ok(slot) = REQUEST_BUDGET.try_acquire() else {
-            return reject(s, 503).await;
-        };
-        c.admission = Some(slot);
         if s.client_addr()
             .and_then(|a| a.as_inet())
             .is_some_and(|addr| self.guard.blocked(addr.ip()))
         {
+            s.set_read_timeout(Some(Duration::from_secs(5)));
+            s.set_write_timeout(Some(Duration::from_secs(5)));
             return reject(s, 403).await;
         }
+        s.set_read_timeout(Some(Duration::from_secs(30)));
+        s.set_write_timeout(Some(Duration::from_secs(30)));
+        let Ok(slot) = REQUEST_BUDGET.try_acquire() else {
+            return reject(s, 503).await;
+        };
+        c.admission = Some(slot);
         if self.state.draining.load(Ordering::Acquire) {
             return reject(s, 503).await;
         }
@@ -303,7 +307,9 @@ impl ProxyHttp for Cdn {
             if done {
                 return Ok(true);
             }
-        } else if s.req_header().uri.path() == crate::waf::VERIFY_PATH {
+        } else if policy_path.as_deref() == Some(crate::waf::VERIFY_PATH)
+            || s.req_header().uri.path() == crate::waf::VERIFY_PATH
+        {
             return reject(s, 403).await;
         }
         self.state.inflight.fetch_add(1, Ordering::Relaxed);
@@ -320,8 +326,6 @@ impl ProxyHttp for Cdn {
             c.key = cache::key(s.req_header(), cache_namespace, &name);
             c.cache_status = CacheStatus::Miss;
         }
-        s.set_read_timeout(Some(Duration::from_secs(30)));
-        s.set_write_timeout(Some(Duration::from_secs(30)));
         c.meter = snap.meter_context();
         c.route = Some(route);
         let hit = match c.key {
@@ -329,19 +333,19 @@ impl ProxyHttp for Cdn {
             None => None,
         };
         if let Some(mut hit) = hit {
-            c.hit = true;
-            c.cache_status = CacheStatus::Hit;
             let age = hit.age().to_string();
             hit.header.insert_header("Age", age)?;
             hit.header.insert_header("X-Edge-Cache", "HIT")?;
             if let Some(code) = inspect_response(c, &hit.header, hit.body.clone()).await {
-                if code == 403
+                if matches!(code, 403 | 415)
                     && let Some(key) = c.key
                 {
                     self.cache.evict(key).await;
                 }
                 return reject(s, code).await;
             }
+            c.hit = true;
+            c.cache_status = CacheStatus::Hit;
             s.write_response_header(Box::new(hit.header), false).await?;
             s.write_response_body(Some(hit.body), true).await?;
             return Ok(true);
@@ -423,7 +427,9 @@ impl ProxyHttp for Cdn {
         req: &mut RequestHeader,
         c: &mut Request,
     ) -> Result<()> {
-        let origin = c.origin.as_ref().expect("selected origin");
+        let origin = c.origin.as_ref().ok_or_else(|| {
+            Error::explain(pingora::ErrorType::InternalError, "selected origin missing")
+        })?;
         for h in [
             "forwarded",
             "x-forwarded-for",
@@ -445,8 +451,11 @@ impl ProxyHttp for Cdn {
         }
         req.insert_header("Host", origin.host.clone())?;
         req.insert_header("X-Forwarded-Proto", "https")?;
+        if c.crs.is_some() {
+            req.insert_header("Accept-Encoding", "identity")?;
+        }
         if let Some(a) = s.client_addr().and_then(|addr| addr.as_inet()) {
-            req.insert_header("X-Forwarded-For", a.ip().to_string())?;
+            req.insert_header("X-Forwarded-For", a.ip().to_canonical().to_string())?;
         }
         Ok(())
     }

@@ -28,12 +28,11 @@ const HOP: [&str; 8] = [
 ];
 
 fn nominated(headers: &http::HeaderMap, key: &str) -> bool {
-    headers
-        .get_all("connection")
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|s| s.split(','))
-        .any(|n| n.trim().eq_ignore_ascii_case(key))
+    headers.get_all("connection").iter().any(|v| {
+        String::from_utf8_lossy(v.as_bytes())
+            .split(',')
+            .any(|n| n.trim().eq_ignore_ascii_case(key))
+    })
 }
 
 impl Cdn {
@@ -52,7 +51,12 @@ impl Cdn {
                 }
                 return reject(s, 413).await;
             }
-            _ => return reject(s, 502).await,
+            _ => {
+                if let (Some(route), Some(index)) = (c.route.as_ref(), c.origin_index) {
+                    route.mark_origin_failure(index, crate::snapshot::now_ms().max(0) as u64);
+                }
+                return reject(s, 502).await;
+            }
         };
         if let Some(code) = inspect_response(c, &head, body.clone()).await {
             return reject(s, code).await;
@@ -94,8 +98,13 @@ impl Cdn {
         };
         let raw = c.crs.as_ref().ok_or(502u16)?.body.clone();
         let req = s.req_header();
+        let origin_target = req
+            .uri
+            .path_and_query()
+            .map(|pq| pq.as_str().as_bytes())
+            .unwrap_or(b"/");
         let mut request =
-            RequestHeader::build(req.method.clone(), req.raw_path(), Some(req.headers.len()))
+            RequestHeader::build(req.method.clone(), origin_target, Some(req.headers.len()))
                 .map_err(err)?;
         for (k, v) in &req.headers {
             if !HOP.contains(&k.as_str())
@@ -179,7 +188,14 @@ impl Cdn {
             .get_all("connection")
             .iter()
             .any(|v| !v.as_bytes().eq_ignore_ascii_case(b"keep-alive"));
-        if !close && !no_body && upstream.response_done() {
+        let explicit_framing =
+            length.is_some() || head.headers.contains_key("transfer-encoding");
+        if head.version == http::Version::HTTP_11
+            && !close
+            && !no_body
+            && explicit_framing
+            && upstream.response_done()
+        {
             UPSTREAM
                 .release_http_session(upstream, peer.as_ref(), Some(Duration::from_secs(15)))
                 .await;

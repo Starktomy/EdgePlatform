@@ -6,9 +6,15 @@ use std::{
     collections::BTreeMap,
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
+
+static TLS_CONNECTOR: LazyLock<std::result::Result<SslConnector, ()>> = LazyLock::new(|| {
+    let mut builder = SslConnector::builder(SslMethod::tls()).map_err(|_| ())?;
+    builder.set_verify(SslVerifyMode::PEER);
+    Ok(builder.build())
+});
 
 const PROBE_INTERVAL: Duration = Duration::from_secs(15);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -115,11 +121,10 @@ fn connect_and_request(address: SocketAddr, host: &str, tls_name: &str) -> bool 
     if tls_name.is_empty() {
         return exchange(tcp, request.as_bytes());
     }
-    let Ok(mut builder) = SslConnector::builder(SslMethod::tls()) else {
+    let Ok(base) = TLS_CONNECTOR.as_ref() else {
         return false;
     };
-    builder.set_verify(SslVerifyMode::PEER);
-    let Ok(connector) = builder.build().configure() else {
+    let Ok(connector) = base.configure() else {
         return false;
     };
     let Ok(mut stream) = connector.connect(tls_name, tcp) else {

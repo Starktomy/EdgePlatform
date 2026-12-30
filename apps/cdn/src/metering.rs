@@ -7,9 +7,9 @@ use prost::Message;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{ErrorKind, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -84,24 +84,34 @@ pub struct MeteringService {
 impl Metering {
     pub fn open(worker_dir: &Path) -> Result<Arc<Self>> {
         let dir = worker_dir.join("usage");
-        ensure!(
-            !dir.exists()
-                || dir
-                    .symlink_metadata()
-                    .is_ok_and(|metadata| metadata.is_dir()
-                        && metadata.permissions().mode() & 0o777 == 0o700),
-            "unsafe usage directory"
-        );
+        let uid = rustix::process::geteuid().as_raw();
+        if let Ok(metadata) = dir.symlink_metadata() {
+            ensure!(
+                metadata.is_dir()
+                    && metadata.permissions().mode() & 0o777 == 0o700
+                    && metadata.uid() == uid,
+                "unsafe usage directory"
+            );
+        }
         fs::create_dir_all(&dir)?;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
         let quarantine = dir.join("quarantine");
+        if let Ok(metadata) = quarantine.symlink_metadata() {
+            ensure!(
+                metadata.is_dir()
+                    && metadata.permissions().mode() & 0o777 == 0o700
+                    && metadata.uid() == uid,
+                "unsafe usage quarantine directory"
+            );
+        }
         fs::create_dir_all(&quarantine)?;
         fs::set_permissions(&quarantine, fs::Permissions::from_mode(0o700))?;
         let mut next_sequence = load_sequences(&dir)?;
-        for batch in pending_batches(&dir)? {
-            let token: [u8; 16] = batch.meter_epoch.as_slice().try_into()?;
-            let slot = next_sequence.entry(token).or_insert(0);
-            *slot = (*slot).max(batch.sequence);
+        for batch in pending_batches_recover(&dir) {
+            if let Ok(token) = <[u8; 16]>::try_from(batch.meter_epoch.as_slice()) {
+                let slot = next_sequence.entry(token).or_insert(0);
+                *slot = (*slot).max(batch.sequence);
+            }
         }
         Ok(Arc::new(Self {
             dir,
@@ -167,6 +177,20 @@ impl Metering {
         for (context, entries) in grouped {
             // Each site contributes at most three usage lines.
             for chunk in entries.chunks(4096 / 3) {
+                if !state.next_sequence.contains_key(&context.meter_epoch)
+                    && state.next_sequence.len() >= MAX_SEQUENCES
+                {
+                    let evict_keys: Vec<[u8; 16]> = state
+                        .next_sequence
+                        .keys()
+                        .copied()
+                        .filter(|k| *k != context.meter_epoch)
+                        .take(state.next_sequence.len() - MAX_SEQUENCES + 1)
+                        .collect();
+                    for k in evict_keys {
+                        state.next_sequence.remove(&k);
+                    }
+                }
                 let sequence = state
                     .next_sequence
                     .get(&context.meter_epoch)
@@ -250,13 +274,22 @@ impl BackgroundService for MeteringService {
                 _ = stop.changed() => break,
                 _ = ticker.tick() => {}
             }
-            if let Err(error) = self.meter.flush() {
-                eprintln!("CDN usage batch failed: {error}");
-                continue;
+            let meter = self.meter.clone();
+            match tokio::task::spawn_blocking(move || meter.flush()).await {
+                Ok(Err(error)) => {
+                    eprintln!("CDN usage batch failed: {error}");
+                    continue;
+                }
+                Err(error) => {
+                    eprintln!("CDN usage flush join failed: {error}");
+                    continue;
+                }
+                Ok(Ok(_)) => {}
             }
             self.meter.upload_pending().await;
         }
-        if self.meter.flush().is_ok() {
+        let meter = self.meter.clone();
+        if matches!(tokio::task::spawn_blocking(move || meter.flush()).await, Ok(Ok(_))) {
             self.meter.upload_pending().await;
         }
     }
@@ -363,6 +396,7 @@ fn load_sequences(dir: &Path) -> Result<HashMap<[u8; 16], u64>> {
     ensure!(
         metadata.is_file()
             && metadata.permissions().mode() & 0o777 == 0o600
+            && metadata.uid() == rustix::process::geteuid().as_raw()
             && metadata.len() >= 42
             && metadata.len() <= (10 + MAX_SEQUENCES * 24 + 32) as u64,
         "unsafe usage sequence state"
@@ -403,19 +437,32 @@ fn save_sequences(dir: &Path, sequences: &HashMap<[u8; 16], u64>) -> Result<()> 
     }
     let digest: [u8; 32] = Sha256::digest(&payload).into();
     payload.extend_from_slice(&digest);
-    let temporary = dir.join(".sequences.tmp");
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&temporary)?;
-    file.write_all(&payload)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(temporary, sequence_path(dir))?;
-    File::open(dir)?.sync_all()?;
+    crate::snapshot::write_private_atomic(dir, "sequences.bin", &payload)?;
     Ok(())
+}
+
+fn pending_batches_recover(dir: &Path) -> Vec<pb::UsageBatch> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "batch"))
+        .collect();
+    paths.sort();
+    let mut out = Vec::new();
+    let quarantine = dir.join("quarantine");
+    for path in paths {
+        if let Ok(raw) = fs::read(&path)
+            && let Ok(batch) = pb::UsageBatch::decode(raw.as_slice())
+        {
+            out.push(batch);
+        } else if let Some(name) = path.file_name() {
+            let _ = fs::rename(&path, quarantine.join(name));
+        }
+    }
+    out
 }
 
 fn persist_batch(dir: &Path, batch: &pb::UsageBatch) -> Result<()> {
@@ -560,10 +607,9 @@ mod tests {
         };
         reopened.record(context, [3; 16], [4; 16], true, 25);
         reopened.record(other, [3; 16], [4; 16], true, 30);
-        let blocker = reopened.dir.join(".sequences.tmp");
-        fs::create_dir(&blocker).unwrap();
+        fs::set_permissions(&reopened.dir, fs::Permissions::from_mode(0o500)).unwrap();
         assert!(reopened.flush().is_err());
-        fs::remove_dir(blocker).unwrap();
+        fs::set_permissions(&reopened.dir, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(reopened.flush().unwrap(), 1);
         let batches = pending_batches(&reopened.dir).unwrap();
         assert_eq!(

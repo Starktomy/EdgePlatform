@@ -144,6 +144,7 @@ fn config() -> Result<Config> {
 }
 
 fn main() -> Result<()> {
+    let _ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
     let cfg = config()?;
     snapshot::private_dir(&cfg.dir)?;
     let _lock = File::open(&cfg.dir)?;

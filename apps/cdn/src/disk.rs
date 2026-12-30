@@ -46,15 +46,15 @@ struct Entry {
 }
 
 struct State {
-    dir: File,
     entries: LruCache<Key, Entry>,
     bytes: u64,
     max_bytes: u64,
     max_entries: usize,
-    seq: AtomicU64,
 }
 
 pub(crate) struct DiskCache {
+    dir: File,
+    seq: AtomicU64,
     state: Mutex<State>,
 }
 
@@ -394,9 +394,9 @@ fn mtime(stat: &rfs::Stat) -> u64 {
     seconds.saturating_add(nanos)
 }
 
-fn write_temp(dir: &File, state: &State, data: &[u8]) -> io::Result<String> {
+fn write_temp(dir: &File, seq: &AtomicU64, data: &[u8]) -> io::Result<String> {
     for _ in 0..8 {
-        let seq = state.seq.fetch_add(1, Ordering::Relaxed);
+        let seq = seq.fetch_add(1, Ordering::Relaxed);
         let name = format!(".tmp-{}-{seq}", std::process::id());
         let fd = match openat(
             dir,
@@ -534,18 +534,16 @@ impl DiskCache {
         }
         loaded.sort_by_key(|(at, _, _)| *at);
         let mut state = State {
-            dir,
             entries: LruCache::new(std::num::NonZeroUsize::new(max_entries).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid cache entry limit")
             })?),
             bytes: 0,
             max_bytes,
             max_entries,
-            seq: AtomicU64::new(0),
         };
         for (_, key, entry) in loaded {
             if entry.size > max_bytes {
-                unlink_name(&state.dir, &name_for(&key))?;
+                unlink_name(&dir, &name_for(&key))?;
                 continue;
             }
             while state.bytes.saturating_add(entry.size) > max_bytes
@@ -554,13 +552,15 @@ impl DiskCache {
                 let Some((old_key, old)) = state.entries.pop_lru() else {
                     break;
                 };
-                unlink_name(&state.dir, &name_for(&old_key))?;
+                unlink_name(&dir, &name_for(&old_key))?;
                 state.bytes = state.bytes.saturating_sub(old.size);
             }
             state.bytes = state.bytes.saturating_add(entry.size);
             state.entries.put(key, entry);
         }
         Ok(Self {
+            dir,
+            seq: AtomicU64::new(0),
             state: Mutex::new(state),
         })
     }
@@ -580,19 +580,34 @@ impl DiskCache {
         let data = encode(key, header, body, age, limit)
             .map_err(|why| io::Error::new(io::ErrorKind::InvalidInput, why))?;
         let new_size = data.len() as u64;
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| io::Error::other("cache lock poisoned"))?;
+        {
+            let guard = self
+                .state
+                .lock()
+                .map_err(|_| io::Error::other("cache lock poisoned"))?;
+            if new_size > guard.max_bytes || guard.max_entries == 0 {
+                return Ok(());
+            }
+        }
+        let temp = write_temp(&self.dir, &self.seq, &data)?;
+        let mut guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                let _ = unlink_name(&self.dir, &temp);
+                return Err(io::Error::other("cache lock poisoned"));
+            }
+        };
         let state = &mut *guard;
         if new_size > state.max_bytes || state.max_entries == 0 {
+            let _ = unlink_name(&self.dir, &temp);
             return Ok(());
         }
         if let Some(old) = state.entries.pop(key) {
-            if let Err(error) = unlinkat(&state.dir, name_for(key), AtFlags::empty())
+            if let Err(error) = unlinkat(&self.dir, name_for(key), AtFlags::empty())
                 && error != rustix::io::Errno::NOENT
             {
                 state.entries.put(*key, old);
+                let _ = unlink_name(&self.dir, &temp);
                 return Err(rerr(error));
             }
             state.bytes = state.bytes.saturating_sub(old.size);
@@ -603,55 +618,72 @@ impl DiskCache {
             let Some((candidate, entry)) = state.entries.pop_lru() else {
                 break;
             };
-            match unlinkat(&state.dir, name_for(&candidate), AtFlags::empty()) {
+            match unlinkat(&self.dir, name_for(&candidate), AtFlags::empty()) {
                 Ok(()) => state.bytes = state.bytes.saturating_sub(entry.size),
                 Err(error) if error == rustix::io::Errno::NOENT => {
                     state.bytes = state.bytes.saturating_sub(entry.size)
                 }
                 Err(_) => {
                     state.entries.put(candidate, entry);
+                    let _ = unlink_name(&self.dir, &temp);
                     return Err(io::Error::other("could not evict cache entry"));
                 }
             }
         }
-        let temp = write_temp(&state.dir, state, &data)?;
-        if let Err(error) = renameat(&state.dir, &temp, &state.dir, name_for(key)) {
-            let _ = unlink_name(&state.dir, &temp);
+        if let Err(error) = renameat(&self.dir, &temp, &self.dir, name_for(key)) {
+            let _ = unlink_name(&self.dir, &temp);
             return Err(rerr(error));
         }
         state.entries.put(*key, Entry { size: new_size });
         state.bytes = state.bytes.saturating_add(new_size);
-        requalify_dir(&state.dir)
+        drop(guard);
+        requalify_dir(&self.dir)
     }
 
     pub(crate) fn evict(&self, key: &Key) {
-        let Ok(mut state) = self.state.lock() else {
-            return;
+        let removed = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            if let Some(entry) = state.entries.pop(key) {
+                state.bytes = state.bytes.saturating_sub(entry.size);
+                true
+            } else {
+                false
+            }
         };
-        if let Some(entry) = state.entries.pop(key) {
-            state.bytes = state.bytes.saturating_sub(entry.size);
-            let _ = unlink_name(&state.dir, &name_for(key));
+        if removed {
+            let _ = unlink_name(&self.dir, &name_for(key));
+            let _ = requalify_dir(&self.dir);
         }
     }
 
     pub(crate) fn lookup(&self, key: &Key) -> Option<Stored> {
+        let entry = {
+            let mut guard = self.state.lock().ok()?;
+            *guard.entries.get(key)?
+        };
+        let result = read_file(&self.dir, key, entry.size);
         let mut guard = self.state.lock().ok()?;
         let state = &mut *guard;
-        let entry = state.entries.get(key).copied()?;
-        match read_file(&state.dir, key, entry.size) {
+        match result {
             FileResult::Hit(stored, fresh) => {
-                state.entries.put(*key, fresh);
+                if state.entries.peek(key).is_some() {
+                    state.entries.put(*key, fresh);
+                }
                 Some(stored)
             }
             FileResult::Expired | FileResult::Invalid => {
-                state.entries.pop(key);
-                state.bytes = state.bytes.saturating_sub(entry.size);
-                let _ = unlink_name(&state.dir, &name_for(key));
+                if let Some(cur) = state.entries.pop(key) {
+                    state.bytes = state.bytes.saturating_sub(cur.size);
+                    let _ = unlink_name(&self.dir, &name_for(key));
+                }
                 None
             }
             FileResult::Missing => {
-                state.entries.pop(key);
-                state.bytes = state.bytes.saturating_sub(entry.size);
+                if let Some(cur) = state.entries.pop(key) {
+                    state.bytes = state.bytes.saturating_sub(cur.size);
+                }
                 None
             }
             FileResult::Io => None,

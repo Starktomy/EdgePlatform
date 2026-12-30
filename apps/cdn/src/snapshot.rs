@@ -325,17 +325,7 @@ fn choose_origin<'a>(
     if candidates.is_empty() {
         return None;
     }
-    let available: Vec<usize> = candidates
-        .into_iter()
-        .filter(|index| origin_available(health, *index, now_ms))
-        .collect();
-    let pool = if available.is_empty() {
-        (0..origins.len())
-            .filter(|index| !excluded.contains(index))
-            .collect()
-    } else {
-        available
-    };
+    let pool = candidates;
     let total: usize = pool
         .iter()
         .map(|index| origins[*index].weight as usize)

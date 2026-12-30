@@ -337,7 +337,10 @@ impl Workload for Arc<Runtime> {
         match outcome {
             Ok(prefetches) => {
                 result.state = pb::ResultState::Verified as i32;
-                result.evidence_sha256 = i.desired.unwrap().content_sha256;
+                result.evidence_sha256 = i
+                    .desired
+                    .map(|d| d.content_sha256)
+                    .unwrap_or_default();
                 result.prefetches = prefetches;
             }
             Err(code) => {
@@ -395,24 +398,29 @@ impl Workload for Arc<Runtime> {
         r: Request<local::DrainRequest>,
     ) -> Result<Response<local::DrainState>, Status> {
         let r = local_request(r)?;
-        let _lock = self
-            .last
-            .lock()
-            .map_err(|_| Status::internal("state unavailable"))?;
-        if r.operation_id.len() != 16
-            || !self
-                .current
-                .load()
-                .as_ref()
-                .is_some_and(|s| s.version.target == r.target)
-        {
-            return Err(Status::invalid_argument("unknown target"));
-        }
-        self.draining.store(true, Ordering::Release);
-        Ok(Response::new(local::DrainState {
-            accepting: false,
-            remaining_connections: self.inflight.load(Ordering::Relaxed),
-            usage_flushed: false,
-        }))
+        let state = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _lock = state
+                .last
+                .lock()
+                .map_err(|_| Status::internal("state unavailable"))?;
+            if r.operation_id.len() != 16
+                || !state
+                    .current
+                    .load()
+                    .as_ref()
+                    .is_some_and(|s| s.version.target == r.target)
+            {
+                return Err(Status::invalid_argument("unknown target"));
+            }
+            state.draining.store(true, Ordering::Release);
+            Ok(Response::new(local::DrainState {
+                accepting: false,
+                remaining_connections: state.inflight.load(Ordering::Relaxed),
+                usage_flushed: false,
+            }))
+        })
+        .await
+        .map_err(|_| Status::internal("drain failed"))?
     }
 }

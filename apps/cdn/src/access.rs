@@ -88,6 +88,7 @@ struct State {
 pub struct AccessLogger {
     dir: PathBuf,
     state: Mutex<State>,
+    notify: tokio::sync::Notify,
 }
 
 pub struct AccessLoggerService {
@@ -103,16 +104,23 @@ impl AccessLogger {
 
         let mut next_sequence = load_sequences(&dir)?;
         let pending = pending_paths(&dir)?;
-        let spool_batches = pending.len();
+        let mut spool_batches = 0usize;
         let mut seen = HashSet::new();
         let mut recovered = false;
         for path in pending {
-            let batch = read_batch(&path)?;
-            let key = batch_sequence_key(&batch)?;
-            ensure!(
-                seen.insert((key, batch.sequence)),
-                "duplicate access log sequence"
-            );
+            let Ok(batch) = read_batch(&path) else {
+                quarantine_corrupt_path(&dir, &path);
+                continue;
+            };
+            let Ok(key) = batch_sequence_key(&batch) else {
+                quarantine_corrupt_path(&dir, &path);
+                continue;
+            };
+            if !seen.insert((key, batch.sequence)) {
+                quarantine_corrupt_path(&dir, &path);
+                continue;
+            }
+            spool_batches += 1;
             let slot = next_sequence.entry(key).or_insert(0);
             if batch.sequence > *slot {
                 *slot = batch.sequence;
@@ -130,6 +138,7 @@ impl AccessLogger {
         );
         Ok(Arc::new(Self {
             dir,
+            notify: tokio::sync::Notify::new(),
             state: Mutex::new(State {
                 pending: BTreeMap::new(),
                 pending_lines: 0,
@@ -190,8 +199,8 @@ impl AccessLogger {
             state.pending_lines += 1;
             state.pending_lines >= FLUSH_LINES
         };
-        if flush_due && let Err(error) = self.flush() {
-            eprintln!("CDN access log flush deferred: {error}");
+        if flush_due {
+            self.notify.notify_one();
         }
     }
 
@@ -222,6 +231,20 @@ impl AccessLogger {
                     break;
                 }
                 let key = context.sequence_key();
+                if !state.next_sequence.contains_key(&key) && state.next_sequence.len() >= MAX_CONTEXTS {
+                    let active_keys: HashSet<[u8; 32]> =
+                        state.pending.keys().map(|c| c.sequence_key()).collect();
+                    let evict_keys: Vec<[u8; 32]> = state
+                        .next_sequence
+                        .keys()
+                        .copied()
+                        .filter(|k| !active_keys.contains(k))
+                        .take(state.next_sequence.len() - MAX_CONTEXTS + 1)
+                        .collect();
+                    for k in evict_keys {
+                        state.next_sequence.remove(&k);
+                    }
+                }
                 let sequence = state
                     .next_sequence
                     .get(&key)
@@ -339,13 +362,18 @@ impl BackgroundService for AccessLoggerService {
             tokio::select! {
                 _ = stop.changed() => break,
                 _ = ticker.tick() => {}
+                _ = self.logger.notify.notified() => {}
             }
-            if let Err(error) = self.logger.flush() {
-                eprintln!("CDN access log batch failed: {error}");
+            let logger = self.logger.clone();
+            match tokio::task::spawn_blocking(move || logger.flush()).await {
+                Ok(Err(error)) => eprintln!("CDN access log batch failed: {error}"),
+                Err(error) => eprintln!("CDN access log flush join failed: {error}"),
+                Ok(Ok(_)) => {}
             }
             self.logger.upload_pending().await;
         }
-        if let Err(error) = self.logger.flush() {
+        let logger = self.logger.clone();
+        if let Ok(Err(error)) = tokio::task::spawn_blocking(move || logger.flush()).await {
             eprintln!("CDN access log final batch failed: {error}");
         }
         self.logger.upload_pending().await;
@@ -471,17 +499,53 @@ fn file_name(id: &[u8]) -> String {
     format!("{}.batch", hex::encode(id))
 }
 
+fn quarantine_corrupt_path(dir: &Path, source: &Path) {
+    let quarantine_dir = dir.join("quarantine");
+    if prepare_private_directory(&quarantine_dir).is_err() {
+        return;
+    }
+    cap_quarantine(&quarantine_dir, 255);
+    if let Some(name) = source.file_name() {
+        let _ = fs::rename(source, quarantine_dir.join(name));
+    }
+}
+
+fn cap_quarantine(quarantine_dir: &Path, keep: usize) {
+    let Ok(entries) = fs::read_dir(quarantine_dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            meta.is_file()
+                .then(|| (meta.modified().unwrap_or(std::time::UNIX_EPOCH), e.path()))
+        })
+        .collect();
+    if files.len() <= keep {
+        return;
+    }
+    files.sort_by_key(|(t, _)| *t);
+    for (_, path) in files.iter().take(files.len() - keep) {
+        let _ = fs::remove_file(path);
+    }
+}
+
 fn quarantine_batch(dir: &Path, batch: &pb::CdnAccessBatch) -> bool {
     let source = batch_path(dir, &batch.batch_id);
-    let target = dir.join("quarantine").join(file_name(&batch.batch_id));
-    if let Err(error) = fs::create_dir_all(target.parent().unwrap()) {
-        eprintln!("CDN access log quarantine failed: {error}");
-        false
-    } else if let Err(error) = fs::rename(source, target) {
+    let quarantine_dir = dir.join("quarantine");
+    let target = quarantine_dir.join(file_name(&batch.batch_id));
+    if let Err(error) = prepare_private_directory(&quarantine_dir) {
         eprintln!("CDN access log quarantine failed: {error}");
         false
     } else {
-        true
+        cap_quarantine(&quarantine_dir, 255);
+        if let Err(error) = fs::rename(source, target) {
+            eprintln!("CDN access log quarantine failed: {error}");
+            false
+        } else {
+            true
+        }
     }
 }
 
@@ -500,6 +564,7 @@ fn load_sequences(dir: &Path) -> Result<HashMap<[u8; 32], u64>> {
     ensure!(
         metadata.is_file()
             && metadata.permissions().mode() & 0o777 == 0o600
+            && metadata.uid() == rustix::process::geteuid().as_raw()
             && metadata.len() >= 42
             && metadata.len() <= (10 + MAX_CONTEXTS * 40 + 32) as u64,
         "unsafe access log sequence state"
@@ -710,7 +775,6 @@ mod tests {
         for index in 0..520 {
             logger.record(context(7), observation(&format!("/asset/{index}"), index));
         }
-        assert_eq!(pending_batches(&logger.dir).unwrap().len(), 1);
         logger.flush().unwrap();
         let batches = pending_batches(&logger.dir).unwrap();
         assert_eq!(batches.len(), 2);
