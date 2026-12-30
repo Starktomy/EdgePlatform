@@ -15,7 +15,6 @@ ROOT = Path(__file__).resolve().parent
 STATE = ROOT / "state"
 ASSETS = ROOT if (ROOT / "keys.sh").is_file() else ROOT.parent.parent
 API = 10001
-DOMAIN_KEYS = ("EDGE_PORTAL_DOMAIN", "EDGE_CONSOLE_DOMAIN", "EDGE_CONTROL_DOMAIN")
 DB_KEYS = ("EDGE_DB_MODE", "EDGE_DB_HOST", "EDGE_DB_PORT", "EDGE_DB_NETWORK",
            "EDGE_DB_NAME", "EDGE_DB_USER", "EDGE_DB_MIGRATOR_USER", "EDGE_DB_CLIENT_IP")
 
@@ -34,7 +33,7 @@ def save(path, value):
 
 def environment():
     # Read only literal deployment values. Never source a shell file as root.
-    keys = DOMAIN_KEYS + DB_KEYS
+    keys = DB_KEYS
     values = {}
     env = ROOT / ".env"
     if env.is_symlink() or (env.exists() and not env.is_file()):
@@ -53,21 +52,6 @@ def environment():
             values[key] = value
     values.update({key: os.environ[key] for key in keys if key in os.environ})
     return values
-
-
-def domains(values):
-    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-    names = []
-    for key in DOMAIN_KEYS:
-        name = values.get(key, "").strip().lower()
-        if not name:
-            raise SystemExit(f"请在环境变量或同目录 .env 中设置 {key}。")
-        if len(name) > 253 or not re.fullmatch(label + r"(?:\." + label + r")+", name) or re.fullmatch(r"[0-9.]+", name):
-            raise SystemExit(f"{key} 必须为完整域名，不带协议、端口或路径。")
-        names.append(name)
-    if len(set(names)) != len(names):
-        raise SystemExit("客户站、管理站和节点控制必须使用三个不同的域名。")
-    return names
 
 
 def database_network(values):
@@ -178,19 +162,6 @@ def database_files(values, state, api, migr, network, source):
     return db
 
 
-def node_script(state, control):
-    script = (ASSETS / "install-node-alpine.sh").read_text()
-    defaults = {"DEFAULT_CA": (state / "api/cluster/machine-ca.pem").read_text(),
-                "DEFAULT_ENDPOINTS": control + ":7443"}
-    for key, value in defaults.items():
-        line = key + ' = ""'
-        if script.count(line) != 1 or "PRIVATE KEY" in value:
-            raise SystemExit("Invalid node installer template or public CA")
-        script = script.replace(line, key + " = " + json.dumps(value))
-    save(state / "install-node-alpine.sh", script)
-    (state / "install-node-alpine.sh").chmod(0o700)
-
-
 def prepare():
     if os.geteuid() != 0:
         raise SystemExit("请用 root 运行。")
@@ -200,7 +171,6 @@ def prepare():
     if STATE.exists() or STATE.is_symlink():
         raise SystemExit("state 已存在，已停止以保护已有数据和密钥。")
     values = environment()
-    _, _, control = domains(values)
     network, gateway, source = database_network(values)
     os.umask(0o077)
     config = json.loads((ASSETS / "edge-api.single.json").read_text())
@@ -211,10 +181,9 @@ def prepare():
         for d in (api, migr):
             d.mkdir(parents=True)
         run("bash", ASSETS / "keys.sh", "init", api / "cluster")
-        run("bash", ASSETS / "keys.sh", "issue", api / "cluster", control, api / "control")
-        node_script(state, control)
-        # The private listeners are HTTP only. Compose supplies the public
-        # names at runtime and the operator manages the reverse proxy.
+        # Persist the writer binding independently of DNS and rotating keys.
+        config["cluster_id"] = secrets.token_hex(32)
+        save(api / "install-node-alpine.sh", (ASSETS / "install-node-alpine.sh").read_text())
         for role in ("portal", "console"):
             config[role].pop("origin", None)
             config[role].pop("cert_file", None)
@@ -222,7 +191,9 @@ def prepare():
             config[role].update(tls=False,
                                  listen="0.0.0.0:" + ("8080" if role == "portal" else "8081"),
                                  trusted_proxy_ips=["127.0.0.1", gateway])
-        config["control"].pop("endpoints", None)
+        for key in ("endpoints", "cert_file", "key_file"):
+            config["control"].pop(key, None)
+        config["control"].update(managed=True, alpine_installer="/etc/edge-api/install-node-alpine.sh")
         config.pop("smtp", None)
         config["database"] = database_files(values, state, api, migr, network, source)
         save(api / "server.json", config)
@@ -244,7 +215,7 @@ def prepare():
         print("请先在目标 MariaDB 执行 state/create-db.sql，或使用 bash init-db.sh 容器名。")
     print("编排文件", "docker-compose.yml" if network else "docker-compose.socket.yml")
     print("客户站 http://127.0.0.1:18443  管理站 http://127.0.0.1:19443")
-    print(f"节点控制 {control}:7443（mTLS gRPC）")
+    print("超级管理员登录后，在平台设置中填写节点控制域名，下载 Alpine 安装脚本。")
     print("创建超级管理员后，在管理站首次配置邮件。安装目录无需保存 SMTP 密码。")
     print("请妥善备份 state 的配置和密钥，数据库需另做一致性备份。")
 

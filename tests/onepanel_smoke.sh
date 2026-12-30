@@ -25,7 +25,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 unset EDGE_DB_HOST EDGE_DB_PORT EDGE_DB_NETWORK EDGE_DB_NAME EDGE_DB_MODE EDGE_DB_USER EDGE_DB_MIGRATOR_USER
-unset EDGE_DB_CLIENT_IP EDGE_PORTAL_DOMAIN EDGE_CONSOLE_DOMAIN EDGE_CONTROL_DOMAIN EDGE_API_IMAGE
+unset EDGE_DB_CLIENT_IP EDGE_API_IMAGE
 mkdir "$work/tls" "$work/socket-dir"
 cd "$work/tls"
 openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -days 1 \
@@ -73,7 +73,6 @@ for mode in tcp socket; do
       -e 's/127.0.0.1:1[89]443:/127.0.0.1::/' -e 's/restart: unless-stopped/restart: "no"/' \
       "$root/deploy/docker/1panel/$source_file" > compose.yaml
   export COMPOSE_PROJECT_NAME="$project-$mode"
-  if EDGE_CONTROL_DOMAIN=portal.example.net python3 prepare.py </dev/null 2>/dev/null; then exit 1; fi
   if [[ $mode == tcp ]]; then
     for endpoint in EDGE_DB_HOST=127.0.0.1 EDGE_DB_HOST=mariadb:3306 EDGE_DB_PORT=65536; do
       if env "$endpoint" python3 prepare.py </dev/null 2>/dev/null; then exit 1; fi
@@ -83,7 +82,17 @@ for mode in tcp socket; do
   python3 prepare.py </dev/null
   [[ ! -e state/portal.conf && ! -e state/console.conf && ! -e state/api/smtp-password ]]
   if grep -Eq '"(smtp|origin|endpoints)"' state/api/server.json; then exit 1; fi
-  openssl verify -CAfile state/api/cluster/machine-ca.pem -verify_hostname control.example.net state/api/control/server.pem
+  [[ ! -e state/api/control && ! -e state/install-node-alpine.sh ]]
+  python3 - <<'PYTHON'
+import json
+from pathlib import Path
+cfg = json.loads(Path("state/api/server.json").read_text())
+assert len(bytes.fromhex(cfg['cluster_id'])) == 32
+assert cfg['control']['managed'] and cfg['control']['listen'] == '0.0.0.0:7443'
+for key in ('portal','console','control'):
+    assert not {'cert_file','key_file','origin','endpoints'}.intersection(cfg[key])
+assert 'DEFAULT_ENDPOINTS = ""' in Path('state/api/install-node-alpine.sh').read_text()
+PYTHON
   if [[ $mode == tcp ]]; then
     [[ ! -e db-socket ]]
     if grep -Eq 'mysqld|db-socket' compose.yaml state/api/server.json state/migrations/migrate.json; then exit 1; fi
@@ -102,6 +111,8 @@ for mode in tcp socket; do
     probe=(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' -H "Host: $role.example.net" "http://$addr/readyz")
     [[ $("${probe[@]}" -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-For: 192.0.2.31') == 200 ]]
     [[ $("${probe[@]}") == 421 ]]
+    [[ $(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' -H "Host: renamed.$role.example.net" \
+      -H 'X-Forwarded-Proto: https' "http://$addr/readyz") == 200 ]]
   done
   if [[ $mode == tcp ]]; then
     if docker compose exec -T -e "EDGE_DB_HOST=$project-mariadb" edge-api edge-api check-config --join --config /etc/edge-api/server.json > "$work/mismatch" 2>&1; then
