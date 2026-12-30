@@ -3,7 +3,9 @@ services:
     image: ${EDGE_API_IMAGE:-edgeplatform-api:local}
     pull_policy: never
     restart: "no"
-    network_mode: none
+    environment: &db-environment
+      EDGE_DB_HOST: "${EDGE_DB_HOST:?Set EDGE_DB_HOST in .env}"
+      EDGE_DB_PORT: "${EDGE_DB_PORT:-3306}"
     command: ["migrate", "--config", "/etc/edge-migrations/migrate.json", "--schema", "/opt/edge-api/current/schema.sql"]
     healthcheck:
       disable: true
@@ -18,18 +20,13 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      - type: bind
-        source: /opt/edgeplatform/db-socket
-        target: /run/mysqld
-        read_only: true
-        bind:
-          create_host_path: false
 
   edge-api:
     image: ${EDGE_API_IMAGE:-edgeplatform-api:local}
     pull_policy: never
     container_name: edgeplatform-api
     environment:
+      <<: *db-environment
       EDGE_PORTAL_DOMAIN: "${EDGE_PORTAL_DOMAIN:?Set EDGE_PORTAL_DOMAIN in .env}"
       EDGE_CONSOLE_DOMAIN: "${EDGE_CONSOLE_DOMAIN:?Set EDGE_CONSOLE_DOMAIN in .env}"
       EDGE_CONTROL_DOMAIN: "${EDGE_CONTROL_DOMAIN:?Set EDGE_CONTROL_DOMAIN in .env}"
@@ -55,16 +52,8 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      - type: bind
-        source: /opt/edgeplatform/db-socket
-        target: /run/mysqld
-        read_only: true
-        bind:
-          create_host_path: false
 
 networks:
   default:
-    ipam:
-      config:
-        - subnet: 172.29.243.0/28
-          gateway: 172.29.243.1
+    external: true
+    name: "${EDGE_DB_NETWORK:-1panel-network}"
