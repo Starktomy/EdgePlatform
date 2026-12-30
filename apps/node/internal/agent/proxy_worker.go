@@ -136,23 +136,39 @@ func writeManagedPair(dir *os.File, m certificatePackage) error {
 	absent := func(name string) bool {
 		return errors.Is(unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW), unix.ENOENT)
 	}
-	// A pre-provisioned pair stays operator owned, even if the same leaf
-	// is subsequently delivered by the controller.
-	owned := (absent(fp+".crt") && absent(fp+".key")) || matchesOwner(dir, fp)
-	if !owned && !absent(fp+".crt") && !absent(fp+".key") {
+	noCert, noKey := absent(fp+".crt"), absent(fp+".key")
+	owner := certOwner(m.ChainPEM, m.PrivatePEM)
+	if noCert != noKey {
+		// An interrupted install may be completed only if the surviving
+		// file and the durable marker both match this exact delivery.
+		marker, _ := filterFileAt(dir, certOwnerPrefix+fp, 2*sha256.Size)
+		if !bytes.Equal(marker, owner) {
+			return errWorkerPath
+		}
+		if noCert {
+			key, _ := filterFileAt(dir, fp+".key", 64<<10)
+			if !bytes.Equal(key, m.PrivatePEM) {
+				return errWorkerPath
+			}
+			return atomicWrite(dir, fp+".crt", m.ChainPEM)
+		}
+		chain, _ := filterFileAt(dir, fp+".crt", 256<<10)
+		if !bytes.Equal(chain, m.ChainPEM) {
+			return errWorkerPath
+		}
+		return atomicWrite(dir, fp+".key", m.PrivatePEM)
+	}
+	if !noCert && !matchesOwner(dir, fp) {
 		// The worker validates the local pair against the pinned fingerprint.
 		return nil
+	}
+	if err := atomicWrite(dir, certOwnerPrefix+fp, owner); err != nil {
+		return err
 	}
 	if err := atomicWrite(dir, fp+".crt", m.ChainPEM); err != nil {
 		return err
 	}
-	if err := atomicWrite(dir, fp+".key", m.PrivatePEM); err != nil {
-		return err
-	}
-	if owned {
-		return atomicWrite(dir, certOwnerPrefix+fp, certOwner(m.ChainPEM, m.PrivatePEM))
-	}
-	return nil
+	return atomicWrite(dir, fp+".key", m.PrivatePEM)
 }
 
 // Only a verified, durable worker checkpoint supersedes the previous files.

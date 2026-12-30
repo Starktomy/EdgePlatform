@@ -92,6 +92,44 @@ func TestInstallCDNCertificateMaterial(t *testing.T) {
 	}
 }
 
+func TestManagedCertificateRecoveryPreservesPartialLocalFiles(t *testing.T) {
+	for _, ext := range []string{".crt", ".key"} {
+		t.Run(ext, func(t *testing.T) {
+			dir, err := os.Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dir.Close()
+			fp := hex.EncodeToString(random(32))
+			pair := certificatePackage{Fingerprint: fp, ChainPEM: []byte("cert"), PrivatePEM: []byte("key")}
+			if err := atomicWrite(dir, fp+ext, []byte("operator")); err != nil {
+				t.Fatal(err)
+			}
+			checkLocal := func() {
+				t.Helper()
+				if writeManagedPair(dir, pair) == nil {
+					t.Fatal("accepted incomplete operator-owned material")
+				}
+				if b, _ := filterFileAt(dir, fp+ext, 100); string(b) != "operator" {
+					t.Fatal("overwrote local file")
+				}
+			}
+			checkLocal()
+			if err := atomicWrite(dir, certOwnerPrefix+fp, certOwner(pair.ChainPEM, pair.PrivatePEM)); err != nil {
+				t.Fatal(err)
+			}
+			checkLocal()
+			material := map[string][]byte{".crt": pair.ChainPEM, ".key": pair.PrivatePEM}
+			if err := atomicWrite(dir, fp+ext, material[ext]); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeManagedPair(dir, pair); err != nil || !matchesOwner(dir, fp) {
+				t.Fatalf("partial managed delivery did not recover: %v", err)
+			}
+		})
+	}
+}
+
 func TestWorkerPrunesOnlyAfterCommit(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "worker")
 	old, next := sha256.Sum256([]byte("previous")), sha256.Sum256([]byte("candidate"))
