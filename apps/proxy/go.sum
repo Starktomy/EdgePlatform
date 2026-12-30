@@ -1,7 +1,7 @@
 code.pfad.fr/check v1.1.0 h1:GWvjdzhSEgHvEHe2uJujDcpmZoySKuHQNrZMfzfO0bE=
 code.pfad.fr/check v1.1.0/go.mod h1:NiUH13DtYsb7xp5wll0U4SXx7KhXQVCtRgdC96IPfoM=
-github.com/Starktomy/sing-box v1.14.12-0.20261228112128-81c8d3aecb25 h1:lXokij40jyD2qfBNuIeEVAh9NakhRg/yxvIxi7HFcWU=
-github.com/Starktomy/sing-box v1.14.12-0.20261228112128-81c8d3aecb25/go.mod h1:OnnweD1etVTn0c1Av4oJx89xq2jeygCqnudyGHP38EA=
+github.com/Starktomy/sing-box v1.14.12-0.20261230014715-11a24c25ca77 h1:huD8EcUBMBStQ1h+3Dam/TnygvgGQ03b5fLULxo0QBg=
+github.com/Starktomy/sing-box v1.14.12-0.20261230014715-11a24c25ca77/go.mod h1:OnnweD1etVTn0c1Av4oJx89xq2jeygCqnudyGHP38EA=
 github.com/ajg/form v1.5.1 h1:t9c7v8JUKu/XxOGBU0yjNpaMloxGEJhUkqFRq0ibGeU=
 github.com/ajg/form v1.5.1/go.mod h1:uL1WgH+h2mgNtvBq0339dVnzXdBETtL2LeUXaIv25UY=
 github.com/andybalholm/brotli v1.3.0 h1:IdkhjSe/+34U+fP7FSR2Q6Poj1hnHUa2GoWmzXJd6qY=

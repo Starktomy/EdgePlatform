@@ -9,6 +9,7 @@ require (
 	github.com/sagernet/sing-tun v0.9.7-0.20261215065133-72d5a0b1f096
 	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
+	golang.org/x/sys v0.51.0
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 )
@@ -111,7 +112,6 @@ require (
 	golang.org/x/exp v0.0.0-20260410095643-746e56fc9e2f // indirect
 	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 	golang.org/x/tools v0.53.0 // indirect
@@ -121,4 +121,4 @@ require (
 
 replace edge.local/platform/contracts => ../../contracts
 
-replace github.com/sagernet/sing-box => github.com/Starktomy/sing-box v1.14.12-0.20261228112128-81c8d3aecb25
+replace github.com/sagernet/sing-box => github.com/Starktomy/sing-box v1.14.12-0.20261230014715-11a24c25ca77
