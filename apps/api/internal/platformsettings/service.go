@@ -100,20 +100,20 @@ func (s *Service) InitializeFromFile(ctx context.Context, config challengemail.C
 		return err
 	}
 	value := persistedSMTP{Address: config.Address, From: config.From, Username: config.Username, Password: password}
-	sealed, err := s.seal(value)
+	sealed, err := s.seal(smtpKey, value)
 	if err != nil {
 		return err
 	}
 	if len(actor) != 16 {
 		actor = make([]byte, 16)
 	}
-	if err = s.insert(ctx, actor, sealed); err != nil && !errors.Is(err, ErrRevision) {
+	if err = s.insert(ctx, smtpKey, actor, sealed); err != nil && !errors.Is(err, ErrRevision) {
 		return err
 	}
 	return s.Reload(ctx)
 }
 
-func (s *Service) insert(ctx context.Context, actor, sealed []byte) error {
+func (s *Service) insert(ctx context.Context, name string, actor, sealed []byte) error {
 	id, err := randomID()
 	if err != nil {
 		return err
@@ -125,13 +125,13 @@ func (s *Service) insert(ctx context.Context, actor, sealed []byte) error {
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `INSERT INTO platform_settings
  (id,setting_key,revision,ciphertext,updated_by,updated_at)
- VALUES(?,?,1,?,?,UTC_TIMESTAMP(6))`, id, smtpKey, sealed, actor)
+ VALUES(?,?,1,?,?,UTC_TIMESTAMP(6))`, id, name, sealed, actor)
 	var duplicate *mysql.MySQLError
 	if errors.As(err, &duplicate) && duplicate.Number == 1062 {
 		return ErrRevision
 	}
 	if err != nil {
-		return fmt.Errorf("initialize SMTP platform setting: %w", err)
+		return fmt.Errorf("initialize platform setting: %w", err)
 	}
 	return tx.Commit()
 }
@@ -173,7 +173,7 @@ func (s *Service) SetSMTP(ctx context.Context, actor []byte, recipient string, e
 		return SMTPView{}, ErrInvalid
 	}
 	input.Password = password
-	sealed, err := s.seal(input)
+	sealed, err := s.seal(smtpKey, input)
 	if err != nil {
 		return SMTPView{}, err
 	}
@@ -181,9 +181,9 @@ func (s *Service) SetSMTP(ctx context.Context, actor []byte, recipient string, e
 		return SMTPView{}, ErrDelivery
 	}
 	if expected == 0 {
-		err = s.insert(ctx, actor, sealed)
+		err = s.insert(ctx, smtpKey, actor, sealed)
 	} else {
-		err = s.update(ctx, actor, expected, sealed)
+		err = s.update(ctx, smtpKey, actor, expected, sealed)
 	}
 	if err != nil {
 		return SMTPView{}, err
@@ -194,7 +194,7 @@ func (s *Service) SetSMTP(ctx context.Context, actor []byte, recipient string, e
 	return s.SMTP(ctx)
 }
 
-func (s *Service) update(ctx context.Context, actor []byte, expected uint64, sealed []byte) error {
+func (s *Service) update(ctx context.Context, name string, actor []byte, expected uint64, sealed []byte) error {
 	next := expected + 1
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -203,9 +203,9 @@ func (s *Service) update(ctx context.Context, actor []byte, expected uint64, sea
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `UPDATE platform_settings
  SET revision=?,ciphertext=?,updated_by=?,updated_at=UTC_TIMESTAMP(6)
- WHERE setting_key=? AND revision=?`, next, sealed, actor, smtpKey, expected)
+ WHERE setting_key=? AND revision=?`, next, sealed, actor, name, expected)
 	if err != nil {
-		return fmt.Errorf("update SMTP platform setting: %w", err)
+		return fmt.Errorf("update platform setting: %w", err)
 	}
 	if affected, err := result.RowsAffected(); err != nil || affected != 1 {
 		return ErrRevision
@@ -234,30 +234,35 @@ func (s *Service) beginWrite(ctx context.Context) (*sql.Tx, error) {
 	return tx, nil
 }
 
-// RotateSMTP is called under the key ledger lock in the activation transaction.
-// Changing the wrapping key preserves the operator, timestamp and revision.
-func RotateSMTP(ctx context.Context, tx *sql.Tx, current, next []byte) error {
+// RotateSettings runs under the key ledger lock in the activation transaction.
+// Preserve the operator, timestamp and revision of every managed setting.
+func RotateSettings(ctx context.Context, tx *sql.Tx, current, next []byte) error {
 	if len(current) < 32 || len(next) < 32 {
 		return errors.New("invalid control key")
 	}
-	var ciphertext []byte
-	err := tx.QueryRowContext(ctx, `SELECT ciphertext FROM platform_settings WHERE setting_key=? FOR UPDATE`, smtpKey).Scan(&ciphertext)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+	for _, name := range []string{smtpKey, controlDomainKey} {
+		var ciphertext []byte
+		err := tx.QueryRowContext(ctx, `SELECT ciphertext FROM platform_settings WHERE setting_key=? FOR UPDATE`, name).Scan(&ciphertext)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		var value json.RawMessage
+		if err = (&Service{key: current}).open(name, ciphertext, &value); err != nil {
+			return err
+		}
+		sealed, err := (&Service{key: next}).seal(name, value)
+		clear(value)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE platform_settings SET ciphertext=? WHERE setting_key=?`, sealed, name); err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return err
-	}
-	var value persistedSMTP
-	if err = (&Service{key: current}).open(ciphertext, &value); err != nil {
-		return err
-	}
-	sealed, err := (&Service{key: next}).seal(value)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE platform_settings SET ciphertext=? WHERE setting_key=?`, sealed, smtpKey)
-	return err
+	return nil
 }
 
 func (s *Service) load(ctx context.Context) (loadedSMTP, error) {
@@ -273,7 +278,7 @@ func (s *Service) load(ctx context.Context) (loadedSMTP, error) {
 		return loadedSMTP{}, fmt.Errorf("read SMTP platform setting: %w", err)
 	}
 	var value persistedSMTP
-	if err = s.open(ciphertext, &value); err != nil {
+	if err = s.open(smtpKey, ciphertext, &value); err != nil {
 		return loadedSMTP{}, err
 	}
 	config := challengemail.Config{Address: value.Address, From: value.From, Username: value.Username}
@@ -290,12 +295,12 @@ func (s *Service) applyLoaded(value loadedSMTP) error {
 	return s.apply(value.Config, value.Password)
 }
 
-func (s *Service) seal(value persistedSMTP) ([]byte, error) {
+func (s *Service) seal(name string, value any) ([]byte, error) {
 	plain, err := json.Marshal(value)
 	if err != nil || len(plain) > 4096 {
 		return nil, ErrInvalid
 	}
-	key := s.derivedKey()
+	key := s.derivedKey(name)
 	aead, err := chacha20poly1305.NewX(key[:])
 	if err != nil {
 		return nil, err
@@ -304,7 +309,7 @@ func (s *Service) seal(value persistedSMTP) ([]byte, error) {
 	if _, err = rand.Read(nonce); err != nil {
 		return nil, err
 	}
-	sealed := aead.Seal(nil, nonce, plain, []byte(smtpKey))
+	sealed := aead.Seal(nil, nonce, plain, []byte(name))
 	out := make([]byte, 1+len(nonce)+len(sealed))
 	out[0] = 1
 	copy(out[1:], nonce)
@@ -313,29 +318,29 @@ func (s *Service) seal(value persistedSMTP) ([]byte, error) {
 	return out, nil
 }
 
-func (s *Service) open(sealed []byte, out *persistedSMTP) error {
+func (s *Service) open(name string, sealed []byte, out any) error {
 	if len(sealed) < 1+chacha20poly1305.NonceSizeX+chacha20poly1305.Overhead || sealed[0] != 1 {
-		return errors.New("invalid encrypted SMTP platform setting")
+		return errors.New("invalid encrypted platform setting")
 	}
-	key := s.derivedKey()
+	key := s.derivedKey(name)
 	aead, err := chacha20poly1305.NewX(key[:])
 	if err != nil {
 		return err
 	}
-	plain, err := aead.Open(nil, sealed[1:1+chacha20poly1305.NonceSizeX], sealed[1+chacha20poly1305.NonceSizeX:], []byte(smtpKey))
+	plain, err := aead.Open(nil, sealed[1:1+chacha20poly1305.NonceSizeX], sealed[1+chacha20poly1305.NonceSizeX:], []byte(name))
 	if err != nil {
-		return errors.New("cannot decrypt SMTP platform setting")
+		return errors.New("cannot decrypt platform setting")
 	}
 	defer clear(plain)
 	if strictjson.Decode(plain, out) != nil {
-		return errors.New("invalid SMTP platform setting payload")
+		return errors.New("invalid platform setting payload")
 	}
 	return nil
 }
 
-func (s *Service) derivedKey() [32]byte {
+func (s *Service) derivedKey(name string) [32]byte {
 	hash := sha256.New()
-	hash.Write([]byte("edge-platform/settings/smtp/v1\x00"))
+	hash.Write([]byte("edge-platform/settings/" + name + "/v1\x00"))
 	hash.Write(s.key)
 	var key [32]byte
 	copy(key[:], hash.Sum(nil))

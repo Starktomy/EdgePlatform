@@ -225,6 +225,13 @@ func TestKeyRotationLifecycle(t *testing.T) {
 	if _, err = settings.SetSMTP(ctx, replicaIDs[0], "operator@example.test", 0, input); !errors.Is(err, platformsettings.ErrRevision) {
 		t.Fatal("overwrote SMTP settings from bootstrap")
 	}
+	controlDomain := platformsettings.ControlDomain{Domain: "node.example.test", Revision: 1}
+	if err = settings.SaveControlDomain(ctx, replicaIDs[0], controlDomain); err != nil {
+		t.Fatal(err)
+	}
+	if err = settings.SaveControlDomain(ctx, replicaIDs[1], controlDomain); !errors.Is(err, platformsettings.ErrRevision) {
+		t.Fatal("overwrote initial control domain")
+	}
 	controlNext, controlNextText := testSecret(t)
 	writeTestFile(t, files.control+".next", controlNextText, 0400)
 	if err := runKeyOperation(ctx, db, cfg, keyCommandOptions{operation: "stage", purpose: purposeControl}); err != nil {
@@ -243,6 +250,13 @@ func TestKeyRotationLifecycle(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got, err := rotated.ControlDomain(ctx); err != nil || got != controlDomain {
+		t.Fatal("control domain lost during key rotation", err)
+	}
+	controlDomain.Revision++
+	if err = settings.SaveControlDomain(ctx, replicaIDs[1], controlDomain); err == nil {
+		t.Fatal("retired key updated the control domain")
 	}
 	if after, err := rotated.SMTP(ctx); err != nil || after != before {
 		t.Fatalf("control rotation changed SMTP metadata: %v", err)

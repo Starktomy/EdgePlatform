@@ -370,8 +370,8 @@ func commitKeyVersion(ctx context.Context, conn *sql.Conn, files keyFiles, state
 		if secretDigest(next) != staged.Digest || current.ControlDigest != state.active[purposeControl].Digest {
 			return errors.New("control key material changed during rotation")
 		}
-		if err = platformsettings.RotateSMTP(ctx, tx, current.Control, next); err != nil {
-			return fmt.Errorf("rotate SMTP settings: %w", err)
+		if err = platformsettings.RotateSettings(ctx, tx, current.Control, next); err != nil {
+			return fmt.Errorf("rotate platform settings: %w", err)
 		}
 	}
 	active := state.active[options.purpose]
