@@ -52,11 +52,18 @@ func TestOpenRCLogOrigins(t *testing.T) {
 			t.Fatal("accepted untrusted record", raw)
 		}
 	}
-	if !rootSender(unix.UnixCredentials(&unix.Ucred{Pid: 2})) ||
-		rootSender(unix.UnixCredentials(&unix.Ucred{Pid: 2, Uid: 22})) ||
-		!rootSender(append(unix.UnixCredentials(&unix.Ucred{Pid: 2, Uid: 22}),
-			unix.UnixCredentials(&unix.Ucred{Pid: 3})...)) || rootSender(nil) {
-		t.Fatal("relay sender credentials")
+	root := unix.UnixCredentials(&unix.Ucred{Pid: 2})
+	user := unix.UnixCredentials(&unix.Ucred{Pid: 3, Uid: 22})
+	if !rootSender(root) {
+		t.Fatal("rejected the local root relay")
+	}
+	for _, invalid := range [][]byte{
+		nil, user, unix.UnixCredentials(&unix.Ucred{}), root[:len(root)-1],
+		unix.UnixRights(0), append(user, root...), append(root, user...), append(root, root...),
+	} {
+		if rootSender(invalid) {
+			t.Fatal("accepted untrusted or ambiguous sender credentials")
+		}
 	}
 }
 
