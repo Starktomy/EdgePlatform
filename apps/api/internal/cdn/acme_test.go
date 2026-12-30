@@ -86,7 +86,7 @@ func installTestMachineCertificate(t *testing.T, f *fixture, machine string) ed2
 		t.Fatal(err)
 	}
 	f.exec(`INSERT INTO machine_credentials(cert_digest,machine_id,public_key_digest,leaf_der,request_id,request_digest,auth_epoch,expires_at)
- VALUES(?,UNHEX(?),?,?, ?, ?,1,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR)`, digest, machine, digest, der, make([]byte, 16), make([]byte, 32))
+ VALUES(?,UNHEX(?),?,?, ?, ?,1,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR)`, digest, machine, digest, der, digest[:16], make([]byte, 32))
 	return private
 }
 
@@ -98,6 +98,13 @@ func TestACMEDNS01IssuesStoresAndSealsCertificateMaterial(t *testing.T) {
 	f.svc.providers = func(string, string, dnsCredentials) (dnsProvider, error) { return provider, nil }
 	machine := f.machine("acme-machine", "enrolled", `["cdn_https_v1"]`)
 	machinePrivate := installTestMachineCertificate(t, f, machine)
+	// Rotation can issue a newer credential before the live session reconnects.
+	f.exec(`INSERT INTO machine_sessions(machine_id,session_id,epoch,owner_api,cert_digest,lease_until)
+ SELECT machine_id,RANDOM_BYTES(16),1,RANDOM_BYTES(16),cert_digest,UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE
+ FROM machine_credentials WHERE machine_id=UNHEX(?)`, machine)
+	installTestMachineCertificate(t, f, machine)
+	f.exec(`UPDATE machine_credentials k JOIN machine_sessions s ON k.machine_id=s.machine_id
+ SET k.expires_at=UTC_TIMESTAMP(6)+INTERVAL 2 HOUR WHERE k.machine_id=UNHEX(?) AND k.cert_digest<>s.cert_digest`, machine)
 	oldCertificate := f.certificate("acme-old")
 	site := f.verifiedSite("acme-site", "acme.example.test", origin(18092))
 	f.place("acme-place", site.Site.ID, machine, oldCertificate.SHA256, "0")
