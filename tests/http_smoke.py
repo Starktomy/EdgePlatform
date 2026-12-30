@@ -381,6 +381,7 @@ exercise_routing(directory, console, Browser, code)
 # published error contract without provisioning external DNS or BGP peers.
 network_paths = [
     ("GET", "/admin/bgp/approval-policy"), ("PUT", "/admin/bgp/approval-policy"),
+    ("GET", "/admin/security"), ("POST", "/admin/security"),
     ("GET", "/admin/bgp/peers"), ("GET", "/admin/bgp/routes"),
     ("GET", "/admin/bgp/topology"), ("POST", "/admin/bgp/topology/preview"), ("GET", "/admin/bgp/changes"),
     ("GET", "/admin/bgp/health"), ("GET", "/admin/bgp/authorizations"),

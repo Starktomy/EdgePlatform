@@ -278,3 +278,5 @@
 签名回调,集成,POST,/api/v1/hooks/payments/{channel},merchant.signature,本地已实现
 签名回调,集成,POST,/api/v1/hooks/telegram/{bot},bot.signature,正式设计
 订阅客户端,交付,GET,/s/{token},subscription.download,本地已实现
+员工,网络,GET,/api/v1/admin/security,staff.superadmin.security,本地已实现
+员工,网络,POST,/api/v1/admin/security,staff.superadmin.security,本地已实现

@@ -30,6 +30,7 @@ def exercise_routing(directory, console, browser, code):
     assert author.request(base + "/topology")["links"] == []
     org = secrets.token_hex(16)
     _dev_db_execute(f"INSERT INTO organizations(id,name) VALUES(UNHEX('{org}'),'routing-fixture')")
+    machines = []
     changes = []
     for index in (1, 2, 3):
         machine = secrets.token_hex(16)
@@ -49,6 +50,28 @@ def exercise_routing(directory, console, browser, code):
         peer, = change["config"]["peers"]
         assert peer["password_set"] and "password" not in peer
         changes.append(change)
+        machines.append(machine)
+
+    sec = "/admin/security"
+    author.request(sec, want=403)
+    current = admin.request(sec)
+    assert len(current["public_key"]) == 64
+    version_sec = {"If-Match": '"'+current["revision"]+'"'}
+    item = dict(operation="deny", reason="isolated integration", source="192.0.2.5/32",
+                services=["cdn", "proxy"], machines=machines[:2], ttl=600)
+    author.request(sec, item, headers=version_sec, want=403)
+    admin.request(sec, dict(item, source="127.0.0.1/32"), headers=version_sec, want=400)
+    key = secrets.token_hex(16)
+    result = admin.request(sec, item, headers=version_sec, key=key)
+    assert admin.request(sec, item, headers=version_sec, key=key) == result
+    admin.request(sec, item, headers=version_sec, want=412)
+    info = admin.request(sec)
+    row = info["rules"][0]
+    assert row["rule"]["id"] == result["id"] and sorted(row["machines"]) == sorted(machines[:2])
+    admin.request(sec, dict(operation="revoke", id=result["id"], reason="fixture complete"),
+                  headers={"If-Match": '"'+info["revision"]+'"'})
+    assert admin.request(sec)["rules"][0]["revoked"]
+    print("OK  Security permissions, multi-machine policy, stale revisions, replay and withdrawal")
 
     routers = [change["machine_id"] for change in changes]
     url = base + "/topology/preview"

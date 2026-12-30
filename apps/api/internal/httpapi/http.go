@@ -195,6 +195,8 @@ func New(cfg Config) (http.Handler, error) {
 		}
 		if s.Routing != nil {
 			s.route(routes, "GET /api/v1/admin/bgp/approval-policy", true, networkStaff(s.bgpApprovalPolicy))
+			s.route(routes, "GET /api/v1/admin/security", true, networkStaff(s.securityOverview))
+			s.route(routes, "POST /api/v1/admin/security", true, networkStaff(s.securityChange))
 			s.route(routes, "PUT /api/v1/admin/bgp/approval-policy", true, networkStaff(s.bgpSetApprovalPolicy))
 			s.route(routes, "GET /api/v1/admin/bgp/machines", true, networkStaff(s.bgpMachines))
 			s.route(routes, "GET /api/v1/admin/bgp/peers", true, networkStaff(s.bgpPeers))
@@ -447,7 +449,7 @@ func classify(err error) problem {
 	case errors.Is(err, routing.ErrDisconnected):
 		return problem{422, "backbone_disconnected", "所选骨干链路无法连通所有路由器，请增加链路或调整成员。"}
 	case errors.Is(err, routing.ErrPolicyRevision):
-		return problem{412, "precondition_failed", "审批设置已更新，请刷新后重试"}
+		return problem{412, "precondition_failed", "配置已更新，请刷新后重试"}
 	case errors.Is(err, routing.ErrLinkedRollback):
 		return problem{409, "linked_rollback_required", "回滚涉及 WireGuard 链路，请创建双端草案并协同发布"}
 	case errors.Is(err, cdn.ErrConflict), errors.Is(err, routing.ErrConflict):
