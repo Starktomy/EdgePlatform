@@ -5,6 +5,23 @@ Pingora workers, service definitions and the release scripts. Select workers
 on each host. Routing uses the system BIRD 2 package and kernel WireGuard.
 An enrolled controller can also operate alone.
 
+## Quick start across Debian, Ubuntu, RHEL and Alpine
+
+For a fresh host running either **systemd** or **Alpine OpenRC**, download
+[install-node.sh](https://github.com/Starktomy/EdgePlatform/releases/download/v1.0.2/install-node.sh)
+(or use your control plane's `/api/v1/public/node-installer` endpoint and the
+onboarding wizard in EdgeConsole). `--modules cdn` defaults `--listen` to
+`0.0.0.0:443` and no longer requires `--allow-origin` at install time:
+
+~~~sh
+sh /root/install-node.sh --endpoints control.example.net:7443 \
+  --ca /root/machine-ca.pem --modules cdn,proxy
+~~~
+
+For pure `cdn` / `proxy` nodes without BGP, WireGuard or host XDP, see the
+unprivileged read-only container setup in
+[deploy/docker/edge-node](docker/edge-node/README.md).
+
 ## Alpine Linux and OpenRC
 
 For a fresh host running OpenRC, [install-node-alpine.sh](https://github.com/Starktomy/EdgePlatform/releases/download/v1.0.2/install-node-alpine.sh)

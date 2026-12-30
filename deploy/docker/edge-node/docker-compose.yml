@@ -1,0 +1,23 @@
+services:
+  edge-node:
+    image: ghcr.io/starktomy/edgeplatform/edge-node:v1.0.2
+    container_name: edgeplatform-node
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    environment:
+      EDGE_ENDPOINTS: "${EDGE_ENDPOINTS:?Set control.example.net:7443}"
+      EDGE_MODULES: "${EDGE_MODULES:-cdn}"
+      EDGE_CDN_ARGS: "${EDGE_CDN_ARGS:-}"
+      EDGE_PROXY_ARGS: "${EDGE_PROXY_ARGS:-}"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=64m
+    volumes:
+      - edge_node_state:/var/lib/edge-node
+
+volumes:
+  edge_node_state:

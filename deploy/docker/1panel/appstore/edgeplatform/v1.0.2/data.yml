@@ -1,0 +1,78 @@
+additionalProperties:
+  formFields:
+    - default: 1panel-network
+      edit: true
+      envKey: EDGE_DB_NETWORK
+      labelEn: MariaDB Docker Network
+      labelZh: MariaDB 所在 Docker 网络
+      required: true
+      type: text
+    - default: mariadb
+      edit: true
+      envKey: EDGE_DB_HOST
+      labelEn: MariaDB Hostname or IP
+      labelZh: MariaDB 主机名或容器别名
+      required: true
+      type: text
+    - default: 3306
+      edit: true
+      envKey: EDGE_DB_PORT
+      labelEn: MariaDB Port
+      labelZh: MariaDB 端口
+      required: true
+      type: number
+    - default: edgeplatform
+      edit: true
+      envKey: EDGE_DB_NAME
+      labelEn: Database Name
+      labelZh: 数据库名（需提前建库）
+      required: true
+      type: text
+    - default: edge_service
+      edit: true
+      envKey: EDGE_DB_USER
+      labelEn: Database User
+      labelZh: 数据库账号（非 root）
+      required: true
+      type: text
+    - default: ""
+      edit: true
+      envKey: EDGE_DB_PASSWORD
+      labelEn: Database Password
+      labelZh: 数据库密码
+      random: false
+      required: true
+      type: password
+    - default: local-plain
+      edit: true
+      envKey: EDGE_DB_TLS
+      labelEn: Database TLS Mode
+      labelZh: 数据库传输模式
+      required: true
+      type: select
+      values:
+        - label: 本地 Docker 明文 (local-plain)
+          value: local-plain
+        - label: 强制 TLS 1.2+ (required)
+          value: required
+    - default: 127.0.0.1:8080
+      edit: true
+      envKey: EDGE_PORTAL_BIND
+      labelEn: Portal Listen
+      labelZh: 客户站监听地址
+      required: true
+      type: text
+    - default: 127.0.0.1:8081
+      edit: true
+      envKey: EDGE_CONSOLE_BIND
+      labelEn: Console Listen
+      labelZh: 管理站监听地址
+      required: true
+      type: text
+    - default: 0.0.0.0:7443
+      edit: true
+      envKey: EDGE_CONTROL_BIND
+      labelEn: Control gRPC Listen
+      labelZh: 节点控制监听地址
+      required: true
+      type: text

@@ -3,10 +3,17 @@ services:
     image: ${EDGE_API_IMAGE:-ghcr.io/starktomy/edgeplatform/edge-api:v1.0.2}
     pull_policy: missing
     restart: "no"
-    environment: &db-environment
+    environment:
       EDGE_DB_HOST: "${EDGE_DB_HOST:?Set EDGE_DB_HOST in .env}"
       EDGE_DB_PORT: "${EDGE_DB_PORT:-3306}"
-    command: ["migrate", "--config", "/etc/edge-migrations/migrate.json", "--schema", "/opt/edge-api/current/schema.sql", "--initial-admin-file", "/bootstrap/login.json"]
+      EDGE_DB_NAME: "${EDGE_DB_NAME:-edgeplatform}"
+      EDGE_DB_USER: "${EDGE_DB_USER:-edge_service}"
+      EDGE_DB_MIGRATOR_USER: "${EDGE_DB_MIGRATOR_USER:-}"
+      EDGE_DB_PASSWORD: "${EDGE_DB_PASSWORD:?Set EDGE_DB_PASSWORD in .env}"
+      EDGE_DB_MIGRATOR_PASSWORD: "${EDGE_DB_MIGRATOR_PASSWORD:-}"
+      EDGE_DB_TLS: "${EDGE_DB_TLS:-required}"
+      EDGE_TRUSTED_PROXY_IPS: "${EDGE_TRUSTED_PROXY_IPS:-}"
+    command: ["migrate", "--bootstrap", "--config", "/etc/edge-migrations/migrate.json", "--schema", "/opt/edge-api/current/schema.sql", "--initial-admin-file", "/bootstrap/login.json"]
     healthcheck:
       disable: true
     cap_drop: [ALL]
@@ -14,23 +21,18 @@ services:
     read_only: true
     pids_limit: 256
     volumes:
-      - type: bind
-        source: /opt/edgeplatform/state/initial-admin
-        target: /bootstrap
-        bind:
-          create_host_path: false
-      - type: bind
-        source: /opt/edgeplatform/state/migrations
-        target: /etc/edge-migrations
-        read_only: true
-        bind:
-          create_host_path: false
+      - edge_bootstrap:/bootstrap
+      - edge_migrations:/etc/edge-migrations
+      - edge_api:/etc/edge-api
 
   edge-api:
     image: ${EDGE_API_IMAGE:-ghcr.io/starktomy/edgeplatform/edge-api:v1.0.2}
     pull_policy: missing
     container_name: edgeplatform-api
-    environment: *db-environment
+    environment:
+      EDGE_DB_HOST: "${EDGE_DB_HOST:?Set EDGE_DB_HOST in .env}"
+      EDGE_DB_PORT: "${EDGE_DB_PORT:-3306}"
+      EDGE_DB_TLS: "${EDGE_DB_TLS:-required}"
     restart: unless-stopped
     stop_grace_period: 40s
     depends_on:
@@ -43,16 +45,16 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=64m
     ports:
-      - "127.0.0.1:8080:8080"
-      - "127.0.0.1:8081:8081"
-      - "0.0.0.0:7443:7443"
+      - "${EDGE_PORTAL_BIND:-127.0.0.1:8080}:8080"
+      - "${EDGE_CONSOLE_BIND:-127.0.0.1:8081}:8081"
+      - "${EDGE_CONTROL_BIND:-0.0.0.0:7443}:7443"
     volumes:
-      - type: bind
-        source: /opt/edgeplatform/state/api
-        target: /etc/edge-api
-        read_only: true
-        bind:
-          create_host_path: false
+      - edge_api:/etc/edge-api:ro
+
+volumes:
+  edge_api:
+  edge_migrations:
+  edge_bootstrap:
 
 networks:
   default:

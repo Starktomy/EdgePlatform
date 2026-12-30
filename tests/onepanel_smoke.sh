@@ -70,8 +70,40 @@ for mode in tcp socket; do
       -e "s/^EDGE_DB_NAME=.*/EDGE_DB_NAME=test_$mode/" -e "s/^EDGE_API_IMAGE=.*/EDGE_API_IMAGE=edgeplatform-api:local/" .env.example > .env
   # Check the shipped host mappings before substituting ephemeral test ports.
   for port in 8080 8081; do
-    grep -Fq "\"127.0.0.1:$port:$port\"" "$root/deploy/docker/1panel/$source_file"
+    grep -Fq "127.0.0.1:$port" "$root/deploy/docker/1panel/$source_file"
   done
+  if [[ $mode == tcp ]]; then
+    # Verify the zero-script docker-compose.yml boots cleanly via migrate --bootstrap.
+    sed -e '/container_name:/d' -e '/0.0.0.0:7443/d' \
+        -e 's/pull_policy: missing/pull_policy: never/' \
+        -e 's/\${EDGE_PORTAL_BIND:-127\.0\.0\.1:8080}:/127.0.0.1::/' \
+        -e 's/\${EDGE_CONSOLE_BIND:-127\.0\.0\.1:8081}:/127.0.0.1::/' \
+        -e 's/restart: unless-stopped/restart: "no"/' \
+        "$root/deploy/docker/1panel/$source_file" > compose.yaml
+    cat > .env <<ENV
+EDGE_DB_NETWORK=$network
+EDGE_DB_HOST=mariadb
+EDGE_DB_PORT=3306
+EDGE_DB_NAME=test_tcp
+EDGE_DB_USER=edge_tcp
+EDGE_DB_PASSWORD=smoke-test-password-123
+EDGE_DB_TLS=local-plain
+EDGE_API_IMAGE=edgeplatform-api:local
+ENV
+    docker exec -i "$db_id" mariadb -uroot -p"$(cat "$work/db-root-password")" <<SQL
+CREATE DATABASE test_tcp DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+CREATE USER 'edge_tcp'@'%' IDENTIFIED BY 'smoke-test-password-123';
+GRANT SELECT,INSERT,UPDATE,DELETE,CREATE,ALTER,REFERENCES ON test_tcp.* TO 'edge_tcp'@'%';
+SQL
+    export COMPOSE_PROJECT_NAME="$project-$mode"
+    docker compose config -q
+    docker compose up -d --wait --wait-timeout 45
+    docker compose exec -T edge-api edge-api ready --config /etc/edge-api/server.json
+    docker compose down -v
+    rm compose.yaml
+    echo "OK  1Panel zero-script tcp bootstrap, EdgeAPI readiness and cleanup"
+    continue
+  fi
   # Avoid production names, fixed host ports and public listeners during tests.
   sed -e "s@/opt/edgeplatform/@$dest/@g" -e '/container_name:/d' -e '/0.0.0.0:7443/d' \
       -e 's/pull_policy: missing/pull_policy: never/' -e 's/127\.0\.0\.1:808[01]:/127.0.0.1::/' -e 's/restart: unless-stopped/restart: "no"/' \

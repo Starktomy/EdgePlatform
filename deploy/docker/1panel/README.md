@@ -1,20 +1,35 @@
 # 在 1Panel 部署 EdgePlatform 单机控制端
 
-使用已有的 MariaDB 和 OpenResty。**默认选 `docker-compose.yml`，通过 Docker 网络连接 MariaDB 的 TCP 3306**。编排只运行一次性迁移任务 `migrate` 和常驻服务 `edge-api`。无需共享数据库目录、挂载 Socket 或将 3306 开放到公网。
+使用 1Panel 已有的 MariaDB 和 OpenResty。**默认只需一个 [`docker-compose.yml`](docker-compose.yml)（或直接导入 [`appstore/edgeplatform`](appstore/edgeplatform/README.md) 本地应用模板）**，通过 Docker 网络连接 MariaDB 3306；`migrate` 容器内置 `migrate --bootstrap`，会在首次启动时自动生成集群密钥、设备 CA 与配置文件，**无需在宿主机安装 Python/OpenSSL 或手工执行 `prepare.py`、`keys.sh`、`init-db.sh`**。
 
 | 服务 | 本机入口 | 对外访问示例 |
 | --- | --- | --- |
-| 客户站 | `http://127.0.0.1:8080` | `https://portal.example.net`，由你的 OpenResty 反代 |
-| 管理站 | `http://127.0.0.1:8081` | `https://console.example.net`，建议限制管理来源 |
+| 客户站 | `http://127.0.0.1:8080` | `https://portal.example.net`，参考 [openresty-portal.conf.example](openresty-portal.conf.example) |
+| 管理站 | `http://127.0.0.1:8081` | `https://console.example.net`，参考 [openresty-console.conf.example](openresty-console.conf.example) |
 | 节点控制 | TCP `7443` | `control.example.net:7443`，EdgeNode 直连，注册后使用 mTLS gRPC |
 
-**安装时无需填写任何公网域名**。客户站和管理站只提供 HTTP 回源，域名、HTTPS 证书与反代规则全部由你的 OpenResty 管理。上表中的域名仅为示例。节点控制域名在超级管理员登录后设置。未设置时，两个网站正常运行，节点 TLS 握手和注册令牌签发关闭。
+**安装时无需填写任何公网域名**。客户站和管理站只提供 HTTP 回源，域名、HTTPS 证书与反代规则全部由你的 OpenResty 管理。节点控制域名在超级管理员登录后设置。
 
-已有安装请看[已有 1Panel 安装升级](#已有-1panel-安装升级)，按当前配置选择只改端口或迁移域名设置。
+## 方式 A：单 `docker-compose.yml` 零脚本快速部署（推荐）
 
-## 1. 准备目录和镜像
+1. 在 1Panel「数据库 → MariaDB」创建一个新库（如 `edgeplatform`，字符集 `utf8mb4`）及专用非 root 用户（如 `edge_service`），赋予该库的读写与建表权限（`SELECT,INSERT,UPDATE,DELETE,CREATE,ALTER,REFERENCES`）。
+2. 在 1Panel「容器 → 编排 → 创建编排」粘贴 [`docker-compose.yml`](docker-compose.yml) 和 [`.env.example`](.env.example) 的环境变量：
+   - `EDGE_DB_NETWORK`：1Panel MariaDB 所在网络（通常为 `1panel-network`）
+   - `EDGE_DB_HOST` / `EDGE_DB_PORT` / `EDGE_DB_NAME` / `EDGE_DB_USER` / `EDGE_DB_PASSWORD`
+   - `EDGE_DB_TLS`：若本地 MariaDB 未配置匹配证书，填 `local-plain`（仅允许单标签 Docker 服务名或私网/回环 IP）；已启用 TLS 时保持 `required`
+3. 点击创建并启动，等待 `migrate` 退出码为 `0` 且 `edgeplatform-api` 状态为 `healthy`。首次初始化生成的超级管理员随机密码保存在 `edge_bootstrap` 卷中，查看后登录管理站改密并删除该文件：
 
-适用于**全新控制端**。使用 root 执行，准备 rootful Docker、Compose v2、Python 3.11+、Bash、GNU coreutils、OpenSSL 3 和已运行的 MariaDB。下文使用 MariaDB 11.8。默认 Docker 未启用用户命名空间重映射。
+```bash
+docker run --rm -v edge_bootstrap:/bootstrap:ro alpine:3.25.1 cat /bootstrap/login.json
+# 登录并改密后删除一次性凭据文件：
+docker run --rm -v edge_bootstrap:/bootstrap alpine:3.25.1 rm -f /bootstrap/login.json
+```
+
+> 若希望使用 1Panel 图形化表单安装，可将 [`appstore/edgeplatform`](appstore/edgeplatform/README.md) 复制到 `/opt/1panel/resource/apps/local/`。若需要在宿主机目录离线审计、使用私有 MariaDB CA（`db-ca.pem`）或 Unix Socket 模式，请继续使用下方的宿主机脚本流程。
+
+## 方式 B：宿主机目录准备、私有 CA 与 Unix Socket 模式（进阶）
+
+适用于**需要自定义私有 CA、分离迁移账号或使用 Unix Socket 模式**。使用 root 执行，准备 rootful Docker、Compose v2、Python 3.11+、Bash、GNU coreutils、OpenSSL 3 和已运行的 MariaDB。下文使用 MariaDB 11.8。默认 Docker 未启用用户命名空间重映射。
 
 下载 [v1.0.2 发布页](https://github.com/Starktomy/EdgePlatform/releases/tag/v1.0.2) 的 `edge-api-1panel.zip` 和 `SHA256SUMS`。同一个 ZIP 适用于 amd64 和 arm64。它包含安装脚本、编排、配置模板与校验清单。Docker 根据宿主机架构拉取对应的 EdgeAPI 镜像。确认 `/opt/edgeplatform` 不存在后执行以下命令。
 
@@ -142,7 +157,13 @@ cat /opt/edgeplatform/state/initial-admin/login.json
 
 改名时保留旧 DNS 解析。系统仅保留上一个域名供已有节点重连，新注册、续签和重连时下发当前地址。确认节点都能使用新地址后再点击「停用旧域名」。连续改名会替换原过渡域名。保存域名和更新证书都不会主动断开已建立的控制流。
 
-## 6. Alpine 一键安装 EdgeNode
+## 6. 一键接入 EdgeNode（支持 Debian / Ubuntu / Alpine 与 Docker）
+
+在管理站「平台设置 → 节点控制」填写控制域名后，即可在「边缘节点」签发**单机注册令牌**或**受限批量接入令牌（Discovery Token）**，控制台会自动生成可直接复制执行的接入命令：
+
+- **Linux 通用一键脚本（Debian / Ubuntu / CentOS systemd 与 Alpine OpenRC）**：通过 `GET /api/v1/public/node-installer` 自动拉取内置当前控制地址与设备 CA 公共证书的 [`install-node.sh`](../../install-node.sh)，令牌通过 `0600` 文件传入（不进入命令行参数），支持 `router`、`proxy`、`cdn` 模块（`cdn` 不再强制要求装机期提供 `--allow-origin`）。
+- **纯 CDN / Proxy Docker 节点**：无需路由或宿主机 XDP 时，可使用 [`deploy/docker/edge-node`](../edge-node/README.md) 以非特权只读容器一键上线。
+- **仅 Alpine OpenRC 离线/传统脚本**：仍保留 [`install-node-alpine.sh`](../../install-node-alpine.sh) 兼容已有自动化流程。
 
 从后台下载的 `install-node-alpine.sh` 已填入本集群控制地址和设备 CA **公共证书**，不含令牌或私钥。只复制该脚本到新节点的 `/root`，不要把整个 `state/` 发给节点。从管理站用 `machine` 账号创建 Machine、签发令牌。用 root 执行以下命令中的一条，按提示粘贴一次性令牌。
 

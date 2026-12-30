@@ -1,0 +1,59 @@
+services:
+  migrate:
+    image: ghcr.io/starktomy/edgeplatform/edge-api:v1.0.2
+    pull_policy: missing
+    restart: "no"
+    environment:
+      EDGE_DB_HOST: "${EDGE_DB_HOST}"
+      EDGE_DB_PORT: "${EDGE_DB_PORT}"
+      EDGE_DB_NAME: "${EDGE_DB_NAME}"
+      EDGE_DB_USER: "${EDGE_DB_USER}"
+      EDGE_DB_PASSWORD: "${EDGE_DB_PASSWORD}"
+      EDGE_DB_TLS: "${EDGE_DB_TLS}"
+    command: ["migrate", "--bootstrap", "--config", "/etc/edge-migrations/migrate.json", "--schema", "/opt/edge-api/current/schema.sql", "--initial-admin-file", "/bootstrap/login.json"]
+    healthcheck:
+      disable: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    pids_limit: 256
+    volumes:
+      - edge_bootstrap:/bootstrap
+      - edge_migrations:/etc/edge-migrations
+      - edge_api:/etc/edge-api
+
+  edge-api:
+    image: ghcr.io/starktomy/edgeplatform/edge-api:v1.0.2
+    container_name: ${CONTAINER_NAME:-edgeplatform-api}
+    pull_policy: missing
+    restart: unless-stopped
+    stop_grace_period: 40s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      EDGE_DB_HOST: "${EDGE_DB_HOST}"
+      EDGE_DB_PORT: "${EDGE_DB_PORT}"
+      EDGE_DB_TLS: "${EDGE_DB_TLS}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=64m
+    ports:
+      - "${EDGE_PORTAL_BIND:-127.0.0.1:8080}:8080"
+      - "${EDGE_CONSOLE_BIND:-127.0.0.1:8081}:8081"
+      - "${EDGE_CONTROL_BIND:-0.0.0.0:7443}:7443"
+    volumes:
+      - edge_api:/etc/edge-api:ro
+
+volumes:
+  edge_api:
+  edge_migrations:
+  edge_bootstrap:
+
+networks:
+  default:
+    external: true
+    name: "${EDGE_DB_NETWORK:-1panel-network}"

@@ -1,0 +1,20 @@
+name: EdgePlatform
+tags:
+  - 工具
+  - 建站
+title: EdgePlatform 边缘节点与 CDN 控制面板
+description: 自建边缘代理、CDN 与 BGP/WireGuard 集群控制端，复用 1Panel 已有 MariaDB 与 OpenResty。
+additionalProperties:
+  key: edgeplatform
+  name: EdgePlatform
+  tags:
+    - WebSite
+    - Tool
+  shortDescZh: 自建边缘节点、CDN 与代理集群控制面板
+  shortDescEn: Self-hosted edge CDN, proxy and routing control plane
+  type: website
+  crossVersionUpdate: true
+  limit: 1
+  website: https://github.com/Starktomy/EdgePlatform
+  github: https://github.com/Starktomy/EdgePlatform
+  document: https://github.com/Starktomy/EdgePlatform/blob/main/deploy/docker/1panel/README.md
