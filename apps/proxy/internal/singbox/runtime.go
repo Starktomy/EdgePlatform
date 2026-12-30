@@ -121,6 +121,15 @@ const publicOutboundTag = "public-egress"
 
 func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]byte]*limits.Quota) (*Runtime, error) {
 	active := activeUsers(cfg, now)
+	// Immutable authenticators cannot safely mutate their credential stores
+	// while handshakes run. Install the snapshot's overlapping windows once.
+	// Only active users get a forwarding policy, including at initial startup.
+	static := make(map[string]activeUser)
+	for _, u := range cfg.Users {
+		if u.Until.After(now) && u.From.Before(cfg.Until) {
+			static[u.Key] = activeUser{user: u}
+		}
+	}
 	directOutbound := map[string]any{"type": "direct", "tag": "direct"}
 	bind4, bind6 := cfg.EgressBind, cfg.EgressBind6
 	if bind4.Is6() && !bind6.IsValid() {
@@ -156,7 +165,11 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]b
 			cancel()
 			return nil, ErrInvalid
 		}
-		inboundUsers := usersForInbound(active, entry)
+		members := active
+		if !handler.UpdatesSupported() {
+			members = static
+		}
+		inboundUsers := usersForInbound(members, entry)
 		if entry.Protocol == "naive" && len(inboundUsers) == 0 {
 			continue
 		}
@@ -186,7 +199,7 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]b
 	tracker.sourceDenied = cfg.SourceDenied
 	tracker.SetConnectionTable(cfg.Connections)
 	tracker.SetAliases(userAliases(cfg))
-	tracker.SetPolicies(userPolicies(cfg), userAccounts(cfg))
+	tracker.setActiveUsers(active)
 	tracker.SetQuotaLimits(quotaLimits(cfg, grants, false))
 	instance.Router().AppendTracker(tracker)
 	meta := make(map[string]User, len(cfg.Users))
@@ -247,23 +260,11 @@ func (r *Runtime) refreshLocked(now time.Time) {
 		r.stopRunning()
 		return
 	}
-	if !allUpdatesSupported(r.cfg) {
-		// A handler without native user updates cannot faithfully apply a
-		// time-bound transition without rebuilding its listener. Fail closed
-		// until the supervisor applies a new snapshot.
-		r.stopRunning()
+	desired := activeUsers(r.cfg, now)
+	if r.tracker == nil {
 		return
 	}
-	desired := activeUsers(r.cfg, now)
-	if r.tracker != nil {
-		activePols := make(map[string]limits.Policy, len(desired))
-		activeAccts := make(map[string]string, len(desired))
-		for k, v := range desired {
-			activePols[k] = v.user.Policy
-			activeAccts[k] = hex.EncodeToString(v.user.Principal[:])
-		}
-		r.tracker.SetPolicies(activePols, activeAccts)
-	}
+	r.tracker.setActiveUsers(desired)
 	if err := r.updateUsersLocked(desired); err != nil {
 		r.stopRunning()
 		return
@@ -286,6 +287,9 @@ func (r *Runtime) updateUsersLocked(desired map[string]activeUser) error {
 		handler, ok := ProtocolHandlerFor(entry.Protocol)
 		if !ok {
 			return ErrInvalid
+		}
+		if !handler.UpdatesSupported() {
+			continue
 		}
 		if err := handler.UpdateUsers(manager, entry, usersForInbound(desired, entry)); err != nil {
 			return err
@@ -437,7 +441,7 @@ func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Ch
 		desired := activeUsers(cfg, now)
 		if r.tracker != nil {
 			r.tracker.SetAliases(userAliases(cfg))
-			r.tracker.SetPolicies(userPolicies(cfg), userAccounts(cfg))
+			r.tracker.setActiveUsers(desired)
 			r.tracker.SetQuotaLimits(quotaLimits(cfg, r.grants, true))
 		}
 		if err := r.updateUsersLocked(desired); err != nil {
@@ -573,18 +577,13 @@ func quotaLimits(cfg *Config, grants map[[16]byte]*limits.Quota, install bool) m
 	return out
 }
 
-func userPolicies(cfg *Config) map[string]limits.Policy {
-	out := make(map[string]limits.Policy, len(cfg.Users))
-	for _, user := range cfg.Users {
-		out[user.Key] = user.Policy
+// Restrict TCP and UDP before dialing and fence acquisitions racing this change.
+func (t *Tracker) setActiveUsers(active map[string]activeUser) {
+	policies := make(map[string]limits.Policy, len(active))
+	accounts := make(map[string]string, len(active))
+	for key, v := range active {
+		policies[key] = v.user.Policy
+		accounts[key] = hex.EncodeToString(v.user.Principal[:])
 	}
-	return out
-}
-
-func userAccounts(cfg *Config) map[string]string {
-	out := make(map[string]string, len(cfg.Users))
-	for _, user := range cfg.Users {
-		out[user.Key] = hex.EncodeToString(user.Principal[:])
-	}
-	return out
+	t.SetPolicies(policies, accounts)
 }
