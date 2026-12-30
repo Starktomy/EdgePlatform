@@ -8,6 +8,7 @@ mod health;
 mod metering;
 mod origin;
 mod proxy;
+mod security;
 mod snapshot;
 mod waf;
 
@@ -189,9 +190,14 @@ fn main() -> Result<()> {
     tls.set_options(SslOptions::NO_TICKET | SslOptions::NO_RENEGOTIATION);
     tls.set_session_cache_mode(SslSessionCacheMode::OFF);
     tls.enable_h2();
+    let guard = security::Guard::new(state.cfg.dir.clone(), hex::encode(&state.cfg.machine));
+    srv.add_service(background_service(
+        "security-filter",
+        security::Watch(guard.clone()),
+    ));
     let mut http = pingora::proxy::http_proxy_service(
         &srv.configuration,
-        proxy::Cdn::new(state.clone(), cache, meter.clone(), access.clone()),
+        proxy::Cdn::new(state.clone(), cache, meter.clone(), access.clone(), guard),
     );
     http.add_tls_with_settings(&listen, None, tls);
     srv.add_service(http);

@@ -113,12 +113,14 @@ class _RustWorker:
 
 
 def _curl(cert, domain, port, *, path="/", expect_ok=True, anonymous=False,
-          data=None, headers=(), http2=False):
+          data=None, headers=(), http2=False, source=None):
     command = [
         "curl", "--noproxy", "*", "--http2" if http2 else "--http1.1", "--silent", "--show-error", "--include",
         "--max-time", "5", "--cacert", str(cert),
         "--resolve", f"{domain}:{port}:127.0.0.1", f"https://{domain}:{port}{path}",
     ]
+    if source:
+        command.extend(["--interface", source])
     if anonymous:
         # Match the anonymous Accept: */* variant warmed by the node.
         command.extend(["--header", "User-Agent:"])
@@ -263,7 +265,7 @@ def _publish(cdn_staff, machine, listen, key, *, revision, renew=False):
     return release
 
 
-def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operator):
+def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operator, security_admin):
     """Deliver a customer CDN site through EdgeAPI, EdgeNode and Rust HTTPS."""
     if not os.environ.get("EDGE_CDN_BIN"):
         return
@@ -423,6 +425,33 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         assert warm[0] in cdn_staff.request(admin_site + "/access-logs")["items"]
         print("OK  Customer prefetch warms the first hit and both sites report only the external request")
         _exercise_waf(cert, domain, listen_port, customer, site_path, cdn_staff, admin_site, policy["id"])
+        # Both addresses are assigned by cdn_netns.sh on an isolated veth.
+        admin = security_admin()
+        sec = "/admin/security"
+        def change(**fields):
+            current = admin.request(sec)
+            return admin.request(sec, dict(reason="isolated delivery test", **fields),
+                                 headers={"If-Match": '"' + current["revision"] + '"'})
+        info = admin.request(sec)
+        assert "security_v1" in online["capabilities"]
+        hit = next(x for x in info["waf"] if x["priority"] == 8 and x["machine"] == machine)
+        change(operation="review", id=hit["id"], priority=8)
+        assert any(x["review"] for x in admin.request(sec)["waf"] if x["id"] == hit["id"])
+        change(operation="unreview", id=hit["id"], priority=8)
+        def from_veth():
+            return _curl(cert, domain, listen_port, path="/warm", source="93.184.216.1", http2=True)[0]
+        assert from_veth() == 200
+        decision = change(operation="deny", source="93.184.216.1/32", machines=[machine], services=["cdn"], ttl=120)
+        _wait_for("signed CDN filter", from_veth, lambda status: status == 403)
+        assert _curl(cert, domain, listen_port, path="/warm")[0] == 200
+        def receipt():
+            row = next(x for x in admin.request(sec)["machines"] if x["id"] == machine)
+            return row["report"] or {}
+        _wait_for("security receipt", receipt, lambda r: r.get("revision") == decision["revision"] and r["cdn"] == "ready", timeout=40)
+        change(operation="revoke", id=decision["id"])
+        _wait_for("CDN withdrawal", from_veth, lambda status: status == 200)
+        admin.logout()
+        print("OK  Signed security filters reach HTTP/2, report adoption and withdraw without restarting the worker")
         changed_origin = {
             "scheme": "http", "host": ORIGIN_IP, "host_header": "origin.test",
             "port": beta.server_port, "weight": 1,

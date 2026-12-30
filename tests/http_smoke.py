@@ -364,7 +364,17 @@ cdn_staff.request('/admin/auth/mfa', {
     'challenge_id': cdn_login['challenge_id'], 'code': code(cdn_email, 'staff_mfa')})
 assert cdn_staff.profile()['roles'] == ['cdn']
 site_without_waf = exercise_cdn(a, b, grants, cdn_staff, staff, machine)
-exercise_cdn_delivery(directory, a, grants, cdn_staff, machine)
+def security_admin():
+    admin = Browser(console)
+    email = "superadmin@example.test"
+    login = admin.request("/admin/auth/sessions", {
+        "email": email, "password": (directory / "staff-password").read_text().strip()})
+    admin.request("/admin/auth/mfa", {
+        "challenge_id": login["challenge_id"], "code": code(email, "staff_mfa")})
+    assert admin.profile()["roles"] == ["superadmin"]
+    return admin
+
+exercise_cdn_delivery(directory, a, grants, cdn_staff, machine, security_admin)
 exercise_subscriptions(portal, a, b, grants, public_get)
 proxy_staff = Browser(console)
 proxy_email = 'proxy@example.test'

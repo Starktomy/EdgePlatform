@@ -80,7 +80,11 @@ impl TlsAccept for Certificates {
         Some(Arc::new(ssl.ex_data(self.index)?.clone()))
     }
 }
+static REQUEST_BUDGET: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4096);
+static ORIGIN_BUDGET: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(256);
+
 pub struct Cdn {
+    guard: Arc<crate::security::Guard>,
     state: Arc<Runtime>,
     cache: Cache,
     metering: Arc<crate::metering::Metering>,
@@ -93,6 +97,7 @@ impl Cdn {
         cache: Cache,
         metering: Arc<crate::metering::Metering>,
         access: Arc<AccessLogger>,
+        guard: Arc<crate::security::Guard>,
     ) -> Self {
         Self {
             state,
@@ -100,12 +105,15 @@ impl Cdn {
             metering,
             access,
             waf: Default::default(),
+            guard,
         }
     }
 }
 
 #[derive(Default)]
 pub struct Request {
+    admission: Option<tokio::sync::SemaphorePermit<'static>>,
+    origin_slot: Option<tokio::sync::SemaphorePermit<'static>>,
     route: Option<Arc<Route>>,
     origin: Option<crate::snapshot::OriginRoute>,
     origin_index: Option<usize>,
@@ -188,6 +196,16 @@ impl ProxyHttp for Cdn {
     }
     async fn request_filter(&self, s: &mut Session, c: &mut Request) -> Result<bool> {
         c.started = Some(Instant::now());
+        let Ok(slot) = REQUEST_BUDGET.try_acquire() else {
+            return reject(s, 503).await;
+        };
+        c.admission = Some(slot);
+        if s.client_addr()
+            .and_then(|a| a.as_inet())
+            .is_some_and(|addr| self.guard.blocked(addr.ip()))
+        {
+            return reject(s, 403).await;
+        }
         if self.state.draining.load(Ordering::Acquire) {
             return reject(s, 503).await;
         }
@@ -319,6 +337,10 @@ impl ProxyHttp for Cdn {
             s.write_response_body(Some(hit.body), true).await?;
             return Ok(true);
         }
+        let Ok(slot) = ORIGIN_BUDGET.try_acquire() else {
+            return reject(s, 503).await;
+        };
+        c.origin_slot = Some(slot);
         if c.crs.as_ref().is_some_and(|tx| tx.profile.strict()) {
             return self.protected_response(s, c).await;
         }

@@ -68,7 +68,7 @@ fn read_private(path: &Path, max: u64) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn read_private_exact(path: &Path, max: u64) -> Result<Vec<u8>> {
+pub(crate) fn read_private_exact(path: &Path, max: u64) -> Result<Vec<u8>> {
     let f = OpenOptions::new()
         .read(true)
         .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
@@ -87,7 +87,7 @@ fn read_private_exact(path: &Path, max: u64) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn write_private_atomic(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
+pub(crate) fn write_private_atomic(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
     private_dir(dir)?;
     let mut temp = None;
     for _ in 0..8 {
