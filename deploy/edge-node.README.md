@@ -7,6 +7,39 @@ An enrolled controller can also operate alone.
 
 ## Alpine Linux and OpenRC
 
+For a fresh host running OpenRC, [install-node-alpine.sh](https://github.com/Starktomy/EdgePlatform/blob/main/deploy/install-node-alpine.sh)
+installs dependencies and downloads the v1.0.0 node archive with pinned
+SHA-256 digests. Run the downloaded script as root using BusyBox sh.
+The archive contains four executables: `edge-node`, `edge-router`,
+`edge-proxy` and `edge-cdn`. The `edge-bird` OpenRC service runs the
+distribution's `/usr/sbin/bird`. It is enabled only on routers.
+
+~~~sh
+sh /root/install-node-alpine.sh --endpoints control.example.net:7443 \
+  --ca /root/machine-ca.pem --modules router --router-id 192.0.2.10
+~~~
+
+Replace the endpoint and router ID. Supply only the public machine CA.
+The script prompts without echo for a one-time enrollment token after
+downloading and checking the archive. For unattended enrollment, store it
+in `/root/edge-enroll/enrollment.token` (root, 0600, directory 0700).
+Keep the original input and node state to retry a lost registration response.
+The [1Panel example](https://github.com/Starktomy/EdgePlatform/tree/main/deploy/docker/1panel)
+generates a copy of the installer with the endpoint and public CA already set.
+
+Omit both router flags to install the controller alone. Select `--modules proxy`
+for a loopback test target, or explicitly permit outbound public targets
+with `--public-egress`. For `--modules cdn`, provide `--cdn-listen IP:PORT`
+and at least one `--allow-origin IP:PORT` for a permitted remote public
+origin. Add `--http3` for QUIC. Combine modules with commas. Existing
+root-only `cdn.env` and `proxy.env` files in the enrollment directory can
+supply custom settings instead. Use `--archive FILE` to reuse a local
+v1.0.0 package. Alpine package repositories must still be available.
+The installer leaves host filtering, SSH and route announcements unchanged.
+For an existing installation use the upgrade procedure below.
+
+### Manual package preparation
+
 Use `edge-node-alpine-amd64.tar.gz` on x86_64 or
 `edge-node-alpine-arm64.tar.gz` on aarch64. The CDN worker uses musl,
 libgcc and the host OpenSSL 3 libraries. The systemd archive targets glibc.
