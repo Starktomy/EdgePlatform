@@ -48,6 +48,9 @@ jobs:
       PRERELEASE: ${{ needs.version.outputs.prerelease }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
@@ -71,7 +74,14 @@ jobs:
             test "$(docker image inspect --format '{{.Architecture}}' "edge-api:$arch")" = "$arch"
             test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "edge-api:$arch")" = "$GITHUB_SHA"
           done
-          (cd release && sha256sum *.tar.gz > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+          python3 tools/release_installers.py "$TAG" release "$GITHUB_REPOSITORY"
+          sh -n release/install-node-alpine.sh
+          unzip -q release/edge-api-1panel.zip -d panel-test
+          (cd panel-test/edgeplatform && sha256sum --strict -c SHA256SUMS)
+          for file in docker-compose.yml docker-compose.socket.yml; do
+            docker compose --env-file panel-test/edgeplatform/.env.example -f "panel-test/edgeplatform/$file" config --quiet
+          done
+          (cd release && sha256sum *.tar.gz *.zip *.sh > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/edge-api" >> "$GITHUB_ENV"
       - name: Stage archives and checksums on a draft release
         env:

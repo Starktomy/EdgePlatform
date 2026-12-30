@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fresh Alpine OpenRC node. The v1.0.0 archive supplies the installer and services.
+# Fresh Alpine OpenRC node. The pinned node archive supplies the installer and services.
 set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
