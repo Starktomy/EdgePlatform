@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -159,35 +160,79 @@ func TestIsolatedProtection(t *testing.T) {
 	if err := s.firewall(ctx, c, 1000); err != nil {
 		t.Fatal(err)
 	}
-	listener, err := net.Listen("tcp4", "192.0.2.1:443")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			conn.Close()
+	for _, port := range []string{"22", "179", "443"} {
+		listener, err := net.Listen("tcp4", "192.0.2.1:"+port)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
-	check := func(ip string, allowed bool) {
+		defer listener.Close()
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				conn.Close()
+			}
+		}()
+	}
+	peer := func(script string, args ...string) {
 		t.Helper()
-		py := `import socket, sys
+		cmd := append([]string{"--net=" + os.Getenv("EDGE_SECURITY_PEER_NS"), "python3", "-c", script}, args...)
+		if b, err := exec.CommandContext(t.Context(), "nsenter", cmd...).CombinedOutput(); err != nil {
+			t.Fatalf("peer check %v: %s %s", args, b, err)
+		}
+	}
+	check := func(ip string, port int, allowed bool) {
+		t.Helper()
+		peer(`import socket, sys
 s = socket.socket()
 s.settimeout(0.5)
 s.bind((sys.argv[1], 0))
-result = s.connect_ex(("192.0.2.1",443))
-assert (result == 0) == (sys.argv[2] == "true"), result`
-		b, err := exec.CommandContext(t.Context(), "nsenter", "--net="+os.Getenv("EDGE_SECURITY_PEER_NS"), "python3", "-c", py, ip, fmt.Sprint(allowed)).CombinedOutput()
+try:
+    s.connect(("192.0.2.1", int(sys.argv[2])))
+except socket.timeout:
+    assert sys.argv[3] == "false", "unexpected drop"
+else:
+    assert sys.argv[3] == "true", "unexpected admission"`, ip, fmt.Sprint(port), fmt.Sprint(allowed))
+	}
+	datagram := func(src, dst string, port int, allowed bool) {
+		t.Helper()
+		conn, err := net.ListenPacket("udp", net.JoinHostPort(dst, fmt.Sprint(port)))
 		if err != nil {
-			t.Fatalf("isolated admission failed for %s: %s %s", ip, b, err)
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		peer(`import socket, sys
+s = socket.socket(socket.AF_INET6 if ":" in sys.argv[1] else socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((sys.argv[1], 0))
+s.sendto(b"ok", (sys.argv[2], int(sys.argv[3])))`, src, dst, fmt.Sprint(port))
+		if err := conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 16)
+		n, addr, err := conn.ReadFrom(buf)
+		if !allowed && errors.Is(err, os.ErrDeadlineExceeded) {
+			return
+		}
+		if err != nil || !allowed || string(buf[:n]) != "ok" || addr.(*net.UDPAddr).IP.String() != src {
+			t.Fatalf("unexpected UDP result %s to %s:%d: %v %v", src, dst, port, addr, err)
 		}
 	}
-	check("192.0.2.4", true)
-	check("192.0.2.5", false)
+	check("192.0.2.4", 443, true)
+	check("192.0.2.5", 443, false)
+	// A failed transaction must not even temporarily withdraw the old table.
+	if err := nft(ctx, removeTable+"delete chain inet fixture missing\n"); err == nil {
+		t.Fatal("unexpected success for invalid transaction")
+	}
+	check("192.0.2.5", 443, false)
+	s.Plan.Rules = append(s.Plan.Rules,
+		sec.Rule{ID: strings.Repeat("04", 16), Action: "deny", Services: []string{"host"}, Source: "192.0.2.4/32", Expires: 1060},
+		sec.Rule{ID: strings.Repeat("05", 16), Action: "deny", Services: []string{"proxy"}, Source: "2001:db8::5/128", Expires: 1060})
+	s.Plan.Revision++
+	if err := s.firewall(ctx, c, 1000); err != nil {
+		t.Fatal(err)
+	}
 	var r sec.Report
 	const pin = "/sys/fs/bpf/edge_guard_test"
 	defer detach(pin)
@@ -196,16 +241,24 @@ assert (result == 0) == (sys.argv[2] == "true"), result`
 		if err := applyXDP(c, s.Plan, &r, 1000, pin, os.Getenv("EDGE_GUARD_OBJECT")); err != nil {
 			t.Fatal(err)
 		}
-		check("192.0.2.4", true)
-		check("192.0.2.5", false)
+		check("192.0.2.4", 22, true)
+		check("192.0.2.4", 443, false)
+		check("192.0.2.5", 22, false)
+		check("192.0.2.5", 179, true)
+		for _, port := range []int{3784, 3785, 4784, 51820, 51900} {
+			datagram("192.0.2.5", "192.0.2.1", port, true)
+		}
+		datagram("2001:db8::4", "2001:db8::1", 443, true)
+		datagram("2001:db8::5", "2001:db8::1", 443, false)
 	}
 	r = sec.Report{}
 	if err := applyXDP(c, s.Plan, &r, 1000, pin, os.Getenv("EDGE_GUARD_OBJECT")); err != nil {
 		t.Fatal(err)
 	}
-	if r.Dropped == 0 || r.Observed == 0 {
+	if r.Dropped < 2 || r.Observed < 2 {
 		t.Fatalf("missing XDP evidence %+v", r)
 	}
+	t.Logf("XDP IPv4 TCP and IPv6 UDP observed=%d dropped=%d", r.Observed, r.Dropped)
 	// Explicit withdrawal must clear both packet and connection filters.
 	s.Plan.Revision++
 	s.Plan.Rules = nil
@@ -215,7 +268,22 @@ assert (result == 0) == (sys.argv[2] == "true"), result`
 	if err := applyXDP(c, s.Plan, &r, 1001, pin, os.Getenv("EDGE_GUARD_OBJECT")); err != nil {
 		t.Fatal(err)
 	}
-	check("192.0.2.5", true)
+	check("192.0.2.5", 443, true)
+	check("192.0.2.4", 443, true)
+	datagram("2001:db8::5", "2001:db8::1", 443, true)
+	// Keep the helper idle. Both kernel layers must permit the next new
+	// connection once the short remaining lifetime expires.
+	s.Plan.Revision++
+	s.Plan.Rules = []sec.Rule{{ID: c.Machine, Action: "deny", Services: []string{"cdn"}, Source: "192.0.2.5/32", Expires: 1003}}
+	if err := s.firewall(ctx, c, 1001); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyXDP(c, s.Plan, &r, 1001, pin, os.Getenv("EDGE_GUARD_OBJECT")); err != nil {
+		t.Fatal(err)
+	}
+	check("192.0.2.5", 443, false)
+	time.Sleep(2 * time.Second)
+	check("192.0.2.5", 443, true)
 	if err := detach(pin); err != nil {
 		t.Fatal(err)
 	}
