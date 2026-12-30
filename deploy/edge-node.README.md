@@ -25,7 +25,8 @@ downloading and checking the archive. For unattended enrollment, store it
 in `/root/edge-enroll/enrollment.token` (root, 0600, directory 0700).
 Keep the original input and node state to retry a lost registration response.
 The [1Panel example](https://github.com/Starktomy/EdgePlatform/tree/main/deploy/docker/1panel)
-generates a copy of the installer with the endpoint and public CA already set.
+provides a download in the staff console under Platform settings → Node control.
+The script includes the current endpoint and public CA. Download it again after changing either.
 
 Omit both router flags to install the controller alone. Select `--modules proxy`
 for a loopback test target, or explicitly permit outbound public targets

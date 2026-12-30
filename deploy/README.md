@@ -211,7 +211,9 @@ edge-api restore --config /etc/edge-restore/server.json \
 
 启动前，用服务账号运行 `edge-api check-config --config /etc/edge-api/server.json` 校验密钥、控制证书、网站证书和前端文件。默认只读取本机文件。首次安装可在迁移前加 `--empty` 检查运行账号可见的目标库没有表。加入已启动的集群时加 `--join` 核对迁移、站点绑定和已激活的密钥。命令不写入集群身份、不启动任务、不监听端口。启动后再用 `edge-api ready` 检查两个 HTTPS 站点。
 
-首次启动的副本会在 `settings_versions` 绑定两个站点的 `origin`，并在 `platform_key_versions` 初始化 `web`、`control`、`machine_ca` 各一个 `active` 版本。其他副本必须观察同一 active 集合，否则拒绝启动。监听地址和叶证书可以不同。运行中的副本持续把本地观察写入 `platform_key_observations`，并自动读取配置路径旁的 `.next` 暂存材料。请在启动第一台之前核对绑定内容。长期运行的 `serve` 从文件加载密钥，开发环境变量不会覆盖这些文件。服务不会自动建表、预置员工和套餐或启用模拟支付。
+使用固定网站地址时，首次启动的副本会在 `settings_versions` 绑定两个站点的 `origin`，并在 `platform_key_versions` 初始化 `web`、`control`、`machine_ca` 各一个 `active` 版本。其他副本必须观察同一 active 集合，否则拒绝启动。监听地址和叶证书可以不同。运行中的副本持续把本地观察写入 `platform_key_observations`，并自动读取配置路径旁的 `.next` 暂存材料。请在启动第一台之前核对绑定内容。长期运行的 `serve` 从文件加载密钥，开发环境变量不会覆盖这些文件。服务不会自动建表、预置员工和套餐或启用模拟支付。
+
+**1Panel 的 HTTP 回源模式**省略两个网站的 `origin`，由 OpenResty 挑选网站并保留公网 Host。两站均需配置 `tls: false` 和可信代理地址，所有副本共享安装时生成的 `cluster_id` 作为数据库绑定标识。网站域名无需写入部署文件。新安装使用 `control.managed: true`，保留控制监听地址及设备 CA 材料，省略静态控制地址与证书。管理员在「平台设置 → 节点控制」保存域名后，副本签发自己的控制证书，端口固定为 7443。未配置时网站可以正常启动，节点注册不可用。固定地址及独立控制证书的多副本部署在设置页只读。详见[1Panel 手册](https://github.com/Starktomy/EdgePlatform/tree/main/deploy/docker/1panel)。
 
 在一台机器上为每位操作员单独创建员工账号。可选角色为 `machine`、`network`、`superadmin`、`cdn`、`proxy`、`finance`、`catalog`、`customers`、`support`。默认由三名不同员工提交和审批网络计划。通过 `create-staff --role superadmin` 创建的超级管理员可直接发布 BGP 和 WireGuard 计划，并在员工站的「BGP 与 WireGuard → 网络变更审批」切换双人审批。关闭后 `network` 也能直接发布，重新开启会立即约束尚未发布的计划。此特权不授予财务等其他业务角色。首次安装请先创建 `superadmin`。下例先将本次员工密码通过受控方式写入 `/run/edge-staff/password`，目录归 `edge-api` 且权限为 `0700`，文件归该账号且权限为 `0400`。密码至少 12 个字符且不超过 72 个 UTF-8 字节。创建后清理该文件。
 
