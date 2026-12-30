@@ -173,6 +173,7 @@ done
 - 运行账号 `edge_service` 只需该库的 `SELECT, INSERT, UPDATE, DELETE`。不要授予绕过只读的权限。远程连接须使用 TLS。
 - 迁移账号 `edge_migrator` 在目标库另需 `CREATE, ALTER, REFERENCES`。使用单独凭据，平时不给 API 进程。迁移环境需能读取目标库元数据。
 - TCP 使用 `address`、`password_file` 和可选 `ca_file`，校验证书和主机名。省略 CA 文件时使用系统信任库。使用本机 Unix socket 时改用绝对路径 `socket`，去掉 `address` 和 `ca_file`，可使用 socket 身份认证。
+- [1Panel 单机编排](https://github.com/Starktomy/EdgePlatform/tree/main/deploy/docker/1panel)默认通过外部 Docker 网络连接 MariaDB。若配置中同时省略 `database.address` 和 `database.socket`，EdgeAPI 和迁移命令会读取 `EDGE_DB_HOST` 及 `EDGE_DB_PORT`（默认 `3306`）。显式配置的连接方式优先。新建环境时两个命令使用同一个写入口，各自保留独立的密码文件。
 
 从 `migrate.example.json` 创建 `/etc/edge-migrations/migrate.json`，只配置 `database`。本例由 root 在一台部署机上执行，使用专用数据库账号。密码文件 `/etc/edge-migrations/db-password` 必须归该命令的执行者所有。先核对目标库名和主机再执行。
 

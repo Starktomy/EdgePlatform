@@ -173,6 +173,7 @@ CHROME_PATH=/path/to/chromium make browser
 | `make node-restart-smoke` | 同时强停节点和 API，验证回执在入库前重发、入库后去重 | `replica-smoke` 环境 |
 | `make restore-smoke` | 跨库导入、吊销与注销保留、原设备完成排队任务 | `replica-smoke` 环境和 mariadb-dump |
 | `make api-bundle-smoke` | 构建、解压、校验清单和模板，启动包内两套服务 | `replica-smoke` 环境、Python 3.11.4+ 和 sha256sum |
+| `make onepanel-smoke` | 独立数据库容器与临时网络，验证 TCP 3306、TLS 主机名拒绝、已有账号、Unix Socket、迁移和两站 HTTP 回源 | 隔离的 Linux 主机、root、Docker Compose v2、OpenSSL、curl、本地 `mariadb:11.8` 和[当前源码构建的 `edgeplatform-api:local`](../deploy/docker/1panel/README.md) |
 | `make node-bundle-smoke` | 构建独立 EdgeNode 包，校验清单、权限、安装升级脚本和 systemd 单元 | Go、Python 3.11.4+、systemd-analyze、CDN 构建依赖 |
 | `make alpine-node-smoke` | 构建 musl 节点包，在无外网的 OpenRC 容器中验证注册、权限、主机防护、独立重启与失败回滚 | Linux、Docker、Go、Python、readelf、Clang BPF 后端和 libbpf 头文件，使用原生 amd64 或 arm64 |
 | `make systemd-setup-smoke` | 用两个实际发布包、临时 MariaDB 和模拟的 systemctl 验证单机、双副本、权限、员工 MFA、节点注册和跨副本审批开关 | Linux root、可创建挂载、PID 和网络命名空间，Python 3.11.4+、本机完整 MariaDB 环境及两包构建依赖 |

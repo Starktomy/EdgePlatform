@@ -1,82 +1,127 @@
-# 在 1Panel 单机部署 EdgePlatform v1.0.0
+# 在 1Panel 部署 EdgePlatform 单机控制端
 
-适用于一台 Linux 控制机。使用 1Panel 管理 MariaDB 11.8、OpenResty 和公网证书。EdgePlatform 编排使用同一个 EdgeAPI 镜像，`migrate` 完成迁移后退出，`edge-api` 常驻并提供客户站、管理站和设备控制。客户站和管理站在容器内只监听 HTTP，OpenResty 负责公网 HTTPS 和证书。控制端口仍由 EdgeAPI 独立提供 mTLS gRPC。编排中没有 MariaDB 服务，镜像中的 MariaDB 客户端用于备份和恢复。
+使用已有的 MariaDB 和 OpenResty。**默认选 `docker-compose.yml`，通过 Docker 网络连接 MariaDB 的 TCP 3306**。编排只运行一次性迁移任务 `migrate` 和常驻服务 `edge-api`。无需共享数据库目录、挂载 Socket 或将 3306 开放到公网。
 
-| 访问方 | 公网示例 | 入口 |
+| 服务 | 本机入口 | 对外访问示例 |
 | --- | --- | --- |
-| 客户 | `https://portal.example.net` | OpenResty → `http://127.0.0.1:18443` |
-| 员工 | `https://console.example.net` | OpenResty → `http://127.0.0.1:19443`，建议限制管理来源 |
-| EdgeNode | `control.example.net:7443` | 直连 EdgeAPI，注册后使用 mTLS 双向 gRPC |
+| 客户站 | `http://127.0.0.1:18443` | `https://portal.example.net`，由你的 OpenResty 反代 |
+| 管理站 | `http://127.0.0.1:19443` | `https://console.example.net`，建议限制管理来源 |
+| 节点控制 | TCP `7443` | `control.example.net:7443`，EdgeNode 直连，注册后使用 mTLS gRPC |
 
-开始前准备三个不同的 DNS 名、支持隐式 TLS 465 和 AUTH PLAIN 的 SMTP 账号、Docker Compose v2、Python 3.11+、Bash、GNU coreutils 和 OpenSSL 3。默认使用 rootful Docker，无用户命名空间重映射。选择空闲的 TCP 7443、18443、19443 端口。控制域名用 A 记录直连，默认映射为 IPv4。仅向节点开放 TCP 7443，不走网站反代。Web 域名由 1Panel 监听 443。
+两个网站只提供 HTTP 回源。你自行配置公网 HTTPS 和反代，脚本不会生成网站证书或 OpenResty 配置。控制通道独立签发设备证书，使用直连控制机的 A 记录，默认监听所有 IPv4 地址的 7443 端口。请按需限制节点入口。
 
-## 1. 让已有 MariaDB 共享 socket
+## 1. 准备目录和镜像
 
-将部署包解压到 `/opt`，确认 `/opt/edgeplatform/docker-compose.yml` 存在。以下均以 root 执行。安装目录应由 root 独占，禁止其他用户修改脚本。
+适用于**全新控制端**。使用 root 执行，准备 rootful Docker、Compose v2、Python 3.11+、Bash、GNU coreutils、OpenSSL 3 和已运行的 MariaDB。下文使用 MariaDB 11.8。默认 Docker 未启用用户命名空间重映射。
 
-如果使用源码，在仓库根目录执行以下命令创建全新的部署目录。已解压完整示例包时跳过这一步。
+使用 amd64 离线包时，先确认 `/opt/edgeplatform` 不存在，再将 ZIP 解压到 `/opt`。不要覆盖已有安装。
+
+```bash
+unzip EdgePlatform-1Panel-TCP-amd64.zip -d /opt
+cd /opt/edgeplatform
+chmod 0700 .
+sha256sum -c SHA256SUMS
+docker load -i edge-api-1panel-amd64.tar.gz
+```
+
+编排从本机加载 `edgeplatform-api:local`，不会主动拉取镜像。此版本包含迁移 `026`、管理站 SMTP 设置和环境变量配置。已发布的 `v1.0.0` 镜像缺少这些功能。请让迁移任务和常驻服务使用同一个新镜像。
+
+<details>
+<summary>从当前仓库源码构建并复制文件（amd64 或 arm64，使用离线包可跳过）</summary>
+
+在对应架构的 Linux 主机上准备 Go 1.27.5、Node.js 22.12+、npm、Make 和 Docker BuildKit。在仓库根目录使用 Bash 执行。
 
 ```bash
 (
   set -eu
+  npm --prefix apps/portal ci
+  npm --prefix apps/console ci
+  make api-bundle
+  docker build -t edgeplatform-api:local -f deploy/docker/edge-api/Dockerfile .
   mkdir -m 0700 /opt/edgeplatform
-  cp deploy/docker/1panel/{docker-compose.yml,prepare.py,init-db.sh,staff.sh,README.md} /opt/edgeplatform/
+  cp deploy/docker/1panel/{.env.example,docker-compose.yml,docker-compose.socket.yml,prepare.py,init-db.sh,staff.sh,README.md} /opt/edgeplatform/
   cp deploy/{keys.sh,edge-api.single.json,install-node-alpine.sh} /opt/edgeplatform/
 )
+cd /opt/edgeplatform
 ```
 
-在面板安装数据库前准备目录。
+</details>
+
+## 2. 填写域名和 MariaDB 地址
+
+先查看数据库容器名、所在网络和可用别名。将示例中的容器名换成实际名称。
 
 ```bash
 cd /opt/edgeplatform
-chmod 0700 /opt/edgeplatform
-install -d -m 0755 /opt/edgeplatform/db-socket
+docker ps --format '{{.Names}}  {{.Image}}  {{.Networks}}'
+docker inspect --format '{{range $net, $info := .NetworkSettings.Networks}}{{$net}}  {{json $info.Aliases}}{{println}}{{end}}' 1Panel-mariadb-xxxx
+cp .env.example .env
 ```
 
-在 [1Panel 应用商店安装 MariaDB](https://1panel-dev.github.io/docs/v2/user_manual/appstore/mariadb/)，建议 11.8，关闭数据库端口外部访问。在 **MariaDB 自己的编排** 的 `services.mariadb.volumes` 下追加这一行，保留原有数据与配置挂载。
+编辑同目录的 `.env`。三个域名只写 DNS 名，彼此不同。脚本不会询问域名或邮件参数。进程环境中已导出的同名变量优先，准备和启动编排时保持一致。
 
-```yaml
-      - /opt/edgeplatform/db-socket:/run/mysqld
+```dotenv
+EDGE_PORTAL_DOMAIN=portal.example.net
+EDGE_CONSOLE_DOMAIN=console.example.net
+EDGE_CONTROL_DOMAIN=control.example.net
+
+EDGE_DB_MODE=tcp
+EDGE_DB_NETWORK=1panel-network
+EDGE_DB_HOST=mariadb
+EDGE_DB_PORT=3306
+EDGE_DB_NAME=edgeplatform
+EDGE_DB_USER=edge_service
+EDGE_DB_MIGRATOR_USER=edge_migrator
+EDGE_API_IMAGE=edgeplatform-api:local
 ```
 
-[1Panel MariaDB 11.8 默认配置](https://github.com/1Panel-dev/appstore/blob/dev/apps/mariadb/11.8.10/conf/my.cnf)使用 `/run/mysqld/mysqld.sock`。已有实例变更挂载会重建容器，请先做备份，在维护窗口操作，确认原数据挂载路径不变。应用商店升级时也要保留该挂载。该目录与 EdgeAPI 只读共享。不要挂载数据库数据目录或 Docker 控制套接字。
+- `EDGE_DB_NETWORK` 填 MariaDB 所在的已有 Docker 网络。脚本读取该网络的 IPv4 网关作为本机反代的可信来源。请勿信任整个容器网段。
+- `EDGE_DB_HOST` 填该网络内能解析的数据库主机名或 IP。端口单独填数据库监听端口。容器内的 `127.0.0.1` 指向容器自身。IPv6 地址无需方括号。
+- **数据库 TCP 使用 TLS 1.2 或更高版本**，主机名或 IP 须匹配数据库证书的 SAN。若 MariaDB 使用私有 CA，请在执行下一步前把签发数据库证书的 CA 公共证书放到 `/opt/edgeplatform/db-ca.pem`，脚本会分别复制给两个服务。省略时使用镜像系统信任库。若数据库尚未启用 TLS 或证书不匹配，需先配置数据库端证书。不会降级到明文。
+- 外部数据库也可使用上述配置。指定一个已有的可出站 Docker 网络。若数据库看到的是 NAT 后的地址，另填 `EDGE_DB_CLIENT_IP` 为数据库实际看到的客户端 IP，或由数据库管理员预建账号。
 
-## 2. 准备凭据和首次建库
+## 3. 初始化并启动编排
 
-`edgeplatform` 数据库及 `edge_service@localhost`、`edge_migrator@localhost` 必须尚未创建。若已有 EdgePlatform 实例，按[原部署手册](https://github.com/Starktomy/EdgePlatform/blob/v1.0.0/deploy/README.md)执行迁移或恢复，保留原集群密钥、CA 和域名绑定。
+**新库**使用默认流程。确保库名和两个账号尚未使用。脚本自动生成独立密码，限制新账号的来源和权限，TCP 账号要求加密连接。
+
+**已有空库及两个账号**可跳过创建 SQL。先在 `.env` 填写实际库名和账号名，将两个密码分别放进安装目录的 `db-password` 和 `migrator-password`，文件由 root 持有，权限 `0600` 或 `0400`，每个文件只写一行密码。运行账号仅需目标库的 SELECT、INSERT、UPDATE、DELETE 权限，迁移账号还需 CREATE、ALTER、REFERENCES。不要把密码写入 `.env` 或命令行。
 
 ```bash
 cd /opt/edgeplatform
-test -S db-socket/mysqld.sock
-docker ps --format '{{.Names}}  {{.Image}}'
 python3 prepare.py
-# 改成上一步看到的 MariaDB 容器名
-bash init-db.sh 1Panel-mariadb-xxxx
+# 只有生成了建库 SQL 且使用本机面板容器时才执行，换成实际容器名
+if test -f state/create-db.sql; then bash init-db.sh 1Panel-mariadb-xxxx; fi
 docker compose -f docker-compose.yml config --quiet
 ```
 
-`prepare.py` 交互读取域名和 SMTP 参数，只在全新目录生成 `state/`。请先核对域名，首次运行后会绑定到数据库。`init-db.sh` 核对指定容器的 socket 挂载，在数据库容器内用其现有 root 环境变量执行一次初始 SQL。成功后移除 `state/create-db.sql`。应用运行仅使用该库的增删改查账号，独立迁移账号另有建表权限。若使用自定义数据库管理凭据，可通过受信任的数据库客户端执行该 SQL，成功后清理文件。SQL 内有密码，禁止粘贴到工单或聊天。部分执行失败时请先核对库和账号，勿直接重跑。
+`prepare.py` 只初始化一次，检测到 `state/` 会停止。它保存集群密钥、节点控制证书、应用配置和两个账号的密码文件。域名和 TCP 地址由 Compose 在运行时传入。已有部署显式指定的 `database.socket` 或 `database.address` 优先于环境变量。
 
-## 3. 在 1Panel 创建编排
+`init-db.sh` 会先核对目标容器的网络和名称，再通过数据库容器自带客户端执行一次建库 SQL。它只在数据库容器内部管理账号，EdgeAPI 和迁移任务均使用 TCP。远端数据库或自定义管理凭据请跳过这条命令，通过可信客户端在目标库执行 `state/create-db.sql`。文件含密码，确认成功后删除。若部分语句已成功，先核对库及用户状态。
 
-进入[容器 → 编排 → 创建编排](https://1panel-dev.github.io/docs/v2/user_manual/containers/compose/)，名称填 `edgeplatform`，选择「路径选择」，指定 `/opt/edgeplatform/docker-compose.yml`。也可用 Web 编辑器粘贴文件全文。默认网段 `172.29.243.0/28` 不应与主机现有路由或容器网络冲突。若需调整，同时修改 Compose 的 subnet、gateway 和 `state/api/server.json` 两处 `trusted_proxy_ips`。
+在 1Panel 的「容器 → 编排 → 创建编排」选择「路径选择」，使用 `/opt/edgeplatform/docker-compose.yml`，保留同目录的 `.env`。也可以直接从该目录运行 `docker compose -f docker-compose.yml up -d --wait --wait-timeout 120`。两种方式选其一。
 
-确认 `migrate` 为 `Exited (0)`、`edgeplatform-api` 为 `healthy`。首次迁移至 `025`。镜像内的健康检查验证两个站点 TLS 和就绪状态。
+确认 `migrate` 以状态码 0 退出，`edgeplatform-api` 为 `healthy`。先查看迁移日志排查数据库连接错误。证书验证失败时检查数据库主机名和 CA，连接超时时检查共享网络和数据库监听端口。
 
 ```bash
 docker logs --tail 60 edgeplatform-api
 docker exec edgeplatform-api edge-api ready --config /etc/edge-api/server.json
-bash staff.sh superadmin network-admin@example.net
-bash staff.sh machine machine-operator@example.net
 ```
 
-将两个邮箱改成能接收验证码的不同地址。`superadmin` 管理网络审批和直接发布，`machine` 创建节点和签发令牌，其他职责另行创建。密码仅在终端隐藏输入，容器内的临时密码文件在命令结束后删除。
+## 4. 接入两个网站并配置邮件
 
-## 4. 配置两个 HTTPS 网站
+在自己的 OpenResty 中将两个 HTTPS 域名分别反代到表中的 HTTP 地址。入口需能访问宿主机回环地址。保留各站公网 `Host`，覆盖转发头，发送单个 `X-Forwarded-Proto: https` 和只包含真实客户端 IP 的 `X-Forwarded-For`。来自未受信来源或 Host、协议不匹配的请求会收到 421。通过两个公网域名分别检查 `/readyz` 返回 200。
 
-使用 1Panel [创建反向代理网站](https://1panel-dev.github.io/docs/v2/user_manual/websites/website_create/)，分别配置表中的两个回源地址。1Panel OpenResty 默认使用 host network，因此可以访问宿主机回环地址。为两个公网域名选择证书，开启 HTTPS 并强制跳转。保留入口的证书验证与 ACME 验证路径。EdgeAPI 的两个 Web 端口只绑定到宿主机回环地址，不能把它们改成公网绑定。
+将示例邮箱换成能收信的实际地址，在交互式终端创建超级管理员并取得首次邮件配置授权码。
 
-脚本生成的 `state/portal.conf` 和 `state/console.conf` 是 HTTP 回源片段。把对应片段**替换**网站中已有的 `location /`，仅保留一份同路径代理，避免 1Panel 自动生成重复配置。片段会固定公网 Host，覆盖整个 `X-Forwarded-For`，并声明 `X-Forwarded-Proto https`。EdgeAPI 只接受来自 Compose 网关或本机回环地址的这一声明，其他直接 HTTP 请求返回 421。校验配置并重载 OpenResty。如果上层另有负载均衡器，先在 OpenResty 仅对已授权入口恢复真实 IP。检查两个公网域名的 `/readyz` 均返回 HTTP 200，再实测两站登录和邮件 MFA。
+```bash
+cd /opt/edgeplatform
+bash staff.sh superadmin network-admin@example.net
+docker exec -it edgeplatform-api edge-api smtp-setup --config /etc/edge-api/server.json --email network-admin@example.net
+```
+
+在 10 分钟内打开命令输出的管理站 `/#smtp-setup`，输入超级管理员邮箱、密码和授权码。填写 SMTP 服务器及端口、发件邮箱、用户名和密码。中继使用隐式 TLS（例如 `smtp.example.net:465`），有认证时需支持 AUTH PLAIN。中继接受测试邮件后保存加密配置。请确认收信，再正常登录并完成邮箱二次验证。
+
+后续由超级管理员在「平台设置 → 邮件与通知」修改，其他副本约 5 秒内同步。需要管理员工设备时，用另一个可收信地址执行 `bash staff.sh machine machine-operator@example.net` 创建节点操作员。
 
 ## 5. Alpine 一键安装 EdgeNode
 
@@ -101,8 +146,14 @@ sh /root/install-node-alpine.sh --modules router,proxy,cdn --router-id "${NODE_I
 
 节点包包含 `edge-node`、`edge-router`、`edge-proxy` 和 `edge-cdn` 四个可执行文件。路由节点另外安装 Alpine `bird2`，`edge-bird` 是运行系统 BIRD 2 的 OpenRC 服务名。新装不自动宣告前缀，不改动 SSH、防火墙或 XDP。检查 `rc-status default`，在员工站确认在线并发起链路探测。开通业务前仍需在控制台发布相应配置。
 
+## 可选的 Unix Socket 模式
+
+仅在准备全新部署时使用。设置 `EDGE_DB_MODE=socket`，在 MariaDB 编排中将宿主机目录 `/opt/edgeplatform/db-socket` 挂载到 `/run/mysqld`，确认 `db-socket/mysqld.sock` 存在后再运行 `prepare.py`。已有 MariaDB 变更挂载前先备份。此模式使用独立网络 `172.29.243.0/28`，先确认无路由冲突。
+
+选择 **`docker-compose.socket.yml`** 作为完整编排文件，所有 Compose 命令也改用 `-f docker-compose.socket.yml`。迁移容器无网络，两个服务都只读挂载 Socket 目录。正常 TCP 部署跳过本节。
+
 ## 持久化与维护
 
-- 加密备份 `state/api`、`state/migrations` 和 1Panel 的 MariaDB 数据库备份。`db-socket` 是运行时目录。应用密钥、CA 私钥、注册令牌、SQL 和密码不得进入代码仓库。
-- 公网证书由 1Panel 管理。节点控制证书默认有效 365 天，提前轮换，设备证书签发材料参见[密钥手册](https://github.com/Starktomy/EdgePlatform/blob/v1.0.0/deploy/README.md#生成与分发密钥)。Web 回源不使用独立证书，HTTP 端口只能通过宿主机回环映射访问。请勿重新初始化原集群。
-- 这是单控制机示例。升级前备份，排空旧版写入，再更新两个服务的镜像版本并执行迁移。不要对运行中的旧版本直接执行不兼容的数据库迁移。
+- 分别备份 MariaDB、`.env`、`state/api` 和 `state/migrations`，加密保存。数据库与集群密钥必须成套恢复。请勿把整个 `state/` 分发给节点。原集群禁止重新运行初始化脚本。
+- 首次启动会绑定两个站点的公网地址。控制证书与控制域名匹配，默认有效 365 天。更换域名或 Docker 网络需同步核对证书、地址绑定和 `trusted_proxy_ips`。参见[部署与密钥轮换手册](https://github.com/Starktomy/EdgePlatform/blob/main/deploy/README.md)。
+- 升级前先备份并排空写入。让两个服务使用同一个新镜像，启动前完成迁移。已有 SMTP 文件的旧部署需保留原配置直至自动导入成功并验证收信。
