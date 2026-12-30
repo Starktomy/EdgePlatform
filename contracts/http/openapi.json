@@ -26630,6 +26630,18 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "listen": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Configured HTTPS listener, when the release manifest is retained."
+          },
+          "renew_seconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 86400,
+            "description": "Lease duration for automatically renewed snapshots."
+          },
           "cache_limits": {
             "$ref": "#/components/schemas/CDNCacheLimits"
           },

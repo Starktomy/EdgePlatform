@@ -29,18 +29,22 @@ type CacheLimits struct {
 	DiskMiB   uint32 `json:"disk_mib"`
 }
 
-func readLimits(raw []byte) (*CacheLimits, error) {
+func releaseSettings(raw []byte) (string, *CacheLimits, error) {
 	if len(raw) == 0 { // historical release with a retired manifest
-		return nil, nil
+		return "", nil, nil
 	}
 	var m artifact.Manifest
 	if proto.Unmarshal(raw, &m) != nil || m.GetCdn() == nil {
-		return nil, ErrConflict
+		return "", nil, ErrConflict
+	}
+	listen, err := listenerFromPlan(m.GetCdn())
+	if err != nil {
+		return "", nil, err
 	}
 	if v := m.GetCdn().CacheLimits; v != nil {
-		return &CacheLimits{MemoryMiB: v.MemoryMib, DiskMiB: v.DiskMib}, nil
+		return listen.String(), &CacheLimits{MemoryMiB: v.MemoryMib, DiskMiB: v.DiskMib}, nil
 	}
-	return nil, nil
+	return listen.String(), nil, nil
 }
 
 func (l *CacheLimits) wire() *artifact.CDNCacheLimits {
@@ -58,6 +62,8 @@ type ReleaseInput struct {
 }
 
 type ReleaseStatus struct {
+	Listen       string       `json:"listen,omitempty"`
+	RenewSeconds uint32       `json:"renew_seconds,omitempty"`
 	CacheLimits  *CacheLimits `json:"cache_limits,omitempty"`
 	Revision     string       `json:"revision"`
 	AssignmentID string       `json:"assignment_id"`
@@ -96,16 +102,17 @@ func loadReleaseStatusTx(ctx context.Context, tx *sql.Tx, machine []byte, revisi
 	err := tx.QueryRowContext(ctx, `SELECT r.revision,LOWER(HEX(r.assignment_id)),r.verified,
  DATE_FORMAT(r.expires_at,'%Y-%m-%dT%H:%i:%s.%fZ'),
  COALESCE(DATE_FORMAT(r.received_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
- COALESCE(r.error_code,''),r.expires_at<=UTC_TIMESTAMP(6),r.renew_seconds>0,r.cdn_manifest
+ COALESCE(r.error_code,''),r.expires_at<=UTC_TIMESTAMP(6),r.renew_seconds,r.cdn_manifest
  FROM cdn_releases r WHERE r.machine_id=? AND r.revision=?`, machine, revision).
-		Scan(&value, &assignment, &verified, &expiresAt, &receivedAt, &status.ErrorCode, &expired, &status.AutoRenew, &raw)
+		Scan(&value, &assignment, &verified, &expiresAt, &receivedAt, &status.ErrorCode, &expired, &status.RenewSeconds, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReleaseStatus{}, ErrNotFound
 	}
 	if err != nil {
 		return ReleaseStatus{}, err
 	}
-	status.CacheLimits, err = readLimits(raw)
+	status.AutoRenew = status.RenewSeconds != 0
+	status.Listen, status.CacheLimits, err = releaseSettings(raw)
 	if err != nil {
 		return ReleaseStatus{}, err
 	}
@@ -211,7 +218,7 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, machine string, l
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	limits, err := readLimits(prior)
+	_, limits, err := releaseSettings(prior)
 	if err != nil {
 		return nil, err
 	}

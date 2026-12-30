@@ -83,7 +83,7 @@ func TestVerifiedLeaseRenewalFences(t *testing.T) {
 	}
 	input.ExpiresInSeconds = 300
 	first, err := publish("renew")
-	if err != nil || !first.AutoRenew {
+	if err != nil || !first.AutoRenew || first.Listen != input.Listen || first.RenewSeconds != input.ExpiresInSeconds {
 		t.Fatalf("lease %+v: %v", first, err)
 	}
 	input.AutoRenew = false
