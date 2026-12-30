@@ -181,6 +181,12 @@ def isolate(role, user):
     mount('', STATE, '', MS_REMOUNT | SAFE | MS_RDONLY)
 
 
+def close_inherited_fds():
+    # Reducing RLIMIT_NOFILE does not close descriptors above the new limit.
+    highest = max(map(int, os.listdir('/proc/self/fd')), default=2)
+    os.closerange(3, highest + 1)
+
+
 def main(unit):
     role = unit.removeprefix('edge-')
     if unit != 'edge-' + role or role not in CAPS or os.getuid() != 0:
@@ -201,7 +207,7 @@ def main(unit):
         install_seccomp()
     caps = '-all' + ''.join(',+' + cap for cap in CAPS[role])
     env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/', 'LANG': 'C.UTF-8'}
-    os.closerange(3, limit)
+    close_inherited_fds()
     os.execve('/bin/setpriv', ['setpriv', '--no-new-privs', '--clear-groups',
                                f'--reuid={user.pw_uid}', f'--regid={user.pw_gid}',
                                '--bounding-set=' + caps, '--inh-caps=' + caps,

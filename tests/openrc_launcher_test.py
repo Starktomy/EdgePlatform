@@ -2,6 +2,8 @@
 from importlib.util import module_from_spec, spec_from_file_location
 import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -41,6 +43,17 @@ class OpenRCTest(unittest.TestCase):
             self.assertEqual(insns[allow_idx], (launcher.BPF_RET_K, 0, 0, launcher.SECCOMP_RET_ALLOW))
             self.assertEqual(insns[deny_idx][0], launcher.BPF_RET_K)
             self.assertEqual(insns[deny_idx][3] & 0xffff0000, launcher.SECCOMP_RET_ERRNO)
+
+    def test_inherited_descriptor_above_new_limit(self):
+        subprocess.run([sys.executable, '-I', '-c', """
+import os, resource, runpy, sys
+close_fds = runpy.run_path(sys.argv[1])['close_inherited_fds']
+os.dup2(1, 100, inheritable=True)
+resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
+close_fds()
+os.fstat(1)
+assert not os.path.exists('/proc/self/fd/100')
+""", launcher.__file__], check=True)
 
     def test_missing_settings(self):
         with TemporaryDirectory() as temp:
