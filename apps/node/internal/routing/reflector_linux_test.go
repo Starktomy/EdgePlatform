@@ -107,7 +107,11 @@ func TestIsolatedRedundantReflectors(t *testing.T) {
 		t.Helper()
 		for end := time.Now().Add(21 * time.Second); ; {
 			rib := query(3, "show route all")
-			if strings.Contains(rib, "198.51.100.0/24") && strings.Count(rib, "BGP.originator_id: 192.0.2.3") == want && strings.Count(rib, "BGP.next_hop: 192.0.2.3") == want && strings.Count(rib, "BGP.cluster_list:") == want {
+			// BIRD can announce the two prefixes in distinct updates. Wait
+			// for the input route on both reflectors before checking export.
+			inputsReady := want == 1 || (strings.Contains(query(0, "show route all"), "203.0.113.0/24") &&
+				strings.Contains(query(1, "show route all"), "203.0.113.0/24"))
+			if inputsReady && strings.Contains(rib, "198.51.100.0/24") && strings.Count(rib, "BGP.originator_id: 192.0.2.3") == want && strings.Count(rib, "BGP.next_hop: 192.0.2.3") == want && strings.Count(rib, "BGP.cluster_list:") == want {
 				if strings.Contains(rib, "203.0.113.0/24") {
 					t.Fatal("restricted prefix escaped reflector filter")
 				}

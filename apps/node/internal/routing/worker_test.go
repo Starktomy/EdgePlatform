@@ -254,3 +254,50 @@ func TestWorkerRestoresPreviousTunnelAndRetiresItOnDisable(t *testing.T) {
 		t.Fatal(got, kernel.links)
 	}
 }
+
+type portKernel struct {
+	ports    map[string]int
+	calls    []int
+	failZero bool
+}
+
+func (k *portKernel) Remove(name string) error { delete(k.ports, name); return nil }
+func (k *portKernel) Apply(l WireGuardLink) error {
+	k.calls = append(k.calls, l.ListenPort)
+	if k.failZero && l.ListenPort == 0 {
+		return os.ErrInvalid
+	}
+	for name, p := range k.ports {
+		if p != 0 && name != l.Name && p == l.ListenPort {
+			return os.ErrExist
+		}
+	}
+	k.ports[l.Name] = l.ListenPort
+	return nil
+}
+func TestStageLinksLeavesStablePeersAndReversesPortCycles(t *testing.T) {
+	active := []*WireGuardLink{{Name: "a", ListenPort: 51820}, {Name: "b", ListenPort: 51821}, {Name: "stable", ListenPort: 51822}}
+	k := &portKernel{ports: map[string]int{"a": 51820, "b": 51821, "stable": 51822}}
+	undo, code := stageLinks(k, active, active)
+	if code != "" || undo() != nil || len(k.calls) != 0 {
+		t.Fatal("BGP-only reload changed links", code, k.calls)
+	}
+	swapped := []*WireGuardLink{{Name: "a", ListenPort: 51821}, {Name: "b", ListenPort: 51820}, active[2]}
+	undo, code = stageLinks(k, active, swapped)
+	if code != "" || len(k.calls) != 3 || k.ports["a"] != 51821 || k.ports["b"] != 51820 {
+		t.Fatal(code, k.calls)
+	}
+	if err := undo(); err != nil || k.ports["a"] != 51820 || k.ports["b"] != 51821 {
+		t.Fatal(err, k.ports)
+	}
+	k.failZero = true
+	undo, code = stageLinks(k, active, swapped)
+	if code != "wireguard_apply_failed" || undo() != nil {
+		t.Fatal("ignored port release failure", code)
+	}
+	for _, p := range k.calls {
+		if p == 51822 {
+			t.Fatal("unrelated device reset")
+		}
+	}
+}

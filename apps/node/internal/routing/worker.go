@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"time"
 
@@ -137,6 +138,83 @@ func (w *Worker) RestoreLinks() error {
 	return nil
 }
 
+// stageLinks journals only changed devices. Undo in reverse binding order so
+// a failed BIRD reload does not reset unrelated peer sessions or steal ports.
+func stageLinks(k Kernel, active, desired []*WireGuardLink) (func() error, string) {
+	current := make(map[string]*WireGuardLink, len(active))
+	occupied := make(map[int]string, len(active))
+	wanted := make(map[string]bool, len(desired))
+	for _, l := range desired {
+		wanted[l.Name] = true
+	}
+	var undo []func() error
+	rollback := func() error {
+		var err error
+		for i := len(undo) - 1; i >= 0; i-- {
+			err = errors.Join(err, undo[i]())
+		}
+		return err
+	}
+	for _, l := range active {
+		if !wanted[l.Name] {
+			undo = append(undo, func() error { return k.Apply(*l) })
+			if err := k.Remove(l.Name); err != nil {
+				return rollback, "wireguard_remove_failed"
+			}
+			continue
+		}
+		current[l.Name] = l
+		occupied[l.ListenPort] = l.Name
+	}
+	apply := func(next *WireGuardLink) error {
+		old := current[next.Name]
+		// Apply may partially mutate the kernel even when it returns an error.
+		if old == nil {
+			undo = append(undo, func() error { return k.Remove(next.Name) })
+		} else {
+			undo = append(undo, func() error { return k.Apply(*old) })
+			delete(occupied, old.ListenPort)
+		}
+		if err := k.Apply(*next); err != nil {
+			return err
+		}
+		current[next.Name] = next
+		if next.ListenPort != 0 {
+			occupied[next.ListenPort] = next.Name
+		}
+		return nil
+	}
+	pending := make([]*WireGuardLink, 0, len(desired))
+	for _, l := range desired {
+		if !reflect.DeepEqual(current[l.Name], l) {
+			pending = append(pending, l)
+		}
+	}
+	for len(pending) > 0 {
+		blocked := pending[:0]
+		for _, l := range pending {
+			if owner := occupied[l.ListenPort]; owner != "" && owner != l.Name {
+				blocked = append(blocked, l)
+				continue
+			}
+			if err := apply(l); err != nil {
+				return rollback, "wireguard_apply_failed"
+			}
+		}
+		if len(blocked) == len(pending) {
+			// Only a cycle in the port assignment graph needs a temporary port.
+			old := current[occupied[blocked[0].ListenPort]]
+			tmp := *old
+			tmp.ListenPort = 0
+			if err := apply(&tmp); err != nil {
+				return rollback, "wireguard_apply_failed"
+			}
+		}
+		pending = blocked
+	}
+	return rollback, ""
+}
+
 func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*control.Result, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -213,40 +291,19 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 		result.ErrorCode = "bird_validation_failed"
 		return result, nil
 	}
-	applied := make([]*WireGuardLink, 0, len(links))
-	// Reconcile only interfaces owned by the previously committed snapshot.
-	// Retire obsolete devices before binding their ports on new links.
-	wanted := map[string]bool{}
-	for _, link := range links {
-		wanted[link.Name] = true
+	applied := make([]*WireGuardLink, len(links))
+	for i := range links {
+		applied[i] = &links[i]
 	}
 	previous, readErr := os.ReadFile(w.speaker.ConfigPath)
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		result.ErrorCode = "bird_read_failed"
 		return result, nil
 	}
+	rollbackLinks, linkFailure := stageLinks(w.kernel, w.active, applied)
 	fail := func(code string, restoreBird bool) (*control.Result, error) {
 		result.ErrorCode = code
-		old := map[string]bool{}
-		for _, link := range w.active {
-			old[link.Name] = true
-		}
-		var rollbackErr error
-		for _, link := range applied {
-			if !old[link.Name] {
-				rollbackErr = errors.Join(rollbackErr, w.kernel.Remove(link.Name))
-			}
-		}
-		for _, link := range w.active {
-			if wanted[link.Name] {
-				tmp := *link
-				tmp.ListenPort = 0
-				_ = w.kernel.Apply(tmp)
-			}
-		}
-		for _, link := range w.active {
-			rollbackErr = errors.Join(rollbackErr, w.kernel.Apply(*link))
-		}
+		rollbackErr := rollbackLinks()
 		if restoreBird {
 			recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
@@ -261,21 +318,8 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 		}
 		return result, nil
 	}
-	for _, old := range w.active {
-		if !wanted[old.Name] && w.kernel.Remove(old.Name) != nil {
-			return fail("wireguard_remove_failed", false)
-		}
-		if wanted[old.Name] {
-			tmp := *old
-			tmp.ListenPort = 0
-			_ = w.kernel.Apply(tmp)
-		}
-	}
-	for i := range links {
-		applied = append(applied, &links[i])
-		if err = w.kernel.Apply(links[i]); err != nil {
-			return fail("wireguard_apply_failed", false)
-		}
+	if linkFailure != "" {
+		return fail(linkFailure, false)
 	}
 	if err = w.speaker.Activate(ctx, render); err != nil {
 		return fail("bird_reload_failed", true)
