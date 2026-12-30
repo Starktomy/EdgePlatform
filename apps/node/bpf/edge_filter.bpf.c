@@ -122,9 +122,10 @@ int edge_filter(struct xdp_md *ctx)
             return XDP_PASS;
     } else if (key.listener.protocol == IPPROTO_UDP) {
         struct udphdr *udp = payload;
+        if ((void *)(udp + 1) > end || length < sizeof(*udp))
+            return XDP_PASS;
         __u16 ulen = bpf_ntohs(udp->len);
-        if ((void *)(udp + 1) > end || length < sizeof(*udp) ||
-            ulen < sizeof(*udp) || ulen > length || udp->dest != bpf_htons(443))
+        if (ulen < sizeof(*udp) || ulen > length || udp->dest != bpf_htons(443))
             return XDP_PASS;
         key.listener.port = 443;
     } else {
@@ -135,7 +136,7 @@ int edge_filter(struct xdp_md *ctx)
     if (!policy || !policy->generation || policy->reserved)
         return XDP_PASS;
     struct edge_deny *deny = bpf_map_lookup_elem(&edge_denies, &key);
-    if (!deny || deny->generation < policy->generation)
+    if (!deny || deny->generation != policy->generation)
         return XDP_PASS;
     __u64 now = bpf_ktime_get_boot_ns();
     if (now >= policy->until_boot_ns || now >= deny->until_boot_ns)

@@ -92,6 +92,8 @@ func installXDP(index int, dir, object string) error {
 	return l.Pin(filepath.Join(dir, "link"))
 }
 
+var errChangeXDP = errors.New("XDP interface changed")
+
 func openXDP(index int, dir, object string) (map[string]*ebpf.Map, error) {
 	var fs unix.Statfs_t
 	if unix.Statfs(filepath.Dir(dir), &fs) != nil || fs.Type != unix.BPF_FS_MAGIC {
@@ -124,23 +126,7 @@ func openXDP(index int, dir, object string) (map[string]*ebpf.Map, error) {
 		return nil, sec.ErrInvalid
 	}
 	if int(info.XDP().Ifindex) != index {
-		_ = l.Unpin()
-		_ = l.Close()
-		if err = removeObjects(dir); err != nil {
-			return nil, err
-		}
-		if err = installXDP(index, dir, object); err != nil {
-			return nil, errors.Join(err, removeObjects(dir), os.Remove(dir))
-		}
-		l, err = link.LoadPinnedLink(path, nil)
-		if err != nil {
-			return nil, err
-		}
-		defer l.Close()
-		info, err = l.Info()
-		if err != nil || info.XDP() == nil || int(info.XDP().Ifindex) != index {
-			return nil, sec.ErrInvalid
-		}
+		return nil, errChangeXDP
 	}
 	prog, err := ebpf.LoadPinnedProgram(filepath.Join(dir, "edge_filter"), nil)
 	if err != nil {
@@ -197,6 +183,10 @@ func removeObjects(dir string) error {
 }
 
 func detach(dir string) error {
+	return errors.Join(detachPins(dir), detachPins(dir+"_next"))
+}
+
+func detachPins(dir string) error {
 	err := privatePins(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -307,55 +297,79 @@ func applyXDP(c Config, p sec.Plan, r *sec.Report, now int64, pin, object string
 		return err
 	}
 	listeners, denies := xdpEntries(c, p, iface.Index, now, uint64(ts.Nano()))
-	maps, err := openXDP(iface.Index, pin, object)
-	if err != nil {
-		return err
-	}
-	defer closeMaps(maps)
-	targets, sources := maps["edge_listeners"], maps["edge_denies"]
-	for k, v := range denies {
-		if err = sources.Put(k, v); err != nil {
+	return updateXDP(iface.Index, pin, object, func(maps map[string]*ebpf.Map) error {
+		targets, sources := maps["edge_listeners"], maps["edge_denies"]
+		for k, v := range denies {
+			if err = sources.Put(k, v); err != nil {
+				return err
+			}
+		}
+		for k, v := range listeners {
+			if err = targets.Put(k, v); err != nil {
+				return err
+			}
+		}
+		if err = removeOld(sources, denies); err != nil {
 			return err
 		}
-	}
-	for k, v := range listeners {
-		if err = targets.Put(k, v); err != nil {
+		if err = removeOld(targets, listeners); err != nil {
 			return err
 		}
-	}
-	if err = removeOld(sources, denies); err != nil {
-		return err
-	}
-	if err = removeOld(targets, listeners); err != nil {
-		return err
-	}
-	if c.Mode == "enforce" {
-		for _, rule := range p.Rules {
-			if rule.Action != "deny" || rule.Expires <= now {
-				continue
-			}
-			source := netip.MustParsePrefix(rule.Source)
-			if source.Bits() == source.Addr().BitLen() {
-				continue
-			}
-			for _, l := range c.Listeners {
-				if l.XDP && rule.Applies(l.Service) && source.Addr().BitLen() == l.Address.BitLen() {
-					r.XDP = "partial"
+		if c.Mode == "enforce" {
+			for _, rule := range p.Rules {
+				if rule.Action != "deny" || rule.Expires <= now {
+					continue
+				}
+				source := netip.MustParsePrefix(rule.Source)
+				if source.Bits() == source.Addr().BitLen() {
+					continue
+				}
+				for _, l := range c.Listeners {
+					if l.XDP && rule.Applies(l.Service) && source.Addr().BitLen() == l.Address.BitLen() {
+						r.XDP = "partial"
+						break
+					}
+				}
+				if r.XDP == "partial" {
 					break
 				}
 			}
-			if r.XDP == "partial" {
-				break
-			}
 		}
-	}
-	var counts []xdpCounts
-	if err = maps["edge_counts"].Lookup(uint32(0), &counts); err != nil {
+		var counts []xdpCounts
+		if err = maps["edge_counts"].Lookup(uint32(0), &counts); err != nil {
+			return err
+		}
+		for _, n := range counts {
+			r.Dropped += n.Dropped
+			r.Observed += n.Observed
+		}
+		return nil
+	})
+}
+
+// The helper holds the exclusive state lock. Keep the live attachment pinned
+// until the candidate link, map identity, policy and counters are all verified.
+func updateXDP(index int, pin, object string, populate func(map[string]*ebpf.Map) error) error {
+	staged := pin + "_next"
+	if err := detachPins(staged); err != nil {
 		return err
 	}
-	for _, n := range counts {
-		r.Dropped += n.Dropped
-		r.Observed += n.Observed
+	maps, err := openXDP(index, pin, object)
+	if err == nil {
+		defer closeMaps(maps)
+		return populate(maps)
 	}
-	return nil
+	if !errors.Is(err, errChangeXDP) {
+		return err
+	}
+	maps, err = openXDP(index, staged, object)
+	if err != nil {
+		return errors.Join(err, detachPins(staged))
+	}
+	defer closeMaps(maps)
+	if err = populate(maps); err == nil {
+		err = unix.Renameat2(unix.AT_FDCWD, staged, unix.AT_FDCWD, pin, unix.RENAME_EXCHANGE)
+	}
+	// Before the exchange this is the failed candidate. After it, the old link.
+	return errors.Join(err, detachPins(staged))
 }

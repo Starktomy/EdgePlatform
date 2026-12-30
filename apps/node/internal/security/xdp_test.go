@@ -2,10 +2,13 @@ package security
 
 import (
 	"errors"
+	"net"
 	"os"
 	"testing"
 
 	sec "edge.local/platform/contracts/security"
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/link"
 )
 
 // Run with the helper unit's capability bounding set, without CAP_SYS_ADMIN.
@@ -32,6 +35,59 @@ func TestRestrictedXDP(t *testing.T) {
 	}
 	if _, err := os.Lstat(other); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("failed attachment left objects behind", err)
+	}
+	target, err := net.InterfaceByName("edge-swap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := func() (link.ID, uint32) {
+		l, err := link.LoadPinnedLink(pin+"/link", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		info, err := l.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.ID, info.XDP().Ifindex
+	}
+	initial, _ := identity()
+	swap := func(object string, populate func(map[string]*ebpf.Map) error) error {
+		return updateXDP(target.Index, pin, object, populate)
+	}
+	good := func(map[string]*ebpf.Map) error { return nil }
+	object := os.Getenv("EDGE_GUARD_OBJECT")
+	if err := updateXDP(target.Index, other, object, good); err != nil {
+		t.Fatal(err)
+	}
+	defer detach(other)
+	if err := swap(object, good); err == nil {
+		t.Fatal("stole occupied target")
+	}
+	if id, _ := identity(); id != initial {
+		t.Fatal("occupied target displaced active link")
+	}
+	if err := detach(other); err != nil {
+		t.Fatal(err)
+	}
+	if err := swap("no-such-object", good); err == nil {
+		t.Fatal("bad object accepted")
+	}
+	if id, _ := identity(); id != initial {
+		t.Fatal("failed load displaced active link")
+	}
+	if err := swap(object, func(map[string]*ebpf.Map) error { return sec.ErrInvalid }); !errors.Is(err, sec.ErrInvalid) {
+		t.Fatal(err)
+	}
+	if id, _ := identity(); id != initial {
+		t.Fatal("failed policy displaced active link")
+	}
+	if err := swap(object, good); err != nil {
+		t.Fatal(err)
+	}
+	if _, index := identity(); index != uint32(target.Index) {
+		t.Fatal("wrong new attachment")
 	}
 	c.Mode = "enforce"
 	s.Plan.Revision++

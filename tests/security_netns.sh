@@ -39,6 +39,8 @@ unshare --net --mount --propagation private bash -eu -c '
   for family in -4 -6; do
     [[ -z $(nsenter --net="$EDGE_SECURITY_PEER_NS" ip "$family" route show default) ]]
   done
+  ip link add edge-swap type dummy
+  ip link set edge-swap up
   ip link set edge-test up
   ip addr add 192.0.2.1/24 dev edge-test
   ip -6 addr add 2001:db8::1/64 dev edge-test nodad
