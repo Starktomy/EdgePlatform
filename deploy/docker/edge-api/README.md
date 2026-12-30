@@ -1,6 +1,6 @@
 # 用 Docker Compose 部署 EdgeAPI
 
-每台控制机运行一个对等副本。镜像从同版本的 Linux EdgeAPI 发布包提取服务端、两个站点和数据库基线。设备控制使用 mTLS gRPC。数据库、密钥和业务配置由部署方提供。
+每台控制机运行一个对等副本。镜像基于 Alpine Linux，从同版本的 Linux EdgeAPI 发布包提取静态 Go 服务端、两个站点和数据库基线。运行层保留系统 CA、时区数据以及备份恢复所需的 `mariadb` 和 `mariadb-dump`。Docker 直接运行 EdgeAPI，宿主机可使用其他支持 Docker 的 Linux 发行版。设备控制使用 mTLS gRPC。数据库、密钥和业务配置由部署方提供。
 
 **单机**可使用一个容器和一个设备控制地址。使用 `edge-api.single.json` 的站点与控制配置，按下方步骤把数据库改为容器可达的 TLS 地址并提供密码文件。直接访问映射端口时，两个站点的 `origin` 包含各自公开端口。使用 HTTPS 入口代理时填实际对外域名。
 

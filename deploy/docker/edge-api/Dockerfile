@@ -1,17 +1,19 @@
-FROM debian:bookworm-slim AS unpack
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS base
+
+FROM base AS unpack
 ARG TARGETARCH
+RUN apk add --no-cache coreutils
 ADD dist/edge-api-linux-${TARGETARCH}.tar.gz /bundle/
 WORKDIR /bundle/edge-api-linux-${TARGETARCH}
 RUN sha256sum --strict --quiet -c SHA256SUMS && ./edge-api serve --help
 
-FROM debian:bookworm-slim
+FROM base
 ARG TARGETARCH
-RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y ca-certificates mariadb-client \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd --system --gid 10001 edge-api \
-    && useradd --system --uid 10001 --gid edge-api --no-create-home --shell /usr/sbin/nologin edge-api \
-    && install -d -o edge-api -g edge-api -m 0700 /etc/edge-api
+RUN apk add --no-cache ca-certificates mariadb-client tzdata \
+    && addgroup -S -g 10001 edge-api \
+    && adduser -S -D -H -u 10001 -G edge-api -s /sbin/nologin edge-api \
+    && install -d -o edge-api -g edge-api -m 0700 /etc/edge-api \
+    && mariadb --version && mariadb-dump --version
 WORKDIR /opt/edge-api/current
 COPY --from=unpack /bundle/edge-api-linux-${TARGETARCH}/edge-api /usr/local/bin/edge-api
 COPY --from=unpack /bundle/edge-api-linux-${TARGETARCH}/portal/ ./portal/
