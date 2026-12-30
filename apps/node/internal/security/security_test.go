@@ -143,6 +143,21 @@ func TestDetectionAndExemption(t *testing.T) {
 		t.Fatal("port evidence")
 	}
 }
+func TestWithdrawAutomaticSSH(t *testing.T) {
+	c, s := fixture()
+	for i := range 8 {
+		s.observe(Signal{Key: "ssh", At: 1000, Kind: "ssh_failure", Session: fmt.Sprint(i), Source: "192.0.2.6"}, c, 1000)
+	}
+	if len(s.Bans) != 1 || len(s.Pending) != 1 {
+		t.Fatal("expected an automatic limit and an event")
+	}
+	c.AutomaticSSH, c.Firewall, c.Journal, c.Mode = false, false, false, "off"
+	r, err := s.reconcile(t.Context(), c, Input{}, time.Unix(1001, 0), true, nil)
+	if err != nil || len(s.Bans) != 0 || len(r.Events) != 1 || r.Events[0].Action != "limit" || r.Revision != 2 {
+		t.Fatalf("withdrawing local authorization must preserve the plan and event: %+v %v", r, err)
+	}
+}
+
 func TestFirewallAddressFamilies(t *testing.T) {
 	c, s := fixture()
 	if !c.covers(s.Plan, 1000) {
@@ -195,11 +210,11 @@ func TestKernelScopeAndSignature(t *testing.T) {
 	c.Mode = "off"
 	raw, _ := json.Marshal(s.Plan)
 	e := sec.Envelope{Data: raw, Signature: ed25519.Sign(sec.SigningKey(make([]byte, 32)), raw)}
-	if _, err := s.reconcile(t.Context(), c, Input{Envelope: &e}, time.Unix(1000, 0), nil); err != nil {
+	if _, err := s.reconcile(t.Context(), c, Input{Envelope: &e}, time.Unix(1000, 0), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.Data[0] ^= 1
-	if _, err := s.reconcile(t.Context(), c, Input{Envelope: &e}, time.Unix(1000, 0), nil); err == nil {
+	if _, err := s.reconcile(t.Context(), c, Input{Envelope: &e}, time.Unix(1000, 0), false, nil); err == nil {
 		t.Fatal("bad signature")
 	}
 }
@@ -224,7 +239,7 @@ func TestIsolatedProtection(t *testing.T) {
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%s: %s", err, b)
 	}
-	if err := s.firewall(ctx, c, 1000); err != nil {
+	if err := s.firewall(ctx, c, 1000, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, port := range []string{"22", "179", "443"} {
@@ -297,7 +312,7 @@ s.sendto(b"ok", (sys.argv[2], int(sys.argv[3])))`, src, dst, fmt.Sprint(port))
 		sec.Rule{ID: strings.Repeat("04", 16), Action: "deny", Services: []string{"host"}, Source: "192.0.2.4/32", Expires: 1060},
 		sec.Rule{ID: strings.Repeat("05", 16), Action: "deny", Services: []string{"proxy"}, Source: "2001:db8::5/128", Expires: 1060})
 	s.Plan.Revision++
-	if err := s.firewall(ctx, c, 1000); err != nil {
+	if err := s.firewall(ctx, c, 1000, false); err != nil {
 		t.Fatal(err)
 	}
 	var r sec.Report
@@ -329,7 +344,7 @@ s.sendto(b"ok", (sys.argv[2], int(sys.argv[3])))`, src, dst, fmt.Sprint(port))
 	// Explicit withdrawal must clear both packet and connection filters.
 	s.Plan.Revision++
 	s.Plan.Rules = nil
-	if err := s.firewall(ctx, c, 1001); err != nil {
+	if err := s.firewall(ctx, c, 1001, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := applyXDP(c, s.Plan, &r, 1001, pin, os.Getenv("EDGE_GUARD_OBJECT")); err != nil {
@@ -342,7 +357,7 @@ s.sendto(b"ok", (sys.argv[2], int(sys.argv[3])))`, src, dst, fmt.Sprint(port))
 	// connection once the short remaining lifetime expires.
 	s.Plan.Revision++
 	s.Plan.Rules = []sec.Rule{{ID: c.Machine, Action: "deny", Services: []string{"cdn"}, Source: "192.0.2.5/32", Expires: 1003}}
-	if err := s.firewall(ctx, c, 1001); err != nil {
+	if err := s.firewall(ctx, c, 1001, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := applyXDP(c, s.Plan, &r, 1001, pin, os.Getenv("EDGE_GUARD_OBJECT")); err != nil {

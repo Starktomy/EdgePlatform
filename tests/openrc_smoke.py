@@ -71,6 +71,12 @@ def guard_rules():
     return run('nft', 'list', 'table', 'inet', 'edge_node_guard_v1', stdout=subprocess.PIPE, text=True).stdout
 
 
+def assert_kernel_clear():
+    tables = run('nft', 'list', 'tables', text=True, stdout=subprocess.PIPE).stdout
+    assert 'inet fixture' in tables and 'edge_node_guard' not in tables
+    assert not Path('/sys/fs/bpf/edge_node_guard_v1').exists()
+
+
 def guard_pid():
     path = Path('/run/openrc/options/edge-node-security/child_pid')
     if not path.exists():
@@ -209,15 +215,31 @@ def exercise(work, endpoint, ca, token, machine, public_key):
     run('rc-service', 'edge-node-security', 'stop')
     assert not Path('/run/edge-node-security.sock').exists()
     run(*reset)
+    assert_kernel_clear()
     run('rc-service', 'edge-node-security', 'start')
     wait_for(lambda: Path('/sys/fs/bpf/edge_node_guard_v1/link').exists())
     assert '192.0.2.6' in guard_rules()
     run('rc-service', 'edge-node-security', 'stop')
-    run(*reset)
-    tables = run('nft', 'list', 'tables', text=True, stdout=subprocess.PIPE).stdout
-    assert 'inet fixture' in tables and 'edge_node_guard' not in tables
-    assert not Path('/sys/fs/bpf/edge_node_guard_v1').exists()
     print('OK  Guard respawn, offline restoration and targeted cleanup')
+
+    # Local authorization can be withdrawn while both processes are down.
+    config = Path('/etc/edge-node/security.json')
+    settings = json.loads(config.read_bytes())
+    settings.update(automatic_ssh=False)
+    config.write_text(json.dumps(settings))
+    run('rc-service', 'edge-node-security', 'start')
+    wait_for(lambda: not guard_state()['Bans'])
+    rules = guard_rules()
+    assert '192.0.2.6' not in rules and '192.0.2.5' in rules
+    run('rc-service', 'edge-node-security', 'stop')
+    settings.update(firewall=False, journal=False, xdp='off')
+    config.write_text(json.dumps(settings))
+    run('rc-service', 'edge-node-security', 'start')
+    wait_for(lambda: not guard_state()['Attached'])
+    assert_kernel_clear()
+    assert guard_state()['Plan']['revision'] == '2'
+    run('rc-service', 'edge-node-security', 'stop')
+    print('OK  Offline changes withdraw SSH limits, nftables and XDP without a manual reset')
 
 
 if __name__ == '__main__':

@@ -97,7 +97,7 @@ func save(s *State) error {
 	return d.Sync()
 }
 
-func (s *State) reconcile(ctx context.Context, c Config, in Input, now time.Time, logs *logRelay) (sec.Report, error) {
+func (s *State) reconcile(ctx context.Context, c Config, in Input, now time.Time, restore bool, logs *logRelay) (sec.Report, error) {
 	r := sec.Report{Version: 1, Firewall: "off", XDP: "off", Journal: "off", CDN: "off", Proxy: "off"}
 	if c.validate() != nil || len(in.Ack) > sec.MaxEvents || s.Plan.Revision > 0 && s.Plan.Machine != c.Machine {
 		return r, sec.ErrInvalid
@@ -112,6 +112,10 @@ func (s *State) reconcile(ctx context.Context, c Config, in Input, now time.Time
 	}
 	r.Revision = s.Plan.Revision
 	s.expire(now.Unix(), in.Ack)
+	// Keep the evidence, but never reinstate a locally revoked SSH limit.
+	if !c.AutomaticSSH {
+		clear(s.Bans)
+	}
 	before := len(s.Pending)
 	if c.Journal {
 		r.Journal = "ready"
@@ -129,7 +133,7 @@ func (s *State) reconcile(ctx context.Context, c Config, in Input, now time.Time
 	}
 	if c.Firewall {
 		r.Firewall = "ready"
-		if err := s.firewall(ctx, c, now.Unix()); err != nil {
+		if err := s.firewall(ctx, c, now.Unix(), restore); err != nil {
 			r.Firewall = "error"
 			for i := before; i < len(s.Pending); i++ {
 				if s.Pending[i].Action == "limit" {
@@ -263,10 +267,7 @@ func runOnce(ctx context.Context, in Input, restore bool, logs *logRelay) (sec.R
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return sec.Report{}, err
 	}
-	if restore {
-		s.Fingerprint = ""
-	}
-	r, err := s.reconcile(ctx, c, in, time.Now(), logs)
+	r, err := s.reconcile(ctx, c, in, time.Now(), restore, logs)
 	if err != nil {
 		return sec.Report{}, err
 	}

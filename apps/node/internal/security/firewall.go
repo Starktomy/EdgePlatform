@@ -249,7 +249,7 @@ func nft(ctx context.Context, script string) error {
 	cmd.Stdin = strings.NewReader(script)
 	return cmd.Run()
 }
-func (s *State) firewall(ctx context.Context, c Config, now int64) error {
+func (s *State) firewall(ctx context.Context, c Config, now int64, restore bool) error {
 	for _, l := range c.Listeners {
 		if !localAddress(nil, l.Address) {
 			return sec.ErrInvalid
@@ -260,7 +260,9 @@ func (s *State) firewall(ctx context.Context, c Config, now int64) error {
 	canonical.Plan.Rules = slices.DeleteFunc(slices.Clone(s.Plan.Rules), func(r sec.Rule) bool { return r.Expires <= now })
 	key := sha256.Sum256([]byte(canonical.rules(c, 0)))
 	digest := hex.EncodeToString(key[:])
-	if digest == s.Fingerprint {
+	// Force a rebuild on startup without forgetting an installed table.
+	// A failed restore must keep its fingerprint for a later withdrawal.
+	if !restore && digest == s.Fingerprint {
 		if exec.CommandContext(ctx, "/usr/sbin/nft", "list", "chain", "inet", table, "inbound").Run() == nil {
 			return nil
 		}
