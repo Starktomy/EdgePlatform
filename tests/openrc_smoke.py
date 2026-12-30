@@ -238,17 +238,29 @@ action(type="omfile" file="/var/log/edge-test")
     logger = ['setpriv', '--no-new-privs', '--bounding-set=-all', '--inh-caps=-all',
               '--ambient-caps=-all', '--', 'rsyslogd']
     run(*logger, '-N1')
-    run(*logger, '-i', '/run/rsyslog.pid')
-    log_pid = int(Path('/run/rsyslog.pid').read_text())
-    log_status = Path(f'/proc/{log_pid}/status').read_text().splitlines()
-    for line in log_status:
-        if line.startswith('Cap'):
-            assert int(line.split()[1], 16) == 0, line
-    wait_for(lambda: Path('/dev/log').is_socket())
-    os.umask(0o077)
+    # Keep the fixture in the foreground.  A daemonized rsyslog can drop its
+    # uid before creating the requested pid file when the runner has no
+    # capabilities, which makes the test depend on the image's /run policy.
+    # The foreground process has the same privilege boundary and is easier to
+    # reap reliably at the end of the isolated guest.
+    log_process = subprocess.Popen([*logger, '-n'])
     try:
+        wait_for(lambda: log_process.poll() is None and Path('/dev/log').is_socket())
+        log_status = Path(f'/proc/{log_process.pid}/status').read_text().splitlines()
+        for line in log_status:
+            if line.startswith('Cap'):
+                assert int(line.split()[1], 16) == 0, line
+        os.umask(0o077)
         with TemporaryDirectory(dir='/opt') as work:
             exercise(Path(work), *sys.argv[1:])
     except Exception:
         run('tail', '-n', '30', '/var/log/edge-test')
         raise
+    finally:
+        if log_process.poll() is None:
+            log_process.terminate()
+        try:
+            log_process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            log_process.kill()
+            log_process.wait(timeout=10)
