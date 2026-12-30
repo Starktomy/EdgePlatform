@@ -16,6 +16,7 @@ import (
 
 	"edge.local/platform/contracts/device"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
+	pb "edge.local/platform/contracts/gen/control/v1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -89,4 +90,61 @@ func TestInstallCDNCertificateMaterial(t *testing.T) {
 			t.Fatalf("%s mode=%v errors=%v/%v", name, info, readErr, statErr)
 		}
 	}
+}
+
+func TestWorkerPrunesOnlyAfterCommit(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "worker")
+	old, next := sha256.Sum256([]byte("previous")), sha256.Sum256([]byte("candidate"))
+	for _, h := range [][32]byte{old, next} {
+		if err := storeArtifact(dir, h[:], h[:]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(sub, name string, want bool) {
+		t.Helper()
+		_, err := os.Stat(filepath.Join(dir, sub, name))
+		if want && err != nil || !want && !os.IsNotExist(err) {
+			t.Fatalf("unexpected %s state: %v", name, err)
+		}
+	}
+	previous, current := hex.EncodeToString(old[:]), hex.EncodeToString(next[:])
+	check("artifacts", previous, true)
+	check("artifacts", current, true)
+	certs, err := os.Open(filepath.Join(dir, "certs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer certs.Close()
+	for _, fp := range []string{previous, current} {
+		if err := writeManagedPair(certs, certificatePackage{Fingerprint: fp, ChainPEM: []byte("cert"), PrivatePEM: []byte("key")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := atomicWrite(certs, "operator.key", []byte("local")); err != nil {
+		t.Fatal(err)
+	}
+	job := workerJob{dir: dir, instruction: &pb.Instruction{ArtifactSha256: next[:], Desired: &pb.Version{Target: &pb.Target{Module: pb.Module_CDN}}}}
+	manifest := func(sites ...*artifact.Site) []byte {
+		raw, err := proto.Marshal(&artifact.Manifest{Payload: &artifact.Manifest_Cdn{Cdn: &artifact.CDNPlan{Sites: sites}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	data := manifest(&artifact.Site{CertificateSha256: next[:]})
+	if err := installCDNCertificates(job, data); err != nil {
+		t.Fatal(err)
+	}
+	check("certs", previous+".key", true)
+	check("certs", current+".key", true)
+	pruneVerified(job, data)
+	check("artifacts", previous, false)
+	check("artifacts", current, true)
+	for _, ext := range []string{".key", ".crt"} {
+		check("certs", previous+ext, false)
+		check("certs", current+ext, true)
+	}
+	pruneVerified(job, manifest())
+	check("certs", current+".key", true)
+	check("certs", "operator.key", true)
 }

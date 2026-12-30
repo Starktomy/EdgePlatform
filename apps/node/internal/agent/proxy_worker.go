@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	pb "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
 	"edge.local/platform/contracts/policy"
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/proto"
@@ -102,33 +104,123 @@ func installCDNCertificates(job workerJob, plain []byte) error {
 		if err != nil {
 			return errWorkerPath
 		}
-		err = atomicWrite(directory, material.Fingerprint+".crt", material.ChainPEM)
-		if err == nil {
-			err = atomicWrite(directory, material.Fingerprint+".key", material.PrivatePEM)
-		}
+		err = writeManagedPair(directory, material)
 		_ = directory.Close()
 		if err != nil {
 			return errWorkerPath
 		}
 	}
-	keepCerts := make(map[string]struct{}, len(manifest.GetCdn().Sites)*2)
-	for _, site := range manifest.GetCdn().Sites {
-		if len(site.SealedCertificateRef) > 0 {
-			fp := hex.EncodeToString(site.CertificateSha256)
-			keepCerts[fp+".crt"] = struct{}{}
-			keepCerts[fp+".key"] = struct{}{}
-		}
+	return nil
+}
+
+const certOwnerPrefix = ".edge-owned-"
+
+func certOwner(chain, key []byte) []byte {
+	a, b := sha256.Sum256(chain), sha256.Sum256(key)
+	return append(a[:], b[:]...)
+}
+
+func matchesOwner(dir *os.File, fp string) bool {
+	marker, _ := filterFileAt(dir, certOwnerPrefix+fp, 2*sha256.Size)
+	if len(marker) != 2*sha256.Size {
+		return false
 	}
-	if entries, err := os.ReadDir(filepath.Join(job.dir, "certs")); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() {
-				if _, ok := keepCerts[e.Name()]; !ok {
-					_ = os.Remove(filepath.Join(job.dir, "certs", e.Name()))
-				}
-			}
-		}
+	chain, _ := filterFileAt(dir, fp+".crt", 256<<10)
+	key, _ := filterFileAt(dir, fp+".key", 64<<10)
+	return len(chain) > 0 && len(key) > 0 && bytes.Equal(marker, certOwner(chain, key))
+}
+
+func writeManagedPair(dir *os.File, m certificatePackage) error {
+	fp := m.Fingerprint
+	var st unix.Stat_t
+	absent := func(name string) bool {
+		return errors.Is(unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW), unix.ENOENT)
+	}
+	// A pre-provisioned pair stays operator owned, even if the same leaf
+	// is subsequently delivered by the controller.
+	owned := (absent(fp+".crt") && absent(fp+".key")) || matchesOwner(dir, fp)
+	if !owned && !absent(fp+".crt") && !absent(fp+".key") {
+		// The worker validates the local pair against the pinned fingerprint.
+		return nil
+	}
+	if err := atomicWrite(dir, fp+".crt", m.ChainPEM); err != nil {
+		return err
+	}
+	if err := atomicWrite(dir, fp+".key", m.PrivatePEM); err != nil {
+		return err
+	}
+	if owned {
+		return atomicWrite(dir, certOwnerPrefix+fp, certOwner(m.ChainPEM, m.PrivatePEM))
 	}
 	return nil
+}
+
+// Only a verified, durable worker checkpoint supersedes the previous files.
+// A failed or ambiguous Execute leaves both generations available for recovery.
+func pruneVerified(job workerJob, plain []byte) {
+	i := job.instruction
+	keep := hex.EncodeToString(i.ArtifactSha256)
+	prune := func(subdir string, visit func(*os.File, string)) {
+		dir, err := os.OpenFile(filepath.Join(job.dir, subdir), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+		if err != nil {
+			return
+		}
+		defer dir.Close()
+		entries, err := dir.ReadDir(-1)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			if entry.Type().IsRegular() {
+				visit(dir, entry.Name())
+			}
+		}
+		_ = dir.Sync()
+	}
+	digestName := func(name string) bool {
+		if len(name) != 2*sha256.Size {
+			return false
+		}
+		b, err := hex.DecodeString(name)
+		return err == nil && name == hex.EncodeToString(b)
+	}
+	prune("artifacts", func(dir *os.File, name string) {
+		if name != keep && digestName(name) {
+			_ = unix.Unlinkat(int(dir.Fd()), name, 0)
+		}
+	})
+	if i.Desired.Target.Module != pb.Module_CDN {
+		return
+	}
+	var m artifact.Manifest
+	if proto.Unmarshal(plain, &m) != nil || m.GetCdn() == nil {
+		return
+	}
+	// Local references take precedence when multiple sites share a leaf.
+	local := map[string]bool{}
+	for _, site := range m.GetCdn().Sites {
+		fp := hex.EncodeToString(site.CertificateSha256)
+		local[fp] = local[fp] || len(site.SealedCertificateRef) == 0
+	}
+	prune("certs", func(dir *os.File, name string) {
+		fp, ok := strings.CutPrefix(name, certOwnerPrefix)
+		if !ok || !digestName(fp) {
+			return
+		}
+		fd := int(dir.Fd())
+		if preinstalled, live := local[fp]; live {
+			if preinstalled {
+				_ = unix.Unlinkat(fd, name, 0)
+			}
+			return
+		}
+		if !matchesOwner(dir, fp) {
+			return
+		}
+		if unix.Unlinkat(fd, fp+".key", 0) == nil && unix.Unlinkat(fd, fp+".crt", 0) == nil {
+			_ = unix.Unlinkat(fd, name, 0)
+		}
+	})
 }
 
 func storeArtifact(dir string, handle, data []byte) error {
@@ -144,17 +236,7 @@ func storeArtifact(dir string, handle, data []byte) error {
 		return errWorkerPath
 	}
 	defer f.Close()
-	if err := atomicWrite(f, keep, data); err != nil {
-		return err
-	}
-	if entries, err := os.ReadDir(filepath.Join(dir, "artifacts")); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() && e.Name() != keep {
-				_ = os.Remove(filepath.Join(dir, "artifacts", e.Name()))
-			}
-		}
-	}
-	return nil
+	return atomicWrite(f, keep, data)
 }
 
 // Authenticate every Unix connection before gRPC can write its HTTP/2 preface.
@@ -325,5 +407,9 @@ func applyWorker(ctx context.Context, client pb.MachineControlClient, job worker
 	if execute.Err() != nil {
 		return nil, errDisconnected
 	}
-	return executeWorker(execute, job.dir, i, job.session.Epoch)
+	result, err := executeWorker(execute, job.dir, i, job.session.Epoch)
+	if err == nil && result.State == pb.ResultState_VERIFIED {
+		pruneVerified(job, plain)
+	}
+	return result, err
 }
