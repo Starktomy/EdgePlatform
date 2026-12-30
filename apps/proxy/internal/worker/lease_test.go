@@ -29,6 +29,7 @@ type leaseTestServer struct {
 	digest    [32]byte
 	ttl       time.Duration
 	renewCode codes.Code
+	acquired  atomic.Int32
 	renewed   atomic.Int32
 	released  chan struct{}
 }
@@ -37,6 +38,7 @@ func (s *leaseTestServer) AcquireConnectionLease(_ context.Context, r *local.Lea
 	if !bytes.Equal(r.BindingDigest, s.digest[:]) || len(r.SourceDigest) != 32 {
 		return nil, status.Error(codes.PermissionDenied, "unrecognized test binding")
 	}
+	s.acquired.Add(1)
 	return &control.ConnectionLease{LeaseId: id(), ExpiresAtUnixMs: time.Now().Add(s.ttl).UnixMilli(), ValidForMs: s.ttl.Milliseconds()}, nil
 }
 func (s *leaseTestServer) RenewConnectionLease(ctx context.Context, r *local.LeaseRenewRequest) (*control.ConnectionLease, error) {
@@ -79,14 +81,14 @@ func TestAdmissionWaitsForRestartingController(t *testing.T) {
 	plan.Access.Upsert[0].AccessPolicyId = id()
 	client, err := newLeaseClient(f.dir)
 	must(t, err)
-	defer client.conn.Close()
+	defer client.Close()
 	binding := limits.Binding{
 		Assignment: [16]byte(f.machine), Endpoint: [16]byte(f.ep1), Generation: 1,
 		Grant: [16]byte(plan.Access.Grants[0].Id), Policy: [16]byte(plan.Access.Upsert[0].AccessPolicyId),
 	}
 	result := make(chan error, 1)
 	go func() {
-		release, err := client.acquire(hex.EncodeToString(f.principal), netip.IPv4Unspecified(), binding, func() {})
+		release, err := client.acquire(hex.EncodeToString(f.principal), netip.IPv4Unspecified(), binding, false, func() {})
 		if err == nil {
 			release()
 		}
@@ -200,5 +202,46 @@ func TestVLESSDistributedLeaseRevocation(t *testing.T) {
 	waitActive(t, w, hex.EncodeToString(f.principal), 0)
 	if s.renewed.Load() != 1 {
 		t.Fatal("renewal rejection did not terminate the connection")
+	}
+}
+
+func TestDeviceOnlyLeaseSharedAcrossConnections(t *testing.T) {
+	f := newFixture(t, "127.0.0.1:8080")
+	plan := f.plan(1, 1, hash(t, "lease"))
+	b := plan.Access.Upsert[0]
+	b.AccessPolicyId = id()
+	s := startLeaseTestServer(t, f, plan.Access, f.ep1, codes.PermissionDenied)
+	client, err := newLeaseClient(f.dir)
+	must(t, err)
+	defer client.Close()
+
+	binding := limits.Binding{
+		Assignment: [16]byte(f.machine), Endpoint: [16]byte(f.ep1), Generation: 1,
+		Grant: [16]byte(plan.Access.Grants[0].Id), Policy: [16]byte(b.AccessPolicyId),
+	}
+	source := netip.MustParseAddr("192.0.2.55")
+	owner := hex.EncodeToString(f.principal)
+	var expired atomic.Int32
+	releases := make([]func(), 0, 10)
+	for range 10 {
+		rel, err := client.acquire(owner, source, binding, true, func() { expired.Add(1) })
+		must(t, err)
+		releases = append(releases, rel)
+	}
+	if s.acquired.Load() != 1 {
+		t.Fatalf("expected 1 shared AcquireConnectionLease RPC, got %d", s.acquired.Load())
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for expired.Load() < 10 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if expired.Load() != 10 {
+		t.Fatalf("expected all 10 attached connections to expire, got %d", expired.Load())
+	}
+	if s.renewed.Load() != 1 {
+		t.Fatalf("expected 1 shared RenewConnectionLease RPC, got %d", s.renewed.Load())
+	}
+	for _, rel := range releases {
+		rel()
 	}
 }

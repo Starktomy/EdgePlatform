@@ -19,10 +19,10 @@ func validLeaseSession(in *pb.Session) bool {
 	return in != nil && len(in.SessionId) == 16 && in.Epoch > 0
 }
 
-// lockLeaseSession fences an admission request to the exact mTLS control
-// session that the EdgeNode used to obtain it. The machine row lock also
-// serializes a reconnect with an admission transaction.
-func (s *Service) lockLeaseSession(ctx context.Context, tx *sql.Tx, machine, cert []byte, wire *pb.Session) error {
+// verifyLeaseSession fences an admission request to the exact mTLS control
+// session that the EdgeNode used to obtain it without locking the machines row
+// across unrelated tenants on the same node.
+func (s *Service) verifyLeaseSession(ctx context.Context, tx *sql.Tx, machine, cert []byte, wire *pb.Session) error {
 	if len(machine) != 16 || len(cert) != 32 || !validLeaseSession(wire) {
 		return errStale
 	}
@@ -34,8 +34,7 @@ func (s *Service) lockLeaseSession(ctx context.Context, tx *sql.Tx, machine, cer
   AND ss.owner_api=? AND ss.cert_digest=k.cert_digest
  WHERE m.id=? AND m.session_epoch=ss.epoch AND m.auth_epoch=k.auth_epoch
   AND m.lifecycle='online' AND k.revoked_at IS NULL AND k.expires_at>UTC_TIMESTAMP(6)
-  AND ss.lease_until>UTC_TIMESTAMP(6)
- FOR UPDATE`, cert, wire.SessionId, wire.Epoch, s.owner, machine).Scan(&valid)
+  AND ss.lease_until>UTC_TIMESTAMP(6)`, cert, wire.SessionId, wire.Epoch, s.owner, machine).Scan(&valid)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errStale
 	}
@@ -90,7 +89,7 @@ func proxyLeasePolicy(ctx context.Context, tx *sql.Tx, machine, principal, bindi
  AND NOT EXISTS(SELECT 1 FROM proxy_policies newer WHERE newer.principal_id=p.id AND newer.revision>pp.revision)
  AND ((p.kind='forward' AND fc.ready_until>UTC_TIMESTAMP(6)) OR
  (p.kind='subscription' AND sc.ready_until>UTC_TIMESTAMP(6) AND et.ready_until>UTC_TIMESTAMP(6) AND gr.valid_until>UTC_TIMESTAMP(6)))
- ORDER BY gr.valid_until DESC LIMIT 1 FOR UPDATE`, int(proxyConnectionLeaseTTL/time.Second), binding, machine, principal).
+ ORDER BY gr.valid_until DESC LIMIT 1`, int(proxyConnectionLeaseTTL/time.Second), binding, machine, principal).
 		Scan(&p.sessions, &p.devices, &p.expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, status.Error(codes.PermissionDenied, "proxy authorization is no longer active")
@@ -98,11 +97,7 @@ func proxyLeasePolicy(ctx context.Context, tx *sql.Tx, machine, principal, bindi
 	return p, err
 }
 
-func (s *Service) commitLease(ctx context.Context, tx *sql.Tx, machine, cert []byte, wire *pb.Session, id []byte, expires, previous time.Time) (*pb.ConnectionLease, error) {
-	// Statements that waited for a lock may have observed an old UTC_TIMESTAMP.
-	if err := s.lockLeaseSession(ctx, tx, machine, cert, wire); err != nil {
-		return nil, err
-	}
+func (s *Service) commitLease(ctx context.Context, tx *sql.Tx, id []byte, expires, previous time.Time) (*pb.ConnectionLease, error) {
 	var now time.Time
 	if err := tx.QueryRowContext(ctx, "SELECT UTC_TIMESTAMP(6)").Scan(&now); err != nil {
 		return nil, err
@@ -126,10 +121,10 @@ func (s *Service) AcquireConnectionLease(ctx context.Context, machine, cert []by
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err = s.lockLeaseSession(ctx, tx, machine, cert, r.Session); err != nil {
+	if err = lockLeasePrincipal(ctx, tx, r.PrincipalId); err != nil {
 		return nil, err
 	}
-	if err = lockLeasePrincipal(ctx, tx, r.PrincipalId); err != nil {
+	if err = s.verifyLeaseSession(ctx, tx, machine, cert, r.Session); err != nil {
 		return nil, err
 	}
 	p, err := proxyLeasePolicy(ctx, tx, machine, r.PrincipalId, r.BindingDigest)
@@ -159,7 +154,7 @@ func (s *Service) AcquireConnectionLease(ctx context.Context, machine, cert []by
  (id,principal_id,assignment_id,binding_digest,source_digest,slots,expires_at) VALUES(?,?,?,?,?,1,?)`, id, r.PrincipalId, machine, r.BindingDigest, r.SourceDigest, p.expires); err != nil {
 		return nil, err
 	}
-	return s.commitLease(ctx, tx, machine, cert, r.Session, id, p.expires, time.Time{})
+	return s.commitLease(ctx, tx, id, p.expires, time.Time{})
 }
 
 func (s *Service) RenewConnectionLease(ctx context.Context, machine, cert []byte, r *pb.ConnectionLeaseRenewal) (*pb.ConnectionLease, error) {
@@ -171,9 +166,6 @@ func (s *Service) RenewConnectionLease(ctx context.Context, machine, cert []byte
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err = s.lockLeaseSession(ctx, tx, machine, cert, r.Session); err != nil {
-		return nil, err
-	}
 	var principal, binding []byte
 	var previous time.Time
 	missing := status.Error(codes.NotFound, "proxy lease expired")
@@ -184,6 +176,9 @@ func (s *Service) RenewConnectionLease(ctx context.Context, machine, cert []byte
 		return nil, err
 	}
 	if err = lockLeasePrincipal(ctx, tx, principal); err != nil {
+		return nil, err
+	}
+	if err = s.verifyLeaseSession(ctx, tx, machine, cert, r.Session); err != nil {
 		return nil, err
 	}
 	err = tx.QueryRowContext(ctx, `SELECT binding_digest,expires_at FROM connection_leases
@@ -202,7 +197,7 @@ func (s *Service) RenewConnectionLease(ctx context.Context, machine, cert []byte
 	if _, err = tx.ExecContext(ctx, "UPDATE connection_leases SET expires_at=? WHERE id=?", p.expires, r.LeaseId); err != nil {
 		return nil, err
 	}
-	return s.commitLease(ctx, tx, machine, cert, r.Session, r.LeaseId, p.expires, previous)
+	return s.commitLease(ctx, tx, r.LeaseId, p.expires, previous)
 }
 
 func (s *Service) ReleaseConnectionLease(ctx context.Context, machine, cert []byte, request *pb.ConnectionLeaseRelease) (*pb.ConnectionLeaseAck, error) {
@@ -214,7 +209,7 @@ func (s *Service) ReleaseConnectionLease(ctx context.Context, machine, cert []by
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err = s.lockLeaseSession(ctx, tx, machine, cert, request.Session); err != nil {
+	if err = s.verifyLeaseSession(ctx, tx, machine, cert, request.Session); err != nil {
 		return nil, err
 	}
 	result, err := tx.ExecContext(ctx, `DELETE FROM connection_leases WHERE id=? AND assignment_id=?`, request.LeaseId, machine)

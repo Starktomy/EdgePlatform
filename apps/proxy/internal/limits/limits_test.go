@@ -61,7 +61,7 @@ func TestTableCoordinatesRemoteLeaseAndRollsBackLocalAdmission(t *testing.T) {
 	table := NewTable()
 	policy := Policy{MaxConnections: 1}
 	var acquired, released int
-	table.SetLeaseAcquirer(func(string, netip.Addr, Binding, func()) (func(), error) {
+	table.SetLeaseAcquirer(func(string, netip.Addr, Binding, bool, func()) (func(), error) {
 		acquired++
 		return func() { released++ }, nil
 	})
@@ -79,7 +79,7 @@ func TestTableCoordinatesRemoteLeaseAndRollsBackLocalAdmission(t *testing.T) {
 	if released != 1 || table.Active("account") != 0 {
 		t.Fatalf("release = %d, local active = %d", released, table.Active("account"))
 	}
-	table.SetLeaseAcquirer(func(string, netip.Addr, Binding, func()) (func(), error) {
+	table.SetLeaseAcquirer(func(string, netip.Addr, Binding, bool, func()) (func(), error) {
 		return nil, errors.New("control unavailable")
 	})
 	if _, err = table.Acquire("account", policy, netip.MustParseAddr("192.0.2.10"), func() {}); err == nil || table.Active("account") != 0 {

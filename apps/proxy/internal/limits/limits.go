@@ -68,7 +68,7 @@ type Table struct {
 // LeaseAcquirer reserves the same admission slot in the control database.
 // Workers install it before serving traffic. The callback must return an
 // idempotent release and close the data connection when the lease expires.
-type LeaseAcquirer func(owner string, source netip.Addr, binding Binding, expire func()) (func(), error)
+type LeaseAcquirer func(owner string, source netip.Addr, binding Binding, sharedDevice bool, expire func()) (func(), error)
 
 type accountState struct {
 	active  uint32
@@ -157,7 +157,8 @@ func (t *Table) Acquire(owner string, policy Policy, source netip.Addr, expire f
 		var once sync.Once
 		return func() { once.Do(localRelease) }, nil
 	}
-	remoteRelease, err := acquirer(owner, source, policy.Binding, expire)
+	sharedDevice := policy.MaxConnections == 0 && policy.MaxDevices > 0
+	remoteRelease, err := acquirer(owner, source, policy.Binding, sharedDevice, expire)
 	if err != nil {
 		localRelease()
 		return nil, err

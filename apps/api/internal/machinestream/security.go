@@ -33,7 +33,7 @@ func (s *Service) SyncSecurity(ctx context.Context, machine, cert []byte, in *pb
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err = s.lockLeaseSession(ctx, tx, machine, cert, in.Session); err != nil {
+	if err = s.verifyLeaseSession(ctx, tx, machine, cert, in.Session); err != nil {
 		return nil, err
 	}
 	plan := sec.Plan{Version: 1, Machine: hex.EncodeToString(machine), Rules: []sec.Rule{}}

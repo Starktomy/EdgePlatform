@@ -75,7 +75,7 @@ func (w *Worker) Close() {
 	_ = w.captureUsageLocked(time.Now())
 	w.stopLocked()
 	if w.leases != nil {
-		w.leases.conn.Close()
+		w.leases.Close()
 	}
 	w.lock.Close()
 }
