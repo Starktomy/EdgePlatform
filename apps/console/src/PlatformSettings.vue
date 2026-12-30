@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import ControlSettings from './ControlSettings.vue'
 import { message, request, RequestError } from '../../../packages/ui/http'
 
 type SMTP = { address: string; from: string; username: string; revision: number; updated_at: string }
@@ -67,9 +68,10 @@ onMounted(() => { if (!props.bootstrap) void load() })
 
 <template>
   <section class="settings">
+    <ControlSettings v-if="!bootstrap && csrf" :csrf="csrf" @expired="emit('expired')"/>
     <header class="row between">
       <div>
-        <div class="eyebrow">平台设置</div>
+        <div v-if="bootstrap" class="eyebrow">平台设置</div>
         <h1>{{ bootstrap ? '首次配置邮件' : '邮件与通知' }}</h1>
       </div>
       <a v-if="bootstrap" href="/">返回登录</a>
@@ -121,7 +123,7 @@ onMounted(() => { if (!props.bootstrap) void load() })
 
 <style scoped>
 .settings, form { display: grid; gap: 20px; }
-.settings { max-width: 780px; margin-inline: auto; }
+.settings { grid-template-columns: minmax(0, 1fr); max-width: 780px; margin-inline: auto; }
 fieldset { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; padding: 0; border: 0; min-width: 0; }
 fieldset + fieldset { border-top: 1px solid var(--rule); }
 legend { padding: 0 0 12px; font-size: 18px; font-weight: 600; }
