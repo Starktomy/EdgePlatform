@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"slices"
 	"strconv"
@@ -109,17 +111,8 @@ func (s *State) reconcile(ctx context.Context, c Config, in Input, now time.Time
 				s.Pending[i].Action = "record"
 				s.Pending[i].Until = 0
 			}
-		} else {
-			for _, entry := range s.Plan.Rules {
-				if entry.Action != "deny" || entry.Expires <= now.Unix() || slices.Contains(entry.Services, "host") {
-					continue
-				}
-				for _, svc := range entry.Services {
-					if !slices.ContainsFunc(c.Listeners, func(l Listener) bool { return l.Service == svc }) {
-						r.Firewall = "partial"
-					}
-				}
-			}
+		} else if !c.covers(s.Plan, now.Unix()) {
+			r.Firewall = "partial"
 		}
 	} else if s.Fingerprint != "" {
 		if err := nft(ctx, removeTable); err != nil {
@@ -148,6 +141,23 @@ func (s *State) reconcile(ctx context.Context, c Config, in Input, now time.Time
 	r.Events = s.Pending[:min(len(s.Pending), sec.MaxEvents)]
 	r.Lost = s.Lost
 	return r, nil
+}
+
+func (c Config) covers(plan sec.Plan, now int64) bool {
+	for _, entry := range plan.Rules {
+		if entry.Action != "deny" || entry.Expires <= now || slices.Contains(entry.Services, "host") {
+			continue
+		}
+		prefix := netip.MustParsePrefix(entry.Source)
+		for _, service := range entry.Services {
+			if !slices.ContainsFunc(c.Listeners, func(l Listener) bool {
+				return l.Service == service && l.Address.BitLen() == prefix.Addr().BitLen()
+			}) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // Run is reached only via the root-owned systemd unit or a local root action.
@@ -214,6 +224,13 @@ func Run(ctx context.Context, action string) error {
 	}
 	if action == "apply" {
 		return json.NewEncoder(os.Stdout).Encode(r)
+	}
+	return restoreStatus(r)
+}
+
+func restoreStatus(r sec.Report) error {
+	if r.Journal == "error" || r.Firewall == "error" || r.XDP == "error" {
+		return fmt.Errorf("host protection restore failed (journal=%s firewall=%s xdp=%s)", r.Journal, r.Firewall, r.XDP)
 	}
 	return nil
 }

@@ -75,6 +75,42 @@ func TestDetectionAndExemption(t *testing.T) {
 		t.Fatal("port evidence")
 	}
 }
+func TestFirewallAddressFamilies(t *testing.T) {
+	c, s := fixture()
+	if !c.covers(s.Plan, 1000) {
+		t.Fatal("expected IPv6 proxy coverage")
+	}
+	c.Listeners[2].Address = c.Listeners[0].Address
+	if c.covers(s.Plan, 1000) || !c.covers(s.Plan, 1200) {
+		t.Fatal("IPv4 listener cannot enforce a live IPv6 service deny")
+	}
+	v6 := c.Listeners[0]
+	v6.Address = netip.MustParseAddr("2001:db8::1")
+	c.Listeners = append(c.Listeners, v6)
+	if c.validate() == nil {
+		t.Fatal("missing IPv6 SSH rescue")
+	}
+	c.Rescue = append(c.Rescue, netip.MustParsePrefix("2001:db8::4/128"))
+	if err := c.validate(); err != nil {
+		t.Fatal(err)
+	}
+	c.Rescue = c.Rescue[1:]
+	if c.validate() == nil {
+		t.Fatal("missing IPv4 SSH rescue")
+	}
+}
+
+func TestRestoreStatus(t *testing.T) {
+	for _, r := range []sec.Report{{Firewall: "error"}, {Journal: "error"}, {XDP: "error"}} {
+		if restoreStatus(r) == nil {
+			t.Fatal("restore hid a failed component")
+		}
+	}
+	if err := restoreStatus(sec.Report{Firewall: "partial", XDP: "observe", Journal: "ready"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestKernelScopeAndSignature(t *testing.T) {
 	c, s := fixture()
 	script := s.rules(c, 1000)

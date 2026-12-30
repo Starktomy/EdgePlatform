@@ -78,6 +78,11 @@ func (c Config) validate() error {
 			if l.Protocol != "tcp" || l.XDP {
 				return sec.ErrInvalid
 			}
+			if c.Firewall && !slices.ContainsFunc(c.Rescue, func(p netip.Prefix) bool {
+				return p.Addr().BitLen() == l.Address.BitLen()
+			}) {
+				return sec.ErrInvalid
+			}
 			ssh = true
 		}
 		if l.XDP {
@@ -92,7 +97,7 @@ func (c Config) validate() error {
 			}
 		}
 	}
-	if c.Firewall && (!ssh || len(c.Rescue) == 0) {
+	if c.Firewall && !ssh {
 		return sec.ErrInvalid
 	}
 	if (c.Mode == "observe" || c.Mode == "enforce") && (!c.Firewall || !xdp || c.Interface == "" || len(c.Interface) > 15) {
