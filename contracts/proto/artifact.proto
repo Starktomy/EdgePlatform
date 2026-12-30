@@ -73,6 +73,12 @@ message CDNPlan {
   repeated Site sites = 2;
   repeated bytes removed_site_ids = 3;
   bytes platform_baseline_ref = 4;
+  // A missing message keeps the node defaults. A zero disables that tier.
+  CDNCacheLimits cache_limits = 5;
+}
+message CDNCacheLimits {
+  uint32 memory_mib = 1;
+  uint32 disk_mib = 2;
 }
 message Site {
   bytes id = 1;

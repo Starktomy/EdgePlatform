@@ -678,3 +678,45 @@ func TestReplicateSitePublishesAllRegions(t *testing.T) {
 		t.Fatalf("stale placement verified: %+v %v", status, err)
 	}
 }
+
+func TestMachineCacheLimits(t *testing.T) {
+	f := newFixture(t)
+	primary := f.machine("cache-main", "online", `["cdn_https_v1"]`)
+	other := f.machine("cache-other", "online", `["cdn_https_v1"]`)
+	publish := func(machine, key string, limits *CacheLimits) (ReleaseStatus, error) {
+		return f.svc.PublishRelease(WithRequestID(f.ctx, mustID(t)), f.staff, machine, key, ReleaseInput{
+			Listen: "127.0.0.1:443", ExpiresInSeconds: 300, CacheLimits: limits,
+		})
+	}
+	for _, l := range []CacheLimits{{4097, 0}, {0, 16385}} {
+		if _, err := publish(primary, "cache-invalid", &l); !errors.Is(err, ErrInvalid) {
+			t.Fatal(err)
+		}
+	}
+	want := &CacheLimits{MemoryMiB: 12, DiskMiB: 1024}
+	for range 2 {
+		first, err := publish(primary, "cache-main", want)
+		if err != nil || first.Revision != "1" || first.CacheLimits == nil || *first.CacheLimits != *want {
+			t.Fatal(first, err)
+		}
+	}
+	if _, err := publish(primary, "cache-main", &CacheLimits{}); err == nil {
+		t.Fatal("accepted different limits under the same idempotency key")
+	}
+	if _, err := publish(primary, "cache-repeat", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !proto.Equal(f.manifest(primary, 2).CacheLimits, want.wire()) {
+		t.Fatal("lost machine limits on republish")
+	}
+	if result, err := publish(other, "cache-other", nil); err != nil || result.CacheLimits != nil {
+		t.Fatal(result, err)
+	}
+	if _, err := publish(primary, "cache-off", &CacheLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	status, err := f.svc.LatestRelease(f.ctx, f.staff, primary)
+	if err != nil || status.CacheLimits == nil || *status.CacheLimits != (CacheLimits{}) {
+		t.Fatal(status, err)
+	}
+}

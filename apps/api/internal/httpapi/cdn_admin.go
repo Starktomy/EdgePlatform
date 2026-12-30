@@ -100,6 +100,10 @@ func (s *server) cdnPutPlacement(r *request) (any, error) {
 
 func (s *server) cdnCreateRelease(r *request) (any, error) {
 	var body struct {
+		CacheLimits *struct {
+			MemoryMiB *uint32 `json:"memory_mib"`
+			DiskMiB   *uint32 `json:"disk_mib"`
+		} `json:"cache_limits"`
 		Listen           string `json:"listen"`
 		ExpiresInSeconds uint32 `json:"expires_in_seconds"`
 		AutoRenew        bool   `json:"auto_renew"`
@@ -107,9 +111,16 @@ func (s *server) cdnCreateRelease(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
+	var limits *cdn.CacheLimits
+	if l := body.CacheLimits; l != nil {
+		if l.MemoryMiB == nil || l.DiskMiB == nil {
+			return nil, problem{400, "invalid_cache_limits", "必须同时指定内存和磁盘缓存上限"}
+		}
+		limits = &cdn.CacheLimits{MemoryMiB: *l.MemoryMiB, DiskMiB: *l.DiskMiB}
+	}
 	status, err := s.CDN.PublishRelease(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
 		r.PathValue("machine"), r.Header.Get("Idempotency-Key"), cdn.ReleaseInput{
-			Listen: body.Listen, ExpiresInSeconds: body.ExpiresInSeconds, AutoRenew: body.AutoRenew,
+			Listen: body.Listen, ExpiresInSeconds: body.ExpiresInSeconds, AutoRenew: body.AutoRenew, CacheLimits: limits,
 		})
 	return status, cdnRuleProblem(err)
 }

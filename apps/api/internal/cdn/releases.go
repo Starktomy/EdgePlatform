@@ -23,26 +23,58 @@ const (
 	maxPlanHosts      = 256
 )
 
+// CacheLimits is a machine-wide budget. An explicit zero disables that tier.
+type CacheLimits struct {
+	MemoryMiB uint32 `json:"memory_mib"`
+	DiskMiB   uint32 `json:"disk_mib"`
+}
+
+func readLimits(raw []byte) (*CacheLimits, error) {
+	if len(raw) == 0 { // historical release with a retired manifest
+		return nil, nil
+	}
+	var m artifact.Manifest
+	if proto.Unmarshal(raw, &m) != nil || m.GetCdn() == nil {
+		return nil, ErrConflict
+	}
+	if v := m.GetCdn().CacheLimits; v != nil {
+		return &CacheLimits{MemoryMiB: v.MemoryMib, DiskMiB: v.DiskMib}, nil
+	}
+	return nil, nil
+}
+
+func (l *CacheLimits) wire() *artifact.CDNCacheLimits {
+	if l == nil {
+		return nil
+	}
+	return &artifact.CDNCacheLimits{MemoryMib: l.MemoryMiB, DiskMib: l.DiskMiB}
+}
+
 type ReleaseInput struct {
+	CacheLimits      *CacheLimits
 	Listen           string
 	ExpiresInSeconds uint32
 	AutoRenew        bool
 }
 
 type ReleaseStatus struct {
-	Revision     string `json:"revision"`
-	AssignmentID string `json:"assignment_id"`
-	State        string `json:"state"`
-	Verified     bool   `json:"verified"`
-	Pending      bool   `json:"pending"`
-	Expired      bool   `json:"expired"`
-	AutoRenew    bool   `json:"auto_renew"`
-	ExpiresAt    string `json:"expires_at"`
-	ReceivedAt   string `json:"received_at,omitempty"`
-	ErrorCode    string `json:"error_code,omitempty"`
+	CacheLimits  *CacheLimits `json:"cache_limits,omitempty"`
+	Revision     string       `json:"revision"`
+	AssignmentID string       `json:"assignment_id"`
+	State        string       `json:"state"`
+	Verified     bool         `json:"verified"`
+	Pending      bool         `json:"pending"`
+	Expired      bool         `json:"expired"`
+	AutoRenew    bool         `json:"auto_renew"`
+	ExpiresAt    string       `json:"expires_at"`
+	ReceivedAt   string       `json:"received_at,omitempty"`
+	ErrorCode    string       `json:"error_code,omitempty"`
 }
 
 func parseReleaseInput(input ReleaseInput) (netip.AddrPort, error) {
+	if l := input.CacheLimits; l != nil && (l.MemoryMiB > 4096 || l.DiskMiB > 16384) {
+		return netip.AddrPort{}, ErrInvalid
+	}
 	listen, err := netip.ParseAddrPort(input.Listen)
 	if err != nil || !listen.IsValid() || listen.Port() == 0 || listen.Addr().Zone() != "" ||
 		listen.Addr().IsUnspecified() || listen.Addr().IsMulticast() ||
@@ -60,15 +92,20 @@ func loadReleaseStatusTx(ctx context.Context, tx *sql.Tx, machine []byte, revisi
 	var receivedAt string
 	var expired bool
 	var value uint64
+	var raw []byte
 	err := tx.QueryRowContext(ctx, `SELECT r.revision,LOWER(HEX(r.assignment_id)),r.verified,
  DATE_FORMAT(r.expires_at,'%Y-%m-%dT%H:%i:%s.%fZ'),
  COALESCE(DATE_FORMAT(r.received_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
- COALESCE(r.error_code,''),r.expires_at<=UTC_TIMESTAMP(6),r.renew_seconds>0
+ COALESCE(r.error_code,''),r.expires_at<=UTC_TIMESTAMP(6),r.renew_seconds>0,r.cdn_manifest
  FROM cdn_releases r WHERE r.machine_id=? AND r.revision=?`, machine, revision).
-		Scan(&value, &assignment, &verified, &expiresAt, &receivedAt, &status.ErrorCode, &expired, &status.AutoRenew)
+		Scan(&value, &assignment, &verified, &expiresAt, &receivedAt, &status.ErrorCode, &expired, &status.AutoRenew, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReleaseStatus{}, ErrNotFound
 	}
+	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	status.CacheLimits, err = readLimits(raw)
 	if err != nil {
 		return ReleaseStatus{}, err
 	}
@@ -167,6 +204,18 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, machine string, l
 	plan := &artifact.CDNPlan{Listeners: []*artifact.Listener{{
 		Address: listen.Addr().AsSlice(), Port: uint32(listen.Port()), Transport: artifact.Listener_TCP,
 	}}}
+	// Rebuilding placements, including replica publication, must not reset
+	// the machine budget. Only an explicit staff release can change it.
+	var prior []byte
+	err = tx.QueryRowContext(ctx, `SELECT cdn_manifest FROM cdn_releases WHERE machine_id=? AND cdn_manifest IS NOT NULL ORDER BY revision DESC LIMIT 1`, machineRaw).Scan(&prior)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	limits, err := readLimits(prior)
+	if err != nil {
+		return nil, err
+	}
+	plan.CacheLimits = limits.wire()
 	seenHosts := make(map[string]bool)
 	for _, siteID := range siteIDs {
 		site, err := loadSiteTx(ctx, tx, siteID)
@@ -313,8 +362,11 @@ func (s *Service) PublishRelease(ctx context.Context, actor, machineID, key stri
 	if err != nil || len(machine) != 16 {
 		return ReleaseStatus{}, ErrInvalid
 	}
-	digest := sha256.Sum256([]byte("cdn.release.create|" + machineID + "|" + listen.String() + "|" +
-		leaseKey(input.ExpiresInSeconds, input.AutoRenew)))
+	payload := "cdn.release.create|" + machineID + "|" + listen.String() + "|" + leaseKey(input.ExpiresInSeconds, input.AutoRenew)
+	if l := input.CacheLimits; l != nil {
+		payload += "|cache|" + strconv.FormatUint(uint64(l.MemoryMiB), 10) + "|" + strconv.FormatUint(uint64(l.DiskMiB), 10)
+	}
+	digest := sha256.Sum256([]byte(payload))
 	expires := time.Now().UTC().Truncate(time.Millisecond).Add(time.Duration(input.ExpiresInSeconds) * time.Second)
 	tx, err := s.begin(ctx, true)
 	if err != nil {
@@ -359,6 +411,9 @@ func (s *Service) PublishRelease(ctx context.Context, actor, machineID, key stri
 	plan, err := s.buildPlanTx(ctx, tx, machineID, listen)
 	if err != nil {
 		return ReleaseStatus{}, err
+	}
+	if input.CacheLimits != nil {
+		plan.CacheLimits = input.CacheLimits.wire()
 	}
 	published, err := publishLeasedTx(ctx, tx, machine, base, plan, expires, renewSeconds(input.ExpiresInSeconds, input.AutoRenew))
 	if errors.Is(err, machinestream.ErrCDNConflict) {

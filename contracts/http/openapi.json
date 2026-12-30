@@ -26559,10 +26559,34 @@
           "denied_paths"
         ]
       },
+      "CDNCacheLimits": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Machine-wide cache budgets in MiB. Omit to retain the existing limits. An explicit zero disables a tier.",
+        "properties": {
+          "memory_mib": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4096
+          },
+          "disk_mib": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16384
+          }
+        },
+        "required": [
+          "memory_mib",
+          "disk_mib"
+        ]
+      },
       "PostApiV1AdminCdnMachinesMachineReleasesBody": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "cache_limits": {
+            "$ref": "#/components/schemas/CDNCacheLimits"
+          },
           "listen": {
             "type": "string",
             "minLength": 1,
@@ -26606,6 +26630,9 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "cache_limits": {
+            "$ref": "#/components/schemas/CDNCacheLimits"
+          },
           "revision": {
             "type": "string",
             "pattern": "^(0|[1-9][0-9]{0,19})$"
