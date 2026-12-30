@@ -8,7 +8,7 @@ type Rule = { id: string; action: string; services: string[]; source: string; ex
 type Entry = { rule: Rule; machines: string[]; reason: string; actor: string; revoked: number }
 type Event = { time: number; kind: string; machine: string; network: string; count: number; action: string; until: number }
 type Hit = { policy: string; priority: number; action: string; hits: number; reviews: number }
-type Evidence = { id: string; site: string; policy: string; machine: string; priority: number; time: number; action: string; review?: string }
+type Evidence = { id: string; site: string; policy: string; machine: string; priority: number; time: number; action: string; review?: string; crs_phase: number; crs_rule_ids?: number[] }
 type Overview = {
   revision: string; public_key: string; now: number; machines: Machine[]; rules: Entry[]; events: Event[]
   trend: {hour: number; kind: string; total: number}[]; hits: Hit[]; waf: Evidence[]
@@ -65,12 +65,22 @@ function preview(change:Change,text:string){
   error.value=''; notice.value=''; reason.value=''; pending.value=change; summary.value=text
   dialog.value?.showModal()
 }
+function coverage(m:Machine,scope:string[]) {
+  const missing:string[]=[]
+  if (!fresh(m) || !m.report) return '待连接'
+  if ((action.value==='exempt' || scope.some(s=>s==='ssh'||s==='host')) && m.report.firewall!=='ready') missing.push('主机防火墙')
+  if (action.value==='deny') {
+    if (scope.includes('cdn') && m.report.cdn!=='ready') missing.push('CDN')
+    if (scope.includes('proxy') && m.report.proxy!=='ready') missing.push('代理')
+  }
+  return missing.length ? missing.join('、')+' 未确认' : '已有执行回执'
+}
 function create(){
   const scope=host.value ? ['host'] : [...services.value]
   const ip=source.value.trim()
   const cidr=ip.includes('/') ? ip : ip+(ip.includes(':')?'/128':'/32')
   preview({operation:action.value,source:cidr,services:scope,machines:[...machines.value],ttl:ttl.value},
-    [cidr,scope.map(label).join('、'),machines.value.map(id=>name(id)+' ('+id.slice(0,8)+')').join('、'),ttl.value/60+' 分钟'].join(' · '))
+    [cidr,scope.map(label).join('、'),(data.value?.machines??[]).filter(m=>machines.value.includes(m.id)).map(m=>m.name+' ('+m.id.slice(0,8)+') '+coverage(m,scope)).join('、'),ttl.value/60+' 分钟'].join(' · '))
 }
 function review(event:Evidence){
   preview({operation:event.review?'unreview':'review',id:event.id,priority:event.priority},
@@ -148,8 +158,8 @@ onBeforeUnmount(()=>{window.clearInterval(timer);loading.abort()})
           <fieldset><legend>目标节点 · 已选 {{ machines.length }} / 64</legend>
             <label v-for="m in data.machines" :key="m.id"><input type="checkbox" :value="m.id" v-model="machines">{{m.name}} · {{m.id.slice(0,8)}}</label>
           </fieldset>
-          <p class="muted">拒绝优先。自动豁免仅影响 SSH 自动限制，仍须通过 WAF、身份认证和总量限制。整机与 SSH 需要主机防火墙。离线节点恢复后只接收仍有效的名单。</p>
-          <button :disabled="busy || !machines.length || machines.length>64 || (!host && !services.length) || (action==='exempt'&&!host&&!services.includes('ssh'))">预览影响</button>
+          <p class="muted">拒绝优先。自动豁免仅影响 SSH 自动限制和已配置的内核单来源限频，仍须通过 WAF、身份认证和总量限制。整机与 SSH 需要主机防火墙。离线节点恢复后只接收仍有效的名单。</p>
+          <button :disabled="busy || !machines.length || machines.length>64 || (!host && !services.length)">预览影响</button>
         </form>
         <div class="scroll" v-if="data.rules.length"><table>
           <thead><tr><th>来源</th><th>范围</th><th>动作</th><th>目标</th><th>原因</th><th>到期</th><th>状态</th></tr></thead>
@@ -174,8 +184,8 @@ onBeforeUnmount(()=>{window.clearInterval(timer);loading.abort()})
             <tbody><tr v-for="(h,i) in data.hits" :key="i"><td>{{h.policy}}</td><td>{{h.priority}}</td><td>{{label(h.action)}}</td><td>{{h.hits}}</td><td>{{h.reviews}}</td></tr></tbody>
           </table></div>
           <h3>最近命中</h3>
-          <div class="scroll"><table><thead><tr><th>时间</th><th>站点</th><th>节点</th><th>优先级</th><th>动作</th><th>原因</th><th>复核</th></tr></thead>
-            <tbody><tr v-for="e in data.waf" :key="e.id+e.priority"><td>{{stamp(e.time)}}</td><td :title="e.site">{{e.site.slice(0,10)}}</td><td>{{name(e.machine)}}</td><td>{{e.priority}}</td><td>{{label(e.action)}}</td><td class="reason">{{e.review||'—'}}</td><td><button class="quiet" @click="review(e)">{{e.review?'取消误报':'标记误报'}}</button></td></tr></tbody>
+          <div class="scroll"><table><thead><tr><th>时间</th><th>站点</th><th>节点</th><th>优先级</th><th>CRS 阶段与规则</th><th>动作</th><th>原因</th><th>复核</th></tr></thead>
+            <tbody><tr v-for="e in data.waf" :key="e.id+e.priority"><td>{{stamp(e.time)}}</td><td :title="e.site">{{e.site.slice(0,10)}}</td><td>{{name(e.machine)}}</td><td>{{e.priority}}</td><td class="reason">{{e.crs_phase?'阶段 '+e.crs_phase+' · '+e.crs_rule_ids?.join('、'):'—'}}</td><td>{{label(e.action)}}</td><td class="reason">{{e.review||'—'}}</td><td><button class="quiet" @click="review(e)">{{e.review?'取消误报':'标记误报'}}</button></td></tr></tbody>
           </table></div>
         </template>
       </section>
@@ -184,6 +194,7 @@ onBeforeUnmount(()=>{window.clearInterval(timer);loading.abort()})
       <form @submit.prevent="submit" v-if="pending">
         <h2>{{label(pending.operation)}}</h2>
         <p>{{summary}}</p>
+        <p class="muted" v-if="pending.machines">以上为最近执行状态，提交后请核对新版本回执。未启用执行器的范围无法生效。重叠的拒绝规则继续有效。</p>
         <label>操作原因<input v-model="reason" required minlength="3" maxlength="256"></label>
         <div class="buttons"><button type="button" class="quiet" :disabled="busy" @click="dialog?.close();pending=undefined">取消</button>
         <button :disabled="busy || reason.trim().length<3">确认提交</button></div>
