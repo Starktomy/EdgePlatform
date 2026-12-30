@@ -76,7 +76,59 @@ func readConfig(path string) (serviceConfig, error) {
 	if err != nil || len(b) > 65536 {
 		return c, errors.New("invalid configuration size")
 	}
-	return c, strictjson.Decode(b, &c)
+	if err := strictjson.Decode(b, &c); err != nil {
+		return serviceConfig{}, err
+	}
+	if c.Portal.Listen != "" || c.Console.Listen != "" {
+		if err = c.applyDomainEnvironment(); err != nil {
+			return serviceConfig{}, err
+		}
+	}
+	return c, nil
+}
+
+// Only the three public names may come from the deployment environment.
+// Preserve explicit ports, certificate bindings and multi-replica endpoints.
+func (c *serviceConfig) applyDomainEnvironment() error {
+	var names [3]string
+	for i, key := range []string{"EDGE_PORTAL_DOMAIN", "EDGE_CONSOLE_DOMAIN", "EDGE_CONTROL_DOMAIN"} {
+		name := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+		if name == "" {
+			continue
+		}
+		if !validHost(name) || !strings.Contains(name, ".") || strings.Trim(name, "0123456789.") == "" || strings.Contains(name, ":") {
+			return fmt.Errorf("%s must be a DNS name without scheme, port or path", key)
+		}
+		names[i] = name
+	}
+	if names == ([3]string{}) {
+		return nil
+	}
+	for i, site := range []*siteConfig{&c.Portal, &c.Console} {
+		if site.Origin == "" && names[i] != "" {
+			site.Origin = "https://" + names[i]
+		}
+		host, err := originHost(site.Origin)
+		if err != nil || names[i] != "" && names[i] != host {
+			return errors.New("web domain environment does not match the configured HTTPS origins")
+		}
+		names[i] = host
+	}
+	if names[0] == names[1] || names[2] == names[0] || names[2] == names[1] {
+		return errors.New("portal, console and control domains must be distinct")
+	}
+	if names[2] != "" {
+		if len(c.Control.Endpoints) == 0 {
+			c.Control.Endpoints = []string{net.JoinHostPort(names[2], "7443")}
+		}
+		for _, endpoint := range c.Control.Endpoints {
+			if host, err := endpointHost(endpoint); err == nil && host == names[2] {
+				return nil
+			}
+		}
+		return errors.New("EDGE_CONTROL_DOMAIN does not match an advertised control endpoint")
+	}
+	return nil
 }
 
 func passwordFile(path string) (string, error) {

@@ -29,6 +29,10 @@ services:
     image: ${EDGE_API_IMAGE:-edgeplatform-api:local}
     pull_policy: never
     container_name: edgeplatform-api
+    environment:
+      EDGE_PORTAL_DOMAIN: "${EDGE_PORTAL_DOMAIN:?Set EDGE_PORTAL_DOMAIN in .env}"
+      EDGE_CONSOLE_DOMAIN: "${EDGE_CONSOLE_DOMAIN:?Set EDGE_CONSOLE_DOMAIN in .env}"
+      EDGE_CONTROL_DOMAIN: "${EDGE_CONTROL_DOMAIN:?Set EDGE_CONTROL_DOMAIN in .env}"
     restart: unless-stopped
     stop_grace_period: 40s
     depends_on:

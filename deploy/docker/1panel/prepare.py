@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parent
 STATE = ROOT / "state"
 ASSETS = ROOT if (ROOT / "keys.sh").is_file() else ROOT.parent.parent
 API = 10001
+DOMAIN_KEYS = ("EDGE_PORTAL_DOMAIN", "EDGE_CONSOLE_DOMAIN", "EDGE_CONTROL_DOMAIN")
 
 
 def run(*args):
@@ -27,12 +28,36 @@ def save(path, value):
     path.chmod(0o400)
 
 
-def domain(prompt):
-    name = input(prompt).strip().lower()
+def domains():
+    # Read only literal DNS names. Never source a shell file as root.
+    values = {}
+    env = ROOT / ".env"
+    if env.is_symlink() or (env.exists() and not env.is_file()):
+        raise SystemExit(".env 必须为普通文件。")
+    if env.exists():
+        for line in env.read_text(encoding="utf-8-sig").splitlines():
+            key, sep, value = line.strip().removeprefix("export ").partition("=")
+            key = key.strip()
+            if not sep or key not in DOMAIN_KEYS:
+                continue
+            if key in values:
+                raise SystemExit(f".env 中重复定义了 {key}。")
+            value = re.split(r"\s+#", value.strip(), maxsplit=1)[0].strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1]
+            values[key] = value
     label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-    if len(name) > 253 or not re.fullmatch(label + r"(?:\." + label + r")+", name) or re.fullmatch(r"[0-9.]+", name):
-        raise SystemExit("请输入完整域名，不带协议、端口或路径。")
-    return name
+    names = []
+    for key in DOMAIN_KEYS:
+        name = os.environ.get(key, values.get(key, "")).strip().lower()
+        if not name:
+            raise SystemExit(f"请在环境变量或同目录 .env 中设置 {key}。")
+        if len(name) > 253 or not re.fullmatch(label + r"(?:\." + label + r")+", name) or re.fullmatch(r"[0-9.]+", name):
+            raise SystemExit(f"{key} 必须为完整域名，不带协议、端口或路径。")
+        names.append(name)
+    if len(set(names)) != len(names):
+        raise SystemExit("客户站、管理站和节点控制必须使用三个不同的域名。")
+    return names
 
 
 def node_script(state, control):
@@ -56,14 +81,10 @@ def prepare():
         raise SystemExit("安装目录必须为 root 独占且权限 0700。")
     if STATE.exists() or STATE.is_symlink():
         raise SystemExit("state 已存在，已停止以保护已有数据和密钥。")
+    _, _, control = domains()
     if not (ROOT / "db-socket/mysqld.sock").is_socket():
         raise SystemExit("找不到 db-socket/mysqld.sock，请先在 1Panel 的 MariaDB 添加 socket 目录挂载。")
     os.umask(0o077)
-    portal = domain("客户站域名，例如 portal.example.net > ")
-    console = domain("管理站域名，例如 console.example.net > ")
-    control = domain("节点控制域名，例如 control.example.net > ")
-    if len({portal, console, control}) < 3:
-        raise SystemExit("请使用三个不同的域名。")
     config = json.loads((ASSETS / "edge-api.single.json").read_text())
     with tempfile.TemporaryDirectory(dir=ROOT, prefix=".prepare-") as work:
         tmp = Path(work)
@@ -74,13 +95,16 @@ def prepare():
         run("bash", ASSETS / "keys.sh", "init", api / "cluster")
         run("bash", ASSETS / "keys.sh", "issue", api / "cluster", control, api / "control")
         node_script(state, control)
-        for role, host in (("portal", portal), ("console", console)):
+        # The private listeners are HTTP only. Compose supplies the public
+        # names at runtime and the operator manages the reverse proxy.
+        for role in ("portal", "console"):
+            config[role].pop("origin", None)
             config[role].pop("cert_file", None)
             config[role].pop("key_file", None)
-            config[role].update(origin="https://"+host, tls=False,
+            config[role].update(tls=False,
                                  listen="0.0.0.0:" + ("8080" if role == "portal" else "8081"),
                                  trusted_proxy_ips=["127.0.0.1", "172.29.243.1"])
-        config["control"]["endpoints"] = [control+":7443"]
+        config["control"].pop("endpoints", None)
         config.pop("smtp", None)
         config["database"]["name"] = "edgeplatform"
         db = dict(config["database"], user="edge_migrator", password_file="/etc/edge-migrations/db-password")
@@ -106,23 +130,12 @@ def prepare():
                 else:
                     os.chown(path, 0, API)
                     path.chmod(0o640)
-        for role, host, port in (("portal", portal, 18443), ("console", console, 19443)):
-            save(state / (role + ".conf"), f"""location / {{
-    proxy_pass http://127.0.0.1:{port};
-    proxy_http_version 1.1;
-    proxy_set_header Host {host};
-    proxy_set_header X-Forwarded-For $remote_addr;
-    proxy_set_header X-Forwarded-Proto https;
-    proxy_set_header Connection "";
-    proxy_cache off;
-    proxy_redirect off;
-}}
-""")
         if STATE.exists() or STATE.is_symlink():
             raise SystemExit("state 已存在，已停止。")
         state.rename(STATE)
     print("已生成配置。请先在 1Panel 的 MariaDB 执行 state/create-db.sql，再创建编排和反向代理。")
-    print(f"客户站 https://{portal}  管理站 https://{console}  控制地址 {control}:7443")
+    print("客户站 http://127.0.0.1:18443  管理站 http://127.0.0.1:19443")
+    print(f"节点控制 {control}:7443（mTLS gRPC）")
     print("创建超级管理员后，在管理站首次配置邮件。安装目录无需保存 SMTP 密码。")
     print("请妥善备份 state 的配置和密钥，数据库需另做一致性备份。")
 
