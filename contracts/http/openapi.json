@@ -20001,6 +20001,214 @@
           }
         }
       }
+    },
+    "/api/v1/admin/auth/smtp-setup": {
+      "post": {
+        "operationId": "post_api_v1_admin_auth_smtp_setup",
+        "tags": [
+          "员工登录"
+        ],
+        "security": [],
+        "x-audience": "员工",
+        "x-permission": "staff.challenge",
+        "x-reserved": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SMTPSetupInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "configured": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    }
+                  },
+                  "required": [
+                    "configured"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-implementation": "local",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
+          }
+        ],
+        "description": "仅在尚未配置邮件时允许首次创建。验证超级管理员密码和本地授权码，向该员工发送测试邮件。操作不返回 SMTP 凭据，也不创建登录会话。"
+      }
+    },
+    "/api/v1/admin/settings/smtp": {
+      "get": {
+        "operationId": "get_api_v1_admin_settings_smtp",
+        "tags": [
+          "平台"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.settings",
+        "x-reserved": false,
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SMTPSettings"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "带双引号的邮件设置版本号"
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-implementation": "local",
+        "description": "仅全局 superadmin 可读取邮件配置，密码不回显。"
+      },
+      "put": {
+        "operationId": "put_api_v1_admin_settings_smtp",
+        "tags": [
+          "平台"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.settings",
+        "x-reserved": false,
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SMTPSettings"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "带双引号的邮件设置版本号"
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-implementation": "local",
+        "description": "仅全局 superadmin 可修改。使用当前 ETag，先向本人邮箱发送测试邮件。中继拒收时返回 422，版本过期时返回 412。",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SMTPSettingsInput"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -29976,6 +30184,111 @@
             }
           }
         }
+      },
+      "SMTPSettingsInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "隐式 TLS 中继地址，包含端口，例如 smtp.example.net:465。"
+          },
+          "from": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 254
+          },
+          "username": {
+            "type": "string",
+            "maxLength": 254,
+            "description": "免认证中继使用空字符串。"
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "writeOnly": true,
+            "maxLength": 512,
+            "description": "仅当中继地址和用户名均未改变时可留空保留原密码。清空用户名和密码可关闭认证。"
+          }
+        },
+        "required": [
+          "address",
+          "from",
+          "username"
+        ]
+      },
+      "SMTPSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "隐式 TLS 中继地址，包含端口，例如 smtp.example.net:465。"
+          },
+          "from": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 254
+          },
+          "username": {
+            "type": "string",
+            "maxLength": 254,
+            "description": "免认证中继使用空字符串。"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "address",
+          "from",
+          "username",
+          "configured",
+          "revision",
+          "updated_at"
+        ]
+      },
+      "SMTPSetupInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 254
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "writeOnly": true,
+            "description": "超级管理员的登录密码。"
+          },
+          "code": {
+            "type": "string",
+            "writeOnly": true,
+            "description": "控制机使用 smtp-setup 签发的 10 分钟授权码。"
+          },
+          "smtp": {
+            "$ref": "#/components/schemas/SMTPSettingsInput"
+          }
+        },
+        "required": [
+          "email",
+          "password",
+          "code",
+          "smtp"
+        ]
       }
     },
     "securitySchemes": {

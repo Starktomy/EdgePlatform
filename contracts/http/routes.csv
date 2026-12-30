@@ -132,6 +132,7 @@
 客户,项目助手,GET,/api/v1/projects/{project}/assistant/runs/{id}/events,assistant.project,预留，需开启并逐工具授权
 客户,项目助手,POST,/api/v1/projects/{project}/assistant/runs/{id}/cancellations,assistant.project,预留，需开启并逐工具授权
 员工,员工登录,POST,/api/v1/admin/auth/sessions,staff.challenge,本地已实现
+员工,员工登录,POST,/api/v1/admin/auth/smtp-setup,staff.challenge,本地已实现
 员工,员工登录,POST,/api/v1/admin/auth/mfa,staff.challenge,本地已实现
 员工,员工登录,GET,/api/v1/admin/me,staff.self,本地已实现
 员工,员工登录,DELETE,/api/v1/admin/auth/sessions/{id},staff.self,本地已实现
@@ -251,6 +252,8 @@
 员工,平台,POST,/api/v1/admin/machines/{id}/probes,staff.machine,本地已实现
 员工,平台,GET,/api/v1/admin/machines/{id}/probes/{job},staff.machine,本地已实现
 员工,平台,GET,/api/v1/admin/machines/{id}/deployments,staff.machine,正式设计
+员工,平台,GET,/api/v1/admin/settings/smtp,staff.settings,本地已实现
+员工,平台,PUT,/api/v1/admin/settings/smtp,staff.settings,本地已实现
 员工,平台,GET,/api/v1/admin/settings,staff.settings,正式设计
 员工,平台,PATCH,/api/v1/admin/settings,staff.settings,正式设计
 员工,平台,POST,/api/v1/admin/domains,staff.settings,正式设计
