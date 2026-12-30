@@ -2,9 +2,9 @@
 
 The optional subscription data plane in `internal/singbox` links
 `github.com/Starktomy/sing-box` at commit
-`11a24c25ca77` (`v1.14.12-0.20261230014715-11a24c25ca77`), a
+`db49adf079d1` (`v1.14.13-0.20261230015854-db49adf079d1`), a
 derivative of `github.com/sagernet/sing-box` based on the official
-`stable` branch after v1.14.11. It retains the Cedar2025 Mieru protocol
+`stable` branch at v1.14.12. It retains the Cedar2025 Mieru protocol
 addition and multi-user update hooks. The upstream project is distributed
 under GPL-3.0-or-later and has additional name/association terms. The fork
 is pinned by `go.mod` and maintained in `Starktomy/sing-box`.

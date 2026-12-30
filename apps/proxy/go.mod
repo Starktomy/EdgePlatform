@@ -6,7 +6,7 @@ require (
 	edge.local/platform/contracts v0.0.0
 	github.com/sagernet/sing v0.9.7-0.20261215065025-7151e5119da6
 	github.com/sagernet/sing-box v1.14.12-0.20261228112128-81c8d3aecb25
-	github.com/sagernet/sing-tun v0.9.7-0.20261215065133-72d5a0b1f096
+	github.com/sagernet/sing-tun v0.9.7-0.20261226025414-09853d2cb194
 	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
@@ -95,7 +95,7 @@ require (
 	github.com/sagernet/nftables v0.3.0-mod.4.0.20261114074246-0b310c3e010b // indirect
 	github.com/sagernet/quic-go v0.61.0-sing-box-mod.16 // indirect
 	github.com/sagernet/sing-mux v0.3.10-0.20261222105445-e0956bd0503b // indirect
-	github.com/sagernet/sing-quic v0.7.2-0.20261222105445-4e091c605615 // indirect
+	github.com/sagernet/sing-quic v0.7.2-0.20261225235405-bde8d2c8158b // indirect
 	github.com/sagernet/sing-shadowsocks v0.2.9-0.20261222105445-c2a6315dad87 // indirect
 	github.com/sagernet/sing-shadowsocks2 v0.2.2-0.20261222105445-5a07ac6276e6 // indirect
 	github.com/sagernet/sing-snell v0.0.0-20261130040758-408285b2f496 // indirect
@@ -121,4 +121,4 @@ require (
 
 replace edge.local/platform/contracts => ../../contracts
 
-replace github.com/sagernet/sing-box => github.com/Starktomy/sing-box v1.14.12-0.20261230014715-11a24c25ca77
+replace github.com/sagernet/sing-box => github.com/Starktomy/sing-box v1.14.13-0.20261230015854-db49adf079d1
