@@ -241,26 +241,29 @@ impl Cache {
             return Some(hit);
         }
         let disk = self.disk.clone()?;
-        let Ok(_permit) = self.lookups.try_acquire() else {
-            return None;
-        };
         let key = *key;
+        self.lookup_disk(key, move || disk.lookup(&key)).await
+    }
+
+    async fn lookup_disk(
+        &self,
+        key: Key,
+        read: impl FnOnce() -> Option<Stored> + Send + 'static,
+    ) -> Option<Object> {
+        let permit = self.lookups.clone().try_acquire_owned().ok()?;
         let epoch = self.generation(&key);
-        let cache = self.clone();
-        tokio::time::timeout(
+        let stored = tokio::time::timeout(
             Duration::from_millis(500),
             tokio::task::spawn_blocking(move || {
-                let stored = disk.lookup(&key)?;
-                if cache.generation(&key) != epoch {
-                    return None;
-                }
-                Some(cache.restore(key, stored))
+                // A timed-out or cancelled waiter cannot stop blocking I/O.
+                let _permit = permit;
+                read()
             }),
         )
         .await
         .ok()?
-        .ok()
-        .flatten()
+        .ok()??;
+        (self.generation(&key) == epoch).then(|| self.restore(key, stored))
     }
 
     pub fn begin(&self, key: Key, header: &ResponseHeader, ttl: u32) -> Option<Fill> {
@@ -476,6 +479,52 @@ mod tests {
         assert_eq!(hit.body, b"disk"[..]);
         assert_eq!(hit.header.headers.get("content-length").unwrap(), "4");
         assert!(reopened.lookup(&second).is_none());
+    }
+
+    #[tokio::test]
+    async fn abandoned_disk_reads_hold_capacity_and_cannot_restore_memory() {
+        for cancel in [false, true] {
+            let mut cache = Cache::new();
+            cache.lookups = Arc::new(Semaphore::new(1));
+            let key = [14; 32];
+            let (started, running) = tokio::sync::oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let reader = cache.clone();
+            let task = tokio::spawn(async move {
+                reader
+                    .lookup_disk(key, move || {
+                        started.send(()).unwrap();
+                        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                        Some(Stored {
+                            header: public(),
+                            body: Bytes::from_static(b"late"),
+                            age: 0,
+                            limit: 90,
+                        })
+                    })
+                    .await
+            });
+            running.await.unwrap();
+            if cancel {
+                task.abort();
+                assert!(task.await.is_err_and(|err| err.is_cancelled()));
+            } else {
+                assert!(task.await.unwrap().is_none());
+            }
+            assert_eq!(cache.lookups.available_permits(), 0);
+            assert!(
+                cache
+                    .lookup_disk([15; 32], || panic!("over budget"))
+                    .await
+                    .is_none()
+            );
+            release.send(()).unwrap();
+            let _slot = tokio::time::timeout(Duration::from_secs(2), cache.lookups.acquire())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(cache.lookup_memory(&key).is_none());
+        }
     }
 
     #[tokio::test]
