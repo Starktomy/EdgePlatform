@@ -199,3 +199,27 @@ func TestProxyClusterBinding(t *testing.T) {
 		t.Fatal("mixed origin modes accepted")
 	}
 }
+
+func TestDatabaseLocalPlainTLS(t *testing.T) {
+	secret := filepath.Join(t.TempDir(), "password")
+	if err := os.WriteFile(secret, []byte("secret-pw\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"mariadb:3306", "172.18.0.2:3306", "127.0.0.1:3306", "[::1]:3306"} {
+		c := databaseConfig{User: "edge", Name: "edgeplatform", PasswordFile: secret, Address: host, TLS: "local-plain"}
+		cfg, err := c.options()
+		if err != nil || cfg.TLS != nil || cfg.TLSConfig != "false" {
+			t.Fatalf("expected local-plain for %s, got cfg=%v err=%v", host, cfg, err)
+		}
+	}
+	for _, bad := range []databaseConfig{
+		{User: "edge", Name: "edgeplatform", PasswordFile: secret, Address: "db.example.com:3306", TLS: "local-plain"},
+		{User: "edge", Name: "edgeplatform", PasswordFile: secret, Address: "93.184.216.34:3306", TLS: "local-plain"},
+		{User: "edge", Name: "edgeplatform", PasswordFile: secret, Address: "mariadb:3306", TLS: "local-plain", CAFile: secret},
+		{User: "edge", Name: "edgeplatform", PasswordFile: secret, Address: "mariadb:3306", TLS: "skip-verify"},
+	} {
+		if _, err := bad.options(); err == nil {
+			t.Fatalf("expected error for %+v", bad)
+		}
+	}
+}

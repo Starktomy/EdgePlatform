@@ -42,6 +42,7 @@ type databaseConfig struct {
 	Socket       string `json:"socket"`
 	Address      string `json:"address"`
 	CAFile       string `json:"ca_file"`
+	TLS          string `json:"tls,omitempty"`
 }
 
 type listenerConfig struct {
@@ -61,6 +62,7 @@ type siteConfig struct {
 }
 type controlConfig struct {
 	Managed         bool   `json:"managed"`
+	NodeInstaller   string `json:"node_installer,omitempty"`
 	AlpineInstaller string `json:"alpine_installer"`
 	listenerConfig
 	CAFile    string   `json:"ca_file"`
@@ -92,6 +94,9 @@ func readConfig(path string) (serviceConfig, error) {
 			}
 			c.Database.Address = net.JoinHostPort(host, port)
 		}
+	}
+	if c.Database.Socket == "" && c.Database.TLS == "" {
+		c.Database.TLS = strings.ToLower(strings.TrimSpace(os.Getenv("EDGE_DB_TLS")))
 	}
 	return c, nil
 }
@@ -179,17 +184,35 @@ func (c databaseConfig) options() (*mysql.Config, error) {
 		return nil, errors.New("TCP database connections require a valid address and password file")
 	}
 	cfg.Net, cfg.Addr = "tcp", c.Address
-	cfg.TLS = &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
-	if c.CAFile != "" {
-		if !filepath.IsAbs(c.CAFile) {
-			return nil, errors.New("MariaDB CA bundle path must be absolute")
+	switch c.TLS {
+	case "", "required":
+		cfg.TLS = &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+		if c.CAFile != "" {
+			if !filepath.IsAbs(c.CAFile) {
+				return nil, errors.New("MariaDB CA bundle path must be absolute")
+			}
+			roots := x509.NewCertPool()
+			raw, err := os.ReadFile(c.CAFile)
+			if err != nil || !roots.AppendCertsFromPEM(raw) {
+				return nil, errors.New("invalid MariaDB CA bundle")
+			}
+			cfg.TLS.RootCAs = roots
 		}
-		roots := x509.NewCertPool()
-		raw, err := os.ReadFile(c.CAFile)
-		if err != nil || !roots.AppendCertsFromPEM(raw) {
-			return nil, errors.New("invalid MariaDB CA bundle")
+	case "local-plain":
+		if c.CAFile != "" {
+			return nil, errors.New("local-plain database TLS cannot be combined with a CA file")
 		}
-		cfg.TLS.RootCAs = roots
+		if addr, err := netip.ParseAddr(host); err == nil {
+			if !addr.IsPrivate() && !addr.IsLoopback() {
+				return nil, errors.New("local-plain database TLS requires a private or loopback IP")
+			}
+		} else if strings.Contains(host, ".") || !validHost(host) {
+			return nil, errors.New("local-plain database TLS requires a single-label Docker service name or private IP")
+		}
+		cfg.TLS = nil
+		cfg.TLSConfig = "false"
+	default:
+		return nil, errors.New("invalid database TLS mode")
 	}
 	return cfg, nil
 }

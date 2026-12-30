@@ -35,9 +35,10 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	flags.SetOutput(io.Discard)
 	path := flags.String("config", "", "service configuration file")
 	var schema, role, email, password, output, kind, input, checksum, initialAdmin string
+	var apiDir, migrationsDir, staticRoot string
 	var keyOperation, keyPurposeText, keyMaterialFile, keyMaterialKeyFile string
 	var keyRevision uint64
-	var join, empty, emailMFA bool
+	var join, empty, emailMFA, bootstrap bool
 	var expires, timeout time.Duration
 	if command == "keys" {
 		keyOperation, args = args[0], args[1:]
@@ -51,7 +52,15 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		flags.BoolVar(&empty, "empty", false, "also verify that the target database is empty")
 		flags.StringVar(&email, "admin-email", "", "validate the initial staff login before installation")
 		flags.StringVar(&password, "admin-password-file", "", "private initial staff password file")
+	case "bootstrap":
+		flags.StringVar(&apiDir, "api-dir", "/etc/edge-api", "API configuration directory")
+		flags.StringVar(&migrationsDir, "migrations-dir", "/etc/edge-migrations", "migrations configuration directory")
+		flags.StringVar(&staticRoot, "static-root", "/opt/edge-api/current", "bundled static and installer root")
 	case "migrate":
+		flags.BoolVar(&bootstrap, "bootstrap", false, "initialize cluster configuration and secrets on first boot")
+		flags.StringVar(&apiDir, "api-dir", "/etc/edge-api", "API configuration directory when --bootstrap is set")
+		flags.StringVar(&migrationsDir, "migrations-dir", "/etc/edge-migrations", "migrations configuration directory when --bootstrap is set")
+		flags.StringVar(&staticRoot, "static-root", "/opt/edge-api/current", "bundled static and installer root when --bootstrap is set")
 		flags.StringVar(&initialAdmin, "initial-admin-file", "", "write the generated superadmin login to a new private file on first installation")
 		flags.StringVar(&schema, "schema", "", "pinned db/schema.sql")
 	case "backup":
@@ -73,7 +82,7 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		flags.Uint64Var(&keyRevision, "revision", 0, "version to retire")
 	}
 	parseErr := flags.Parse(args)
-	if parseErr != nil || flags.NArg() != 0 || *path == "" || join && empty ||
+	if parseErr != nil || flags.NArg() != 0 || (command != "bootstrap" && *path == "") || join && empty ||
 		(command == "migrate" && schema == "") || (command == "backup" && output == "") ||
 		(command == "restore" && input == "") || (command == "keys" && keyPurposeText == "") {
 		flags.SetOutput(os.Stderr)
@@ -82,6 +91,14 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 			return nil
 		}
 		return errors.New("invalid command arguments")
+	}
+	if command == "bootstrap" {
+		return bootstrapDeployment(apiDir, migrationsDir, staticRoot)
+	}
+	if command == "migrate" && bootstrap {
+		if err := bootstrapDeployment(apiDir, migrationsDir, staticRoot); err != nil {
+			return err
+		}
 	}
 	var purpose keyPurpose
 	if command == "keys" {
