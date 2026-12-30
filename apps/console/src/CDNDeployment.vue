@@ -50,7 +50,9 @@ type Placement = {
   denied_paths: string[]
   updated_at: string
 }
+type CacheLimits = { memory_mib: number, disk_mib: number }
 type Release = {
+  cache_limits?: CacheLimits
   revision: string
   assignment_id: string
   state: 'pending' | 'verified' | 'failed' | 'expired' | string
@@ -104,6 +106,17 @@ const certificateSHA = ref('')
 const certificateNotBefore = ref(localInput(new Date()))
 const certificateNotAfter = ref(localInput(new Date(Date.now() + 365 * 24 * 60 * 60 * 1000)))
 const releaseMachineID = ref('')
+const cacheEdit = ref(false)
+const memoryMiB = ref(32)
+const diskMiB = ref(0)
+function startCacheEdit() {
+  memoryMiB.value = release.value?.cache_limits?.memory_mib ?? 32
+  diskMiB.value = release.value?.cache_limits?.disk_mib ?? 0
+  cacheEdit.value = true
+}
+function formatLimit(value: number) {
+  return value === 0 ? '关闭' : value + ' MiB'
+}
 const listen = ref('127.0.0.1:18443')
 const expiresInSeconds = ref(86400)
 const autoRenew = ref(false)
@@ -426,15 +439,24 @@ async function publish() {
     error.value = `请填写固定 IP 和端口，并把有效期设置为 ${minimum} 至 86400 秒。`
     return
   }
+  if (cacheEdit.value && (!Number.isInteger(memoryMiB.value) || memoryMiB.value < 0 || memoryMiB.value > 4096 ||
+      !Number.isInteger(diskMiB.value) || diskMiB.value < 0 || diskMiB.value > 16384)) {
+    error.value = '内存上限须为 0 至 4096 MiB，磁盘上限须为 0 至 16384 MiB，请输入整数。'
+    return
+  }
   stopPolling()
   releaseBusy.value = true
   try {
     const created = await request<Release>(base + '/machines/' + releaseMachineID.value + '/releases', {
       method: 'POST', csrf: props.csrf, signal, key: crypto.randomUUID(),
-      body: { listen: listen.value.trim(), expires_in_seconds: seconds, auto_renew: autoRenew.value }
+      body: {
+        listen: listen.value.trim(), expires_in_seconds: seconds, auto_renew: autoRenew.value,
+        ...(cacheEdit.value ? { cache_limits: { memory_mib: memoryMiB.value, disk_mib: diskMiB.value } } : {})
+      }
     })
     if (signal.aborted) return
     release.value = created
+    cacheEdit.value = false
     notice.value = `已提交完整快照版本 v${created.revision}，正在等待节点回执。`
     if (created.pending) {
       releasePolling.value = true
@@ -450,6 +472,7 @@ async function publish() {
 watch(releaseMachineID, id => {
   stopPolling()
   release.value = undefined
+  cacheEdit.value = false
   autoRenew.value = false
   if (id) void loadLatestRelease(id)
 })
@@ -596,6 +619,22 @@ onScopeDispose(() => {
               <option :value="true">自动续期（至少 60 秒）</option>
             </select>
           </label>
+          <fieldset class="cache-budget" :disabled="releaseBusy || !releaseMachineID">
+            <legend>节点缓存上限</legend>
+            <div class="row between">
+              <span v-if="release?.cache_limits">最近发布 · 内存 {{ formatLimit(release.cache_limits.memory_mib) }} · 磁盘 {{ formatLimit(release.cache_limits.disk_mib) }}</span>
+              <span v-else>沿用节点配置</span>
+              <button v-if="!cacheEdit" type="button" class="quiet" @click="startCacheEdit">调整缓存</button>
+              <button v-else type="button" class="quiet" @click="cacheEdit = false">取消调整</button>
+            </div>
+            <template v-if="cacheEdit">
+              <div class="form-grid">
+                <label>内存上限（MiB）<input v-model.number="memoryMiB" name="cdn_cache_memory_mib" type="number" required min="0" max="4096" step="1"/></label>
+                <label>磁盘上限（MiB）<input v-model.number="diskMiB" name="cdn_cache_disk_mib" type="number" required min="0" max="16384" step="1"/></label>
+              </div>
+              <p class="muted small">此节点的全部站点共享额度。填 0 关闭该层。发布后立即淘汰超额对象，超过本机允许的上限会拒绝发布。</p>
+            </template>
+          </fieldset>
           <button type="submit" :disabled="releaseBusy || releasePolling || !releaseMachineID">{{ releaseBusy ? '提交中…' : '发布完整快照' }}</button>
         </form>
         <p v-if="autoRenew" class="muted small">仅续期在线节点已验证的非空快照。待发布的改动不会随续期上线。各站点受各自的合同和证书有效期限制。</p>
@@ -633,6 +672,9 @@ onScopeDispose(() => {
 textarea { min-height: 88px; resize: vertical; }
 .small { font-size: 13px; }
 .subline { display: block; color: var(--muted); margin-top: 3px; }
+.cache-budget { grid-column: 1 / -1; min-width: 0; margin: 0; padding: 12px 16px; border: 1px solid var(--rule); border-radius: 8px; }
+.cache-budget legend { padding: 0 6px; font-weight: 600; }
+.cache-budget .form-grid { margin-top: 12px; }
 .release-result { border: 1px solid var(--rule); background: #f8fafc; padding: 14px; margin-top: 16px; border-radius: 8px; overflow-wrap: anywhere; }
 .release-result .error { margin-top: 8px; }
 .release-result p { margin: 8px 0 0; }
