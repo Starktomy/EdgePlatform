@@ -159,7 +159,7 @@ impl Plan {
             }
             _ => return None,
         };
-        let (age, limit) = crate::cache::freshness(&h.headers, ttl)?;
+        let (age, limit) = crate::cache::freshness::freshness_checked(&h.headers, ttl).ok()?;
         // Reuse the small-object header codec with a one-byte sentinel.
         // The actual lengths live in the authenticated span descriptor.
         h.set_status(200).ok()?;
@@ -351,7 +351,7 @@ impl Reservation {
                 return Ok(None);
             };
             disk.make_room(&mut state, bytes, count)?;
-            check_space(&disk.dir, plan.size + state.media.reserved())?;
+            let _reservation = disk.volume.reserve(&disk.dir, plan.size + state.media.reserved())?;
             let fd = openat(
                 &disk.dir,
                 &name,

@@ -1,13 +1,13 @@
 //! Small, bounded public-object cache. A missing or ambiguous cache directive
 //! always opts out. Never publish partially transferred objects.
 pub mod flight;
+pub mod freshness;
+pub mod key;
 pub mod range;
 use crate::disk::{DiskCache, Stored};
 use bytes::Bytes;
-use http::{HeaderMap, Method};
 use lru::LruCache;
 use pingora::http::{RequestHeader, ResponseHeader};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     io,
@@ -16,7 +16,7 @@ use std::{
         Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
 
@@ -29,6 +29,7 @@ const MAX_MEMORY_ENTRIES: usize = 65536;
 pub const MIN_DISK_BYTES: u64 = 1 << 20;
 pub const DEFAULT_DISK_BYTES: u64 = 256 << 20;
 pub const MAX_DISK_BYTES: u64 = 16 << 30;
+const STALE_GRACE_SECS: u64 = 86_400;
 // Only users of the same cache key wait for its pending disk commit. Live
 // fills and inspected hits retain their original counter even across LRU churn.
 type Generations = HashMap<Key, Weak<AsyncMutex<Generation>>>;
@@ -95,6 +96,16 @@ impl Object {
     pub fn age(&self) -> u64 {
         self.age + self.created.elapsed().as_secs()
     }
+    pub fn can_revalidate(&self) -> bool {
+        self.header.headers.contains_key("etag")
+            || self.header.headers.contains_key("last-modified")
+    }
+}
+
+pub enum LookupResult {
+    Fresh(Object),
+    Stale(Object),
+    Miss,
 }
 // Account for stored bodies, header names/values and a metadata allowance.
 // This budget does not cover live requests, TLS state or allocator overhead.
@@ -196,7 +207,7 @@ pub struct Fill {
     version: Version,
     header: ResponseHeader,
     body: Vec<u8>,
-    expected: usize,
+    expected: Option<usize>,
     created: Instant,
     age: u64,
     limit: u64,
@@ -204,7 +215,8 @@ pub struct Fill {
 }
 impl Fill {
     pub fn push(&mut self, data: &[u8]) -> bool {
-        if data.len() > self.expected - self.body.len() {
+        let limit = self.expected.unwrap_or(MAX_BODY);
+        if data.len() > limit.saturating_sub(self.body.len()) {
             return false;
         }
         self.body.extend_from_slice(data);
@@ -212,139 +224,12 @@ impl Fill {
     }
 }
 
-// Use one ordered list for admission and hashing. Browsers automatically
-// send client hints and Fetch Metadata, which can affect origin responses.
-// Keep the original four fields first so existing variants stay readable.
-const VARIANT_HEADERS: &[&str] = &[
-    "accept",
-    "accept-encoding",
-    "accept-language",
-    "user-agent",
-    "priority",
-    "sec-ch-ua",
-    "sec-ch-ua-mobile",
-    "sec-ch-ua-platform",
-    "sec-fetch-dest",
-    "sec-fetch-mode",
-    "sec-fetch-site",
-    "sec-fetch-user",
-    "upgrade-insecure-requests",
-    "dnt",
-    "sec-gpc",
-    "referer",
-];
-
-// Subresources normally carry the page URL. Only admit a single HTTPS
-// referrer for the already validated authority, without query or fragment.
-// Its exact value participates in the digest, never in the file name.
-fn cacheable_referrer(req: &RequestHeader) -> Option<()> {
-    let mut values = req.headers.get_all("referer").iter();
-    let Some(value) = values.next() else {
-        return Some(());
-    };
-    let url = value.to_str().ok()?;
-    if values.next().is_some() || url.len() > 8192 || url.contains(['?', '#', '\\']) {
-        return None;
-    }
-    let uri = url.parse::<http::Uri>().ok()?;
-    let authority = req
-        .uri
-        .authority()
-        .map(|a| a.as_str())
-        .or_else(|| req.headers.get("host")?.to_str().ok())?;
-    (uri.scheme_str() == Some("https") && uri.authority()?.as_str().eq_ignore_ascii_case(authority))
-        .then_some(())
-}
-
 pub fn key(req: &RequestHeader, namespace: Key, host: &str) -> Option<Key> {
-    if req.headers.contains_key("range") {
-        return None;
-    }
-    variant(req, namespace, host)
-}
-pub fn variant(req: &RequestHeader, namespace: Key, host: &str) -> Option<Key> {
-    if req.method != Method::GET || req.raw_path().len() > 8192 {
-        return None;
-    }
-    // Sites opt in to caching. Bypass requests with credentials, conditionals,
-    // bodies, range/upgrade, cache directives or undeclared variant headers.
-    for name in req.headers.keys() {
-        let name = name.as_str();
-        if !matches!(name, "host" | "connection" | "range") && !VARIANT_HEADERS.contains(&name) {
-            return None;
-        }
-    }
-    for value in req.headers.get_all("connection") {
-        let Ok(raw) = value.to_str() else {
-            return None;
-        };
-        for token in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            if !token.eq_ignore_ascii_case("close") && !token.eq_ignore_ascii_case("keep-alive") {
-                return None;
-            }
-        }
-    }
-    cacheable_referrer(req)?;
-    let mut h = Sha256::new();
-    h.update(namespace);
-    for raw in [host.as_bytes(), req.raw_path()] {
-        h.update((raw.len() as u64).to_be_bytes());
-        h.update(raw);
-    }
-    for &name in VARIANT_HEADERS {
-        for value in req.headers.get_all(name) {
-            h.update(name);
-            h.update([0]);
-            h.update((value.as_bytes().len() as u64).to_be_bytes());
-            h.update(value);
-        }
-    }
-    Some(h.finalize().into())
+    key::admit_request(req, namespace, host, false).ok()
 }
 
-pub(crate) fn freshness(headers: &HeaderMap, site_limit: u32) -> Option<(u64, u64)> {
-    if [
-        "set-cookie",
-        "content-range",
-        "vary",
-        "transfer-encoding",
-        "upgrade",
-        "trailer",
-        "pragma",
-        "age",
-    ]
-    .iter()
-    .any(|name| headers.contains_key(*name))
-    {
-        return None;
-    }
-    let mut public = false;
-    let mut max_age = None;
-    for header in headers.get_all("cache-control") {
-        for token in header.to_str().ok()?.split(',') {
-            let token = token.trim().to_ascii_lowercase();
-            match token.as_str() {
-                "public" => public = true,
-                "immutable" => {}
-                _ if token.starts_with("max-age=") && max_age.is_none() => {
-                    max_age = Some(token[8..].parse::<u64>().ok()?)
-                }
-                _ => return None,
-            }
-        }
-    }
-    let limit = max_age?.min(site_limit as u64);
-    if headers.get_all("date").iter().count() != 1
-        || headers.get_all("content-length").iter().count() != 1
-    {
-        return None;
-    }
-    let date = httpdate::parse_http_date(headers.get("date")?.to_str().ok()?).ok()?;
-    let age = SystemTime::now()
-        .duration_since(date)
-        .unwrap_or_default()
-        .as_secs();
-    (public && age < limit).then_some((age, limit))
+pub fn variant(req: &RequestHeader, namespace: Key, host: &str) -> Option<Key> {
+    key::admit_request(req, namespace, host, true).ok()
 }
 impl Cache {
     pub fn new() -> Self {
@@ -507,15 +392,50 @@ impl Cache {
         Some(current)
     }
 
-    fn lookup_memory(&self, key: &Key) -> Option<Object> {
-        let mut guard = self.entries.lock().ok()?;
-        let mut obj = guard.entries.get(key)?.0.clone();
+    fn lookup_memory_entry(&self, key: &Key) -> LookupResult {
+        let Ok(mut guard) = self.entries.lock() else {
+            return LookupResult::Miss;
+        };
+        let Some(entry) = guard.entries.get(key) else {
+            return LookupResult::Miss;
+        };
+        let mut obj = entry.0.clone();
         obj.from_disk = false;
-        if obj.age() < obj.limit {
-            return Some(obj);
+        let age = obj.age();
+        if age < obj.limit {
+            return LookupResult::Fresh(obj);
+        }
+        if obj.can_revalidate() && age < obj.limit.saturating_add(STALE_GRACE_SECS) {
+            return LookupResult::Stale(obj);
         }
         guard.remove(key);
-        None
+        LookupResult::Miss
+    }
+
+    fn lookup_memory(&self, key: &Key) -> Option<Object> {
+        match self.lookup_memory_entry(key) {
+            LookupResult::Fresh(obj) => Some(obj),
+            LookupResult::Stale(_) | LookupResult::Miss => None,
+        }
+    }
+
+    pub async fn lookup_with_stale(&self, key: &Key) -> LookupResult {
+        match self.lookup_memory_entry(key) {
+            LookupResult::Fresh(obj) => return LookupResult::Fresh(obj),
+            LookupResult::Stale(obj) => return LookupResult::Stale(obj),
+            LookupResult::Miss => {}
+        }
+        let Some(disk) = self.disk() else {
+            return LookupResult::Miss;
+        };
+        if !disk.may_contain(key) {
+            return LookupResult::Miss;
+        }
+        let key = *key;
+        match self.lookup_disk(key, move || disk.lookup(&key)).await {
+            Some(obj) => LookupResult::Fresh(obj),
+            None => LookupResult::Miss,
+        }
     }
 
     fn insert_memory(&self, key: Key, object: Object) {
@@ -630,41 +550,69 @@ impl Cache {
     }
 
     pub fn begin(&self, key: Key, header: &ResponseHeader, ttl: u32) -> Option<Fill> {
-        if !self.enabled() || header.status != 200 || header_cost(header) > MAX_HEADER_BYTES {
-            return None;
+        self.begin_checked(key, header, ttl).ok()
+    }
+
+    pub fn begin_checked(
+        &self,
+        key: Key,
+        header: &ResponseHeader,
+        ttl: u32,
+    ) -> Result<Fill, key::BypassReason> {
+        if !self.enabled() {
+            return Err(key::BypassReason::Disabled);
         }
-        let (age, limit) = freshness(&header.headers, ttl)?;
-        let expected = header
-            .headers
-            .get("content-length")?
-            .to_str()
-            .ok()?
-            .parse()
-            .ok()?;
-        if !(1..=MAX_BODY).contains(&expected) {
-            return None;
+        if header.status != 200 {
+            return Err(key::BypassReason::Status);
         }
-        let permit = self.fills.clone().try_acquire_owned().ok()?;
+        if header_cost(header) > MAX_HEADER_BYTES {
+            return Err(key::BypassReason::Oversize);
+        }
+        let (age, limit) = freshness::freshness_checked(&header.headers, ttl)?;
+        let expected = match header.headers.get("content-length") {
+            Some(v) => {
+                let len = v
+                    .to_str()
+                    .ok()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .ok_or(key::BypassReason::Oversize)?;
+                if !(1..=MAX_BODY).contains(&len) {
+                    return Err(key::BypassReason::Oversize);
+                }
+                Some(len)
+            }
+            None => None,
+        };
+        let permit = self
+            .fills
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| key::BypassReason::Capacity)?;
         let mut header = header.clone();
         for h in [
             "connection",
             "keep-alive",
             "proxy-connection",
+            "transfer-encoding",
             "x-edge-cache",
+            "x-edge-cache-reason",
             "alt-svc",
         ] {
             header.remove_header(h);
         }
-        let current = self.counter(key)?;
-        let number = current.try_lock().ok()?.next();
-        Some(Fill {
+        let current = self.counter(key).ok_or(key::BypassReason::Capacity)?;
+        let number = current
+            .try_lock()
+            .map_err(|_| key::BypassReason::Capacity)?
+            .next();
+        Ok(Fill {
             version: Version {
                 key,
                 current,
                 number,
             },
             header,
-            body: Vec::with_capacity(expected),
+            body: Vec::with_capacity(expected.unwrap_or(0).min(MAX_BODY)),
             expected,
             created: Instant::now(),
             age,
@@ -672,11 +620,22 @@ impl Cache {
             _permit: permit,
         })
     }
+
     /// Publish a complete object only if no fill or eviction superseded it.
     /// Keep the per-key guard inside the blocking task even on cancellation.
-    pub async fn finish_async(&self, fill: Fill) {
-        if fill.expected != fill.body.len() {
+    pub async fn finish_async(&self, mut fill: Fill) {
+        if fill.body.is_empty() || fill.expected.is_some_and(|exp| exp != fill.body.len()) {
             return;
+        }
+        if fill.expected.is_none() {
+            if fill
+                .header
+                .insert_header("Content-Length", fill.body.len().to_string())
+                .is_err()
+            {
+                return;
+            }
+            fill.header.remove_header("transfer-encoding");
         }
         let version = fill.version;
         let mut current = version.current.clone().lock_owned().await;
@@ -722,6 +681,74 @@ impl Cache {
         })
         .await;
     }
+
+    pub async fn refresh_revalidated(
+        &self,
+        stale: &Object,
+        validation: &ResponseHeader,
+        site_limit: u32,
+    ) -> Option<Object> {
+        let mut merged = stale.header.clone();
+        for name in [
+            "cache-control",
+            "etag",
+            "last-modified",
+            "expires",
+            "date",
+            "age",
+            "vary",
+        ] {
+            if validation.headers.contains_key(name) {
+                merged.remove_header(name);
+                for v in validation.headers.get_all(name) {
+                    merged.append_header(name, v).ok()?;
+                }
+            }
+        }
+        merged
+            .insert_header("Content-Length", stale.body.len().to_string())
+            .ok()?;
+        let (age, limit) = freshness::freshness_checked(&merged.headers, site_limit).ok()?;
+        let mut current = stale.version.current.clone().lock_owned().await;
+        let number = current.next();
+        current.published = number;
+        current.media = None;
+        let key = stale.version.key;
+        let object = Object {
+            from_disk: false,
+            version: Version {
+                key,
+                current: stale.version.current.clone(),
+                number,
+            },
+            header: merged,
+            body: stale.body.clone(),
+            created: Instant::now(),
+            age,
+            limit,
+        };
+        self.insert_memory(key, object.clone());
+        if let Some(disk) = self.disk() {
+            let disk_obj = object.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _guard = current;
+                if disk
+                    .store(
+                        &key,
+                        &disk_obj.header,
+                        &disk_obj.body,
+                        disk_obj.age(),
+                        disk_obj.limit,
+                    )
+                    .is_err()
+                {
+                    disk.evict(&key);
+                }
+            })
+            .await;
+        }
+        Some(object)
+    }
 }
 
 #[cfg(test)]
@@ -732,6 +759,7 @@ mod tests {
         os::unix::fs::PermissionsExt,
         path::PathBuf,
         sync::atomic::{AtomicU64, Ordering},
+        time::SystemTime,
     };
 
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
@@ -771,80 +799,100 @@ mod tests {
         assert_ne!(Some(id), key(&req, [1; 32], "b.test"));
         req.insert_header("accept-encoding", "gzip").unwrap();
         assert_ne!(Some(id), key(&req, [1; 32], "a.test"));
-        for name in ["range", "authorization", "if-match", "x-private", "cookie"] {
+        for name in ["range", "authorization", "if-match", "cookie"] {
             req.insert_header(name, "x").unwrap();
             assert!(key(&req, [1; 32], "a.test").is_none());
             req.remove_header(name);
         }
     }
     #[test]
-    fn browser_variants_are_keyed_and_private_referrers_bypass() {
-        let mut req = RequestHeader::build("GET", b"/asset.js", None).unwrap();
+    fn browser_headers_share_key_and_canonical_paths_normalize() {
+        let mut req = RequestHeader::build("GET", b"/asset%2ej%73?v=1", None).unwrap();
         req.insert_header("host", "a.test:18443").unwrap();
-        let lookup = |req: &RequestHeader| key(req, [1; 32], "a.test");
-        let base = lookup(&req).unwrap();
-        for &name in VARIANT_HEADERS {
-            if name == "referer" {
-                continue;
-            }
-            req.insert_header(name, "first").unwrap();
-            let first = lookup(&req).unwrap();
-            assert_ne!(first, base, "{name}");
-            req.insert_header(name, "second").unwrap();
-            assert_ne!(lookup(&req).unwrap(), first, "{name}");
-            req.remove_header(name);
+        let base = key(&req, [1; 32], "a.test").unwrap();
+        let mut normal = RequestHeader::build("GET", b"/asset.js?v=1", None).unwrap();
+        normal.insert_header("user-agent", "Mozilla/5.0").unwrap();
+        normal
+            .insert_header("referer", "https://other.test/page?q=1")
+            .unwrap();
+        normal.insert_header("sec-fetch-mode", "cors").unwrap();
+        normal.insert_header("x-requested-with", "fetch").unwrap();
+        assert_eq!(Some(base), key(&normal, [1; 32], "a.test"));
+
+        // %2F must stay distinct from `/` and dot/empty segments must be rejected.
+        let slash = RequestHeader::build("GET", b"/a/b", None).unwrap();
+        let encoded_slash = RequestHeader::build("GET", b"/a%2fb", None).unwrap();
+        assert_ne!(
+            key(&slash, [1; 32], "a.test"),
+            key(&encoded_slash, [1; 32], "a.test")
+        );
+        for bad in [b"/a/../b".as_slice(), b"/a//b".as_slice(), b"/a/./b".as_slice()] {
+            let bad_req = RequestHeader::build("GET", bad, None).unwrap();
+            assert_eq!(
+                key::admit_request(&bad_req, [1; 32], "a.test", false),
+                Err(key::BypassReason::InvalidPath)
+            );
         }
-        for url in [
-            "https://b.test:18443/",
-            "https://a.test/",
-            "http://a.test:18443/",
-            "https://user@a.test:18443/",
-            "https://a.test:18443/?token=private",
-            "https://a.test:18443/#private",
-            "/relative",
-        ] {
-            req.insert_header("referer", url).unwrap();
-            assert!(lookup(&req).is_none(), "{url}");
-        }
-        req.insert_header("referer", "https://a.test:18443/one")
-            .unwrap();
-        let first = lookup(&req).unwrap();
-        assert_ne!(first, base);
-        req.insert_header("referer", "https://a.test:18443/two")
-            .unwrap();
-        assert_ne!(lookup(&req).unwrap(), first);
-        req.append_header("referer", "https://a.test:18443/one")
-            .unwrap();
-        assert!(lookup(&req).is_none());
     }
     #[tokio::test]
-    async fn only_complete_public_objects() {
+    async fn rfc9111_freshness_chunked_and_revalidation() {
         let cache = Cache::new();
-        let key = [7; 32];
-        for name in ["Vary", "Set-Cookie", "Age", "Content-Range"] {
+        let k = [7; 32];
+        for (name, val) in [
+            ("Vary", "Cookie"),
+            ("Set-Cookie", "a=1"),
+            ("Content-Range", "bytes 0-1/4"),
+        ] {
             let mut h = public();
-            h.insert_header(name, "x").unwrap();
-            assert!(cache.begin(key, &h, 60).is_none());
+            h.insert_header(name, val).unwrap();
+            assert!(cache.begin(k, &h, 60).is_none(), "{name}");
         }
         for policy in [
             "public, no-cache, max-age=60",
             "private",
             "public,max-age=20,no-store",
             "public,max-age=0",
-            "max-age=60",
         ] {
             let mut h = public();
             h.insert_header("cache-control", policy).unwrap();
-            assert!(cache.begin(key, &h, 60).is_none());
+            assert!(cache.begin(k, &h, 60).is_none(), "{policy}");
         }
-        let mut f = cache.begin(key, &public(), 60).unwrap();
+        // Vary: Accept-Encoding and max-age without literal `public` are cacheable.
+        let mut modern = ResponseHeader::build(200, None).unwrap();
+        modern
+            .insert_header("Cache-Control", "max-age=60, s-maxage=120, must-revalidate")
+            .unwrap();
+        modern.insert_header("Vary", "Accept-Encoding").unwrap();
+        modern.insert_header("Age", "10").unwrap();
+        modern.insert_header("ETag", "\"v1\"").unwrap();
+        let mut fill = cache.begin(k, &modern, 90).unwrap();
+        assert!(fill.push(b"abcd"));
+        cache.finish_async(fill).await;
+        let hit = cache.lookup_async(&k).await.unwrap();
+        assert_eq!(hit.body, b"abcd"[..]);
+        assert_eq!(
+            hit.header.headers.get("content-length").unwrap().to_str().unwrap(),
+            "4"
+        );
+
+        // Partial Content-Length fill must not publish.
+        let mut f = cache.begin([8; 32], &public(), 60).unwrap();
         assert!(f.push(b"ab"));
         cache.finish_async(f).await;
-        assert!(cache.lookup_async(&key).await.is_none());
-        let mut f = cache.begin(key, &public(), 60).unwrap();
-        assert!(f.push(b"abcd"));
-        cache.finish_async(f).await;
-        assert_eq!(cache.lookup_async(&key).await.unwrap().body, b"abcd"[..]);
+        assert!(cache.lookup_async(&[8; 32]).await.is_none());
+
+        // 304 revalidation refreshes stale entry with new TTL.
+        let mut stale_obj = hit.clone();
+        stale_obj.limit = 0;
+        let mut val = ResponseHeader::build(304, None).unwrap();
+        val.insert_header("Cache-Control", "max-age=120").unwrap();
+        val.insert_header("ETag", "\"v2\"").unwrap();
+        let refreshed = cache.refresh_revalidated(&stale_obj, &val, 120).await.unwrap();
+        assert_eq!(refreshed.body, b"abcd"[..]);
+        assert_eq!(
+            refreshed.header.headers.get("etag").unwrap().to_str().unwrap(),
+            "\"v2\""
+        );
     }
 
     #[tokio::test]

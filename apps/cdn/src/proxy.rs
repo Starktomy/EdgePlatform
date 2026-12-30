@@ -138,6 +138,9 @@ pub struct Request {
     access: Option<AccessContext>,
     started: Option<Instant>,
     cache_status: CacheStatus,
+    bypass_reason: Option<cache::key::BypassReason>,
+    revalidate: Option<cache::Object>,
+    revalidated_body: Option<Bytes>,
     waf_hits: Vec<crate::pb::WafHit>,
     crs: Option<Exchange>,
     observed_response: Option<(ResponseHeader, Vec<u8>)>,
@@ -354,14 +357,25 @@ impl ProxyHttp for Cdn {
             let cache_namespace = route.namespace_for_path(path);
             if let Some(range) = Slice::parse(&s.req_header().headers) {
                 c.range = range;
-                c.key = if range == Slice::Full {
-                    cache::key(s.req_header(), cache_namespace, &name)
-                } else if c.crs.is_none() {
-                    cache::variant(s.req_header(), cache_namespace, &name)
+                let allow_range = range != Slice::Full;
+                if allow_range && c.crs.is_some() {
+                    c.bypass_reason = Some(cache::key::BypassReason::CrsMedia);
                 } else {
-                    None
-                };
+                    match cache::key::admit_request(
+                        s.req_header(),
+                        cache_namespace,
+                        &name,
+                        allow_range,
+                    ) {
+                        Ok(key) => c.key = Some(key),
+                        Err(reason) => c.bypass_reason = Some(reason),
+                    }
+                }
+            } else {
+                c.bypass_reason = Some(cache::key::BypassReason::PartialResponse);
             }
+        } else if !checked || (route.waf.as_ref().is_some_and(|p| p.requires_crs()) && c.crs.is_some()) {
+            c.bypass_reason = Some(cache::key::BypassReason::CrsMedia);
         }
         c.meter = snap.meter_context();
         c.route = Some(route);
@@ -385,7 +399,19 @@ impl ProxyHttp for Cdn {
                     {
                         return reject(s, 503).await;
                     }
-                    let mut hit = self.cache.lookup_async(&key).await;
+                    let mut hit = match self.cache.lookup_with_stale(&key).await {
+                        cache::LookupResult::Fresh(obj) => Some(obj),
+                        cache::LookupResult::Stale(stale)
+                            if c.range == Slice::Full
+                                && c.crs.is_none()
+                                && !s.req_header().headers.contains_key("if-none-match")
+                                && !s.req_header().headers.contains_key("if-modified-since") =>
+                        {
+                            c.revalidate = Some(stale);
+                            None
+                        }
+                        cache::LookupResult::Stale(_) | cache::LookupResult::Miss => None,
+                    };
                     if c.range != Slice::Full {
                         hit = hit.and_then(|mut item| {
                             if item.header.headers.contains_key("content-encoding") {
@@ -582,6 +608,18 @@ impl ProxyHttp for Cdn {
         if let Some(a) = s.client_addr().and_then(|addr| addr.as_inet()) {
             req.insert_header("X-Forwarded-For", a.ip().to_canonical().to_string())?;
         }
+        if let Some(stale) = &c.revalidate {
+            if let Some(etag) = stale.header.headers.get("etag")
+                && let Ok(v) = etag.to_str()
+            {
+                req.insert_header("If-None-Match", v)?;
+            }
+            if let Some(lm) = stale.header.headers.get("last-modified")
+                && let Ok(v) = lm.to_str()
+            {
+                req.insert_header("If-Modified-Since", v)?;
+            }
+        }
         Ok(())
     }
     async fn response_filter(
@@ -591,12 +629,36 @@ impl ProxyHttp for Cdn {
         c: &mut Request,
     ) -> Result<()> {
         h.remove_header("alt-svc");
+        if h.status == 304
+            && let Some(stale) = c.revalidate.take()
+        {
+            let ttl = c.route.as_ref().map_or(0, |r| r.ttl);
+            let updated = self
+                .cache
+                .refresh_revalidated(&stale, h, ttl)
+                .await
+                .unwrap_or_else(|| stale.clone());
+            *h = updated.header.clone();
+            h.set_status(200)?;
+            h.insert_header("Content-Length", stale.body.len().to_string())?;
+            c.revalidated_body = Some(stale.body);
+            c.hit = true;
+            c.cache_status = CacheStatus::Hit;
+            c.leader = None;
+            self.advertise(h)?;
+            h.insert_header("X-Edge-Cache", "REVALIDATED")?;
+            return Ok(());
+        }
+        c.revalidate = None;
         if c.crs.is_some() {
             c.observed_response = Some((h.clone(), Vec::new()));
         }
         if let (Some(key), Some(route)) = (c.key, c.route.as_ref()) {
             if c.range == Slice::Full {
-                c.fill = self.cache.begin(key, h, route.ttl);
+                match self.cache.begin_checked(key, h, route.ttl) {
+                    Ok(fill) => c.fill = Some(fill),
+                    Err(reason) => c.bypass_reason = Some(reason),
+                }
             }
             if c.fill.is_none() && !route.waf.as_ref().is_some_and(|w| w.requires_crs()) {
                 c.media = self.cache.begin_media(key, c.range, h, route.ttl).await;
@@ -629,15 +691,24 @@ impl ProxyHttp for Cdn {
                 "BYPASS"
             },
         )?;
+        if c.fill.is_none()
+            && c.media.is_none()
+            && let Some(reason) = c.bypass_reason
+        {
+            h.insert_header("X-Edge-Cache-Reason", reason.as_str())?;
+        }
         Ok(())
     }
     fn response_body_filter(
         &self,
         _: &mut Session,
         body: &mut Option<Bytes>,
-        _: bool,
+        end_of_stream: bool,
         c: &mut Request,
     ) -> Result<Option<Duration>> {
+        if end_of_stream && let Some(bytes) = c.revalidated_body.take() {
+            *body = Some(bytes);
+        }
         if let (Some((_, observed)), Some(data)) = (&mut c.observed_response, body.as_ref()) {
             if data.len() <= MAX_RESPONSE - observed.len() {
                 observed.extend_from_slice(data)

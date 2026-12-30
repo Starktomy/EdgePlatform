@@ -1,6 +1,7 @@
 //! Optional persistent cache files. Every operation goes through an opened
 //! private directory and rejects symlinks, unsafe modes and unknown entries.
 pub mod media;
+pub mod volume;
 use crate::cache::{Key, MAX_BODY, MAX_HEADER_BYTES};
 use bytes::Bytes;
 use http::{HeaderName, HeaderValue, StatusCode};
@@ -60,6 +61,7 @@ pub(crate) struct DiskCache {
     errors: AtomicU64,
     micros: AtomicU64,
     dir: File,
+    volume: volume::Volume,
     seq: AtomicU64,
     state: Mutex<State>,
     writer: Mutex<()>,
@@ -176,17 +178,6 @@ fn room_for_fill(fs: &rfs::StatVfs, bytes: u64) -> bool {
     let needed = bytes.div_ceil(unit).saturating_mul(unit);
     fs.f_bavail.saturating_mul(unit) >= needed.saturating_add(reserve)
         && (fs.f_files == 0 || fs.f_favail > 32)
-}
-
-fn check_space(dir: &File, bytes: u64) -> io::Result<()> {
-    let stats = rfs::fstatvfs(dir).map_err(rerr)?;
-    if !room_for_fill(&stats, bytes) {
-        return Err(io::Error::new(
-            io::ErrorKind::StorageFull,
-            "cache filesystem reserve",
-        ));
-    }
-    Ok(())
 }
 
 fn valid_name(name: &str) -> Option<Key> {
@@ -609,8 +600,10 @@ impl DiskCache {
             state.retire(&dir, span.map_or(&key, |s| &s.base), span)?;
             state.install(&dir, key, entry)?;
         }
+        let volume = volume::VolumeLedger::default().volume(&dir)?;
         Ok(Self {
             dir,
+            volume,
             seq: AtomicU64::new(0),
             writes: AtomicU64::new(0),
             errors: AtomicU64::new(0),
@@ -712,7 +705,7 @@ impl DiskCache {
             .writer
             .lock()
             .map_err(|_| io::Error::other("cache writer poisoned"))?;
-        {
+        let _reservation = {
             let mut state = self
                 .state
                 .lock()
@@ -735,8 +728,8 @@ impl DiskCache {
             let count =
                 state.max_entries - state.media.count() - usize::from(!state.entries.contains(key));
             self.make_room(&mut state, available, count)?;
-            check_space(&self.dir, new_size + state.media.reserved())?;
-        }
+            self.volume.reserve(&self.dir, new_size + state.media.reserved())?
+        };
         let temp = write_temp(&self.dir, &self.seq, &data)?;
         let mut guard = match self.state.lock() {
             Ok(g) => g,
