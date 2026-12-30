@@ -167,6 +167,22 @@ func leaseRPCError(err error) error {
 	return status.Error(codes.Unavailable, "proxy admission storage unavailable")
 }
 
+func (s *controlAPI) SyncSecurity(ctx context.Context, in *pb.SecurityReport) (*pb.SecuritySnapshot, error) {
+	cert, err := verifiedPeer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	call, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	machine, err := s.auth.Authenticate(call, cert)
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256(cert.Raw)
+	reply, err := s.streams.SyncSecurity(call, machine, digest[:], in)
+	return reply, leaseRPCError(err)
+}
+
 func (s *controlAPI) AcquireConnectionLease(ctx context.Context, in *pb.ConnectionLeaseRequest) (*pb.ConnectionLease, error) {
 	cert, err := verifiedPeer(ctx)
 	if err != nil {

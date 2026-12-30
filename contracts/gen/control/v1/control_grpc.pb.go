@@ -25,6 +25,7 @@ const (
 	MachineControl_Fetch_FullMethodName                  = "/edge.control.v1.MachineControl/Fetch"
 	MachineControl_ReportUsage_FullMethodName            = "/edge.control.v1.MachineControl/ReportUsage"
 	MachineControl_ReportTelemetry_FullMethodName        = "/edge.control.v1.MachineControl/ReportTelemetry"
+	MachineControl_SyncSecurity_FullMethodName           = "/edge.control.v1.MachineControl/SyncSecurity"
 	MachineControl_ReportCDNAccess_FullMethodName        = "/edge.control.v1.MachineControl/ReportCDNAccess"
 	MachineControl_AcquireConnectionLease_FullMethodName = "/edge.control.v1.MachineControl/AcquireConnectionLease"
 	MachineControl_RenewConnectionLease_FullMethodName   = "/edge.control.v1.MachineControl/RenewConnectionLease"
@@ -44,6 +45,8 @@ type MachineControlClient interface {
 	Fetch(ctx context.Context, in *ArtifactRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Chunk], error)
 	ReportUsage(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[UsageBatch, UsageAck], error)
 	ReportTelemetry(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[Telemetry, TelemetryAck], error)
+	// Independent bounded reports, fenced by the current Connect lease.
+	SyncSecurity(ctx context.Context, in *SecurityReport, opts ...grpc.CallOption) (*SecuritySnapshot, error)
 	ReportCDNAccess(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[CDNAccessBatch, CDNAccessAck], error)
 	// Proxy connection admission is serialized by the control database. The
 	// machine session fences requests from an old EdgeNode connection.
@@ -138,6 +141,16 @@ func (c *machineControlClient) ReportTelemetry(ctx context.Context, opts ...grpc
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type MachineControl_ReportTelemetryClient = grpc.ClientStreamingClient[Telemetry, TelemetryAck]
 
+func (c *machineControlClient) SyncSecurity(ctx context.Context, in *SecurityReport, opts ...grpc.CallOption) (*SecuritySnapshot, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SecuritySnapshot)
+	err := c.cc.Invoke(ctx, MachineControl_SyncSecurity_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *machineControlClient) ReportCDNAccess(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[CDNAccessBatch, CDNAccessAck], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	stream, err := c.cc.NewStream(ctx, &MachineControl_ServiceDesc.Streams[4], MachineControl_ReportCDNAccess_FullMethodName, cOpts...)
@@ -194,6 +207,8 @@ type MachineControlServer interface {
 	Fetch(*ArtifactRequest, grpc.ServerStreamingServer[Chunk]) error
 	ReportUsage(grpc.BidiStreamingServer[UsageBatch, UsageAck]) error
 	ReportTelemetry(grpc.ClientStreamingServer[Telemetry, TelemetryAck]) error
+	// Independent bounded reports, fenced by the current Connect lease.
+	SyncSecurity(context.Context, *SecurityReport) (*SecuritySnapshot, error)
 	ReportCDNAccess(grpc.BidiStreamingServer[CDNAccessBatch, CDNAccessAck]) error
 	// Proxy connection admission is serialized by the control database. The
 	// machine session fences requests from an old EdgeNode connection.
@@ -227,6 +242,9 @@ func (UnimplementedMachineControlServer) ReportUsage(grpc.BidiStreamingServer[Us
 }
 func (UnimplementedMachineControlServer) ReportTelemetry(grpc.ClientStreamingServer[Telemetry, TelemetryAck]) error {
 	return status.Error(codes.Unimplemented, "method ReportTelemetry not implemented")
+}
+func (UnimplementedMachineControlServer) SyncSecurity(context.Context, *SecurityReport) (*SecuritySnapshot, error) {
+	return nil, status.Error(codes.Unimplemented, "method SyncSecurity not implemented")
 }
 func (UnimplementedMachineControlServer) ReportCDNAccess(grpc.BidiStreamingServer[CDNAccessBatch, CDNAccessAck]) error {
 	return status.Error(codes.Unimplemented, "method ReportCDNAccess not implemented")
@@ -329,6 +347,24 @@ func _MachineControl_ReportTelemetry_Handler(srv interface{}, stream grpc.Server
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type MachineControl_ReportTelemetryServer = grpc.ClientStreamingServer[Telemetry, TelemetryAck]
 
+func _MachineControl_SyncSecurity_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SecurityReport)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MachineControlServer).SyncSecurity(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MachineControl_SyncSecurity_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MachineControlServer).SyncSecurity(ctx, req.(*SecurityReport))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _MachineControl_ReportCDNAccess_Handler(srv interface{}, stream grpc.ServerStream) error {
 	return srv.(MachineControlServer).ReportCDNAccess(&grpc.GenericServerStream[CDNAccessBatch, CDNAccessAck]{ServerStream: stream})
 }
@@ -404,6 +440,10 @@ var MachineControl_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Renew",
 			Handler:    _MachineControl_Renew_Handler,
+		},
+		{
+			MethodName: "SyncSecurity",
+			Handler:    _MachineControl_SyncSecurity_Handler,
 		},
 		{
 			MethodName: "AcquireConnectionLease",

@@ -12,6 +12,8 @@ service MachineControl {
   rpc Fetch(ArtifactRequest) returns (stream Chunk);
   rpc ReportUsage(stream UsageBatch) returns (stream UsageAck);
   rpc ReportTelemetry(stream Telemetry) returns (TelemetryAck);
+  // Independent bounded reports, fenced by the current Connect lease.
+  rpc SyncSecurity(SecurityReport) returns (SecuritySnapshot);
   rpc ReportCDNAccess(stream CDNAccessBatch) returns (stream CDNAccessAck);
   // Proxy connection admission is serialized by the control database. The
   // machine session fences requests from an old EdgeNode connection.
@@ -348,3 +350,14 @@ message RoutingPeerSample {
   uint64 kernel_exported_count = 5;
 }
 message TelemetryAck { uint64 last_seen_sequence = 1; }
+
+// Versioned JSON payloads use contracts/security and a fixed field allowlist.
+message SecurityReport {
+  Session session = 1;
+  bytes report_json = 2;
+}
+message SecuritySnapshot {
+  bytes plan_json = 1;
+  bytes signature = 2;
+  bytes public_key = 3;
+}

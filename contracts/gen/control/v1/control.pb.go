@@ -3744,6 +3744,119 @@ func (x *TelemetryAck) GetLastSeenSequence() uint64 {
 	return 0
 }
 
+// Versioned JSON payloads use contracts/security and a fixed field allowlist.
+type SecurityReport struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Session       *Session               `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
+	ReportJson    []byte                 `protobuf:"bytes,2,opt,name=report_json,json=reportJson,proto3" json:"report_json,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SecurityReport) Reset() {
+	*x = SecurityReport{}
+	mi := &file_control_proto_msgTypes[45]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SecurityReport) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SecurityReport) ProtoMessage() {}
+
+func (x *SecurityReport) ProtoReflect() protoreflect.Message {
+	mi := &file_control_proto_msgTypes[45]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SecurityReport.ProtoReflect.Descriptor instead.
+func (*SecurityReport) Descriptor() ([]byte, []int) {
+	return file_control_proto_rawDescGZIP(), []int{45}
+}
+
+func (x *SecurityReport) GetSession() *Session {
+	if x != nil {
+		return x.Session
+	}
+	return nil
+}
+
+func (x *SecurityReport) GetReportJson() []byte {
+	if x != nil {
+		return x.ReportJson
+	}
+	return nil
+}
+
+type SecuritySnapshot struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PlanJson      []byte                 `protobuf:"bytes,1,opt,name=plan_json,json=planJson,proto3" json:"plan_json,omitempty"`
+	Signature     []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"`
+	PublicKey     []byte                 `protobuf:"bytes,3,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SecuritySnapshot) Reset() {
+	*x = SecuritySnapshot{}
+	mi := &file_control_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SecuritySnapshot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SecuritySnapshot) ProtoMessage() {}
+
+func (x *SecuritySnapshot) ProtoReflect() protoreflect.Message {
+	mi := &file_control_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SecuritySnapshot.ProtoReflect.Descriptor instead.
+func (*SecuritySnapshot) Descriptor() ([]byte, []int) {
+	return file_control_proto_rawDescGZIP(), []int{46}
+}
+
+func (x *SecuritySnapshot) GetPlanJson() []byte {
+	if x != nil {
+		return x.PlanJson
+	}
+	return nil
+}
+
+func (x *SecuritySnapshot) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+func (x *SecuritySnapshot) GetPublicKey() []byte {
+	if x != nil {
+		return x.PublicKey
+	}
+	return nil
+}
+
 var File_control_proto protoreflect.FileDescriptor
 
 const file_control_proto_rawDesc = "" +
@@ -4048,7 +4161,16 @@ const file_control_proto_rawDesc = "" +
 	"\x0eexported_count\x18\x04 \x01(\x04R\rexportedCount\x122\n" +
 	"\x15kernel_exported_count\x18\x05 \x01(\x04R\x13kernelExportedCount\"<\n" +
 	"\fTelemetryAck\x12,\n" +
-	"\x12last_seen_sequence\x18\x01 \x01(\x04R\x10lastSeenSequence*P\n" +
+	"\x12last_seen_sequence\x18\x01 \x01(\x04R\x10lastSeenSequence\"e\n" +
+	"\x0eSecurityReport\x122\n" +
+	"\asession\x18\x01 \x01(\v2\x18.edge.control.v1.SessionR\asession\x12\x1f\n" +
+	"\vreport_json\x18\x02 \x01(\fR\n" +
+	"reportJson\"l\n" +
+	"\x10SecuritySnapshot\x12\x1b\n" +
+	"\tplan_json\x18\x01 \x01(\fR\bplanJson\x12\x1c\n" +
+	"\tsignature\x18\x02 \x01(\fR\tsignature\x12\x1d\n" +
+	"\n" +
+	"public_key\x18\x03 \x01(\fR\tpublicKey*P\n" +
 	"\x06Module\x12\x16\n" +
 	"\x12MODULE_UNSPECIFIED\x10\x00\x12\v\n" +
 	"\aROUTING\x10\x02\x12\a\n" +
@@ -4088,14 +4210,15 @@ const file_control_proto_rawDesc = "" +
 	"SUPERSEDED\x10\x03\x12\x0e\n" +
 	"\n" +
 	"QUARANTINE\x10\x04\x12\t\n" +
-	"\x05RETRY\x10\x052\xc7\x06\n" +
+	"\x05RETRY\x10\x052\x9b\a\n" +
 	"\x0eMachineControl\x12C\n" +
 	"\x06Enroll\x12\x1b.edge.control.v1.Enrollment\x1a\x1c.edge.control.v1.Certificate\x12?\n" +
 	"\x05Renew\x12\x18.edge.control.v1.Renewal\x1a\x1c.edge.control.v1.Certificate\x12H\n" +
 	"\aConnect\x12\x1a.edge.control.v1.NodeFrame\x1a\x1d.edge.control.v1.ControlFrame(\x010\x01\x12C\n" +
 	"\x05Fetch\x12 .edge.control.v1.ArtifactRequest\x1a\x16.edge.control.v1.Chunk0\x01\x12I\n" +
 	"\vReportUsage\x12\x1b.edge.control.v1.UsageBatch\x1a\x19.edge.control.v1.UsageAck(\x010\x01\x12N\n" +
-	"\x0fReportTelemetry\x12\x1a.edge.control.v1.Telemetry\x1a\x1d.edge.control.v1.TelemetryAck(\x01\x12U\n" +
+	"\x0fReportTelemetry\x12\x1a.edge.control.v1.Telemetry\x1a\x1d.edge.control.v1.TelemetryAck(\x01\x12R\n" +
+	"\fSyncSecurity\x12\x1f.edge.control.v1.SecurityReport\x1a!.edge.control.v1.SecuritySnapshot\x12U\n" +
 	"\x0fReportCDNAccess\x12\x1f.edge.control.v1.CDNAccessBatch\x1a\x1d.edge.control.v1.CDNAccessAck(\x010\x01\x12c\n" +
 	"\x16AcquireConnectionLease\x12'.edge.control.v1.ConnectionLeaseRequest\x1a .edge.control.v1.ConnectionLease\x12a\n" +
 	"\x14RenewConnectionLease\x12'.edge.control.v1.ConnectionLeaseRenewal\x1a .edge.control.v1.ConnectionLease\x12f\n" +
@@ -4114,7 +4237,7 @@ func file_control_proto_rawDescGZIP() []byte {
 }
 
 var file_control_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_control_proto_msgTypes = make([]protoimpl.MessageInfo, 45)
+var file_control_proto_msgTypes = make([]protoimpl.MessageInfo, 47)
 var file_control_proto_goTypes = []any{
 	(Module)(0),                    // 0: edge.control.v1.Module
 	(Phase)(0),                     // 1: edge.control.v1.Phase
@@ -4167,7 +4290,9 @@ var file_control_proto_goTypes = []any{
 	(*Health)(nil),                 // 48: edge.control.v1.Health
 	(*RoutingPeerSample)(nil),      // 49: edge.control.v1.RoutingPeerSample
 	(*TelemetryAck)(nil),           // 50: edge.control.v1.TelemetryAck
-	(*v1.AccessEvidence)(nil),      // 51: edge.access.v1.AccessEvidence
+	(*SecurityReport)(nil),         // 51: edge.control.v1.SecurityReport
+	(*SecuritySnapshot)(nil),       // 52: edge.control.v1.SecuritySnapshot
+	(*v1.AccessEvidence)(nil),      // 53: edge.access.v1.AccessEvidence
 }
 var file_control_proto_depIdxs = []int32{
 	0,  // 0: edge.control.v1.Target.module:type_name -> edge.control.v1.Module
@@ -4198,7 +4323,7 @@ var file_control_proto_depIdxs = []int32{
 	10, // 25: edge.control.v1.Result.active:type_name -> edge.control.v1.Version
 	2,  // 26: edge.control.v1.Result.state:type_name -> edge.control.v1.ResultState
 	23, // 27: edge.control.v1.Result.backbone_keys:type_name -> edge.control.v1.BackboneKey
-	51, // 28: edge.control.v1.Result.access:type_name -> edge.access.v1.AccessEvidence
+	53, // 28: edge.control.v1.Result.access:type_name -> edge.access.v1.AccessEvidence
 	26, // 29: edge.control.v1.Result.prefetches:type_name -> edge.control.v1.PrefetchResult
 	3,  // 30: edge.control.v1.ReceiptAck.disposition:type_name -> edge.control.v1.Disposition
 	9,  // 31: edge.control.v1.ArtifactRequest.target:type_name -> edge.control.v1.Target
@@ -4220,31 +4345,34 @@ var file_control_proto_depIdxs = []int32{
 	10, // 47: edge.control.v1.Health.active:type_name -> edge.control.v1.Version
 	0,  // 48: edge.control.v1.Health.module:type_name -> edge.control.v1.Module
 	49, // 49: edge.control.v1.Health.routing_peers:type_name -> edge.control.v1.RoutingPeerSample
-	6,  // 50: edge.control.v1.MachineControl.Enroll:input_type -> edge.control.v1.Enrollment
-	7,  // 51: edge.control.v1.MachineControl.Renew:input_type -> edge.control.v1.Renewal
-	14, // 52: edge.control.v1.MachineControl.Connect:input_type -> edge.control.v1.NodeFrame
-	28, // 53: edge.control.v1.MachineControl.Fetch:input_type -> edge.control.v1.ArtifactRequest
-	30, // 54: edge.control.v1.MachineControl.ReportUsage:input_type -> edge.control.v1.UsageBatch
-	45, // 55: edge.control.v1.MachineControl.ReportTelemetry:input_type -> edge.control.v1.Telemetry
-	35, // 56: edge.control.v1.MachineControl.ReportCDNAccess:input_type -> edge.control.v1.CDNAccessBatch
-	40, // 57: edge.control.v1.MachineControl.AcquireConnectionLease:input_type -> edge.control.v1.ConnectionLeaseRequest
-	41, // 58: edge.control.v1.MachineControl.RenewConnectionLease:input_type -> edge.control.v1.ConnectionLeaseRenewal
-	43, // 59: edge.control.v1.MachineControl.ReleaseConnectionLease:input_type -> edge.control.v1.ConnectionLeaseRelease
-	8,  // 60: edge.control.v1.MachineControl.Enroll:output_type -> edge.control.v1.Certificate
-	8,  // 61: edge.control.v1.MachineControl.Renew:output_type -> edge.control.v1.Certificate
-	15, // 62: edge.control.v1.MachineControl.Connect:output_type -> edge.control.v1.ControlFrame
-	29, // 63: edge.control.v1.MachineControl.Fetch:output_type -> edge.control.v1.Chunk
-	34, // 64: edge.control.v1.MachineControl.ReportUsage:output_type -> edge.control.v1.UsageAck
-	50, // 65: edge.control.v1.MachineControl.ReportTelemetry:output_type -> edge.control.v1.TelemetryAck
-	39, // 66: edge.control.v1.MachineControl.ReportCDNAccess:output_type -> edge.control.v1.CDNAccessAck
-	42, // 67: edge.control.v1.MachineControl.AcquireConnectionLease:output_type -> edge.control.v1.ConnectionLease
-	42, // 68: edge.control.v1.MachineControl.RenewConnectionLease:output_type -> edge.control.v1.ConnectionLease
-	44, // 69: edge.control.v1.MachineControl.ReleaseConnectionLease:output_type -> edge.control.v1.ConnectionLeaseAck
-	60, // [60:70] is the sub-list for method output_type
-	50, // [50:60] is the sub-list for method input_type
-	50, // [50:50] is the sub-list for extension type_name
-	50, // [50:50] is the sub-list for extension extendee
-	0,  // [0:50] is the sub-list for field type_name
+	11, // 50: edge.control.v1.SecurityReport.session:type_name -> edge.control.v1.Session
+	6,  // 51: edge.control.v1.MachineControl.Enroll:input_type -> edge.control.v1.Enrollment
+	7,  // 52: edge.control.v1.MachineControl.Renew:input_type -> edge.control.v1.Renewal
+	14, // 53: edge.control.v1.MachineControl.Connect:input_type -> edge.control.v1.NodeFrame
+	28, // 54: edge.control.v1.MachineControl.Fetch:input_type -> edge.control.v1.ArtifactRequest
+	30, // 55: edge.control.v1.MachineControl.ReportUsage:input_type -> edge.control.v1.UsageBatch
+	45, // 56: edge.control.v1.MachineControl.ReportTelemetry:input_type -> edge.control.v1.Telemetry
+	51, // 57: edge.control.v1.MachineControl.SyncSecurity:input_type -> edge.control.v1.SecurityReport
+	35, // 58: edge.control.v1.MachineControl.ReportCDNAccess:input_type -> edge.control.v1.CDNAccessBatch
+	40, // 59: edge.control.v1.MachineControl.AcquireConnectionLease:input_type -> edge.control.v1.ConnectionLeaseRequest
+	41, // 60: edge.control.v1.MachineControl.RenewConnectionLease:input_type -> edge.control.v1.ConnectionLeaseRenewal
+	43, // 61: edge.control.v1.MachineControl.ReleaseConnectionLease:input_type -> edge.control.v1.ConnectionLeaseRelease
+	8,  // 62: edge.control.v1.MachineControl.Enroll:output_type -> edge.control.v1.Certificate
+	8,  // 63: edge.control.v1.MachineControl.Renew:output_type -> edge.control.v1.Certificate
+	15, // 64: edge.control.v1.MachineControl.Connect:output_type -> edge.control.v1.ControlFrame
+	29, // 65: edge.control.v1.MachineControl.Fetch:output_type -> edge.control.v1.Chunk
+	34, // 66: edge.control.v1.MachineControl.ReportUsage:output_type -> edge.control.v1.UsageAck
+	50, // 67: edge.control.v1.MachineControl.ReportTelemetry:output_type -> edge.control.v1.TelemetryAck
+	52, // 68: edge.control.v1.MachineControl.SyncSecurity:output_type -> edge.control.v1.SecuritySnapshot
+	39, // 69: edge.control.v1.MachineControl.ReportCDNAccess:output_type -> edge.control.v1.CDNAccessAck
+	42, // 70: edge.control.v1.MachineControl.AcquireConnectionLease:output_type -> edge.control.v1.ConnectionLease
+	42, // 71: edge.control.v1.MachineControl.RenewConnectionLease:output_type -> edge.control.v1.ConnectionLease
+	44, // 72: edge.control.v1.MachineControl.ReleaseConnectionLease:output_type -> edge.control.v1.ConnectionLeaseAck
+	62, // [62:73] is the sub-list for method output_type
+	51, // [51:62] is the sub-list for method input_type
+	51, // [51:51] is the sub-list for extension type_name
+	51, // [51:51] is the sub-list for extension extendee
+	0,  // [0:51] is the sub-list for field type_name
 }
 
 func init() { file_control_proto_init() }
@@ -4273,7 +4401,7 @@ func file_control_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_control_proto_rawDesc), len(file_control_proto_rawDesc)),
 			NumEnums:      6,
-			NumMessages:   45,
+			NumMessages:   47,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
