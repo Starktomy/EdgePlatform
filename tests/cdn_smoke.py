@@ -56,6 +56,8 @@ class Origin(BaseHTTPRequestHandler):
         if self.headers.get('X-Forwarded-Proto') != 'https' or self.headers.get('Host') != 'origin.test':
             self.send_error(400)
             return
+        if self.path == "/concurrent":
+            sleep(0.25)
         body = (self.server.label + self.path).encode()
         self.send_response(200)
         if self.path == "/streaming":

@@ -1,5 +1,6 @@
 //! Small, bounded public-object cache. A missing or ambiguous cache directive
 //! always opts out. Never publish partially transferred objects.
+pub mod flight;
 use crate::disk::{DiskCache, Stored};
 use bytes::Bytes;
 use http::{HeaderMap, Method};
@@ -137,6 +138,7 @@ struct Counters {
 
 #[derive(Clone)]
 pub struct Cache {
+    pub flights: Arc<flight::Flights>,
     counters: Arc<Counters>,
     entries: Arc<Mutex<Memory>>,
     generations: Arc<Mutex<Generations>>,
@@ -288,6 +290,7 @@ impl Cache {
     pub fn new() -> Self {
         Self {
             counters: Arc::default(),
+            flights: Arc::default(),
             entries: Arc::new(Mutex::new(Memory {
                 entries: LruCache::unbounded(),
                 evictions: 0,

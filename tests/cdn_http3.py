@@ -102,6 +102,9 @@ async def exercise(cert, port):
         assert (await client.request('/echo', data=b'post body'))[:2] == (200, b'post body')
         status, body, headers = await client.request('/streaming')
         assert status == 200 and body == b'x' * (256 * 1024) and headers[b'x-edge-cache'] == b'BYPASS'
+        same = await asyncio.gather(*(client.request('/concurrent') for _ in range(16)))
+        assert all((s, b) == (200, b'alpha/concurrent') for s, b, _ in same)
+        assert [h[b'x-edge-cache'] for _, _, h in same].count(b'HIT') == 15
         paths = [f'/stream/{i}' for i in range(8)]
         replies = await asyncio.gather(*(client.request(path) for path in paths))
         for path, (status, body, _) in zip(paths, replies):

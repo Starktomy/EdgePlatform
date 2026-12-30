@@ -126,6 +126,7 @@ pub struct Request {
     hit: bool,
     disk_hit: bool,
     joined: bool,
+    leader: Option<cache::flight::Leader>,
     counted: Option<Arc<Runtime>>,
     internal_prefetch: bool,
     access: Option<AccessContext>,
@@ -352,11 +353,25 @@ impl ProxyHttp for Cdn {
         let hit = match c.key {
             Some(key) => {
                 c.cache_status = CacheStatus::Miss;
+                use cache::flight::Admission;
+                let admission = self.cache.flights.enter(key).await;
+                match admission {
+                    Admission::Lead(leader) => c.leader = Some(leader),
+                    Admission::Recheck => c.joined = true,
+                    Admission::Direct => {}
+                }
+                if !snap.live()
+                    || self.state.draining.load(Ordering::Acquire)
+                    || snap.route(&name).is_none()
+                {
+                    return reject(s, 503).await;
+                }
                 self.cache.lookup_async(&key).await
             }
             None => None,
         };
         if let Some(mut hit) = hit {
+            c.leader = None;
             let age = hit.age().to_string();
             hit.header.insert_header("Age", age)?;
             hit.header.insert_header("X-Edge-Cache", "HIT")?;
@@ -511,6 +526,9 @@ impl ProxyHttp for Cdn {
                 route.mark_origin_success(index);
             }
         }
+        if c.fill.is_none() {
+            c.leader = None;
+        }
         self.advertise(h)?;
         h.insert_header(
             "X-Edge-Cache",
@@ -603,6 +621,7 @@ impl ProxyHttp for Cdn {
         {
             self.cache.finish_async(fill).await;
         }
+        c.leader = None;
     }
 }
 
