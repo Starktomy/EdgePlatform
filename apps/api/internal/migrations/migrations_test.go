@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,9 +82,15 @@ func TestConcurrentInitializationAndDrift(t *testing.T) {
 		t.Fatal("accepted an empty database")
 	}
 	const clients = 4
+	var starts atomic.Int32
 	done := make(chan error, clients)
 	for range clients {
-		go func() { done <- Apply(ctx, db, schemaFile) }()
+		go func() {
+			done <- ApplyWithInitializer(ctx, db, schemaFile, func(_ *sql.Conn) error {
+				starts.Add(1)
+				return nil
+			})
+		}()
 	}
 	for range clients {
 		if err := <-done; err != nil {
@@ -92,6 +99,9 @@ func TestConcurrentInitializationAndDrift(t *testing.T) {
 	}
 	if t.Failed() {
 		return
+	}
+	if starts.Load() != 1 {
+		t.Fatalf("new database initialized %d times", starts.Load())
 	}
 
 	exec := func(query string) {

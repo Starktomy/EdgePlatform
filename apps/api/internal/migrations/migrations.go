@@ -203,12 +203,19 @@ func pendingMigrations() []migration {
 // every embedded migration. MariaDB DDL implicitly commits. A failed entry is
 // left incomplete so operators must inspect and repair it before retrying.
 func Apply(ctx context.Context, db *sql.DB, schemaPath string) error {
+	return ApplyWithInitializer(ctx, db, schemaPath, nil)
+}
+
+// ApplyWithInitializer lets the installing replica seed a newly created
+// database under the same writer lock. Never run the initializer on upgrade,
+// restore, repeated migration or a competing replica.
+func ApplyWithInitializer(ctx context.Context, db *sql.DB, schemaPath string, initialize func(*sql.Conn) error) error {
 	script, err := baseline(schemaPath)
 	if err != nil {
 		return err
 	}
 	return withSchemaLock(ctx, db, func(conn *sql.Conn) error {
-		return apply(ctx, conn, script)
+		return apply(ctx, conn, script, initialize)
 	})
 }
 
@@ -276,7 +283,7 @@ func inspectTarget(ctx context.Context, conn *sql.Conn) (bool, bool, error) {
 	return occupied, managed, nil
 }
 
-func apply(ctx context.Context, conn *sql.Conn, script string) error {
+func apply(ctx context.Context, conn *sql.Conn, script string, initialize func(*sql.Conn) error) error {
 	occupied, managed, err := inspectTarget(ctx, conn)
 	if err != nil {
 		return err
@@ -318,7 +325,13 @@ func apply(ctx context.Context, conn *sql.Conn, script string) error {
 		}
 		current = next.version
 	}
-	return check(ctx, conn)
+	if err := check(ctx, conn); err != nil {
+		return err
+	}
+	if !managed && initialize != nil {
+		return initialize(conn)
+	}
+	return nil
 }
 
 func applyOne(ctx context.Context, conn *sql.Conn, version uint, source, script string) error {
