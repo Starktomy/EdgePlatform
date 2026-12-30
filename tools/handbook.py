@@ -55,6 +55,7 @@ for key,title,path in [
         ('cdn','Rust CDN 引擎设计','docs/spec/cdn.md'),
         ('fabric','边缘接入与区域 Anycast','docs/spec/fabric.md'),
         ('security-ops','安全中心部署与验收','deploy/security.md'),
+        ('live-security','BuyVM 与 DartNode 安全功能真机验收','docs/live-security-2026-12-30.md'),
         ('security','统一安全中心执行状态与目标设计','docs/spec/security.md'),
         ('crs-regression','Rust CRS 离线回归','tools/crs/README.md'),
         ('xdp-regression','XDP 内核回归','apps/node/bpf/README.md'),

@@ -71,4 +71,6 @@ systemctl stop 'edge-node-security@*.service'
 
 ## 验证边界
 
-[离线规则校验](../tools/crs/README.md)和[内核用例](../apps/node/bpf/README.md)分别覆盖规则语义和数据面。隔离联调使用本地 MariaDB、两个 EdgeAPI 实例、真实 EdgeNode、Rust CDN 与无默认路由的虚拟网络。未验证目标发行版 journald 日志格式、生产驱动、真实流量误报率、压力容量、带外救援和主机冷启动。应在每种目标环境核对这些项目。当前缺少基于业务负载的自适应预算、独立超时回退和跨节点事件通知。
+[离线规则校验](../tools/crs/README.md)和[内核用例](../apps/node/bpf/README.md)分别覆盖规则语义和数据面。隔离联调使用本地 MariaDB、两个 EdgeAPI 实例、真实 EdgeNode、Rust CDN 与无默认路由的虚拟网络。
+
+[BuyVM 和 DartNode 逐台验收](../docs/live-security-2026-12-30.md)覆盖 Debian 12 真机内核、受限权限恢复、SSH 救援、WAF 和代理名单。测试使用独立网络，在线路由与管理连接只做连续性检查。实际 journal 读取已验证，认证失败和探测事件使用合成记录。上线前还需核实目标主机的真实事件格式、生产驱动、实际流量误报率、压力容量、带外救援和冷启动。当前缺少基于业务负载的自适应预算、独立超时回退和跨节点事件通知。
