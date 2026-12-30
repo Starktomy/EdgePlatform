@@ -54,8 +54,8 @@ def child(name):
     return pid
 
 
-def wait_for(check, attempts=200):
-    for _ in range(attempts):
+def wait_for(check):
+    for _ in range(200):
         if check():
             return
         sleep(0.1)
@@ -115,6 +115,9 @@ try:
 except (ConnectionResetError, BrokenPipeError):
     pass
 """)
+    # Check the local round trip independently of the periodic API sync.
+    wait_for(lambda: Path('/var/lib/edge-security/state.json').is_file())
+    assert guard_state()['Lost'] == 0, 'Initial rsyslog round trip failed'
     # Exercise imuxsock credential annotation with synthetic records. Both
     # writers use the same process name and tag, but only root is trusted.
     writer = """
@@ -127,21 +130,8 @@ time.sleep(.08)
     for _ in range(8):
         run('runuser', '-u', 'edge-node', '--', 'python3', '-c', writer, '192.0.2.7')
         run('python3', '-c', writer, '192.0.2.6')
-    # Security synchronization is intentionally periodic so the local guard
-    # remains useful while the control plane is offline.  Hosted arm64 and
-    # amd64 runners can spend more than one interval starting OpenRC and
-    # processing the credential-annotated records, so allow several cycles.
-    try:
-        wait_for(lambda: guard_state().get('Plan', {}).get('revision') == '2' and
-                 '192.0.2.6' in (guard_state().get('Bans') or {}), attempts=600)
-    except Exception:
-        state = Path('/var/lib/edge-security/state.json')
-        print('Host protection state:', state.read_text() if state.exists() else '<missing>')
-        print('OpenRC supervisor:', Path('/run/supervise-edge-node.pid').read_text()
-              if Path('/run/supervise-edge-node.pid').exists() else '<missing>')
-        print('OpenRC child:', Path('/run/openrc/options/edge-node/child_pid').read_text()
-              if Path('/run/openrc/options/edge-node/child_pid').exists() else '<missing>')
-        raise
+    wait_for(lambda: guard_state().get('Plan', {}).get('revision') == '2')
+    wait_for(lambda: '192.0.2.6' in (guard_state().get('Bans') or {}))
     rules = guard_rules()
     assert '192.0.2.5' in rules and '192.0.2.6' in rules and '192.0.2.7' not in rules
     assert Path('/sys/fs/bpf/edge_node_guard_v1/link').exists()
@@ -238,42 +228,27 @@ if __name__ == '__main__':
         raise SystemExit('Requires a fresh, disposable, offline Alpine PID and network namespace')
     run('install', '-d', '-m', '0755', '/run/openrc', '/opt')
     Path('/run/openrc/softlevel').touch()
-    with tarfile.open(next(Path('/root').glob('edge-node-alpine-*.tar.gz'))) as archive:
-        config = next(name for name in archive.getnames() if name.endswith('/edge-security.rsyslog.conf'))
-        relay = archive.extractfile(config).read()
-    Path('/etc/rsyslog.conf').write_bytes(b'''
-global(net.enableDNS="off" localHostName="localhost")
-module(load="imuxsock" SysSock.Annotate="on" SysSock.ParseTrusted="on")
-action(type="omfile" file="/var/log/edge-test")
-''' + relay)
-    # The fixture uses imuxsock only. Clear all inherited runner capabilities
-    # before rsyslog negotiates its own set, including during config validation.
-    logger = ['setpriv', '--no-new-privs', '--bounding-set=-all', '--inh-caps=-all',
-              '--ambient-caps=-all', '--', 'rsyslogd']
-    run(*logger, '-N1')
-    # Keep the fixture in the foreground.  A daemonized rsyslog can drop its
-    # uid before creating the requested pid file when the runner has no
-    # capabilities, which makes the test depend on the image's /run policy.
-    # The foreground process has the same privilege boundary and is easier to
-    # reap reliably at the end of the isolated guest.
-    log_process = subprocess.Popen([*logger, '-n'])
+    # The isolated logger has the same PID view as our test processes.
+    Path('/dev/log').symlink_to('/run/test-dev-log')
+    wait_for(lambda: Path('/dev/log').is_socket())
+    logger_pid = int(Path('/run/test-rsyslog.pid').read_text())
+    assert logger_pid > 1 and Path(f'/proc/{logger_pid}/comm').read_text().strip() == 'rsyslogd'
+    log_status = Path(f'/proc/{logger_pid}/status').read_text().splitlines()
+    attrs = dict(line.split(':', 1) for line in log_status)
+    assert int(attrs['NoNewPrivs']) == 1
+    for field in ('CapInh', 'CapPrm', 'CapEff', 'CapBnd', 'CapAmb'):
+        assert int(attrs[field], 16) == 0, field
+    os.umask(0o077)
     try:
-        wait_for(lambda: log_process.poll() is None and Path('/dev/log').is_socket())
-        log_status = Path(f'/proc/{log_process.pid}/status').read_text().splitlines()
-        for line in log_status:
-            if line.startswith('Cap'):
-                assert int(line.split()[1], 16) == 0, line
-        os.umask(0o077)
         with TemporaryDirectory(dir='/opt') as work:
             exercise(Path(work), *sys.argv[1:])
     except Exception:
-        run('tail', '-n', '200', '/var/log/edge-test')
+        state = guard_state()
+        print('Host protection revision', state.get('Plan', {}).get('revision'),
+              'lost', state.get('Lost'), 'attached', state.get('Attached'),
+              'bans', len(state.get('Bans') or {}))
+        if Path('/run/edge-test.log').exists():
+            run('tail', '-n', '60', '/run/edge-test.log')
         raise
     finally:
-        if log_process.poll() is None:
-            log_process.terminate()
-        try:
-            log_process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            log_process.kill()
-            log_process.wait(timeout=10)
+        os.kill(logger_pid, signal.SIGTERM)
