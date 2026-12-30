@@ -1035,7 +1035,8 @@ mod tests {
         req.insert_header("Connection", "accept-encoding").unwrap();
         assert!(variant(&req, ns, "a.test").is_none());
 
-        req.insert_header("Connection", "close, user-agent").unwrap();
+        req.insert_header("Connection", "close, user-agent")
+            .unwrap();
         assert!(variant(&req, ns, "a.test").is_none());
     }
 

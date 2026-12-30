@@ -107,31 +107,26 @@ impl Drop for UpstreamStream {
 
 async fn evict_peer(pool: &Option<Arc<Pool>>, failed_id: usize) {
     let Some(pool) = pool else { return };
-    let old = {
-        let mut guard = pool.0.lock().await;
-        if guard
-            .as_ref()
-            .is_some_and(|peer| peer.connection.stable_id() == failed_id)
-        {
-            guard.take()
-        } else {
-            None
-        }
-    };
-    if let Some(peer) = old {
-        peer.connection.close(0u32.into(), b"evict");
+    // Retire only this pool entry. Closing the connection here also resets
+    // unrelated downloads multiplexed on the same QUIC connection.
+    let mut guard = pool.0.lock().await;
+    if guard
+        .as_ref()
+        .is_some_and(|peer| peer.connection.stable_id() == failed_id)
+    {
+        guard.take();
     }
 }
 
 async fn sender(o: &OriginRoute) -> Result<(Sender, usize)> {
     let pool = o.quic.as_ref().context("not an HTTP/3 origin")?;
+    // A cold origin needs one handshake, even when many requests arrive
+    // together. The caller bounds the entire wait, including this lock.
+    let mut guard = pool.0.lock().await;
+    if let Some(peer) = guard.as_ref()
+        && peer.connection.close_reason().is_none()
     {
-        let guard = pool.0.lock().await;
-        if let Some(peer) = guard.as_ref()
-            && peer.connection.close_reason().is_none()
-        {
-            return Ok((peer.sender.clone(), peer.connection.stable_id()));
-        }
+        return Ok((peer.sender.clone(), peer.connection.stable_id()));
     }
     let cfg = tokio::task::spawn_blocking(config).await??;
     let bind = if o.address.is_ipv4() {
@@ -157,16 +152,6 @@ async fn sender(o: &OriginRoute) -> Result<(Sender, usize)> {
     tokio::spawn(async move {
         driver.wait_idle().await;
     });
-    let mut guard = pool.0.lock().await;
-    if let Some(peer) = guard.as_ref()
-        && peer.connection.close_reason().is_none()
-    {
-        let id = peer.connection.stable_id();
-        let sender = peer.sender.clone();
-        drop(guard);
-        connection.close(0u32.into(), b"duplicate");
-        return Ok((sender, id));
-    }
     let id = connection.stable_id();
     *guard = Some(Peer {
         _endpoint: endpoint,
@@ -187,7 +172,7 @@ pub async fn healthy(o: &OriginRoute) -> bool {
             stream.inner.finish().await?;
             stream.send_finished = true;
             let response = stream.inner.recv_response().await?;
-            stream.recv_finished = true;
+            // Only headers were consumed. Drop cancels any response body.
             Ok::<_, anyhow::Error>((200..500).contains(&response.status().as_u16()))
         }
         .await;
@@ -383,7 +368,7 @@ impl Cdn {
             self.response_filter(s, &mut head, c).await?;
             s.write_response_header(Box::new(head), no_body).await?;
             if no_body {
-                stream.recv_finished = true;
+                // Do not leave a non-conforming origin streaming unused data.
                 return Ok(true);
             }
             let mut received = 0u64;
@@ -404,7 +389,10 @@ impl Cdn {
                 s.write_response_body(chunk, false).await?;
             }
             if len.is_some_and(|v| v != received)
-                || !matches!(timeout(IO, stream.inner.recv_trailers()).await, Ok(Ok(None)))
+                || !matches!(
+                    timeout(IO, stream.inner.recv_trailers()).await,
+                    Ok(Ok(None))
+                )
             {
                 return Err(upstream_error());
             }
