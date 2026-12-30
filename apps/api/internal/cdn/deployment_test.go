@@ -451,6 +451,24 @@ func TestPublishRejectsOriginShapesAndConcurrentReleases(t *testing.T) {
 	f.count(1, "SELECT COUNT(*) FROM cdn_releases a JOIN cdn_releases b ON a.machine_id=b.machine_id AND a.revision<b.revision WHERE a.machine_id=UNHEX(?)", machine)
 }
 
+func TestPurgeChecksOwnershipBeforePlacement(t *testing.T) {
+	f := newFixture(t)
+	site := f.verifiedSite("private-site", "private.example", origin(18092))
+	purge := func(actor, project, site string, want error) {
+		t.Helper()
+		if _, err := f.svc.Purge(f.ctx, actor, project, site, "purge-visibility", []string{"/"}); !errors.Is(err, want) {
+			t.Fatalf("purge visibility = %v, want %v", err, want)
+		}
+	}
+	purge(f.actor, f.project, strings.Repeat("0", 32), ErrNotFound)
+	purge(f.otherActor, f.otherProj, site.Site.ID, ErrNotFound)
+	purge(f.actor, f.project, site.Site.ID, ErrConflict)
+	machine := f.machine("cdn-private", "enrolled", `["cdn_https_v1"]`)
+	f.place("private-placement", site.Site.ID, machine, f.certificate("private-cert").SHA256, "0")
+	purge(f.otherActor, f.otherProj, site.Site.ID, ErrNotFound)
+	f.count(0, "SELECT COUNT(*) FROM cache_jobs")
+}
+
 func TestPurgeRepublishesTargetedRulesForPlacedMachines(t *testing.T) {
 	f := newFixture(t)
 	certificate := f.certificate("purge-certificate")

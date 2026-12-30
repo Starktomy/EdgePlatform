@@ -86,6 +86,11 @@ func (s *Service) Purge(ctx context.Context, actor, project, siteID, key string,
 	if err != nil {
 		return PurgeJob{}, err
 	}
+	// Resolve tenant ownership before revealing any placement state or
+	// locking another project's machines. Recheck under the site lock below.
+	if err = requireSiteProjectTx(ctx, tx, project, siteID); err != nil {
+		return PurgeJob{}, err
+	}
 	var jobID []byte
 	var digestStored []byte
 	var state string
@@ -105,28 +110,13 @@ func (s *Service) Purge(ctx context.Context, actor, project, siteID, key string,
 		return PurgeJob{}, err
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT machine_id FROM cdn_placements WHERE site_id=UNHEX(?) ORDER BY machine_id`, siteID)
+	machines, err := placementMachineIDsTx(ctx, tx, siteID, false)
 	if err != nil {
 		return PurgeJob{}, err
 	}
-	var machines [][]byte
-	for rows.Next() {
-		var machine []byte
-		if err := rows.Scan(&machine); err != nil {
-			rows.Close()
-			return PurgeJob{}, err
-		}
-		machines = append(machines, machine)
-	}
-	if err := rows.Close(); err != nil {
-		return PurgeJob{}, err
-	}
-	if len(machines) == 0 {
-		return PurgeJob{}, ruleError("site_not_placed", "站点尚未发布到任何 CDN 节点", ErrConflict)
-	}
 	for _, machine := range machines {
 		var ok int
-		if err = tx.QueryRowContext(ctx, `SELECT 1 FROM machines WHERE id=? FOR UPDATE`, machine).Scan(&ok); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT 1 FROM machines WHERE id=UNHEX(?) FOR UPDATE`, machine).Scan(&ok); err != nil {
 			return PurgeJob{}, err
 		}
 	}
@@ -147,21 +137,12 @@ func (s *Service) Purge(ctx context.Context, actor, project, siteID, key string,
 	if generation == 0 || generation == ^uint64(0) {
 		return PurgeJob{}, ErrConflict
 	}
-	rows, err = tx.QueryContext(ctx, `SELECT machine_id FROM cdn_placements WHERE site_id=UNHEX(?) ORDER BY machine_id FOR UPDATE`, siteID)
+	locked, err := placementMachineIDsTx(ctx, tx, siteID, true)
 	if err != nil {
 		return PurgeJob{}, err
 	}
-	machines = machines[:0]
-	for rows.Next() {
-		var machine []byte
-		if err := rows.Scan(&machine); err != nil {
-			rows.Close()
-			return PurgeJob{}, err
-		}
-		machines = append(machines, machine)
-	}
-	if err := rows.Close(); err != nil {
-		return PurgeJob{}, err
+	if !sameMachines(machines, locked) {
+		return PurgeJob{}, ErrConflict
 	}
 	if len(machines) == 0 {
 		return PurgeJob{}, ruleError("site_not_placed", "站点尚未发布到任何 CDN 节点", ErrConflict)
@@ -185,7 +166,7 @@ func (s *Service) Purge(ctx context.Context, actor, project, siteID, key string,
 		return PurgeJob{}, err
 	}
 	for _, machine := range machines {
-		published, err := s.amendPublishedSiteTx(ctx, tx, machine, siteID, func(site *artifact.Site) error {
+		published, err := s.amendPublishedSiteTx(ctx, tx, mustBytes16(machine), siteID, func(site *artifact.Site) error {
 			return compilePurgesTx(ctx, tx, site)
 		})
 		if err != nil {
