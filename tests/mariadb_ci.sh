@@ -4,7 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
 base=${MARIADB_BASEDIR:-/usr}
-export PATH="$base/bin:$PATH"
+# Keep setup-go ahead of the runner's distribution toolchain in PATH.
+export MARIADB_BIN="$base/bin/mariadb" MARIADB_DUMP_BIN="$base/bin/mariadb-dump"
 dir=$(mktemp -d)
 pid=
 cleanup() {
