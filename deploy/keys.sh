@@ -139,6 +139,7 @@ case "${1:-}" in
         done
         rm -f -- "$workdir/request.csr" "$workdir/server.ext" "$workdir/count" "$workdir"/ca-*.pem
         mv -nT -- "$workdir" "$destination" 2>/dev/null || fail "target path appeared while publishing"
+        [[ ! -e $workdir ]] || fail "target path appeared while publishing"
         sync_directory "$parent"
         workdir=
         ;;

@@ -60,7 +60,7 @@ select_worker() {
 if [[ $component == node ]]; then
     if [[ -e $config/node.env ]]; then
         [[ -z ${EDGE_NODE_MODULES:-} ]] || die 'existing node.env owns module selection'
-        [[ -r $config/node.env && -f $config/node.env ]] || die 'cannot read node.env'
+        [[ ! -L $config/node.env && -r $config/node.env && -f $config/node.env ]] || die 'cannot read node.env'
         settings=()
         while IFS= read -r line || [[ -n $line ]]; do
             if [[ $line =~ ^[[:space:]]*EDGE_MODULES[[:space:]]*=[[:space:]]*(.*)$ ]]; then settings+=("${BASH_REMATCH[1]}"); fi
@@ -99,7 +99,7 @@ touched=()
 activate=()
 declare -A active enabled
 switch_release() {
-    ln -s "$1" "$stage/link"
+    ln -sfn "$1" "$stage/link"
     mv -Tf "$stage/link" "$prefix/current"
 }
 cleanup() {
@@ -141,8 +141,9 @@ if [[ -n ${EDGE_RELEASE_SHA256:-} ]]; then
     [[ $EDGE_RELEASE_SHA256 =~ ^[0-9a-f]{64}$ ]] || die 'invalid release digest'
     [[ $(sha256sum <"$stage/package") == "$EDGE_RELEASE_SHA256  -" ]] || die 'release digest mismatch'
 fi
+tar -tzf "$stage/package" | awk '/^\// || /(^|\/)\.\.(\/|$)/ { exit 1 }' || die 'unsafe archive path'
 tar -tvzf "$stage/package" | awk 'substr($0,1,1) !~ /^[-d]$/ { exit 1 }' || die 'unexpected archive entry'
-tar --no-same-owner -xzf "$stage/package" --strip-components=1 -C "$stage/unpacked"
+tar --no-same-owner --no-same-permissions -xzf "$stage/package" --strip-components=1 -C "$stage/unpacked"
 (
     cd "$stage/unpacked"
     [[ -f SHA256SUMS && -s SHA256SUMS ]] || die 'missing release inventory'
@@ -151,6 +152,7 @@ tar --no-same-owner -xzf "$stage/package" --strip-components=1 -C "$stage/unpack
     sha256sum --strict --quiet -c SHA256SUMS
 )
 chown -R root:root "$stage/unpacked"
+chmod -R go-w "$stage/unpacked"
 chmod 0755 "$stage/unpacked"
 for u in "${units[@]}"; do
     [[ -f $stage/unpacked/$u.service ]] || die "missing $u unit"
@@ -246,7 +248,7 @@ healthy() {
         runuser -u edge-api -- "$prefix/current/edge-api" ready --config "$EDGE_API_READY_CONFIG" || return 1
     fi
     if [[ -n $ready ]]; then
-        code=$(curl -q --silent --max-time 2 --output /dev/null --write-out '%{http_code}' -- "$ready") || return 1
+        code=$(curl -q --silent --proto =https,http --proto-redir =https,http --max-redirs 0 --max-time 2 --output /dev/null --write-out '%{http_code}' -- "$ready") || return 1
         [[ $code == 200 ]] || return 1
     fi
 }

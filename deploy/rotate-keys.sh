@@ -95,8 +95,8 @@ require_regular "$active_key"
 [[ ! -e $next_cert && ! -L $next_cert && ! -e $next_key && ! -L $next_key ]] ||
     fail 'a staged machine CA already exists'
 
+umask 077
 workdir=$(mktemp -d "$cluster/.rotate-ca.XXXXXX")
-cleanup_paths+=("$workdir")
 ca_key=$(mktemp "$cluster/.rotate.XXXXXX")
 ca_cert=$(mktemp "$cluster/.rotate.XXXXXX")
 bundle_tmp=$(mktemp "$cluster/.rotate.XXXXXX")

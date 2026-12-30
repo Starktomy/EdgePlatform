@@ -7,8 +7,9 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+    pids_limit: 256
     tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,mode=1777
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=64m
     ports:
       - "${EDGE_WEB_BIND:?Set EDGE_WEB_BIND to the private host IP}:8443:8443"
       - "${EDGE_WEB_BIND}:9443:9443"
