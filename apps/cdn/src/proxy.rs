@@ -28,8 +28,8 @@ use std::{
 
 #[derive(Clone)]
 pub struct Identity {
-    host: String,
-    binding: Binding,
+    pub(crate) host: String,
+    pub(crate) binding: Binding,
 }
 pub struct Certificates {
     pub state: Arc<Runtime>,
@@ -83,13 +83,14 @@ impl TlsAccept for Certificates {
 static REQUEST_BUDGET: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4096);
 static ORIGIN_BUDGET: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(256);
 
+#[derive(Clone)]
 pub struct Cdn {
     guard: Arc<crate::security::Guard>,
     state: Arc<Runtime>,
     cache: Cache,
     metering: Arc<crate::metering::Metering>,
     access: Arc<AccessLogger>,
-    waf: crate::waf::Engine,
+    waf: Arc<crate::waf::Engine>,
 }
 impl Cdn {
     pub fn new(
@@ -167,6 +168,21 @@ pub(crate) async fn reject(s: &mut Session, code: u16) -> Result<bool> {
     Ok(true)
 }
 impl Cdn {
+    fn advertise(&self, h: &mut ResponseHeader) -> Result<()> {
+        h.remove_header("alt-svc");
+        if self.state.h3_ready.load(Ordering::Acquire)
+            && !self.state.draining.load(Ordering::Acquire)
+        {
+            h.insert_header(
+                "Alt-Svc",
+                format!("h3=\":{}\"; ma=300", self.state.cfg.listen.port()),
+            )?;
+        } else {
+            h.insert_header("Alt-Svc", "clear")?;
+        }
+        Ok(())
+    }
+
     fn record_origin_failure(&self, request: &mut Request, retry_safe: bool, error: &mut Error) {
         let Some(route) = request.route.as_ref() else {
             error.set_retry(false);
@@ -231,10 +247,13 @@ impl ProxyHttp for Cdn {
                 policy_revision: context.policy_revision,
             });
         }
-        let identity = s
-            .digest()
-            .and_then(|d| d.ssl_digest.as_ref())
-            .and_then(|ssl| ssl.extension.get::<Identity>());
+        let identity = if req.version == http::Version::HTTP_3 {
+            req.extensions.get::<Identity>()
+        } else {
+            s.digest()
+                .and_then(|d| d.ssl_digest.as_ref())
+                .and_then(|ssl| ssl.extension.get::<Identity>())
+        };
         if !matches!(identity,Some(id) if id.host==name && id.binding==route.binding) {
             return reject(s, 421).await;
         }
@@ -343,6 +362,7 @@ impl ProxyHttp for Cdn {
                 }
                 return reject(s, code).await;
             }
+            self.advertise(&mut hit.header)?;
             c.hit = true;
             c.cache_status = CacheStatus::Hit;
             s.write_response_header(Box::new(hit.header), false).await?;
@@ -486,6 +506,7 @@ impl ProxyHttp for Cdn {
                 route.mark_origin_success(index);
             }
         }
+        self.advertise(h)?;
         h.insert_header(
             "X-Edge-Cache",
             if c.fill.is_some() { "MISS" } else { "BYPASS" },
@@ -523,11 +544,6 @@ impl ProxyHttp for Cdn {
                 }
                 c.fill = None;
             }
-        }
-        if e.is_none()
-            && let Some(fill) = c.fill.take()
-        {
-            self.cache.finish_async(fill).await;
         }
         if !c.internal_prefetch
             && let (Some(route), Some(context)) = (c.route.as_ref(), c.meter)
@@ -571,6 +587,13 @@ impl ProxyHttp for Cdn {
                     }),
                 },
             );
+        }
+        // Disk I/O may outlive a downstream connection. Account for bytes
+        // already delivered before waiting for the cache commit.
+        if e.is_none()
+            && let Some(fill) = c.fill.take()
+        {
+            self.cache.finish_async(fill).await;
         }
     }
 }

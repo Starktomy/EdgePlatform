@@ -165,6 +165,7 @@ impl Profile {
             tx.set_server_addr(&local.ip().to_string(), local.port());
             tx.set_server_name(&host);
             let protocol = match req.version {
+                http::Version::HTTP_3 => "HTTP/3.0",
                 http::Version::HTTP_2 => "HTTP/2.0",
                 http::Version::HTTP_10 => "HTTP/1.0",
                 _ => "HTTP/1.1",

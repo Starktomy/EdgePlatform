@@ -5,6 +5,7 @@ mod cache;
 mod control;
 mod disk;
 mod health;
+mod http3;
 mod metering;
 mod origin;
 mod proxy;
@@ -70,6 +71,7 @@ struct Config {
     listen: SocketAddr,
     origins: HashSet<SocketAddr>,
     access_log: bool,
+    http3: bool,
     geo: waf::geo::Databases,
     cache_dir: Option<PathBuf>,
     memory_bytes: Option<u64>,
@@ -81,11 +83,16 @@ fn config() -> Result<Config> {
     let (mut dir, mut machine, mut listen) = (None, None, None);
     let mut origins = HashSet::new();
     let mut access_log = false;
+    let mut http3 = false;
     let (mut geo, mut asn) = (None, None);
     let mut cache_dir = None;
     let mut memory_bytes = None;
     let mut cache_bytes = None;
     while let Some(flag) = args.next() {
+        if flag == "--http3" && !http3 {
+            http3 = true;
+            continue;
+        }
         if flag == "--access-log" && !access_log {
             access_log = true;
             continue;
@@ -145,6 +152,7 @@ fn config() -> Result<Config> {
         listen,
         origins,
         access_log,
+        http3,
         geo: waf::geo::Databases::load(geo, asn)?,
         cache_dir,
         memory_bytes,
@@ -195,16 +203,27 @@ fn main() -> Result<()> {
         "security-filter",
         security::Watch(guard.clone()),
     ));
-    let mut http = pingora::proxy::http_proxy_service(
-        &srv.configuration,
-        proxy::Cdn::new(
-            state.clone(),
-            state.cache.clone(),
-            meter.clone(),
-            access.clone(),
-            guard,
-        ),
+    let cdn = proxy::Cdn::new(
+        state.clone(),
+        state.cache.clone(),
+        meter.clone(),
+        access.clone(),
+        guard,
     );
+    if state.cfg.http3 {
+        let socket =
+            std::net::UdpSocket::bind(state.cfg.listen).context("bind HTTP/3 UDP listener")?;
+        socket.set_nonblocking(true)?;
+        srv.add_service(background_service(
+            "edge-cdn-http3",
+            http3::Service {
+                socket,
+                state: state.clone(),
+                proxy: Arc::new(pingora::proxy::http_proxy(&srv.configuration, cdn.clone())),
+            },
+        ));
+    }
+    let mut http = pingora::proxy::http_proxy_service(&srv.configuration, cdn);
     http.add_tls_with_settings(&listen, None, tls);
     srv.add_service(http);
     srv.add_service(background_service(

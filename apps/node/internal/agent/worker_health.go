@@ -30,7 +30,7 @@ var workerFeatureAllowlist = map[pb.Module]map[string]bool{
 		"singbox_v1": true, "vless": true,
 	},
 	pb.Module_CDN: {
-		"cdn_https_v1": true, "http2": true, "tls": true,
+		"cdn_https_v1": true, "http2": true, "http3": true, "tls": true,
 		"cache_memory": true, "cache_disk": true, "websocket": true,
 	},
 	pb.Module_ROUTING: {

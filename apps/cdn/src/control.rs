@@ -79,7 +79,12 @@ fn check_tls(state: &Runtime, snap: &Snapshot) -> Result<()> {
         ctx.cert_store_mut().add_cert(route.chain[0].clone())?;
         ctx.cert_store_mut()
             .set_flags(X509VerifyFlags::PARTIAL_CHAIN)?;
+        ctx.set_alpn_protos(b"\x02h2")?;
         let stream = ctx.build().connect(name, tcp)?;
+        ensure!(
+            stream.ssl().selected_alpn_protocol() == Some(&b"h2"[..]),
+            "HTTP/2 ALPN unavailable"
+        );
         let cert = stream
             .ssl()
             .peer_certificate()
@@ -88,6 +93,17 @@ fn check_tls(state: &Runtime, snap: &Snapshot) -> Result<()> {
             cert.digest(MessageDigest::sha256())?.as_ref() == route.fingerprint,
             "unexpected certificate"
         );
+    }
+    if state.cfg.http3 && !snap.routes.is_empty() {
+        ensure!(
+            state.h3_ready.load(Ordering::Acquire),
+            "HTTP/3 listener not ready"
+        );
+        // All callers run check_tls on a Tokio blocking worker. Keep the
+        // same deadline across TCP and UDP, including all configured names.
+        tokio::runtime::Handle::try_current()?.block_on(async {
+            tokio::time::timeout_at(until.into(), crate::http3::check(state.cfg.listen, snap)).await
+        })??;
     }
     Ok(())
 }
@@ -288,7 +304,8 @@ impl Runtime {
                 && s.live()
                 && !s.routes.is_empty()
                 && s.routes.values().all(|r| r.expires > now_ms())
-        }) && !self.draining.load(Ordering::Acquire);
+        }) && !self.draining.load(Ordering::Acquire)
+            && (!self.cfg.http3 || self.h3_ready.load(Ordering::Acquire));
         pb::Health {
             active: snapshot.map(|s| s.version.clone()),
             ready,
@@ -311,6 +328,9 @@ impl Workload for Arc<Runtime> {
     ) -> Result<Response<local::Capabilities>, Status> {
         local_request(r)?;
         let mut features = vec!["cdn_https_v1".into(), "http2".into(), "tls".into()];
+        if self.h3_ready.load(Ordering::Acquire) {
+            features.push("http3".into())
+        }
         if self.cache.memory_enabled() {
             features.push("cache_memory".into())
         }

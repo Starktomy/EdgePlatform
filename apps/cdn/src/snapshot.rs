@@ -351,6 +351,7 @@ fn origin_available(health: &[OriginHealth], index: usize, now_ms: u64) -> bool 
 }
 
 pub struct Snapshot {
+    pub quic: Option<Arc<quinn::ServerConfig>>,
     pub limits: Option<artifact::CdnCacheLimits>,
     pub version: pb::Version,
     pub routes: HashMap<String, Arc<Route>>,
@@ -539,6 +540,7 @@ fn random_namespace() -> Result<[u8; 32]> {
     }
 }
 pub struct Runtime {
+    pub h3_ready: AtomicBool,
     pub cache: crate::cache::Cache,
     pub cfg: Config,
     pub current: ArcSwapOption<Snapshot>,
@@ -828,6 +830,7 @@ impl Runtime {
         Ok(Self {
             cfg,
             cache,
+            h3_ready: AtomicBool::new(false),
             current: ArcSwapOption::from(active),
             last: Mutex::new(last),
             draining: AtomicBool::new(false),
@@ -964,7 +967,13 @@ impl Runtime {
         let deadline = Instant::now()
             .checked_add(Duration::from_millis((m.expires_at_ms - ms) as u64))
             .context("invalid lifetime")?;
+        let quic = cfg
+            .http3
+            .then(|| crate::http3::config(&routes))
+            .transpose()?
+            .map(Arc::new);
         Ok(Snapshot {
+            quic,
             limits: plan.cache_limits,
             version: v.clone(),
             routes,
@@ -1067,6 +1076,7 @@ mod tests {
                 .map(|origin| origin.parse().unwrap())
                 .collect(),
             access_log: false,
+            http3: false,
             geo: Default::default(),
             cache_dir: None,
             memory_bytes: None,
@@ -1232,6 +1242,21 @@ mod tests {
         let root = snapshot.route("a.test").unwrap().namespace;
         runtime.persist(&request, &snapshot).unwrap();
         root
+    }
+
+    #[tokio::test]
+    async fn http3_checks_the_leaf_and_revalidates_live_routes_on_every_stream() {
+        let state = TempState::new("http3");
+        let mut cfg = config(&state);
+        cfg.http3 = true;
+        let r = request(&state, &certificate(&state), 1, [0xac; 16], 18092);
+        let runtime = Arc::new(Runtime::open(cfg).unwrap());
+        let snap = Runtime::load(&runtime.cfg, &r, false, None).unwrap();
+        runtime.current.store(Some(Arc::new(snap)));
+        tokio::time::timeout(Duration::from_secs(8), crate::http3::exercise(runtime))
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[test]
