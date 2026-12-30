@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import AuthPanel from '../../../packages/ui/AuthPanel.vue'
 import Brand from '../../../packages/ui/Brand.vue'
 import OrderTable from '../../../packages/ui/OrderTable.vue'
@@ -48,6 +48,9 @@ const views = computed<{ key: RoleView; label: string }[]>(() => {
   return available
 })
 const booting = ref(true)
+const mailSetup = ref(location.hash === '#smtp-setup')
+function readHash() { mailSetup.value = location.hash === '#smtp-setup' }
+onUnmounted(() => window.removeEventListener('hashchange', readHash))
 const email = ref('')
 const password = ref('')
 const code = ref('')
@@ -70,6 +73,7 @@ async function restore() {
 }
 
 onMounted(async () => {
+  window.addEventListener('hashchange', readHash)
   try { await restore() }
   catch (err) {
     if (!(err instanceof RequestError && err.status === 401)) error.value = message(err)
@@ -126,6 +130,9 @@ async function logout() {
 
 <template>
   <main class="empty" v-if="booting">正在恢复会话…</main>
+  <main v-else-if="!profile && mailSetup" class="wrap dashboard">
+    <PlatformSettings bootstrap/>
+  </main>
   <AuthPanel v-else-if="!profile" brand="运营控制台" :title="challenge ? '验证登录' : '员工登录'"
     :hint="challenge ? '请输入发送至 ' + email + ' 的验证码。' : '使用员工账户登录，随后完成邮箱二次验证。'">
     <form @submit.prevent="submit">
