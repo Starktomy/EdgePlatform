@@ -428,10 +428,7 @@ func recordProxyReceipt(ctx context.Context, tx *sql.Tx, c *session, r *pb.Resul
  SET f.active_revision=r.revision,f.ready_until=IF(r.revision=f.revision,r.expires_at,f.ready_until)
  WHERE f.id=1 AND f.machine_id=r.machine_id AND f.active_revision<=r.revision`, r.OperationId)
 		if err == nil {
-			_, err = tx.ExecContext(ctx, `UPDATE assignments SET active_rev=GREATEST(active_rev,?),
- active_digest=IF(desired_rev=?,?,active_digest),state=IF(desired_rev=?,'active',state)
- WHERE id=? AND machine_id=? AND resource_id=? AND module=4 AND retired_at IS NULL`,
-				revision, revision, instruction.Desired.ContentSha256, revision, c.machine, c.machine, c.machine)
+			err = recordActiveProxyVersion(ctx, tx, c.machine, instruction.Desired)
 		}
 	} else {
 		_, err = tx.ExecContext(ctx, "UPDATE forward_control SET ready_until=NULL WHERE id=1 AND active_revision=?", revision)
@@ -440,6 +437,15 @@ func recordProxyReceipt(ctx context.Context, tx *sql.Tx, c *session, r *pb.Resul
 		return pb.Disposition_RETRY, err
 	}
 	return pb.Disposition_STORED, nil
+}
+
+// Older verified receipts may advance observed state without declaring
+// the current desired release ready. Never split a version from its digest.
+func recordActiveProxyVersion(ctx context.Context, tx *sql.Tx, machine []byte, v *pb.Version) error {
+	_, err := tx.ExecContext(ctx, `UPDATE assignments SET active_rev=?,active_digest=?,state=IF(desired_rev=?,'active',state)
+ WHERE id=? AND machine_id=? AND resource_id=? AND module=4 AND retired_at IS NULL
+ AND active_rev<=? AND desired_rev>=?`, v.Revision, v.ContentSha256, v.Revision, machine, machine, machine, v.Revision, v.Revision)
+	return err
 }
 
 func validProxyReceipt(r *pb.Result, i *pb.Instruction) bool {

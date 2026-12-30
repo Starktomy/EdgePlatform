@@ -225,11 +225,7 @@ func recordSingboxReceipt(ctx context.Context, tx *sql.Tx, c *session, r *pb.Res
 		if err != nil {
 			return pb.Disposition_RETRY, err
 		}
-		v := instruction.Desired
-		_, err = tx.ExecContext(ctx, `UPDATE assignments
- SET active_rev=GREATEST(active_rev,?),active_digest=IF(desired_rev=?,?,active_digest),state=IF(desired_rev=?,'active',state)
- WHERE id=? AND machine_id=? AND module=4 AND resource_id=? AND retired_at IS NULL`,
-			v.Revision, v.Revision, v.ContentSha256, v.Revision, c.machine, c.machine, c.machine)
+		err = recordActiveProxyVersion(ctx, tx, c.machine, instruction.Desired)
 		if err != nil {
 			return pb.Disposition_RETRY, err
 		}

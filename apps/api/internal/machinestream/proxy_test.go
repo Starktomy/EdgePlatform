@@ -118,6 +118,10 @@ func TestProxyReleaseRecovery(t *testing.T) {
 	if rotated.Desired.Revision <= third.Desired.Revision {
 		t.Fatal("certificate rollover did not advance revision")
 	}
+	// A delayed receipt for the intermediate version must advance both
+	// fields without making the newly requested release ready.
+	ack(s3, c3, verifiedProxyTestResult(third, c2.wire.Epoch), pb.Disposition_STORED)
+	f.count(1, "SELECT COUNT(*) FROM assignments WHERE machine_id=? AND active_rev=? AND active_digest=? AND desired_rev=?", f.machine, third.Desired.Revision, third.Desired.ContentSha256, rotated.Desired.Revision)
 	fetch(s3, c3, third, codes.NotFound)
 	cipher := fetch(s3, c3, rotated, codes.OK)
 	if _, err := device.OpenProxy(cipher, key.private, f.machine); err == nil {
