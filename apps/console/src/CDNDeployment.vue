@@ -229,12 +229,12 @@ async function loadLatestRelease(id: string, initialize = false) {
     const latest = await request<Release>(base + '/machines/' + id + '/releases', { signal })
     if (signal.aborted || releaseMachineID.value !== id || read !== releaseRead) return
     release.value = latest
-    releaseLoadFailed.value = false
-    if (initialize) {
+    if (initialize || releaseLoadFailed.value) {
       listen.value = latest.listen ?? listen.value
       autoRenew.value = latest.auto_renew
       expiresInSeconds.value = latest.renew_seconds ?? 86400
     }
+    releaseLoadFailed.value = false
   } catch (err) {
     if (signal.aborted || releaseMachineID.value !== id || read !== releaseRead) return
     if (err instanceof RequestError && err.status === 404) {
@@ -453,7 +453,7 @@ async function pollRelease(id: string, remaining = 30) {
 }
 
 async function publish() {
-  if (releaseBusy.value || releaseLoading.value || !releaseMachineID.value) return
+  if (releaseBusy.value || releaseLoading.value || releasePolling.value || releaseLoadFailed.value || !releaseMachineID.value) return
   clearMessages()
   const seconds = Number(expiresInSeconds.value)
   const minimum = autoRenew.value ? 60 : 15
