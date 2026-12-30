@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 )
 
@@ -89,5 +90,35 @@ func TestProductionHTTPSPolicy(t *testing.T) {
 		if got := w.Header().Get("Strict-Transport-Security"); got != tc.want {
 			t.Errorf("host policy for %s (production %v) = %q", tc.url, tc.production, got)
 		}
+	}
+}
+
+func TestForwardedHTTPSHealthRequiresTrustedProxy(t *testing.T) {
+	trusted := []netip.Addr{netip.MustParseAddr("172.29.243.1")}
+	h := withHealthMode(t.Context(), "https://portal.example", true, false, trusted, nil, http.NotFoundHandler())
+	request := func(proto, peer string, values ...string) int {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "http://portal.example/livez", nil)
+		r.RemoteAddr = peer
+		for _, value := range values {
+			r.Header.Add("X-Forwarded-Proto", value)
+		}
+		if proto != "" {
+			r.Header.Set("X-Forwarded-Proto", proto)
+		}
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if got := request("https", "172.29.243.1:8080"); got != http.StatusOK {
+		t.Fatalf("trusted HTTPS proxy returned %d", got)
+	}
+	if got := request("https", "192.0.2.10:8080"); got != http.StatusMisdirectedRequest {
+		t.Fatalf("untrusted proxy returned %d", got)
+	}
+	if got := request("http", "172.29.243.1:8080"); got != http.StatusMisdirectedRequest {
+		t.Fatalf("plain forwarded request returned %d", got)
+	}
+	if got := request("", "172.29.243.1:8080", "https", "https"); got != http.StatusMisdirectedRequest {
+		t.Fatalf("duplicate forwarded protocol returned %d", got)
 	}
 }

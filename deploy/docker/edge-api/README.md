@@ -2,7 +2,7 @@
 
 每台控制机运行一个对等副本。镜像基于 Alpine Linux，从同版本的 Linux EdgeAPI 发布包提取静态 Go 服务端、两个站点和数据库基线。运行层保留系统 CA、时区数据以及备份恢复所需的 `mariadb` 和 `mariadb-dump`。Docker 直接运行 EdgeAPI，宿主机可使用其他支持 Docker 的 Linux 发行版。设备控制使用 mTLS gRPC。数据库、密钥和业务配置由部署方提供。
 
-**单机**可使用一个容器和一个设备控制地址。使用 `edge-api.single.json` 的站点与控制配置，按下方步骤把数据库改为容器可达的 TLS 地址并提供密码文件。直接访问映射端口时，两个站点的 `origin` 包含各自公开端口。使用 HTTPS 入口代理时填实际对外域名。
+**单机**可使用一个容器和一个设备控制地址。使用 `edge-api.single.json` 的站点与控制配置，按下方步骤把数据库改为容器可达的 TLS 地址并提供密码文件。模板默认让两个站点使用私有 HTTPS。使用 OpenResty 或其他 HTTPS 入口时，可以把两个站点的 `tls` 设为 `false`，删除 Web 证书字段，绑定非公网 HTTP 端口，并在 `trusted_proxy_ips` 中只列入口地址。公网 `origin` 仍必须是 HTTPS。
 
 **多副本**在不同主机分别执行 Compose，使用同一套集群密钥、数据库和所有控制地址，各自使用单独的控制证书。只在首台执行迁移和首次员工创建，其他副本可先运行 `docker compose run --rm --no-deps edge-api check-config --join --config /etc/edge-api/server.json`。单机和多副本都支持连接多台 EdgeNode。
 
@@ -19,8 +19,8 @@ install -d -m 0700 -o 10001 -g 10001 /etc/edge-migrations
 ```
 
 - 以 `edge-api.example.json` 为模板。容器内 `portal.listen`、`console.listen` 和 `control.listen` 分别填 `0.0.0.0:8443`、`0.0.0.0:9443` 和 `0.0.0.0:7443`。`static_dir` 分别使用 `/opt/edge-api/current/portal` 和 `/opt/edge-api/current/console`。
-- `origin` 和证书 SAN 使用实际对外域名。`trusted_proxy_ips` 填容器实际看到的入口地址。控制地址列表使用节点可达的域名和端口。远程 MariaDB 采用 TLS，使用容器可解析的单写入口。
-- 在每台机器 `/etc/edge-api` 放置服务配置引用的文件。密码文件、主密钥、CA 私钥和 TLS 私钥的属主为 `10001`，权限 `0400` 或 `0600`。证书和 CA 公共文件须能由该 UID 读取。私有 Web CA 可将 PEM 文件挂到 `/etc/edge-api`，在 Compose 的 `environment` 设置 `SSL_CERT_FILE` 指向容器内的 CA 文件。
+- `origin` 使用实际对外 HTTPS 域名。`trusted_proxy_ips` 填容器实际看到的入口地址。控制地址列表使用节点可达的域名和端口。远程 MariaDB 采用 TLS，使用容器可解析的单写入口。
+- 在每台机器 `/etc/edge-api` 放置服务配置引用的文件。密码文件、主密钥、CA 私钥和 TLS 私钥的属主为 `10001`，权限 `0400` 或 `0600`。证书和 CA 公共文件须能由该 UID 读取。`tls:false` 时不要配置 Web 证书，EdgeAPI 只接受受信入口发送的单个 `X-Forwarded-Proto: https`。保留 `tls:true` 时，可通过 Compose 的 `SSL_CERT_FILE` 挂载私有 Web CA。
 - 在一台迁移机的 `/etc/edge-migrations` 放置 `migrate.json`、迁移账号密码和数据库 CA，配置内使用 `/etc/edge-migrations/` 绝对路径。迁移凭据只挂到一次性命令。
 
 ## 启动与升级
@@ -47,6 +47,6 @@ docker compose ps
 docker compose exec -T edge-api edge-api ready --config /etc/edge-api/server.json
 ```
 
-镜像健康检查直接访问本副本两个 HTTPS 监听地址的 `/readyz`，以各自的外部域名校验证书和请求主机名。两个站点都返回 200 后再将副本加入入口。独立验收员工 MFA、设备控制会话和邮件送达。`restart: unless-stopped` 负责进程退出后的重启，负载均衡器负责根据就绪探测摘除异常副本。
+镜像健康检查直接访问本副本两个监听地址的 `/readyz`，以各自的外部域名校验请求主机名。`tls:true` 时同时校验证书，`tls:false` 时使用内部 HTTP 并发送受控的 HTTPS 转发声明。两个站点都返回 200 后再将副本加入入口。独立验收员工 MFA、设备控制会话和邮件送达。`restart: unless-stopped` 负责进程退出后的重启，负载均衡器负责根据就绪探测摘除异常副本。
 
 滚动更新前先备份数据库和集群密钥，核对迁移兼容性。迁移在一台主机执行一次。逐台摘除入口、更新版本、拉取镜像、重新执行 `up -d --wait`，确认健康后加回。回退时将版本指回已验证且兼容当前数据库结构的镜像。备份和恢复可通过一次性 `docker compose run` 执行，将备份目录单独挂载给该命令，并为临时快照预留足够空间。

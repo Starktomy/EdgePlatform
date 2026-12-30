@@ -53,6 +53,10 @@ type siteConfig struct {
 	Origin          string       `json:"origin"`
 	StaticDir       string       `json:"static_dir"`
 	TrustedProxyIPs []netip.Addr `json:"trusted_proxy_ips"`
+	// TLS controls the private listener only. The public origin remains HTTPS
+	// because browsers must use secure cookies and same-origin requests. A nil
+	// value keeps the historical HTTPS default for existing configurations.
+	TLS *bool `json:"tls"`
 }
 type controlConfig struct {
 	listenerConfig
@@ -188,6 +192,17 @@ func (l listenerConfig) certificate() (tls.Certificate, error) {
 		return pair, errors.New("invalid or expired serving certificate")
 	}
 	return pair, nil
+}
+
+func (c siteConfig) tlsEnabled() bool {
+	return c.TLS == nil || *c.TLS
+}
+
+func (c siteConfig) certificate() (tls.Certificate, error) {
+	if !c.tlsEnabled() {
+		return tls.Certificate{}, nil
+	}
+	return c.listenerConfig.certificate()
 }
 
 func originHost(origin string) (string, error) {

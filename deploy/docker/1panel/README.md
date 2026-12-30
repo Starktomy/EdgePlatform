@@ -1,11 +1,11 @@
 # 在 1Panel 单机部署 EdgePlatform v1.0.0
 
-适用于一台 Linux 控制机。使用 1Panel 管理 MariaDB 11.8、OpenResty 和公网证书。EdgePlatform 编排使用同一个 EdgeAPI 镜像，`migrate` 完成迁移后退出，`edge-api` 常驻并提供客户站、管理站和设备控制。编排中没有 MariaDB 服务，镜像中的 MariaDB 客户端用于备份和恢复。
+适用于一台 Linux 控制机。使用 1Panel 管理 MariaDB 11.8、OpenResty 和公网证书。EdgePlatform 编排使用同一个 EdgeAPI 镜像，`migrate` 完成迁移后退出，`edge-api` 常驻并提供客户站、管理站和设备控制。客户站和管理站在容器内只监听 HTTP，OpenResty 负责公网 HTTPS 和证书。控制端口仍由 EdgeAPI 独立提供 mTLS gRPC。编排中没有 MariaDB 服务，镜像中的 MariaDB 客户端用于备份和恢复。
 
 | 访问方 | 公网示例 | 入口 |
 | --- | --- | --- |
-| 客户 | `https://portal.example.net` | OpenResty → `https://127.0.0.1:18443` |
-| 员工 | `https://console.example.net` | OpenResty → `https://127.0.0.1:19443`，建议限制管理来源 |
+| 客户 | `https://portal.example.net` | OpenResty → `http://127.0.0.1:18443` |
+| 员工 | `https://console.example.net` | OpenResty → `http://127.0.0.1:19443`，建议限制管理来源 |
 | EdgeNode | `control.example.net:7443` | 直连 EdgeAPI，注册后使用 mTLS 双向 gRPC |
 
 开始前准备三个不同的 DNS 名、支持隐式 TLS 465 和 AUTH PLAIN 的 SMTP 账号、Docker Compose v2、Python 3.11+、Bash、GNU coreutils 和 OpenSSL 3。默认使用 rootful Docker，无用户命名空间重映射。选择空闲的 TCP 7443、18443、19443 端口。控制域名用 A 记录直连，默认映射为 IPv4。仅向节点开放 TCP 7443，不走网站反代。Web 域名由 1Panel 监听 443。
@@ -74,20 +74,9 @@ bash staff.sh machine machine-operator@example.net
 
 ## 4. 配置两个 HTTPS 网站
 
-使用 1Panel [创建反向代理网站](https://1panel-dev.github.io/docs/v2/user_manual/websites/website_create/)，分别配置表中的两个回源地址。为两个公网域名选择证书，开启 HTTPS 并强制跳转。保留入口的证书验证与 ACME 验证路径。
+使用 1Panel [创建反向代理网站](https://1panel-dev.github.io/docs/v2/user_manual/websites/website_create/)，分别配置表中的两个回源地址。1Panel OpenResty 默认使用 host network，因此可以访问宿主机回环地址。为两个公网域名选择证书，开启 HTTPS 并强制跳转。保留入口的证书验证与 ACME 验证路径。EdgeAPI 的两个 Web 端口只绑定到宿主机回环地址，不能把它们改成公网绑定。
 
-脚本生成独立的回源证书。把回源 CA **公共证书** 放到 [OpenResty 挂载的 /www](https://github.com/1Panel-dev/appstore/blob/dev/apps/openresty/1.31.9.1-2-1-noble/docker-compose.yml) 根目录。将下面的容器名换成实际值。
-
-```bash
-cd /opt/edgeplatform
-OPENRESTY=1Panel-openresty-xxxx
-WWW=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/www"}}{{.Source}}{{end}}{{end}}' "$OPENRESTY")
-test -n "$WWW" && test -d "$WWW" && install -m 0644 state/api/web-trust/ca.pem "$WWW/edgeplatform-web-ca.pem"
-cat state/portal.conf
-cat state/console.conf
-```
-
-在各站点对应的代理配置内用上面生成的片段**替换**已有的 `location /`。仅保留一份同路径代理，避免 1Panel 自动生成的重复配置。校验配置并重载 OpenResty。片段会设置正确的 Host 和 SNI，验证回源证书，并用 `$remote_addr` 覆盖整个 `X-Forwarded-For`。如果上层另有负载均衡器，先在 OpenResty 仅对已授权入口恢复真实 IP。检查两个公网域名的 `/readyz` 均返回 HTTP 200，再实测两站登录和邮件 MFA。
+脚本生成的 `state/portal.conf` 和 `state/console.conf` 是 HTTP 回源片段。把对应片段**替换**网站中已有的 `location /`，仅保留一份同路径代理，避免 1Panel 自动生成重复配置。片段会固定公网 Host，覆盖整个 `X-Forwarded-For`，并声明 `X-Forwarded-Proto https`。EdgeAPI 只接受来自 Compose 网关或本机回环地址的这一声明，其他直接 HTTP 请求返回 421。校验配置并重载 OpenResty。如果上层另有负载均衡器，先在 OpenResty 仅对已授权入口恢复真实 IP。检查两个公网域名的 `/readyz` 均返回 HTTP 200，再实测两站登录和邮件 MFA。
 
 ## 5. Alpine 一键安装 EdgeNode
 
@@ -115,5 +104,5 @@ sh /root/install-node-alpine.sh --modules router,proxy,cdn --router-id "${NODE_I
 ## 持久化与维护
 
 - 加密备份 `state/api`、`state/migrations` 和 1Panel 的 MariaDB 数据库备份。`db-socket` 是运行时目录。应用密钥、CA 私钥、注册令牌、SQL 和密码不得进入代码仓库。
-- 公网证书由 1Panel 管理。节点控制证书默认有效 365 天，Web 回源叶证书 730 天。提前轮换，设备证书签发材料参见[密钥手册](https://github.com/Starktomy/EdgePlatform/blob/v1.0.0/deploy/README.md#生成与分发密钥)。回源 CA 的临时签名密钥已销毁，更新回源证书时先给 OpenResty 和容器添加新 CA，再切换叶证书并检查健康。请勿重新初始化原集群。
+- 公网证书由 1Panel 管理。节点控制证书默认有效 365 天，提前轮换，设备证书签发材料参见[密钥手册](https://github.com/Starktomy/EdgePlatform/blob/v1.0.0/deploy/README.md#生成与分发密钥)。Web 回源不使用独立证书，HTTP 端口只能通过宿主机回环映射访问。请勿重新初始化原集群。
 - 这是单控制机示例。升级前备份，排空旧版写入，再更新两个服务的镜像版本并执行迁移。不要对运行中的旧版本直接执行不兼容的数据库迁移。

@@ -49,7 +49,7 @@ install -d -m 0700 "$INPUT"
 install -m 0600 package/edge-api.single.json "$INPUT/server.json"
 ~~~
 
-编辑 `server.json` 中的域名、端口、数据库和 SMTP 参数，保留包内文件路径。示例直接访问 `https://portal.example.net:8443` 和 `https://console.example.net:9443`。通过反向代理提供标准 443 时，两个 `origin` 用不带端口的实际 HTTPS 域名，`listen` 仍用内部地址和端口，`trusted_proxy_ips` 只填真实入口地址。员工站应限制来源。
+编辑 `server.json` 中的域名、端口、数据库和 SMTP 参数，保留包内文件路径。示例直接访问 `https://portal.example.net:8443` 和 `https://console.example.net:9443`。通过反向代理提供标准 443 时，两个 `origin` 用不带端口的实际 HTTPS 域名，`listen` 仍用内部地址和端口，`trusted_proxy_ips` 只填真实入口地址。若希望后端站点使用 HTTP，设置对应站点的 `tls` 为 `false`，删除该站点的证书字段，并至少配置一个可信入口地址。入口必须覆盖 `X-Forwarded-For` 并发送单个 `X-Forwarded-Proto: https`。员工站应限制来源。
 
 将以下文件放在输入目录，全部由 root 持有，使用 `0600` 或 `0400`。目录不允许其他账号读取。脚本不接受命令行密码。
 
@@ -204,7 +204,7 @@ edge-api restore --config /etc/edge-restore/server.json \
 按 `edge-api.example.json` 编辑两台主机的 `/etc/edge-api/server.json`。配置为严格 JSON，最大 64 KiB，拒绝未知、重复、大写字段和 `null`。
 
 1. 将 `database` 改为运行账号。两台主机的 `portal.listen` 和 `console.listen` 各填自己的内网 IP 和端口。`origin` 使用相同的外部 HTTPS 地址，两个网站主机名必须不同，使用小写域名，无路径、尾部斜杠或显式默认端口 `:443`。`static_dir` 指向相应的已构建目录。
-2. `trusted_proxy_ips` 只填写后端实际看到的入口源 IP，每项一个地址。直连时省略。受信入口必须覆盖整个 `X-Forwarded-For`，只留一个真实客户端 IP。匿名请求限速按单个进程、单个网站计算，统一限速需另在入口配置。
+2. `tls` 默认是 `true`，保持私有 HTTPS 监听。设置为 `false` 时，EdgeAPI 仍要求公网 `origin` 为 HTTPS，并且只接受可信入口发送的单个 `X-Forwarded-Proto: https`。`trusted_proxy_ips` 只填写后端实际看到的入口源 IP，每项一个地址，HTTP 回源至少包含入口和本机健康检查所用的回环地址。受信入口必须覆盖整个 `X-Forwarded-For`，只留一个真实客户端 IP。匿名请求限速按单个进程、单个网站计算，统一限速需另在入口配置。
 3. 两台主机的 `control.endpoints` 填相同的有序列表，包含 1 到 32 个不重复的 `host:port`，每个地址均应可由节点访问。本机证书至少匹配其中一个地址。`listen` 使用本机 IP 和端口。确认示例中的 `0.0.0.0:7443` 符合本机网络策略。
 4. `smtp` 使用隐式 TLS 中继和有效发件地址，通常监听 465。需要认证时成对提供 `username`、`password_file`，中继需支持 AUTH PLAIN。免认证中继省略这两个字段。注册和员工 MFA 均需实际收信。启动时只校验配置，邮件可达性需要另测。
 5. 所有副本使用相同的 ACME 目录。`EDGE_ACME_DIRECTORY` 默认指向正式 Let's Encrypt。联调时在启动前通过 systemd 覆盖文件指向测试目录，使用独立 DNS 区域。恢复演练中应隔离外部 DNS、CA 和邮件出口，防止后台任务触达真实客户。

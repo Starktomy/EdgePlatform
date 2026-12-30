@@ -20,7 +20,7 @@ COPY --from=unpack /bundle/edge-api-linux-${TARGETARCH}/portal/ ./portal/
 COPY --from=unpack /bundle/edge-api-linux-${TARGETARCH}/console/ ./console/
 COPY --from=unpack /bundle/edge-api-linux-${TARGETARCH}/schema.sql ./schema.sql
 USER 10001:10001
-EXPOSE 8443 9443 7443
+EXPOSE 8443 9443 8080 8081 7443
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=20s --timeout=5s --start-period=30s --retries=3 \
     CMD ["/usr/local/bin/edge-api", "ready", "--config", "/etc/edge-api/server.json"]

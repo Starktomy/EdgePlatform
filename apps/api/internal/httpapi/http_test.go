@@ -87,6 +87,38 @@ func TestListenerIsolation(t *testing.T) {
 	}
 }
 
+func TestPlainHTTPRequiresTrustedHTTPSProxy(t *testing.T) {
+	secure := false
+	proxy := netip.MustParseAddr("172.29.243.1")
+	h, err := New(Config{
+		Audience: Customer, Origin: "https://customer.example.test", Key: make([]byte, 32),
+		Identity: &identity.Service{}, Commerce: &commerce.Service{}, TLS: &secure,
+		TrustedProxyIPs: []netip.Addr{proxy},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(peer, proto string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "http://customer.example.test/api/v1/me", nil)
+		r.RemoteAddr = peer
+		if proto != "" {
+			r.Header.Set("X-Forwarded-Proto", proto)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if got := request("172.29.243.1:8080", "https").Code; got != http.StatusUnauthorized {
+		t.Fatalf("trusted HTTPS proxy returned %d", got)
+	}
+	if got := request("192.0.2.10:8080", "https").Code; got != http.StatusMisdirectedRequest {
+		t.Fatalf("untrusted proxy returned %d", got)
+	}
+	if got := request("172.29.243.1:8080", "http").Code; got != http.StatusMisdirectedRequest {
+		t.Fatalf("plain forwarded request returned %d", got)
+	}
+}
+
 func TestSignedCursor(t *testing.T) {
 	s := &server{Config: Config{Audience: Customer, Key: make([]byte, 32)}}
 	req := func(path, actor string) *request {

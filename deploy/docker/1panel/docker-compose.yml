@@ -27,11 +27,9 @@ services:
     pids_limit: 256
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=64m
-    environment:
-      SSL_CERT_DIR: /etc/ssl/certs:/etc/edge-api/web-trust
     ports:
-      - "127.0.0.1:18443:8443"
-      - "127.0.0.1:19443:9443"
+      - "127.0.0.1:18443:8080"
+      - "127.0.0.1:19443:8081"
       - "0.0.0.0:7443:7443"
     volumes:
       - /opt/edgeplatform/state/api:/etc/edge-api:ro

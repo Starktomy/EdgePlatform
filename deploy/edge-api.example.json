@@ -9,6 +9,7 @@
   "portal": {
     "origin": "https://portal.example.net",
     "listen": "192.0.2.11:8443",
+    "tls": true,
     "cert_file": "/etc/edge-api/portal.pem",
     "key_file": "/etc/edge-api/portal.key",
     "static_dir": "/opt/edge-api/current/portal",
@@ -20,6 +21,7 @@
   "console": {
     "origin": "https://console.example.net",
     "listen": "192.0.2.11:9443",
+    "tls": true,
     "cert_file": "/etc/edge-api/console.pem",
     "key_file": "/etc/edge-api/console.key",
     "static_dir": "/opt/edge-api/current/console",

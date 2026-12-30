@@ -62,6 +62,9 @@ type Config struct {
 	Tenancy          *tenancy.Service
 	Key              []byte
 	SandboxCheckout  bool
+	// TLS is nil for the historical HTTPS-only listener. Set it to false when
+	// the private listener is plain HTTP behind a trusted HTTPS reverse proxy.
+	TLS *bool
 }
 
 type server struct {
@@ -114,6 +117,9 @@ func New(cfg Config) (http.Handler, error) {
 		if !validSource(ip) || ip.Is4In6() {
 			return nil, errors.New("invalid trusted proxy address")
 		}
+	}
+	if cfg.TLS != nil && !*cfg.TLS && len(cfg.TrustedProxyIPs) == 0 {
+		return nil, errors.New("plain HTTP listeners require at least one trusted HTTPS proxy")
 	}
 	cfg.Key = bytes.Clone(cfg.Key)
 	s := &server{Config: cfg, host: u.Host}
@@ -351,11 +357,11 @@ func New(cfg Config) (http.Handler, error) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; form-action 'self'; object-src 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
-		if r.TLS == nil || !strings.EqualFold(r.Host, s.host) {
+		if !s.secureRequest(r) || !strings.EqualFold(r.Host, s.host) {
 			http.Error(w, "misdirected request", 421)
 			return
 		}
-		if !strings.HasPrefix(s.host, "localhost") && !strings.HasPrefix(s.host, "127.0.0.1") {
+		if s.secureRequest(r) && !strings.HasPrefix(s.host, "localhost") && !strings.HasPrefix(s.host, "127.0.0.1") {
 			w.Header().Set("Strict-Transport-Security", "max-age=86400")
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/s/") {
@@ -379,6 +385,29 @@ func New(cfg Config) (http.Handler, error) {
 		}
 		assets.ServeHTTP(w, r)
 	}), nil
+}
+
+func (s *server) tlsEnabled() bool {
+	return s.TLS == nil || *s.TLS
+}
+
+// secureRequest accepts a plain HTTP request only when it came directly from
+// an explicitly trusted reverse proxy that asserted a single HTTPS protocol.
+// A client reaching the private listener cannot spoof this assertion because
+// its socket address is checked before the header is considered.
+func (s *server) secureRequest(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if s.tlsEnabled() {
+		return false
+	}
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil || !slices.Contains(s.TrustedProxyIPs, peer.Addr().Unmap()) {
+		return false
+	}
+	values := r.Header.Values("X-Forwarded-Proto")
+	return len(values) == 1 && strings.EqualFold(strings.TrimSpace(values[0]), "https")
 }
 
 func (s *server) route(mux *http.ServeMux, pattern string, auth bool, op operation) {

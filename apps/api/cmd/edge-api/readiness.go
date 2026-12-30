@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"time"
 )
 
@@ -27,6 +29,11 @@ func (site siteConfig) checkReady(ctx context.Context) error {
 	if _, err := originHost(site.Origin); err != nil {
 		return err
 	}
+	origin, err := url.Parse(site.Origin)
+	if err != nil {
+		return errors.New("invalid origin")
+	}
+	host, serverName := origin.Host, origin.Hostname()
 	address, err := netip.ParseAddrPort(site.Listen)
 	if err != nil || address.Port() == 0 || address.Addr().Zone() != "" || address.Addr().IsMulticast() {
 		return errors.New("invalid listener")
@@ -38,9 +45,17 @@ func (site siteConfig) checkReady(ctx context.Context) error {
 		}
 		address = netip.AddrPortFrom(loopback, address.Port())
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, site.Origin+"/readyz", nil)
+	scheme := "https"
+	if !site.tlsEnabled() {
+		scheme = "http"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+host+"/readyz", nil)
 	if err != nil {
 		return err
+	}
+	req.Host = host
+	if !site.tlsEnabled() {
+		req.Header.Set("X-Forwarded-Proto", "https")
 	}
 	transport := &http.Transport{
 		DisableKeepAlives: true,
@@ -48,6 +63,10 @@ func (site siteConfig) checkReady(ctx context.Context) error {
 			return (&net.Dialer{}).DialContext(ctx, network, address.String())
 		},
 	}
+	if site.tlsEnabled() {
+		transport.TLSClientConfig = &tls.Config{ServerName: serverName, MinVersion: tls.VersionTLS12}
+	}
+	defer transport.CloseIdleConnections()
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
 		return err

@@ -36,25 +36,6 @@ def domain(prompt):
     return name
 
 
-def web_tls(tmp, api, portal, console):
-    # Independent web origin trust. The temporary signing key is never mounted.
-    ca, ca_key = api / "web-trust/ca.pem", tmp / "web-ca.key"
-    run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-        "-nodes", "-days", "3650", "-subj", "/CN=EdgePlatform local web CA",
-        "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
-        "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-out", ca, "-keyout", ca_key)
-    for role, host in (("portal", portal), ("console", console)):
-        key, cert = api / (role + ".key"), api / (role + ".pem")
-        req, ext = tmp / (role + ".csr"), tmp / (role + ".ext")
-        run("openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-            "-nodes", "-subj", "/CN=EdgePlatform local web", "-keyout", key, "-out", req)
-        save(ext, f"subjectAltName=DNS:{host}\nbasicConstraints=critical,CA:FALSE\n"
-                  "keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n")
-        run("openssl", "x509", "-req", "-in", req, "-CA", ca, "-CAkey", ca_key, "-set_serial",
-            "0x01"+secrets.token_hex(16), "-days", "730", "-extfile", ext, "-out", cert)
-        run("openssl", "verify", "-CAfile", ca, "-verify_hostname", host, "-purpose", "sslserver", cert)
-
-
 def node_script(state, control):
     script = (ASSETS / "install-node-alpine.sh").read_text()
     defaults = {"DEFAULT_CA": (state / "api/cluster/machine-ca.pem").read_text(),
@@ -97,14 +78,17 @@ def prepare():
         tmp = Path(work)
         state = tmp / "state"
         api, migr = state / "api", state / "migrations"
-        for d in (api / "web-trust", migr):
+        for d in (api, migr):
             d.mkdir(parents=True)
         run("bash", ASSETS / "keys.sh", "init", api / "cluster")
         run("bash", ASSETS / "keys.sh", "issue", api / "cluster", control, api / "control")
         node_script(state, control)
-        web_tls(tmp, api, portal, console)
         for role, host in (("portal", portal), ("console", console)):
-            config[role].update(origin="https://"+host, trusted_proxy_ips=["172.29.243.1"])
+            config[role].pop("cert_file", None)
+            config[role].pop("key_file", None)
+            config[role].update(origin="https://"+host, tls=False,
+                                 listen="0.0.0.0:" + ("8080" if role == "portal" else "8081"),
+                                 trusted_proxy_ips=["127.0.0.1", "172.29.243.1"])
         config["control"]["endpoints"] = [control+":7443"]
         config["smtp"].update(address=relay+":465", username=login, **{"from": sender})
         config["database"]["name"] = "edgeplatform"
@@ -127,17 +111,12 @@ def prepare():
                 path.chmod(0o700 if path.is_dir() else 0o400)
         for role, host, port in (("portal", portal, 18443), ("console", console, 19443)):
             save(state / (role + ".conf"), f"""location / {{
-    proxy_pass https://127.0.0.1:{port};
+    proxy_pass http://127.0.0.1:{port};
     proxy_http_version 1.1;
     proxy_set_header Host {host};
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto https;
     proxy_set_header Connection "";
-    proxy_ssl_server_name on;
-    proxy_ssl_name {host};
-    proxy_ssl_trusted_certificate /www/edgeplatform-web-ca.pem;
-    proxy_ssl_verify on;
-    proxy_ssl_verify_depth 2;
     proxy_cache off;
     proxy_redirect off;
 }}

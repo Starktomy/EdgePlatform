@@ -199,7 +199,7 @@ func serveDevelopment(ctx context.Context, db *sql.DB, dir string, portal, conso
 	origins := devOrigins(portal, console)
 	r := replica{development: true, started: started, check: db.PingContext, control: control, ca: ca, server: serving,
 		endpoints: endpoints, controlKey: secret, webKey: secret,
-		sites: [2]site{{listener: portal, origin: origins[0], dist: "apps/portal/dist", cert: cert}, {listener: console, origin: origins[1], dist: "apps/console/dist", cert: cert}},
+		sites: [2]site{{listener: portal, origin: origins[0], dist: "apps/portal/dist", cert: cert, tls: true}, {listener: console, origin: origins[1], dist: "apps/console/dist", cert: cert, tls: true}},
 		send: func(ctx context.Context, email, purpose, code string) error {
 			if err := ctx.Err(); err != nil {
 				return err

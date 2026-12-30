@@ -240,10 +240,12 @@ func (c serviceConfig) prepareWithKeys(keys *loadedKeySet, roots *x509.CertPool,
 		if err != nil {
 			return nil, err
 		}
-		if cert.Leaf.VerifyHostname(host) != nil {
-			return nil, fmt.Errorf("web certificate does not cover %s", host)
+		if cfg.tlsEnabled() {
+			if cert.Leaf.VerifyHostname(host) != nil {
+				return nil, fmt.Errorf("web certificate does not cover %s", host)
+			}
 		}
-		r.sites[i] = site{origin: cfg.Origin, dist: cfg.StaticDir, cert: cert, trustedProxyIPs: cfg.TrustedProxyIPs}
+		r.sites[i] = site{origin: cfg.Origin, dist: cfg.StaticDir, cert: cert, tls: cfg.tlsEnabled(), trustedProxyIPs: cfg.TrustedProxyIPs}
 	}
 	r.server, err = c.Control.servingCertificate(roots)
 	if err != nil {
@@ -306,9 +308,12 @@ func (r *replica) configureCheck(db *sql.DB) {
 				return errors.New("machine CA certificate expired")
 			}
 		}
-		for _, leaf := range []time.Time{r.server.Leaf.NotAfter, r.sites[0].cert.Leaf.NotAfter, r.sites[1].cert.Leaf.NotAfter} {
-			if !now.Before(leaf) {
-				return errors.New("replica certificate expired")
+		if !now.Before(r.server.Leaf.NotAfter) {
+			return errors.New("replica certificate expired")
+		}
+		for _, site := range r.sites {
+			if site.tls && !now.Before(site.cert.Leaf.NotAfter) {
+				return errors.New("web certificate expired")
 			}
 		}
 		return nil

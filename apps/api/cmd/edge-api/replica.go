@@ -42,6 +42,7 @@ type site struct {
 	listener        net.Listener
 	origin, dist    string
 	cert            tls.Certificate
+	tls             bool
 	trustedProxyIPs []netip.Addr
 }
 type replica struct {
@@ -145,9 +146,13 @@ func webKeys(secret []byte, audience string) (identityKey, cursorKey []byte, err
 // Do not expose topology or the database error through load balancer probes.
 // A process remains live during a database outage but must leave rotation.
 func withHealth(ctx context.Context, origin string, production bool, check func(context.Context) error, next http.Handler) http.Handler {
+	return withHealthMode(ctx, origin, production, true, nil, check, next)
+}
+
+func withHealthMode(ctx context.Context, origin string, production, tlsEnabled bool, trustedProxyIPs []netip.Addr, check func(context.Context) error, next http.Handler) http.Handler {
 	host := strings.TrimPrefix(origin, "https://")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		validOrigin := r.TLS != nil && strings.EqualFold(r.Host, host)
+		validOrigin := secureHTTPRequest(r, tlsEnabled, trustedProxyIPs) && strings.EqualFold(r.Host, host)
 		if production && validOrigin {
 			// Limit the initial policy to this exact host. Sibling services
 			// and customer domains have independent TLS lifecycles.
@@ -176,6 +181,30 @@ func withHealth(ctx context.Context, origin string, production bool, check func(
 		}
 		w.WriteHeader(http.StatusOK)
 	})
+}
+
+func secureHTTPRequest(r *http.Request, tlsEnabled bool, trustedProxyIPs []netip.Addr) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if tlsEnabled {
+		return false
+	}
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil || !containsAddress(trustedProxyIPs, peer.Addr().Unmap()) {
+		return false
+	}
+	values := r.Header.Values("X-Forwarded-Proto")
+	return len(values) == 1 && strings.EqualFold(strings.TrimSpace(values[0]), "https")
+}
+
+func containsAddress(addresses []netip.Addr, target netip.Addr) bool {
+	for _, address := range addresses {
+		if address.Unmap() == target {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *replica) monitorKeys(ctx context.Context, db *sql.DB, rotate chan<- struct{}) {
@@ -261,6 +290,7 @@ func (r *replica) siteHandler(db *sql.DB, audience string, ep site, services *re
 	}
 	return httpapi.New(httpapi.Config{
 		Audience: audience, Origin: ep.origin, Static: os.DirFS(ep.dist), TrustedProxyIPs: ep.trustedProxyIPs,
+		TLS:      func() *bool { value := ep.tls; return &value }(),
 		Identity: identity.New(db, identityKey, r.send), Commerce: services.shop, Key: cursorKey,
 		SandboxCheckout: r.development && audience == httpapi.Customer,
 		Fleet:           services.inventory, CDN: services.cdn, Subscription: services.subscriptions, Provision: services.provision,
@@ -332,7 +362,9 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 			Handler:           h,
 			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second,
 			IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10,
-			TLSConfig: &tls.Config{Certificates: []tls.Certificate{ep.cert}, MinVersion: tls.VersionTLS12},
+		}
+		if ep.tls {
+			servers[i].TLSConfig = &tls.Config{Certificates: []tls.Certificate{ep.cert}, MinVersion: tls.VersionTLS12}
 		}
 	}
 	if !r.development {
@@ -348,7 +380,7 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 		}
 	}
 	for i, s := range servers {
-		s.Handler = withHealth(ctx, r.sites[i].origin, !r.development, r.check, s.Handler)
+		s.Handler = withHealthMode(ctx, r.sites[i].origin, !r.development, r.sites[i].tls, r.sites[i].trustedProxyIPs, r.check, s.Handler)
 	}
 	failures := make(chan error, 3)
 	var workers sync.WaitGroup
@@ -361,7 +393,13 @@ func (r *replica) serve(parent context.Context, db *sql.DB) error {
 	workers.Go(func() { services.cdn.RunLeaseRenewals(ctx) })
 	workers.Go(func() { services.cdn.RunSteering(ctx, 15*time.Second) })
 	for i, s := range servers {
-		go func() { failures <- s.ServeTLS(r.sites[i].listener, "", "") }()
+		go func(i int, server *http.Server) {
+			if r.sites[i].tls {
+				failures <- server.ServeTLS(r.sites[i].listener, "", "")
+				return
+			}
+			failures <- server.Serve(r.sites[i].listener)
+		}(i, s)
 	}
 	go func() { failures <- rpc.Serve(r.control) }()
 	rotate := make(chan struct{}, 1)
