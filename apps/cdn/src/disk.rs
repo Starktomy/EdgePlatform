@@ -15,7 +15,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::Path,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -40,13 +40,12 @@ pub(crate) struct Stored {
     pub limit: u64,
 }
 
-#[derive(Clone, Copy)]
 struct Entry {
     size: u64,
 }
 
 struct State {
-    entries: LruCache<Key, Entry>,
+    entries: LruCache<Key, Arc<Entry>>,
     bytes: u64,
     max_bytes: u64,
     max_entries: usize,
@@ -59,7 +58,7 @@ pub(crate) struct DiskCache {
 }
 
 enum FileResult {
-    Hit(Stored, Entry),
+    Hit(Stored),
     Expired,
     Invalid,
     Missing,
@@ -375,12 +374,7 @@ fn read_file(dir: &File, key: &Key, entry_size: u64) -> FileResult {
         return FileResult::Invalid;
     }
     match decode(&bytes, Some(key), now_ms()) {
-        Ok(Ok(stored)) => FileResult::Hit(
-            stored,
-            Entry {
-                size: bytes.len() as u64,
-            },
-        ),
+        Ok(Ok(stored)) => FileResult::Hit(stored),
         Ok(Err(_)) => FileResult::Expired,
         Err(_) => FileResult::Invalid,
     }
@@ -556,7 +550,7 @@ impl DiskCache {
                 state.bytes = state.bytes.saturating_sub(old.size);
             }
             state.bytes = state.bytes.saturating_add(entry.size);
-            state.entries.put(key, entry);
+            state.entries.put(key, Arc::new(entry));
         }
         Ok(Self {
             dir,
@@ -602,17 +596,14 @@ impl DiskCache {
             let _ = unlink_name(&self.dir, &temp);
             return Ok(());
         }
-        if let Some(old) = state.entries.pop(key) {
-            if let Err(error) = unlinkat(&self.dir, name_for(key), AtFlags::empty())
-                && error != rustix::io::Errno::NOENT
-            {
-                state.entries.put(*key, old);
-                let _ = unlink_name(&self.dir, &temp);
-                return Err(rerr(error));
-            }
-            state.bytes = state.bytes.saturating_sub(old.size);
-        }
-        while state.bytes.saturating_add(new_size) > state.max_bytes
+        // Keep the old file intact until the replacement is ready to rename.
+        let old = state.entries.pop(key);
+        let retained = old.as_ref().map_or(0, |entry| entry.size);
+        while state
+            .bytes
+            .saturating_sub(retained)
+            .saturating_add(new_size)
+            > state.max_bytes
             || state.entries.len() >= state.max_entries
         {
             let Some((candidate, entry)) = state.entries.pop_lru() else {
@@ -625,54 +616,58 @@ impl DiskCache {
                 }
                 Err(_) => {
                     state.entries.put(candidate, entry);
+                    if let Some(old) = old {
+                        state.entries.put(*key, old);
+                    }
                     let _ = unlink_name(&self.dir, &temp);
                     return Err(io::Error::other("could not evict cache entry"));
                 }
             }
         }
         if let Err(error) = renameat(&self.dir, &temp, &self.dir, name_for(key)) {
+            if let Some(old) = old {
+                state.entries.put(*key, old);
+            }
             let _ = unlink_name(&self.dir, &temp);
             return Err(rerr(error));
         }
-        state.entries.put(*key, Entry { size: new_size });
-        state.bytes = state.bytes.saturating_add(new_size);
+        state.entries.put(*key, Arc::new(Entry { size: new_size }));
+        state.bytes = state
+            .bytes
+            .saturating_sub(retained)
+            .saturating_add(new_size);
         drop(guard);
         requalify_dir(&self.dir)
     }
 
     pub(crate) fn evict(&self, key: &Key) {
-        let removed = {
-            let Ok(mut state) = self.state.lock() else {
-                return;
-            };
-            if let Some(entry) = state.entries.pop(key) {
-                state.bytes = state.bytes.saturating_sub(entry.size);
-                true
-            } else {
-                false
-            }
+        let Ok(mut state) = self.state.lock() else {
+            return;
         };
-        if removed {
+        if let Some(entry) = state.entries.pop(key) {
+            state.bytes = state.bytes.saturating_sub(entry.size);
+            // Serialize same-name unlink and rename, but keep fsync outside.
             let _ = unlink_name(&self.dir, &name_for(key));
+            drop(state);
             let _ = requalify_dir(&self.dir);
         }
     }
 
     pub(crate) fn lookup(&self, key: &Key) -> Option<Stored> {
-        let entry = {
-            let mut guard = self.state.lock().ok()?;
-            *guard.entries.get(key)?
-        };
+        let entry = self.state.lock().ok()?.entries.get(key)?.clone();
         let result = read_file(&self.dir, key, entry.size);
-        let mut guard = self.state.lock().ok()?;
-        let state = &mut *guard;
+        self.finish_lookup(key, &entry, result)
+    }
+
+    fn finish_lookup(&self, key: &Key, entry: &Arc<Entry>, result: FileResult) -> Option<Stored> {
+        let mut state = self.state.lock().ok()?;
+        // A slow read may describe an unlinked inode, even if its size and
+        // name match the replacement. Its result cannot mutate the new entry.
+        if !Arc::ptr_eq(state.entries.peek(key)?, entry) {
+            return None;
+        }
         match result {
-            FileResult::Hit(stored, fresh) => {
-                if state.entries.peek(key).is_some() {
-                    state.entries.put(*key, fresh);
-                }
-                Some(stored)
-            }
+            FileResult::Hit(stored) => Some(stored),
             FileResult::Expired | FileResult::Invalid => {
                 if let Some(cur) = state.entries.pop(key) {
                     state.bytes = state.bytes.saturating_sub(cur.size);
@@ -694,7 +689,7 @@ impl DiskCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, atomic::AtomicU64};
+    use std::sync::atomic::AtomicU64;
 
     static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -801,6 +796,48 @@ mod tests {
             .map(|meta| meta.len())
             .sum();
         assert!(total <= 1000);
+    }
+
+    #[test]
+    fn stale_read_results_cannot_remove_or_return_a_replaced_object() {
+        let tmp = Temp::new("replaced");
+        let cache = DiskCache::open(&tmp.0, 64 * 1024, 2).unwrap();
+        let key = [21; 32];
+        cache.store(&key, &response(), b"old!", 0, 90).unwrap();
+        let old = cache
+            .state
+            .lock()
+            .unwrap()
+            .entries
+            .peek(&key)
+            .unwrap()
+            .clone();
+        let late_hit = read_file(&cache.dir, &key, old.size);
+        cache.store(&key, &response(), b"new!", 0, 90).unwrap();
+        assert!(cache.finish_lookup(&key, &old, late_hit).is_none());
+        assert_eq!(cache.lookup(&key).unwrap().body, b"new!"[..]);
+        cache.evict(&key);
+        assert!(
+            cache
+                .finish_lookup(&key, &old, FileResult::Missing)
+                .is_none()
+        );
+        let mut header = response();
+        header.insert_header("Content-Length", "9").unwrap();
+        cache.store(&key, &header, b"different", 0, 90).unwrap();
+        for stale in [
+            FileResult::Invalid,
+            FileResult::Expired,
+            FileResult::Missing,
+        ] {
+            assert!(cache.finish_lookup(&key, &old, stale).is_none());
+            assert_eq!(cache.lookup(&key).unwrap().body, b"different"[..]);
+        }
+        let size = fs::metadata(tmp.0.join(name_for(&key))).unwrap().len();
+        assert_eq!(cache.state.lock().unwrap().bytes, size);
+        drop(cache);
+        let reopened = DiskCache::open(&tmp.0, 64 * 1024, 2).unwrap();
+        assert_eq!(reopened.lookup(&key).unwrap().body, b"different"[..]);
     }
 
     #[test]
