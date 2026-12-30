@@ -7,18 +7,11 @@ use bytes::Bytes;
 use flate2::read::ZlibDecoder;
 use pingora::http::{RequestHeader, ResponseHeader};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeMap,
-    fs,
-    io::Read,
-    net::SocketAddr,
-    sync::Mutex,
-    time::Duration,
-};
-use tokio::sync::Semaphore;
+use std::{collections::BTreeMap, fs, io::Read, net::SocketAddr, sync::OnceLock, time::Duration};
+use tokio::sync::{Semaphore, SemaphorePermit};
 use zentinel_modsec::{ModSecurity, Transaction};
 
-static ENGINES: Mutex<[Option<&'static ModSecurity>; 4]> = Mutex::new([None; 4]);
+static ENGINES: [OnceLock<ModSecurity>; 4] = [const { OnceLock::new() }; 4];
 static SLOTS: Semaphore = Semaphore::const_new(32);
 pub const MAX_RESPONSE: usize = 512 * 1024;
 
@@ -69,6 +62,8 @@ pub struct Profile {
 }
 pub struct Exchange {
     tx: Transaction,
+    // Admission reserves both inspection phases before contacting the origin.
+    permit: SemaphorePermit<'static>,
     pub profile: Profile,
     pub body: Bytes,
 }
@@ -113,25 +108,11 @@ impl Profile {
             .iter()
             .position(|x| *x == name)
             .ok_or_else(|| anyhow::anyhow!("unknown CRS profile"))?;
-        let engine = {
-            let guard = ENGINES
-                .lock()
-                .map_err(|_| anyhow::anyhow!("CRS engine lock poisoned"))?;
-            guard[i]
-        };
-        let engine = match engine {
-            Some(e) => e,
+        let engine = match ENGINES[i].get() {
+            Some(engine) => engine,
             None => {
-                let compiled: &'static ModSecurity = Box::leak(Box::new(compile(i + 1)?));
-                let mut guard = ENGINES
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("CRS engine lock poisoned"))?;
-                if let Some(existing) = guard[i] {
-                    existing
-                } else {
-                    guard[i] = Some(compiled);
-                    compiled
-                }
+                let compiled = compile(i + 1)?;
+                ENGINES[i].get_or_init(|| compiled)
             }
         };
         Ok(Self {
@@ -179,7 +160,6 @@ impl Profile {
         let req = req.clone();
         let host = host.to_string();
         run(move || {
-            let _permit = permit;
             let mut tx = self.engine.new_transaction();
             tx.set_client_addr(&peer.ip().to_canonical().to_string(), peer.port());
             tx.set_server_addr(&local.ip().to_string(), local.port());
@@ -224,6 +204,7 @@ impl Profile {
                 return Ok(Err(code));
             }
             Ok(Ok(Exchange {
+                permit,
                 tx,
                 profile: self,
                 body,
@@ -253,10 +234,9 @@ impl Exchange {
         {
             return Err(415u16.into());
         }
-        let permit = SLOTS.try_acquire().map_err(|_| 503u16)?;
         let h = head.clone();
         run(move || {
-            let _permit = permit;
+            let _permit = self.permit;
             let tx = &mut self.tx;
             tx.set_response_status(h.status.as_u16(), "HTTP/1.1");
             for (k, v) in &h.headers {
@@ -306,9 +286,18 @@ mod tests {
                 .unwrap();
             let mut header = ResponseHeader::build(200, None).unwrap();
             header.insert_header("Content-Type", "text/html").unwrap();
+            // Other requests consume the entire remaining budget while this
+            // origin responds. The admitted response must still be inspected.
+            let busy = SLOTS.try_acquire_many(31).unwrap();
+            assert!(matches!(
+                p.request(&req, &Body::Empty, a, a, "example.org").await,
+                Err(Failure { code: 503, .. })
+            ));
             ok.response(&header, Bytes::from_static(b"Welcome"))
                 .await
                 .unwrap();
+            drop(busy);
+            assert_eq!(SLOTS.available_permits(), 32);
             let bad = p
                 .request(&req, &Body::Empty, a, a, "example.org")
                 .await
