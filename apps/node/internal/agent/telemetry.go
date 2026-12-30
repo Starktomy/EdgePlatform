@@ -6,11 +6,13 @@ import (
 
 	"edge.local/platform/apps/node/internal/sysinfo"
 	pb "edge.local/platform/contracts/gen/control/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
 	telemetryCapability = "telemetry_v1"
 	telemetryInterval   = 30 * time.Second
+	cacheProbeInterval  = 5 * time.Second
 )
 
 // reportTelemetry is intentionally isolated from the control stream reader.
@@ -21,34 +23,64 @@ func (s *store) reportTelemetry(ctx context.Context, client pb.MachineControlCli
 	collector := sysinfo.NewCollector("edge-node/0.1")
 	timer := time.NewTimer(0)
 	defer timer.Stop()
+	var nextFull time.Time
+	var previous *pb.CDNCacheStats
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
 		}
-		snapshot := collector.Sample(time.Now())
+		now := time.Now()
+		var health []*pb.Health
+		var inventory *pb.Inventory
+		var resources *pb.ResourceUsage
+		var cache *pb.CDNCacheStats
+		if !now.Before(nextFull) {
+			nextFull = now.Add(telemetryInterval)
+			snapshot := collector.Sample(now)
+			inventory, resources = inventoryMessage(snapshot.Inventory), resourceMessage(snapshot.Resources)
+			health = s.workerHealth(ctx)
+			for _, h := range health {
+				if h.Module == pb.Module_CDN {
+					cache = h.CdnCache
+				}
+			}
+		} else {
+			// A short CDN probe never initiates routing observations or a
+			// full system scan. Idle caches need only the regular heartbeat.
+			h := s.probeWorkerHealth(ctx, pb.Module_CDN, s.cdnDir)
+			cache = h.GetCdnCache()
+			if cache == nil || proto.Equal(cache, previous) {
+				timer.Reset(min(cacheProbeInterval, time.Until(nextFull)))
+				continue
+			}
+			health = []*pb.Health{h}
+		}
 		message := &pb.Telemetry{
-			Session:         session,
-			BootId:          boot,
-			Sequence:        s.telemetrySequence.Add(1),
+			Session: session, BootId: boot, Sequence: s.telemetrySequence.Add(1),
 			SampledAtUnixMs: time.Now().UnixMilli(),
-			Inventory:       inventoryMessage(snapshot.Inventory),
-			Resources:       resourceMessage(snapshot.Resources),
-			Health:          s.workerHealth(ctx),
+			Inventory:       inventory, Resources: resources, Health: health,
 		}
 		callCtx, cancel := context.WithTimeout(ctx, rpcTimeout)
 		stream, err := client.ReportTelemetry(callCtx)
-		if err == nil && stream.Send(message) == nil {
-			_, err = stream.CloseAndRecv()
+		if err == nil {
+			if err = stream.Send(message); err == nil {
+				_, err = stream.CloseAndRecv()
+			}
 		}
 		cancel()
 		if ctx.Err() != nil {
 			return
 		}
-		// The next regular sample retries after a server upgrade or reconnect.
-		_ = err
-		timer.Reset(telemetryInterval)
+		if err == nil {
+			previous = cache
+		}
+		delay := time.Until(nextFull)
+		if s.cdnDir != "" && previous != nil {
+			delay = min(cacheProbeInterval, delay)
+		}
+		timer.Reset(delay)
 	}
 }
 

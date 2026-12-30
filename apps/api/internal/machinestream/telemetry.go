@@ -47,6 +47,12 @@ func (s *Service) saveCapabilities(ctx context.Context, c *session, reported []s
 	})
 }
 
+// A cache update may replace the CDN row only. Older health-only
+// messages without counters are still acknowledged without writing data.
+func cacheUpdate(msg *pb.Telemetry) bool {
+	return msg.Inventory == nil && msg.Resources == nil && len(msg.Health) == 1 && msg.Health[0].GetCdnCache() != nil
+}
+
 // ReportTelemetry binds a sample to the authenticated machine and its current
 // control lease. Inventory is retained once per machine; time series are bounded
 // and deduplicated by sequence or identical sample time.
@@ -57,7 +63,7 @@ func (s *Service) ReportTelemetry(ctx context.Context, machine, cert []byte, msg
 	if err := validateTelemetry(msg); err != nil {
 		return 0, errInvalidTelemetry
 	}
-	if msg.Inventory == nil && msg.Resources == nil {
+	if msg.Inventory == nil && msg.Resources == nil && !cacheUpdate(msg) {
 		// Existing health-only clients remain readable without creating an
 		// inventory row from missing data.
 		return msg.Sequence, nil
@@ -123,6 +129,20 @@ func persistTelemetry(ctx context.Context, tx *sql.Tx, machine []byte, msg *pb.T
 	if len(oldBoot) == len(msg.BootId) && string(oldBoot) == string(msg.BootId) && !sampled.After(oldSampled) {
 		return 0, errInvalidTelemetry
 	}
+	if cacheUpdate(msg) {
+		// The first sample for this boot must establish the inventory.
+		// Keep its timestamp and all other worker observations unchanged.
+		if string(oldBoot) != string(msg.BootId) {
+			return 0, errInvalidTelemetry
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE machine_inventory SET sequence=? WHERE machine_id=?", msg.Sequence, machine); err != nil {
+			return 0, err
+		}
+		if _, err = tx.ExecContext(ctx, "DELETE FROM machine_worker_health WHERE machine_id=? AND module=3", machine); err != nil {
+			return 0, err
+		}
+		return msg.Sequence, insertWorkerHealth(ctx, tx, machine, msg.Health)
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO machine_inventory
  (machine_id,boot_id,sequence,agent_version,hostname,os,arch,logical_cpus,cpu_model,
   memory_total_bytes,disk_total_bytes,sampled_at,received_at)
@@ -160,7 +180,10 @@ func persistTelemetry(ctx context.Context, tx *sql.Tx, machine []byte, msg *pb.T
 	if err != nil {
 		return 0, err
 	}
-	if err := persistWorkerHealth(ctx, tx, machine, msg.Health); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM machine_worker_health WHERE machine_id=?", machine); err != nil {
+		return 0, err
+	}
+	if err := insertWorkerHealth(ctx, tx, machine, msg.Health); err != nil {
 		return 0, err
 	}
 	return msg.Sequence, nil
@@ -187,11 +210,16 @@ func validateTelemetry(msg *pb.Telemetry) error {
 			return err
 		}
 	}
-	if msg.Inventory == nil && msg.Resources == nil {
+	if msg.Inventory == nil && msg.Resources == nil && !cacheUpdate(msg) {
 		return nil
 	}
-	if msg.Inventory == nil || msg.Resources == nil || msg.Session == nil ||
-		len(msg.Session.SessionId) != 16 || msg.Session.Epoch == 0 || len(msg.Session.ProtoReflect().GetUnknown()) != 0 {
+	if msg.Session == nil || len(msg.Session.SessionId) != 16 || msg.Session.Epoch == 0 || len(msg.Session.ProtoReflect().GetUnknown()) != 0 {
+		return errInvalidTelemetry
+	}
+	if cacheUpdate(msg) {
+		return nil
+	}
+	if msg.Inventory == nil || msg.Resources == nil {
 		return errInvalidTelemetry
 	}
 	inv, res := msg.Inventory, msg.Resources
@@ -333,10 +361,7 @@ func validateHealth(h *pb.Health, now time.Time, seen map[pb.Module]bool) error 
 	return nil
 }
 
-func persistWorkerHealth(ctx context.Context, tx *sql.Tx, machine []byte, health []*pb.Health) error {
-	if _, err := tx.ExecContext(ctx, "DELETE FROM machine_worker_health WHERE machine_id=?", machine); err != nil {
-		return err
-	}
+func insertWorkerHealth(ctx context.Context, tx *sql.Tx, machine []byte, health []*pb.Health) error {
 	for _, h := range health {
 		if h == nil || h.Module == pb.Module_MODULE_UNSPECIFIED {
 			continue

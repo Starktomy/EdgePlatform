@@ -270,3 +270,42 @@ func TestTelemetryAndHelloFollowControlLease(t *testing.T) {
 	f.count(2, "SELECT COUNT(*) FROM machine_worker_health")
 	f.count(1, "SELECT COUNT(*) FROM capacity_samples")
 }
+
+func TestCacheUpdateRequiresSessionAndInventoryAndPreservesOtherWorkers(t *testing.T) {
+	f := newFixture(t)
+	s := New(f.db, random(16), []string{"test"}, 2*time.Second, 30*time.Second)
+	active, err := s.acquire(f.ctx, f.machine, f.cert)
+	must(t, err)
+	boot := random(16)
+	first := telemetrySample(active.wire, boot, 1)
+	msg := telemetrySample(active.wire, boot, 2)
+	msg.Inventory, msg.Resources = nil, nil
+	msg.SampledAtUnixMs += 1000
+	msg.Health = msg.Health[:1]
+	msg.Health[0].CdnCache = &pb.CDNCacheStats{DiskHits: 8}
+	report := func(m *pb.Telemetry) error {
+		_, err := s.ReportTelemetry(f.ctx, f.machine, f.cert, m)
+		return err
+	}
+	if report(msg) == nil {
+		t.Fatal("cache-only sample established the machine inventory")
+	}
+	must(t, report(first))
+	msg.Session = nil
+	if report(msg) == nil {
+		t.Fatal("cache-only sample accepted without a session")
+	}
+	msg.Session = active.wire
+	must(t, report(msg))
+	msg.Health[0].CdnCache.DiskHits = 1
+	must(t, report(msg))
+	f.count(1, "SELECT COUNT(*) FROM capacity_samples")
+	f.count(1, "SELECT COUNT(*) FROM machine_inventory WHERE sequence=2")
+	f.count(2, "SELECT COUNT(*) FROM machine_worker_health")
+	f.count(1, "SELECT COUNT(*) FROM machine_worker_health WHERE module=3 AND JSON_VALUE(cdn_cache,'$.disk_hits')=8")
+	msg.Sequence++
+	msg.BootId = random(16)
+	if report(msg) == nil {
+		t.Fatal("cache sample with stale boot accepted")
+	}
+}
