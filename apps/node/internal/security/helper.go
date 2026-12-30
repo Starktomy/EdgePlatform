@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	sec "edge.local/platform/contracts/security"
@@ -26,6 +28,27 @@ type Input struct {
 	Ack      []string      `json:"ack,omitempty"`
 }
 
+// Worker units share the edge-node Unix group. Authorize the socket peer
+// with kernel credentials and its systemd cgroup, including when a worker
+// started before the optional socket was installed.
+func controllerGroup(raw string) bool {
+	for line := range strings.SplitSeq(raw, "\n") {
+		fields := strings.SplitN(line, ":", 3)
+		if len(fields) == 3 && (fields[0] == "0" && fields[1] == "" || fields[1] == "name=systemd") && fields[2] == "/system.slice/edge-node.service" {
+			return true
+		}
+	}
+	return false
+}
+
+func controllerPeer(fd int) bool {
+	cred, err := unix.GetsockoptUcred(fd, unix.SOL_SOCKET, unix.SO_PEERCRED)
+	if err != nil || cred.Pid <= 0 || cred.Uid == 0 {
+		return false
+	}
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(int(cred.Pid)) + "/cgroup")
+	return err == nil && controllerGroup(string(data))
+}
 func trusted(path string) bool {
 	var st unix.Stat_t
 	return unix.Lstat(path, &st) == nil && st.Uid == 0 && st.Mode&unix.S_IFMT == unix.S_IFREG && st.Mode&0022 == 0
@@ -130,11 +153,15 @@ func (s *State) reconcile(ctx context.Context, c Config, in Input, now time.Time
 // Run is reached only via the root-owned systemd unit or a local root action.
 // The control process cannot select a path, executable, device or command.
 func Run(ctx context.Context, action string) error {
-	if os.Geteuid() != 0 {
+	if os.Geteuid() != 0 || action == "apply" && !controllerPeer(int(os.Stdin.Fd())) {
 		return sec.ErrInvalid
 	}
 	if err := os.MkdirAll(workDir, 0700); err != nil {
 		return err
+	}
+	var st unix.Stat_t
+	if unix.Lstat(workDir, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != 0 || st.Mode&0077 != 0 {
+		return sec.ErrInvalid
 	}
 	lock, err := os.Open(workDir)
 	if err != nil {

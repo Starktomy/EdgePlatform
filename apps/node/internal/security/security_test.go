@@ -190,3 +190,14 @@ assert (result == 0) == (sys.argv[2] == "true"), result`
 		t.Fatal("foreign table disturbed")
 	}
 }
+
+func TestControllerPeerScope(t *testing.T) {
+	if !controllerGroup("0::/system.slice/edge-node.service\n") || !controllerGroup("4:name=systemd:/system.slice/edge-node.service\n") {
+		t.Fatal("controller not recognized")
+	}
+	for _, v := range []string{"0::/user.slice/edge-node.service", "0::/system.slice/edge-node.service/x", "0::/system.slice/edge-proxy.service", "2:cpu:/system.slice/edge-node.service", ""} {
+		if controllerGroup(v) {
+			t.Fatal("unexpected peer", v)
+		}
+	}
+}
