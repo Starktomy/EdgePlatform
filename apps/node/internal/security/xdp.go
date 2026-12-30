@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
+	"slices"
 	"time"
 
 	sec "edge.local/platform/contracts/security"
@@ -13,8 +15,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The helper has exactly one private BPF link. The link keeps the program
-// and its maps alive while both the helper and EdgeNode are stopped.
+// Pin the link, program and maps in a private bpffs directory. Reopening
+// objects by global ID requires CAP_SYS_ADMIN on some supported kernels.
 const pinPath = "/sys/fs/bpf/edge_node_guard_v1"
 const objectPath = "/opt/edge-node/current/edge_filter.bpf.o"
 
@@ -35,36 +37,83 @@ type xdpPolicy struct {
 }
 type xdpCounts struct{ Observed, Dropped uint64 }
 
-func openXDP(index int, pin, object string) (map[string]*ebpf.Map, error) {
-	l, err := link.LoadPinnedLink(pin, nil)
+var guardMaps = [...]string{"edge_listeners", "edge_denies", "edge_counts"}
+
+func privatePins(dir string) error {
+	var st unix.Stat_t
+	if err := unix.Lstat(dir, &st); err != nil {
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != 0 || st.Mode&0077 != 0 {
+		return sec.ErrInvalid
+	}
+	return nil
+}
+
+func installXDP(index int, dir, object string) error {
+	if !trusted(object) {
+		return sec.ErrInvalid
+	}
+	spec, err := ebpf.LoadCollectionSpec(object)
+	if err != nil {
+		return err
+	}
+	col, err := ebpf.NewCollection(spec)
+	if err != nil {
+		return err
+	}
+	defer col.Close()
+	prog := col.Programs["edge_filter"]
+	if prog == nil {
+		return sec.ErrInvalid
+	}
+	// BPF_LINK_CREATE fails if another program owns the interface. Never
+	// detach an existing netlink or BPF attachment to make room.
+	l, err := link.AttachXDP(link.XDPOptions{Program: prog, Interface: index, Flags: link.XDPGenericMode})
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	if err := prog.Pin(filepath.Join(dir, "edge_filter")); err != nil {
+		return err
+	}
+	for _, name := range guardMaps {
+		m := col.Maps[name]
+		if m == nil {
+			return sec.ErrInvalid
+		}
+		if err := m.Pin(filepath.Join(dir, name)); err != nil {
+			return err
+		}
+	}
+	// Publish the link last. An interrupted install leaves no live attachment.
+	return l.Pin(filepath.Join(dir, "link"))
+}
+
+func openXDP(index int, dir, object string) (map[string]*ebpf.Map, error) {
+	var fs unix.Statfs_t
+	if unix.Statfs(filepath.Dir(dir), &fs) != nil || fs.Type != unix.BPF_FS_MAGIC {
+		return nil, sec.ErrInvalid
+	}
+	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	if err := privatePins(dir); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "link")
+	l, err := link.LoadPinnedLink(path, nil)
 	if errors.Is(err, os.ErrNotExist) {
-		if !trusted(object) {
-			return nil, sec.ErrInvalid
-		}
-		spec, err := ebpf.LoadCollectionSpec(object)
-		if err != nil {
+		// Recover only our own incomplete installation under the helper lock.
+		if err = removeObjects(dir); err != nil {
 			return nil, err
 		}
-		col, err := ebpf.NewCollection(spec)
-		if err != nil {
-			return nil, err
+		if err = installXDP(index, dir, object); err != nil {
+			return nil, errors.Join(err, removeObjects(dir), os.Remove(dir))
 		}
-		defer col.Close()
-		prog := col.Programs["edge_filter"]
-		if prog == nil {
-			return nil, sec.ErrInvalid
-		}
-		// BPF_LINK_CREATE fails if another program owns the interface. Never
-		// detach an existing netlink or BPF attachment to make room.
-		l, err = link.AttachXDP(link.XDPOptions{Program: prog, Interface: index, Flags: link.XDPGenericMode})
-		if err != nil {
-			return nil, err
-		}
-		if err = l.Pin(pin); err != nil {
-			l.Close()
-			return nil, err
-		}
-	} else if err != nil {
+		l, err = link.LoadPinnedLink(path, nil)
+	}
+	if err != nil {
 		return nil, err
 	}
 	defer l.Close()
@@ -72,7 +121,7 @@ func openXDP(index int, pin, object string) (map[string]*ebpf.Map, error) {
 	if err != nil || info.XDP() == nil || int(info.XDP().Ifindex) != index {
 		return nil, sec.ErrInvalid
 	}
-	prog, err := ebpf.NewProgramFromID(info.Program)
+	prog, err := ebpf.LoadPinnedProgram(filepath.Join(dir, "edge_filter"), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -81,27 +130,28 @@ func openXDP(index int, pin, object string) (map[string]*ebpf.Map, error) {
 	if err != nil || pi.Name != "edge_filter" {
 		return nil, sec.ErrInvalid
 	}
+	id, ok := pi.ID()
+	if !ok || id != info.Program {
+		return nil, sec.ErrInvalid
+	}
 	ids, ok := pi.MapIDs()
 	if !ok {
 		return nil, sec.ErrInvalid
 	}
 	maps := map[string]*ebpf.Map{}
-	for _, id := range ids {
-		m, err := ebpf.NewMapFromID(id)
+	for _, name := range guardMaps {
+		m, err := ebpf.LoadPinnedMap(filepath.Join(dir, name), nil)
 		if err != nil {
 			closeMaps(maps)
 			return nil, err
 		}
+		maps[name] = m
 		meta, err := m.Info()
-		if err != nil {
-			m.Close()
+		if err != nil || meta.Name != name {
 			closeMaps(maps)
-			return nil, err
+			return nil, sec.ErrInvalid
 		}
-		maps[meta.Name] = m
-	}
-	for _, name := range []string{"edge_listeners", "edge_denies", "edge_counts"} {
-		if maps[name] == nil {
+		if id, ok := meta.ID(); !ok || !slices.Contains(ids, id) {
 			closeMaps(maps)
 			return nil, sec.ErrInvalid
 		}
@@ -114,16 +164,49 @@ func closeMaps(maps map[string]*ebpf.Map) {
 		m.Close()
 	}
 }
-func detach(pin string) error {
-	l, err := link.LoadPinnedLink(pin, nil)
+
+func removeObjects(dir string) error {
+	var result error
+	for _, name := range append(guardMaps[:], "edge_filter") {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			result = errors.Join(result, err)
+		}
+	}
+	return result
+}
+
+func detach(dir string) error {
+	err := privatePins(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if err != nil {
+	var fs unix.Statfs_t
+	if unix.Statfs(filepath.Dir(dir), &fs) != nil || fs.Type != unix.BPF_FS_MAGIC {
+		return sec.ErrInvalid
+	}
+	// Earlier versions stored only a link at the reserved path. Permit an
+	// explicit reset to remove it, but never adopt it as a new installation.
+	legacy := err != nil && trusted(dir)
+	if err != nil && !legacy {
 		return err
 	}
-	defer l.Close()
-	return l.Unpin()
+	path := filepath.Join(dir, "link")
+	if legacy {
+		path = dir
+	}
+	l, err := link.LoadPinnedLink(path, nil)
+	if err == nil {
+		defer l.Close()
+		if info, err := l.Info(); err != nil || info.XDP() == nil {
+			return sec.ErrInvalid
+		}
+		if err = l.Unpin(); err != nil || legacy {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) || legacy {
+		return err
+	}
+	return errors.Join(removeObjects(dir), os.Remove(dir))
 }
 
 func xdpEntries(c Config, plan sec.Plan, index int, now int64, boot uint64) (map[xdpListener]xdpPolicy, map[xdpSource]xdpDeny) {
