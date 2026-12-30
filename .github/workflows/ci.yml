@@ -77,6 +77,20 @@ jobs:
           sudo apt-get install -y --no-install-recommends mariadb-server mariadb-client
           bash tests/mariadb_ci.sh
 
+  xdp:
+    name: XDP packet and generation checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run synthetic IPv4 and IPv6 packets in the kernel
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libbpf-dev
+          sudo make XDP_CLANG=/usr/bin/clang xdp-check
+
   packages:
     name: Linux ${{ matrix.arch }} packages
     runs-on: ${{ matrix.runner }}
