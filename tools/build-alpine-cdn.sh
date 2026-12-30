@@ -10,11 +10,13 @@ esac
 
 # Use Alpine's patched OpenSSL libraries, including on future host updates.
 export RUSTFLAGS="-C target-feature=-crt-static"
+export OPENSSL_NO_VENDOR=1
 export CARGO_TARGET_DIR=/tmp/cdn-build
 cargo build --release --locked --manifest-path apps/cdn/Cargo.toml --target "$target"
 binary="$CARGO_TARGET_DIR/$target/release/edge-cdn"
 readelf -l "$binary" | grep 'interpreter: /lib/ld-musl-'
 ldd "$binary"
+readelf -d "$binary" | grep -F '[libssl.so.3]'
 if "$binary" > /tmp/cdn-usage 2>&1; then exit 1; fi
 grep -F 'missing --listen' /tmp/cdn-usage
 install -Dm755 "$binary" dist/edge-cdn-musl
