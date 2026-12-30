@@ -124,7 +124,7 @@ def unique_fields(items):
 def prepare_api(args, release, work, stage, config, prefix, owner):
     src = args.input
     cfg = json.loads(read(src / 'server.json'), object_pairs_hook=unique_fields)
-    db, smtp, control = cfg['database'], cfg['smtp'], cfg['control']
+    db, smtp, control = cfg['database'], cfg.get('smtp', {}), cfg['control']
     endpoints = control['endpoints']
     join = args.mode == 'join'
     require(isinstance(endpoints, list) and 1 <= len(endpoints) <= 32 and
@@ -185,7 +185,7 @@ def prepare_api(args, release, work, stage, config, prefix, owner):
     # staged files as its own UID before the final directory is installed.
     def render(directory, static):
         result = json.loads(json.dumps(cfg))
-        for section in [result, *(result[name] for name in ('portal', 'console', 'control', 'database', 'smtp'))]:
+        for section in [result, *(result[name] for name in ('portal', 'console', 'control', 'database')), result.get('smtp', {})]:
             for key, value in section.items():
                 if key.endswith('_file'):
                     rel = Path(value).relative_to('/etc/edge-api')

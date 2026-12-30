@@ -49,7 +49,7 @@ install -d -m 0700 "$INPUT"
 install -m 0600 package/edge-api.single.json "$INPUT/server.json"
 ~~~
 
-编辑 `server.json` 中的域名、端口、数据库和 SMTP 参数，保留包内文件路径。示例直接访问 `https://portal.example.net:8443` 和 `https://console.example.net:9443`。通过反向代理提供标准 443 时，两个 `origin` 用不带端口的实际 HTTPS 域名，`listen` 仍用内部地址和端口，`trusted_proxy_ips` 只填真实入口地址。若希望后端站点使用 HTTP，设置对应站点的 `tls` 为 `false`，删除该站点的证书字段，并至少配置一个可信入口地址。入口必须覆盖 `X-Forwarded-For` 并发送单个 `X-Forwarded-Proto: https`。员工站应限制来源。
+编辑 `server.json` 中的域名、端口和数据库参数，保留包内文件路径。示例直接访问 `https://portal.example.net:8443` 和 `https://console.example.net:9443`。通过反向代理提供标准 443 时，两个 `origin` 用不带端口的实际 HTTPS 域名，`listen` 仍用内部地址和端口，`trusted_proxy_ips` 只填真实入口地址。若希望后端站点使用 HTTP，设置对应站点的 `tls` 为 `false`，删除该站点的证书字段，并至少配置一个可信入口地址。入口必须覆盖 `X-Forwarded-For` 并发送单个 `X-Forwarded-Proto: https`。员工站应限制来源。
 
 将以下文件放在输入目录，全部由 root 持有，使用 `0600` 或 `0400`。目录不允许其他账号读取。脚本不接受命令行密码。
 
@@ -57,7 +57,6 @@ install -m 0600 package/edge-api.single.json "$INPUT/server.json"
 | --- | --- |
 | `portal.pem`、`portal.key` | 客户站证书链和匹配的私钥 |
 | `console.pem`、`console.key` | 员工站证书链和匹配的私钥 |
-| `smtp-password` | SMTP 密码。中继无需认证时同时移除配置中的 `username` 和 `password_file` |
 | `admin-password` | 仅在指定 `--admin-email` 时需要。员工初始密码至少 12 个字符，最多 72 个 UTF-8 字节 |
 | `db-password` | 本机 socket 模式会生成该文件，输入目录中先不要创建。远程数据库使用实际运行账号密码 |
 
@@ -65,11 +64,11 @@ install -m 0600 package/edge-api.single.json "$INPUT/server.json"
 package/setup-systemd.py single "$ARCHIVE" "$VERSION" "$INPUT" --admin-email network-admin@example.net
 ~~~
 
-可省略 `--admin-email`，稍后按[员工创建说明](#配置并启动副本)操作。指定时创建 `superadmin`，可管理网络审批并直接发布网络计划。请另建具备 `machine` 等职责的员工。核对登录 MFA 邮件和设备连接。单机模式没有副本接管能力。
+可省略 `--admin-email`，稍后按[员工创建说明](#配置并启动副本)操作。指定时创建 `superadmin`，可管理网络审批并直接发布网络计划。首次登录前请先[配置邮件](#首次配置邮件)。另建具备 `machine` 等职责的员工，核对登录 MFA 邮件和设备连接。单机模式没有副本接管能力。
 
 ### 多副本
 
-每台使用相同域名、完整的 `control.endpoints` 列表（2 到 32 个不同的控制域名）、共享 TLS 数据库和集群密钥。每台主机设置自己的监听 IP。用 `edge-api.example.json` 作为 `server.json`，准备上表的网站、邮件和数据库文件。使用私有数据库 CA 时增加 `db-ca.pem`。使用系统信任库时删除配置中的 `ca_file`。预先按[数据库权限要求](#初始化-mariadb)创建远端空库和两个账号。首台另需 `migrator-password`，默认迁移用户名为 `edge_migrator`，可用 `--migrator` 指定。
+每台使用相同域名、完整的 `control.endpoints` 列表（2 到 32 个不同的控制域名）、共享 TLS 数据库和集群密钥。每台主机设置自己的监听 IP。用 `edge-api.example.json` 作为 `server.json`，准备上表的网站和数据库文件。使用私有数据库 CA 时增加 `db-ca.pem`。使用系统信任库时删除配置中的 `ca_file`。预先按[数据库权限要求](#初始化-mariadb)创建远端空库和两个账号。首台另需 `migrator-password`，默认迁移用户名为 `edge_migrator`，可用 `--migrator` 指定。
 
 ~~~bash
 # A 主机
@@ -143,19 +142,19 @@ KEYS=/opt/edge-api/current/keys.sh
 | 文件 | 持有方和用途 |
 | --- | --- |
 | `cluster/web.key` | 所有副本使用同一文件。按客户与员工分别派生身份密钥和分页游标密钥 |
-| `cluster/control.key` | 所有副本使用同一文件。用于订阅凭据、代理、路由、托管 DNS 和证书等持久数据 |
+| `cluster/control.key` | 所有副本使用同一文件。用于 SMTP、订阅凭据、代理、路由、托管 DNS 和证书等持久数据 |
 | `cluster/machine-ca.pem`、`cluster/machine-ca.key` | 所有副本持有设备 CA PEM 集合。与 `machine-ca.key` 匹配的证书用于签发和续签机器凭据，其余已登记证书只作为重叠验证材料；向 EdgeNode 只分发公共证书集合 |
 | `control-a/server.pem`、`control-a/server.key` | 只发给 A，安装到 `/etc/edge-api/control/`。B 使用 `control-b` 的证书与私钥 |
 | 门户、控制台和数据库证书 | 单独提供。两站后端证书的 SAN 分别覆盖各自对外域名，入口信任其签发链 |
 
-将两份主密钥和设备 CA 加密备份，限制恢复权限。生成的主密钥为两个独立的 48 字节随机值，以无填充 base64url 保存。自带主密钥解码后至少 32 字节。设备 CA 有效期 3650 天，控制证书有效期 365 天。提前告警，并按下方 staged/commit/retire 流程轮换主密钥与设备 CA。Web 和控制密钥不保留旧兼容：提交后旧会话、游标、派生凭据及旧控制密钥加密的数据不会自动恢复，必须提前备份、重新签发或重建。设备 CA 提交后仍保留旧 CA 作为验证材料，直到显式退役。
+将两份主密钥和设备 CA 加密备份，限制恢复权限。生成的主密钥为两个独立的 48 字节随机值，以无填充 base64url 保存。自带主密钥解码后至少 32 字节。设备 CA 有效期 3650 天，控制证书有效期 365 天。提前告警，并按下方 staged/commit/retire 流程轮换主密钥与设备 CA。控制密钥提交时，EdgeAPI 在同一事务中重新加密 SMTP 设置。其他使用旧密钥的会话、游标、派生凭据和加密数据需要提前备份、重新签发或重建。设备 CA 提交后仍保留旧 CA 作为验证材料，直到显式退役。
 
 将 `cluster` 和本副本的材料经受控渠道分发至各自的主机。示例从仅 root 可读的临时目录安装。A、B 各自的源目录中只放本机的 `control` 文件。不要把私钥放进仓库、镜像、发布包、日志或命令行。
 
 ~~~bash
 SRC=/run/edge-bootstrap
 for item in cluster/web.key cluster/control.key cluster/machine-ca.key control/server.key \
-            portal.key console.key db-password smtp-password
+            portal.key console.key db-password
 do
     install -m 0400 -o edge-api -g edge-api "$SRC/$item" "/etc/edge-api/$item"
 done
@@ -206,19 +205,19 @@ edge-api restore --config /etc/edge-restore/server.json \
 1. 将 `database` 改为运行账号。两台主机的 `portal.listen` 和 `console.listen` 各填自己的内网 IP 和端口。`origin` 使用相同的外部 HTTPS 地址，两个网站主机名必须不同，使用小写域名，无路径、尾部斜杠或显式默认端口 `:443`。`static_dir` 指向相应的已构建目录。
 2. `tls` 默认是 `true`，保持私有 HTTPS 监听。设置为 `false` 时，EdgeAPI 仍要求公网 `origin` 为 HTTPS，并且只接受可信入口发送的单个 `X-Forwarded-Proto: https`。`trusted_proxy_ips` 只填写后端实际看到的入口源 IP，每项一个地址，HTTP 回源至少包含入口和本机健康检查所用的回环地址。受信入口必须覆盖整个 `X-Forwarded-For`，只留一个真实客户端 IP。匿名请求限速按单个进程、单个网站计算，统一限速需另在入口配置。
 3. 两台主机的 `control.endpoints` 填相同的有序列表，包含 1 到 32 个不重复的 `host:port`，每个地址均应可由节点访问。本机证书至少匹配其中一个地址。`listen` 使用本机 IP 和端口。确认示例中的 `0.0.0.0:7443` 符合本机网络策略。
-4. `smtp` 使用隐式 TLS 中继和有效发件地址，通常监听 465。需要认证时成对提供 `username`、`password_file`，中继需支持 AUTH PLAIN。免认证中继省略这两个字段。注册和员工 MFA 均需实际收信。启动时只校验配置，邮件可达性需要另测。
+4. 新安装无需在 `server.json` 或环境变量中填写 SMTP 凭据。请在服务启动后[首次配置邮件](#首次配置邮件)。旧部署保留原配置直至完成导入。
 5. 所有副本使用相同的 ACME 目录。`EDGE_ACME_DIRECTORY` 默认指向正式 Let's Encrypt。联调时在启动前通过 systemd 覆盖文件指向测试目录，使用独立 DNS 区域。恢复演练中应隔离外部 DNS、CA 和邮件出口，防止后台任务触达真实客户。
 
-启动前，用服务账号运行 `edge-api check-config --config /etc/edge-api/server.json` 校验密钥、控制证书、网站证书、前端文件和 SMTP 参数。默认只读取本机文件。首次安装可在迁移前加 `--empty` 检查运行账号可见的目标库没有表。加入已启动的集群时加 `--join` 核对迁移、站点绑定和已激活的密钥。命令不写入集群身份、不启动任务、不监听端口。启动后再用 `edge-api ready` 检查两个 HTTPS 站点。
+启动前，用服务账号运行 `edge-api check-config --config /etc/edge-api/server.json` 校验密钥、控制证书、网站证书和前端文件。默认只读取本机文件。首次安装可在迁移前加 `--empty` 检查运行账号可见的目标库没有表。加入已启动的集群时加 `--join` 核对迁移、站点绑定和已激活的密钥。命令不写入集群身份、不启动任务、不监听端口。启动后再用 `edge-api ready` 检查两个 HTTPS 站点。
 
 首次启动的副本会在 `settings_versions` 绑定两个站点的 `origin`，并在 `platform_key_versions` 初始化 `web`、`control`、`machine_ca` 各一个 `active` 版本。其他副本必须观察同一 active 集合，否则拒绝启动。监听地址和叶证书可以不同。运行中的副本持续把本地观察写入 `platform_key_observations`，并自动读取配置路径旁的 `.next` 暂存材料。请在启动第一台之前核对绑定内容。长期运行的 `serve` 从文件加载密钥，开发环境变量不会覆盖这些文件。服务不会自动建表、预置员工和套餐或启用模拟支付。
 
-在一台机器上为每位操作员单独创建员工账号。可选角色为 `machine`、`network`、`superadmin`、`cdn`、`proxy`、`finance`、`catalog`、`customers`、`support`。默认由三名不同员工提交和审批网络计划。通过 `create-staff --role superadmin` 创建的超级管理员可直接发布 BGP 和 WireGuard 计划，并在员工站的「BGP 与 WireGuard → 网络变更审批」切换双人审批。关闭后 `network` 也能直接发布，重新开启会立即约束尚未发布的计划。此特权不授予财务等其他业务角色。下例先将本次员工密码通过受控方式写入 `/run/edge-staff/password`，目录归 `edge-api` 且权限为 `0700`，文件归该账号且权限为 `0400`。密码至少 12 个字符且不超过 72 个 UTF-8 字节。创建后清理该文件。
+在一台机器上为每位操作员单独创建员工账号。可选角色为 `machine`、`network`、`superadmin`、`cdn`、`proxy`、`finance`、`catalog`、`customers`、`support`。默认由三名不同员工提交和审批网络计划。通过 `create-staff --role superadmin` 创建的超级管理员可直接发布 BGP 和 WireGuard 计划，并在员工站的「BGP 与 WireGuard → 网络变更审批」切换双人审批。关闭后 `network` 也能直接发布，重新开启会立即约束尚未发布的计划。此特权不授予财务等其他业务角色。首次安装请先创建 `superadmin`。下例先将本次员工密码通过受控方式写入 `/run/edge-staff/password`，目录归 `edge-api` 且权限为 `0700`，文件归该账号且权限为 `0400`。密码至少 12 个字符且不超过 72 个 UTF-8 字节。创建后清理该文件。
 
 ~~~bash
 runuser -u edge-api -- /opt/edge-api/current/edge-api create-staff \
-    --config /etc/edge-api/server.json --role machine \
-    --email machine-operator@example.net --password-file /run/edge-staff/password
+    --config /etc/edge-api/server.json --role superadmin \
+    --email network-admin@example.net --password-file /run/edge-staff/password
 ~~~
 
 在每台主机依次执行以下命令。第一台可用后再启动第二台。单元以专用账号运行 `edge-api serve --config /etc/edge-api/server.json`，异常退出后等待 5 秒重试。
@@ -230,6 +229,23 @@ systemctl enable --now edge-api.service
 systemctl status edge-api.service
 runuser -u edge-api -- /opt/edge-api/current/edge-api ready --config /etc/edge-api/server.json
 ~~~
+
+### 首次配置邮件
+
+新安装由超级管理员在管理站设置 SMTP。配置前可以检查服务就绪状态，但注册、邮箱找回和员工登录仍需要邮件。请先在任一已启动的控制机上执行以下命令，将邮箱替换为已创建的超级管理员邮箱。
+
+~~~bash
+runuser -u edge-api -- /opt/edge-api/current/edge-api smtp-setup \
+  --config /etc/edge-api/server.json --email network-admin@example.net
+~~~
+
+在受信终端查看输出的管理站地址和 10 分钟有效的授权码。打开管理站的 `/#smtp-setup`，输入超级管理员邮箱、登录密码和授权码，再输入 SMTP 地址（含端口，例如 `smtp.example.net:465`）、发件邮箱和认证信息。中继使用隐式 TLS，认证需支持 AUTH PLAIN。免认证中继将用户名与密码都留空。
+
+点击「发送测试邮件并保存」。只有中继接受发往本人邮箱的测试邮件后才会存储配置。请确认收到邮件，再返回登录页，完成邮箱二次验证。首次配置成功后，所有首次授权码都会失效，后续在「平台设置 → 邮件与通知」修改。修改地址或用户名时需要重新输入密码。正常连接数据库时，其他副本约 5 秒内生效，无需重启。
+
+**旧版本升级**时，先备份数据库和匹配的控制密钥。迁移至 `026` 后，首台启动的 EdgeAPI 会将原有 `smtp` 和 `password_file` 加密导入 MariaDB。已存在的设置不会被部署文件覆盖。核对设置页、测试收信并确认新登录成功后，再移除各副本 `server.json` 的整个 `smtp` 段和原 `smtp-password` 文件。保留与备份时间点匹配的控制密钥。
+
+### 升级与密钥轮换
 
 滚动升级使用包内 `upgrade.sh`。它会把新版本解压到独立目录，验证包内清单，原子切换符号链接，重启服务，并可用 `/readyz` 验证。仅在切换后发生启动失败、就绪超时或服务失活时回退。提供就绪地址时，脚本最多尝试十次，仅接受 HTTP 200。务必让探测域名在升级主机上直接解析到本机副本，避免入口把请求转发给其他健康实例。升级前仍需按下方步骤摘除入口、确认另一副本可用，并核对数据库迁移兼容性。
 
@@ -331,7 +347,7 @@ edge-node run --state /var/lib/edge-node
 
 ## 滚动更新与回退
 
-**当前数据库版本为 025。** 迁移 023 在支付尝试中增加派发时间，024 保存最近一次 CDN 缓存采样，025 为源站增加 HTTP/3 标记，已有 HTTP 和 HTTPS 源站保持原协议。先排空旧 EdgeAPI 副本的续费任务并备份数据库，再执行迁移，最后启动同版本的所有副本。旧版本无法识别新迁移，回退前须恢复兼容的数据库。
+**当前数据库版本为 026。** 迁移 026 新增加密平台设置，升级后按[邮件配置说明](#首次配置邮件)检查导入。迁移 023 在支付尝试中增加派发时间，024 保存最近一次 CDN 缓存采样，025 为源站增加 HTTP/3 标记，已有 HTTP 和 HTTPS 源站保持原协议。先排空旧 EdgeAPI 副本的续费任务并备份数据库，再执行迁移，最后启动同版本的所有副本。旧版本无法识别新迁移，回退前须恢复兼容的数据库。
 
 关闭自动续费后，已经发出的扣款仍可能结算。已有渠道交易号的未决订单会继续查询状态，撤销授权后不会再发起扣款。如果渠道响应丢失且没有交易号，请核对支付尝试、签名回调和渠道账单，再处理未决记录。迁移不会推断历史派发时间。
 
@@ -406,6 +422,7 @@ mariadb --defaults-file=/secure/restore.cnf --binary-mode --database=edge_restor
 | --- | --- |
 | `make api-bundle-smoke` | 从包内解压、校验权限与清单、运行密钥脚本、加载模板、两份独立控制证书、两站和跨副本登录 |
 | `make node-bundle-smoke` | 从包内解压、校验 EdgeNode 清单、权限、SHA256 和低权限 systemd 单元 |
+| `make smtp-settings-smoke` | 无邮件文件启动、首次配置、TLS 认证和拒收、员工 MFA、跨副本刷新、旧版本冲突与重启 |
 | `make key-rotation-smoke` | 两个真实副本执行 web、control 和重叠机器 CA 的 stage、观察校验、commit、热切换与 retire |
 | `make replica-smoke` | 迁移、MFA、分页、幂等、强停副本、整套重启、设备重连和跨副本注销 |
 | `make ingress-smoke` | 使用真实 HAProxy，验证前后端 TLS、Host 过滤、来源重写、轮流强停两个后端和数据库连接恢复。可设 `HAPROXY_BIN` |

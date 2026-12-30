@@ -115,6 +115,8 @@ tar --no-same-owner --strip-components=1 -xzf "$ARCHIVE" -C package
 
 ### 2. 启动 EdgeAPI
 
+**版本提示**　当前主分支的 SMTP 设置页和数据库迁移 `026` 尚未包含在 `v1.0.0` 中。使用 `v1.0.0` 发布包时请按[该版安装说明](https://github.com/Starktomy/EdgePlatform/blob/v1.0.0/deploy/README.md)操作。使用当前源码构建的控制面时，按下文配置。
+
 在控制机启动 MariaDB，确认 root 可通过本机 Unix socket 登录，已安装 `mariadb` 客户端，模板中的库名和服务账号尚未使用。
 
 ```bash
@@ -123,7 +125,7 @@ install -d -m 0700 "$INPUT"
 install -m 0600 package/edge-api.single.json "$INPUT/server.json"
 ```
 
-将以下安装命令中的邮箱换成能接收 MFA 邮件的地址。编辑 `server.json`，替换客户站、员工站、控制域名、数据库 socket 和邮件参数。保留模板内安装路径。将 `portal.pem`、`portal.key`、`console.pem`、`console.key`、`smtp-password` 和 `admin-password` 放入同一目录，由 root 持有，权限 `0600`。两个网站的证书链须受本机信任，员工密码至少 12 个字符且不超过 72 个 UTF-8 字节。本机模式会生成数据库密码。
+将以下安装命令中的邮箱换成能接收 MFA 邮件的地址。编辑 `server.json`，替换客户站、员工站、控制域名和数据库 socket。保留模板内安装路径。将 `portal.pem`、`portal.key`、`console.pem`、`console.key` 和 `admin-password` 放入同一目录，由 root 持有，权限 `0600`。两个网站的证书链须受本机信任，员工密码至少 12 个字符且不超过 72 个 UTF-8 字节。本机模式会生成数据库密码。
 
 ```bash
 package/setup-systemd.py single "$ARCHIVE" "$VERSION" "$INPUT" \
@@ -132,7 +134,14 @@ runuser -u edge-api -- /opt/edge-api/current/edge-api ready \
   --config /etc/edge-api/server.json
 ```
 
-安装器创建数据库、迁移至 `025`、生成集群密钥和设备 CA，再启动服务并检查两个网站。备份数据库和密钥后清理临时密码。按模板直连时，分别访问 `https://portal.example.net:8443` 和 `https://console.example.net:9443` 对应的实际域名。
+安装器创建数据库、迁移至 `026`、生成集群密钥和设备 CA，再启动服务并检查两个网站。备份数据库和密钥后清理临时密码。按模板直连时，分别访问 `https://portal.example.net:8443` 和 `https://console.example.net:9443` 对应的实际域名。
+
+首次部署请在控制机执行以下命令，使用创建超级管理员时的邮箱。打开命令输出的管理站网址，输入管理员邮箱、密码和 10 分钟有效的授权码，在页面[配置 SMTP](deploy/README.md#首次配置邮件)。之后由超级管理员在「平台设置 → 邮件与通知」修改。
+
+```bash
+runuser -u edge-api -- /opt/edge-api/current/edge-api smtp-setup \
+  --config /etc/edge-api/server.json --email network-admin@example.net
+```
 
 **其他部署方式**可选 [Docker Compose](deploy/docker/edge-api/README.md) 或[多副本安装](deploy/README.md#多副本)。容器部署先准备挂载文件、密钥和迁移。若镜像访问受限，请使用有包读取权限的账号[登录 GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。多副本使用 `edge-api.example.json`，首台执行 `init`，其他主机以 `join` 加入同一集群。Alpine 主机使用 `package/setup-openrc.py`。在 1Panel 单独安装 MariaDB 和 OpenResty 时，可用[单机编排与初始化脚本](deploy/docker/1panel/README.md)。
 
@@ -303,7 +312,7 @@ ip -6 route show default
 
 ### 升级与恢复
 
-1. 加密备份 MariaDB、集群主密钥、设备 CA 和配置，先在独立空库验证恢复。排空旧副本的任务和写入，由一台部署机执行数据库迁移，核对版本 `025` 与结构摘要。
+1. 加密备份 MariaDB、集群主密钥、设备 CA 和配置，先在独立空库验证恢复。排空旧副本的任务和写入，由一台部署机执行数据库迁移，核对版本 `026` 与结构摘要。
 2. 启动同版本的 EdgeAPI 副本，逐台确认双站就绪、设备重连和探测回执，再恢复入口流量。数据库版本不兼容时，回退程序还需恢复兼容的数据库。
 3. 分批升级节点。仅更新控制器时使用 `package/upgrade.sh --controller-only node "$ARCHIVE" "$VERSION"`。脚本发现活跃工作进程或单元需要更新时会中止，改用常规升级。无人值守更新另用带序号和期限的签名通道。
 

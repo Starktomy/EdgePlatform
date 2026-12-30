@@ -116,7 +116,7 @@ make check test
 make integration
 ~~~
 
-- `make check` 同时校验 Go 路由、OpenAPI 的 `x-implementation: local` 和权限清单中的“本地已实现”标记。当前共有 199 个本地已接入操作。HTTPS 验收也覆盖权限拒绝和无效输入分支。
+- `make check` 同时校验 Go 路由、OpenAPI 的 `x-implementation: local` 和权限清单中的“本地已实现”标记。当前共有 202 个本地已接入操作。HTTPS 验收也覆盖权限拒绝和无效输入分支。
 - `make smoke` 在临时端口启动两站，校验证书并对照 OpenAPI 检查响应，覆盖客户和多个员工角色、跨租户拒绝、6 个并发下单请求、6 个并发付款请求、组合订单履约、合同、权益、交易流水、分页、会话隔离及注销。设备测试启动实际的 EdgeNode，覆盖令牌重签、注册、换钥、离线探测、心跳、撤销和回执。脚本核对进程路径与参数后终止持有会话的完整 EdgeAPI 副本，验证另一副本继续处理原会话、分页、重复付款和新订单，节点重连并完成新探测。
 - 同一次验收通过真实的 HTTP 和 SOCKS5 连接检查正向代理。覆盖项目隔离、控制进程重启期间的 SOCKS5 租约、重连后 HTTP 接入、换密后切断旧连接和撤销后拒绝访问。公网出口集成测试额外覆盖 IPv4/IPv6 TCP、SOCKS5 UDP、VLESS TCP/UDP 和指定源地址。
 - `make integration` 包含建表与约束检查、`make smoke`、身份、订单、设备证书和控制会话的真实数据库竞态测试。测试通过 `TEST_DB_SOCKET` 连接隔离实例，使用可建库的本地 root。每组测试使用独立的随机库并清理。

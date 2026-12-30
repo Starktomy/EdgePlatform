@@ -19,3 +19,7 @@ printf '%s' "$pass" | docker exec -i edgeplatform-api /bin/sh -ec '
 ' sh "$1" "$2"
 unset pass check
 echo "员工账号已创建。"
+if [[ $1 == superadmin ]]; then
+  echo "如尚未设置邮件，在控制机执行下方命令并按提示打开管理站。"
+  printf 'docker exec -it edgeplatform-api edge-api smtp-setup --config /etc/edge-api/server.json --email %q\n' "$2"
+fi

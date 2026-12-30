@@ -34,11 +34,5 @@
     "ca_key_file": "/etc/edge-api/cluster/machine-ca.key"
   },
   "web_secret_file": "/etc/edge-api/cluster/web.key",
-  "control_secret_file": "/etc/edge-api/cluster/control.key",
-  "smtp": {
-    "address": "mail.example.net:465",
-    "from": "accounts@example.net",
-    "username": "accounts@example.net",
-    "password_file": "/etc/edge-api/smtp-password"
-  }
+  "control_secret_file": "/etc/edge-api/cluster/control.key"
 }

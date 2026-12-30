@@ -36,16 +36,19 @@ docker compose run --rm --no-deps -v /etc/edge-migrations:/etc/edge-migrations:r
   edge-api migrate --config /etc/edge-migrations/migrate.json --schema /opt/edge-api/current/schema.sql
 ```
 
-首次部署还需创建员工。密码文件遵循相同的 UID 和权限要求，每个操作员使用独立账号。普通网络管理员默认需要另外两人审批。使用 `--role superadmin` 创建的超级管理员可直接发布网络计划，也可在员工站设置是否要求双人审批。
+首次部署先创建超级管理员。密码文件遵循相同的 UID 和权限要求，每个操作员使用独立账号。普通网络管理员默认需要另外两人审批。使用 `--role superadmin` 创建的超级管理员可直接发布网络计划，也可在员工站设置是否要求双人审批。
 
 ```bash
 docker compose run --rm --no-deps -v /run/edge-staff:/run/edge-staff:ro \
-  edge-api create-staff --config /etc/edge-api/server.json --role machine \
-  --email machine-operator@example.net --password-file /run/edge-staff/password
+  edge-api create-staff --config /etc/edge-api/server.json --role superadmin \
+  --email network-admin@example.net --password-file /run/edge-staff/password
 docker compose up -d --wait --wait-timeout 120
 docker compose ps
 docker compose exec -T edge-api edge-api ready --config /etc/edge-api/server.json
+docker compose exec edge-api edge-api smtp-setup --config /etc/edge-api/server.json --email network-admin@example.net
 ```
+
+最后一条命令仅用于新安装。打开命令输出的管理站网址，在 10 分钟内使用超级管理员邮箱、密码和授权码[首次配置邮件](../../README.md#首次配置邮件)。后续在「平台设置 → 邮件与通知」修改，所有副本共享加密配置。已有 SMTP 配置的旧部署升级时需保留原密码文件，直至确认自动导入和实际收信。
 
 镜像健康检查直接访问本副本两个监听地址的 `/readyz`，以各自的外部域名校验请求主机名。`tls:true` 时同时校验证书，`tls:false` 时使用内部 HTTP 并发送受控的 HTTPS 转发声明。两个站点都返回 200 后再将副本加入入口。独立验收员工 MFA、设备控制会话和邮件送达。`restart: unless-stopped` 负责进程退出后的重启，负载均衡器负责根据就绪探测摘除异常副本。
 
