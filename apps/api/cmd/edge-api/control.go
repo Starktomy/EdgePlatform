@@ -180,7 +180,12 @@ func (s *controlAPI) SyncSecurity(ctx context.Context, in *pb.SecurityReport) (*
 	}
 	digest := sha256.Sum256(cert.Raw)
 	reply, err := s.streams.SyncSecurity(call, machine, digest[:], in)
-	return reply, leaseRPCError(err)
+	if err != nil {
+		if _, ok := status.FromError(err); !ok {
+			return nil, status.Error(codes.Unavailable, "security synchronization unavailable")
+		}
+	}
+	return reply, err
 }
 
 func (s *controlAPI) AcquireConnectionLease(ctx context.Context, in *pb.ConnectionLeaseRequest) (*pb.ConnectionLease, error) {
