@@ -248,6 +248,12 @@ func (c Command) apply(ctx context.Context, tx *sql.Tx, actor, key string, diges
 			"DELETE FROM machine_sessions WHERE machine_id=UNHEX(?)",
 			"UPDATE forward_control SET machine_id=NULL,revision=revision+1,active_revision=0,ready_until=NULL WHERE machine_id=UNHEX(?)",
 			"UPDATE forward_releases SET sealed_artifact=NULL WHERE machine_id=UNHEX(?) AND sealed_artifact IS NOT NULL",
+			"UPDATE singbox_controls SET ready_until=NULL,updated_at=UTC_TIMESTAMP(6) WHERE machine_id=UNHEX(?)",
+			"UPDATE proxy_endpoint_targets SET ready_until=NULL WHERE assignment_id=UNHEX(?)",
+			"DELETE FROM connection_leases WHERE assignment_id=UNHEX(?)",
+			"UPDATE singbox_releases SET sealed_artifact=NULL WHERE machine_id=UNHEX(?) AND sealed_artifact IS NOT NULL",
+			"UPDATE routing_releases SET sealed_artifact=NULL WHERE machine_id=UNHEX(?) AND sealed_artifact IS NOT NULL",
+			"UPDATE cdn_releases SET cdn_manifest=NULL,renew_at=NULL WHERE machine_id=UNHEX(?) AND cdn_manifest IS NOT NULL",
 			"UPDATE jobs j JOIN machine_probes p ON p.job_id=j.id SET j.state=IF(j.state='queued','cancelled','failed') WHERE p.machine_id=UNHEX(?) AND j.state IN ('queued','running')",
 		} {
 			if _, err = tx.ExecContext(ctx, q, c.MachineID); err != nil {

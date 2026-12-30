@@ -81,7 +81,7 @@ func (s *Service) Security(ctx context.Context, actor string) (SecurityOverview,
  FROM security_rules r ORDER BY (r.revoked_revision IS NULL AND r.expires_unix>UNIX_TIMESTAMP()) DESC,r.revision DESC LIMIT 512`},
 		{&out.Events, `SELECT JSON_OBJECT('machine',LOWER(HEX(machine_id)),'time',sampled_unix,'kind',kind,'network',source_network,'count',occurrences,'action',action,'until',until_unix)
  FROM security_events ORDER BY sampled_unix DESC,event_id LIMIT 100`},
-		{&out.WAF, `SELECT JSON_OBJECT('id',LOWER(HEX(e.request_id)),'site',LOWER(HEX(e.site_id)),'machine',LOWER(HEX(b.machine_id)),'policy',LOWER(HEX(e.policy_id)),'time',FLOOR(UNIX_TIMESTAMP(e.sampled_at)),
+		{&out.WAF, `SELECT JSON_OBJECT('id',LOWER(HEX(e.request_id)),'site',LOWER(HEX(e.site_id)),'machine',LOWER(HEX(b.machine_id)),'policy',LOWER(HEX(e.policy_id)),'time',TIMESTAMPDIFF(SECOND,'1970-01-01 00:00:00',e.sampled_at),
  'priority',e.priority,'action',e.decision,'review',v.reason,'crs_phase',e.crs_phase,'crs_rule_ids',JSON_EXTRACT(e.crs_rule_ids,'$')) FROM cdn_waf_events e
  JOIN cdn_access_logs l ON l.request_id=e.request_id JOIN cdn_access_batches b ON b.batch_id=l.batch_id
  LEFT JOIN security_reviews v ON v.request_id=e.request_id AND v.priority=e.priority
@@ -91,7 +91,7 @@ func (s *Service) Security(ctx context.Context, actor string) (SecurityOverview,
  WHERE e.sampled_at>UTC_TIMESTAMP()-INTERVAL 1 DAY GROUP BY e.policy_id,e.priority,e.decision ORDER BY COUNT(*) DESC LIMIT 100`},
 		{&out.Trend, `SELECT JSON_OBJECT('hour',h,'kind',k,'total',n) FROM (
  SELECT sampled_unix DIV 3600 h,kind k,SUM(occurrences) n FROM security_events WHERE sampled_unix>UNIX_TIMESTAMP()-86400 GROUP BY h,k
- UNION ALL SELECT UNIX_TIMESTAMP(sampled_at) DIV 3600 h,'waf' k,COUNT(DISTINCT request_id) n FROM cdn_waf_events
+ UNION ALL SELECT TIMESTAMPDIFF(SECOND,'1970-01-01 00:00:00',sampled_at) DIV 3600 h,'waf' k,COUNT(DISTINCT request_id) n FROM cdn_waf_events
  WHERE sampled_at>UTC_TIMESTAMP()-INTERVAL 1 DAY GROUP BY h) trend ORDER BY h`},
 	} {
 		*q.dst = []json.RawMessage{}

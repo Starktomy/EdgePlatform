@@ -171,7 +171,7 @@ func (s *Service) attachTelemetry(ctx context.Context, items []Machine) error {
 	for i := range items {
 		index[items[i].ID] = &items[i]
 		args = append(args, items[i].ID)
-		placeholders = append(placeholders, "?")
+		placeholders = append(placeholders, "UNHEX(?)")
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT LOWER(HEX(inv.machine_id)),
  inv.hostname,inv.os,inv.arch,inv.agent_version,inv.logical_cpus,inv.cpu_model,
@@ -184,7 +184,7 @@ func (s *Service) attachTelemetry(ctx context.Context, items []Machine) error {
    SELECT MAX(s2.sampled_at) FROM capacity_samples s2 WHERE s2.machine_id=inv.machine_id
  )
  WHERE inv.machine_id IN (SELECT id FROM machines WHERE org_id=UNHEX(?))
- AND LOWER(HEX(inv.machine_id)) IN (`+strings.Join(placeholders, ",")+`)`, args...)
+ AND inv.machine_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
 	if err != nil {
 		return err
 	}
@@ -220,7 +220,7 @@ func (s *Service) attachTelemetry(ctx context.Context, items []Machine) error {
  COALESCE(CAST(active_revision AS CHAR),''),COALESCE(LOWER(HEX(active_digest)),''),reason_code,last_probe_unix_ms
  FROM machine_worker_health
  WHERE machine_id IN (SELECT id FROM machines WHERE org_id=UNHEX(?))
- AND LOWER(HEX(machine_id)) IN (`+strings.Join(placeholders, ",")+`)
+ AND machine_id IN (`+strings.Join(placeholders, ",")+`)
  ORDER BY machine_id,module`, args...)
 	if err != nil {
 		return err

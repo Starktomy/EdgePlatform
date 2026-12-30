@@ -329,10 +329,10 @@ func loadRevocationsTx(ctx context.Context, tx *sql.Tx) ([]revocationAggregate, 
 func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expires time.Time,
 	secret []byte, endpointProtocol map[string]string, endpointMethod map[string]string,
 	watermarks map[string]uint64) ([]*access.Binding, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT LOWER(HEX(p.id)),LOWER(HEX(p.entitlement_id)),v.generation,e.revision,
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(p.id)),LOWER(HEX(p.entitlement_id)),v.generation,e.revision,
  TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',v.valid_until) DIV 1000,
  TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',c.valid_until) DIV 1000,
- TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',gr.valid_until) DIV 1000,
+ MAX(TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',gr.valid_until) DIV 1000),
  LOWER(HEX(ep.id)),s.protocol,
  (SELECT pp.id FROM proxy_policies pp WHERE pp.principal_id=p.id ORDER BY pp.revision DESC LIMIT 1)
  FROM proxy_principals p
@@ -350,7 +350,8 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
  WHERE p.kind='subscription' AND p.realm_id=UNHEX(?)
  AND v.revoked_at IS NULL AND v.valid_until>?
  AND e.state='active' AND c.state='active' AND c.valid_until>?
- AND er.realm_id=UNHEX(?)`,
+ AND er.realm_id=UNHEX(?)
+ GROUP BY p.id,p.entitlement_id,v.generation,e.revision,v.valid_until,c.valid_until,ep.id,s.protocol`,
 		now, machine, SubscriptionRealmID, SubscriptionRealmID, now, now, SubscriptionRealmID)
 	if err != nil {
 		return nil, err

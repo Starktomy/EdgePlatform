@@ -163,13 +163,25 @@ func (s *Service) RollbackLinked(ctx context.Context, actor, key, changeID, targ
 		}
 		return result, nil
 	}
-	leftTarget, err := loadTarget(changeID, versionA)
-	if err != nil {
-		return LinkedRollback{}, err
-	}
-	rightTarget, err := loadTarget(peerChangeID, versionB)
-	if err != nil {
-		return LinkedRollback{}, err
+	var leftTarget, rightTarget target
+	if changeID <= peerChangeID {
+		leftTarget, err = loadTarget(changeID, versionA)
+		if err != nil {
+			return LinkedRollback{}, err
+		}
+		rightTarget, err = loadTarget(peerChangeID, versionB)
+		if err != nil {
+			return LinkedRollback{}, err
+		}
+	} else {
+		rightTarget, err = loadTarget(peerChangeID, versionB)
+		if err != nil {
+			return LinkedRollback{}, err
+		}
+		leftTarget, err = loadTarget(changeID, versionA)
+		if err != nil {
+			return LinkedRollback{}, err
+		}
 	}
 	if bytes.Equal(leftTarget.machine, rightTarget.machine) {
 		return LinkedRollback{}, ErrConflict

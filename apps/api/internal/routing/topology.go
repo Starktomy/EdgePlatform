@@ -39,7 +39,7 @@ func (s *Service) AuthorizePrefix(ctx context.Context, actor string, input Prefi
 	}
 	prefix, err := netip.ParsePrefix(input.Prefix)
 	if err != nil || !prefix.IsValid() || prefix.Addr().IsUnspecified() || prefix.Addr().IsMulticast() ||
-		prefix.Addr().Zone() != "" || prefix.Bits() == 0 || uint32(prefix.Bits()) > input.MaxLen ||
+		prefix.Addr().Is4In6() || prefix.Addr().Zone() != "" || prefix.Bits() == 0 || uint32(prefix.Bits()) > input.MaxLen ||
 		prefix.Addr().Is4() && input.MaxLen > 32 || prefix.Addr().Is6() && input.MaxLen > 128 {
 		return PrefixAuthorization{}, ErrInvalid
 	}
