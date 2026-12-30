@@ -131,8 +131,17 @@ time.sleep(.08)
     # remains useful while the control plane is offline.  Hosted arm64 and
     # amd64 runners can spend more than one interval starting OpenRC and
     # processing the credential-annotated records, so allow several cycles.
-    wait_for(lambda: guard_state().get('Plan', {}).get('revision') == '2' and
-             '192.0.2.6' in (guard_state().get('Bans') or {}), attempts=600)
+    try:
+        wait_for(lambda: guard_state().get('Plan', {}).get('revision') == '2' and
+                 '192.0.2.6' in (guard_state().get('Bans') or {}), attempts=600)
+    except Exception:
+        state = Path('/var/lib/edge-security/state.json')
+        print('Host protection state:', state.read_text() if state.exists() else '<missing>')
+        print('OpenRC supervisor:', Path('/run/supervise-edge-node.pid').read_text()
+              if Path('/run/supervise-edge-node.pid').exists() else '<missing>')
+        print('OpenRC child:', Path('/run/openrc/options/edge-node/child_pid').read_text()
+              if Path('/run/openrc/options/edge-node/child_pid').exists() else '<missing>')
+        raise
     rules = guard_rules()
     assert '192.0.2.5' in rules and '192.0.2.6' in rules and '192.0.2.7' not in rules
     assert Path('/sys/fs/bpf/edge_node_guard_v1/link').exists()
@@ -258,7 +267,7 @@ action(type="omfile" file="/var/log/edge-test")
         with TemporaryDirectory(dir='/opt') as work:
             exercise(Path(work), *sys.argv[1:])
     except Exception:
-        run('tail', '-n', '30', '/var/log/edge-test')
+        run('tail', '-n', '200', '/var/log/edge-test')
         raise
     finally:
         if log_process.poll() is None:
