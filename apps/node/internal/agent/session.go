@@ -103,6 +103,9 @@ func RunWithModules(ctx context.Context, dir, proxyDir, cdnDir, routingDir strin
 	s.leases = leases
 	ingestCtx, stopIngest := context.WithCancel(ctx)
 	var ingest sync.WaitGroup
+	s.security = s.startSecurity()
+	ingest.Add(1)
+	go func() { defer ingest.Done(); s.security.run(ingestCtx) }()
 	for _, worker := range []struct {
 		dir    string
 		broker *leaseBroker
@@ -208,7 +211,7 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 	if err != nil {
 		return errDisconnected
 	}
-	hello := &pb.Hello{BootId: boot, AgentVersion: "edge-node/0.1", Capabilities: []string{"link_probe"}}
+	hello := &pb.Hello{BootId: boot, AgentVersion: "edge-node/0.1", Capabilities: []string{"link_probe", "security_v1"}}
 	hello.Capabilities = append(hello.Capabilities, telemetryCapability)
 	var replay []*pb.Result
 	if s.proxyDir != "" {
@@ -261,6 +264,10 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 	go s.reportTelemetry(telemetryCtx, client, boot, w.Session)
 	uploadCtx, stopUpload := context.WithCancel(ctx)
 	var uploadDone sync.WaitGroup
+	if s.security != nil {
+		uploadDone.Add(1)
+		go func() { defer uploadDone.Done(); s.security.sync(uploadCtx, client, w.Session) }()
+	}
 	uploadDone.Add(2)
 	go func() {
 		defer uploadDone.Done()

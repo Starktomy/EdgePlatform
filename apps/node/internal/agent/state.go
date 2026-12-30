@@ -57,6 +57,7 @@ type store struct {
 	usage             *usageQueue
 	access            *accessQueue
 	leases            *leaseBroker
+	security          *localSecurity
 	state
 }
 
