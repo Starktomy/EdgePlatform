@@ -45,6 +45,7 @@ struct Entry {
 }
 
 struct State {
+    evictions: u64,
     entries: LruCache<Key, Arc<Entry>>,
     bytes: u64,
     max_bytes: u64,
@@ -52,6 +53,9 @@ struct State {
 }
 
 pub(crate) struct DiskCache {
+    writes: AtomicU64,
+    errors: AtomicU64,
+    micros: AtomicU64,
     dir: File,
     seq: AtomicU64,
     state: Mutex<State>,
@@ -529,6 +533,7 @@ impl DiskCache {
         }
         loaded.sort_by_key(|(at, _, _)| *at);
         let mut state = State {
+            evictions: 0,
             entries: LruCache::unbounded(),
             bytes: 0,
             max_bytes,
@@ -554,6 +559,9 @@ impl DiskCache {
         Ok(Self {
             dir,
             seq: AtomicU64::new(0),
+            writes: AtomicU64::new(0),
+            errors: AtomicU64::new(0),
+            micros: AtomicU64::new(0),
             state: Mutex::new(state),
             writer: Mutex::new(()),
         })
@@ -571,6 +579,7 @@ impl DiskCache {
             unlink_name(&self.dir, &name_for(key))?;
             state.bytes -= entry.size;
             state.entries.pop_lru();
+            state.evictions += 1;
         }
         Ok(())
     }
@@ -591,6 +600,27 @@ impl DiskCache {
         Ok(())
     }
 
+    pub(crate) fn stats(&self, stats: &mut crate::pb::CdnCacheStats) {
+        if let Ok(s) = self.state.lock() {
+            stats.disk_limit = s.max_bytes;
+            stats.disk_bytes = s.bytes;
+            stats.disk_evictions = s.evictions;
+        }
+        stats.disk_writes = self.writes.load(Ordering::Relaxed);
+        stats.disk_write_errors = self.errors.load(Ordering::Relaxed);
+        stats.disk_write_micros = self.micros.load(Ordering::Relaxed);
+    }
+
+    fn write_result(&self, elapsed: std::time::Duration, success: bool) {
+        if success {
+            self.micros
+                .fetch_add(elapsed.as_micros() as u64, Ordering::Relaxed);
+            self.writes.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.errors.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn store(
         &self,
         key: &Key,
@@ -599,6 +629,22 @@ impl DiskCache {
         age: u64,
         limit: u64,
     ) -> io::Result<()> {
+        let started = std::time::Instant::now();
+        let result = self.write_object(key, header, body, age, limit);
+        if !matches!(result, Ok(false)) {
+            self.write_result(started.elapsed(), result.is_ok());
+        }
+        result.map(|_| ())
+    }
+
+    fn write_object(
+        &self,
+        key: &Key,
+        header: &ResponseHeader,
+        body: &[u8],
+        age: u64,
+        limit: u64,
+    ) -> io::Result<bool> {
         let data = encode(key, header, body, age, limit)
             .map_err(|why| io::Error::new(io::ErrorKind::InvalidInput, why))?;
         let new_size = data.len() as u64;
@@ -614,7 +660,7 @@ impl DiskCache {
                 .lock()
                 .map_err(|_| io::Error::other("cache lock poisoned"))?;
             if new_size > state.max_bytes || state.max_entries == 0 {
-                return Ok(());
+                return Ok(false);
             }
             let available = state.max_bytes - new_size;
             let count = state.max_entries - usize::from(!state.entries.contains(key));
@@ -642,7 +688,7 @@ impl DiskCache {
             .saturating_sub(retained)
             .saturating_add(new_size);
         drop(guard);
-        requalify_dir(&self.dir)
+        requalify_dir(&self.dir).map(|_| true)
     }
 
     pub(crate) fn evict(&self, key: &Key) {

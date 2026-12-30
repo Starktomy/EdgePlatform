@@ -45,6 +45,11 @@ func TestTelemetryValidation(t *testing.T) {
 		t.Fatalf("old health-only client rejected: %v", err)
 	}
 	mutate := []func(*pb.Telemetry){
+		func(v *pb.Telemetry) { v.Health[0].CdnCache = &pb.CDNCacheStats{MemoryBytes: 100} },
+		func(v *pb.Telemetry) {
+			v.Health[0].CdnCache = &pb.CDNCacheStats{DiskLimit: 1024, DiskBytes: 900, DiskPendingBytes: 128}
+		},
+		func(v *pb.Telemetry) { v.Health[1].CdnCache = &pb.CDNCacheStats{} },
 		func(v *pb.Telemetry) { v.Session = nil },
 		func(v *pb.Telemetry) { v.Session.SessionId = random(15) },
 		func(v *pb.Telemetry) { v.Session.Epoch = 0 },

@@ -187,6 +187,9 @@ func (s *store) probeWorkerHealth(ctx context.Context, module pb.Module, dir str
 		return health
 	}
 	health.Active = workerHealth.Active
+	if module == pb.Module_CDN {
+		health.CdnCache = workerHealth.CdnCache
+	}
 	if module == pb.Module_ROUTING {
 		health.BirdFibCount = workerHealth.BirdFibCount
 		health.KernelFibCount = workerHealth.KernelFibCount

@@ -38,7 +38,13 @@ type Capacity = {
   disk_used_bytes: number
   open_fds: number
 }
+type CacheStats = Record<'memory_bytes' | 'memory_limit' | 'disk_bytes' | 'disk_limit' | 'memory_hits' | 'disk_hits' | 'misses' | 'bypasses' | 'memory_evictions' | 'disk_evictions' | 'coalesced' | 'disk_writes' | 'disk_write_errors' | 'disk_write_micros' | 'disk_pending_bytes', number>
+function hitRate(c: CacheStats) {
+  const hits = c.memory_hits + c.disk_hits
+  return hits + c.misses ? (100 * hits / (hits + c.misses)).toFixed(1) + '%' : '—'
+}
 type WorkerHealth = {
+  cdn_cache?: CacheStats
   module: 'cdn' | 'proxy' | 'routing'
   reachable: boolean
   ready: boolean
@@ -267,6 +273,14 @@ function confirmRevoke() {
                 </div>
                 <div class="worker-meta">{{ worker.build_id || '版本未知' }}<template v-if="worker.active_revision"> · 生效 v{{ worker.active_revision }}</template></div>
                 <div v-if="worker.reason_code" class="worker-reason">{{ workerReason(worker.reason_code) }}</div>
+                <div v-if="worker.cdn_cache" class="cache-metrics">
+                  <strong>{{ m.lifecycle === 'online' && Date.now() - worker.last_probe_unix_ms < 60000 ? '缓存' : '上次缓存采样' }} · 命中率 {{ hitRate(worker.cdn_cache) }}</strong>
+                  <div>内存 {{ bytes(worker.cdn_cache.memory_bytes) }} / {{ bytes(worker.cdn_cache.memory_limit) }} · 命中 {{ worker.cdn_cache.memory_hits }} · 淘汰 {{ worker.cdn_cache.memory_evictions }}</div>
+                  <div>磁盘 {{ bytes(worker.cdn_cache.disk_bytes) }} / {{ bytes(worker.cdn_cache.disk_limit) }} · 命中 {{ worker.cdn_cache.disk_hits }} · 淘汰 {{ worker.cdn_cache.disk_evictions }}</div>
+                  <div>未命中 {{ worker.cdn_cache.misses }} · 旁路 {{ worker.cdn_cache.bypasses }} · 合并 {{ worker.cdn_cache.coalesced }}</div>
+                  <div>预留 {{ bytes(worker.cdn_cache.disk_pending_bytes) }} · 写入 {{ worker.cdn_cache.disk_writes }} · 失败 {{ worker.cdn_cache.disk_write_errors }} · 平均耗时 {{ worker.cdn_cache.disk_writes ? (worker.cdn_cache.disk_write_micros / worker.cdn_cache.disk_writes / 1000).toFixed(2) + ' ms' : '—' }}</div>
+                  <small>进程启动以来，命中率排除旁路与预热</small>
+                </div>
                 <div class="worker-time">探测于 {{ lastProbe(worker.last_probe_unix_ms) }}</div>
               </div>
             </div>
@@ -371,6 +385,8 @@ td { white-space: normal; }
 .meter i { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
 .telemetry p { margin: 3px 0 0; font-size: 13px; }
 .worker-health { display: grid; gap: 6px; margin-bottom: 10px; padding-bottom: 9px; border-bottom: 1px solid #dbe6ed; }
+.cache-metrics { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; line-height: 1.7; padding: 6px 0; }
+.cache-metrics strong { color: var(--text); }
 .worker-row { display: grid; gap: 2px; }
 .worker-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .worker-meta, .worker-time { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }

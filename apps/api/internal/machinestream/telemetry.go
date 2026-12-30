@@ -247,6 +247,14 @@ func validateHealth(h *pb.Health, now time.Time, seen map[pb.Module]bool) error 
 		len(h.ProtoReflect().GetUnknown()) != 0 {
 		return errInvalidTelemetry
 	}
+	if stats := h.CdnCache; stats != nil {
+		if h.Module != pb.Module_CDN || !h.Reachable || len(stats.ProtoReflect().GetUnknown()) > 0 ||
+			stats.MemoryLimit > 4<<30 || stats.DiskLimit > 16<<30 ||
+			stats.MemoryBytes > stats.MemoryLimit || stats.DiskBytes > stats.DiskLimit ||
+			stats.DiskPendingBytes > stats.DiskLimit-stats.DiskBytes {
+			return errInvalidTelemetry
+		}
+	}
 	if len(h.RoutingPeers) > 0 {
 		if h.Module != pb.Module_ROUTING || h.Active == nil || !h.Ready || len(h.RoutingPeers) > 64 {
 			return errInvalidTelemetry
@@ -380,6 +388,14 @@ func persistWorkerHealth(ctx context.Context, tx *sql.Tx, machine []byte, health
 		if err != nil {
 			return err
 		}
+		var cacheJSON any
+		if h.CdnCache != nil {
+			raw, err := json.Marshal(h.CdnCache)
+			if err != nil {
+				return err
+			}
+			cacheJSON = raw
+		}
 		var resource, assignment, digest any
 		var revision any
 		if h.Active != nil && h.Active.Target != nil {
@@ -388,10 +404,10 @@ func persistWorkerHealth(ctx context.Context, tx *sql.Tx, machine []byte, health
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO machine_worker_health
  (machine_id,module,reachable,ready,build_id,features,active_resource_id,active_assignment_id,
-  active_revision,active_digest,reason_code,last_probe_unix_ms,updated_at)
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6))`,
+  active_revision,active_digest,reason_code,last_probe_unix_ms,cdn_cache,updated_at)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6))`,
 			machine, uint16(h.Module), h.Reachable, h.Ready, h.BuildId, rawFeatures, resource, assignment,
-			revision, digest, h.ReasonCode, h.LastProbeUnixMs); err != nil {
+			revision, digest, h.ReasonCode, h.LastProbeUnixMs, cacheJSON); err != nil {
 			return err
 		}
 	}

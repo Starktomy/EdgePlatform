@@ -26843,6 +26843,89 @@
           "last_probe_unix_ms": {
             "type": "integer",
             "minimum": 1
+          },
+          "cdn_cache": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "memory_bytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "memory_limit": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "disk_bytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "disk_limit": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "memory_hits": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "disk_hits": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "misses": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "bypasses": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "memory_evictions": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "disk_evictions": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "coalesced": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "disk_writes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "disk_write_errors": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "disk_write_micros": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "disk_pending_bytes": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "memory_bytes",
+              "memory_limit",
+              "disk_bytes",
+              "disk_limit",
+              "memory_hits",
+              "disk_hits",
+              "misses",
+              "bypasses",
+              "memory_evictions",
+              "disk_evictions",
+              "coalesced",
+              "disk_writes",
+              "disk_write_errors",
+              "disk_write_micros",
+              "disk_pending_bytes"
+            ]
           }
         },
         "required": [

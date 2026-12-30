@@ -307,6 +307,7 @@ impl Runtime {
         }) && !self.draining.load(Ordering::Acquire)
             && (!self.cfg.http3 || self.h3_ready.load(Ordering::Acquire));
         pb::Health {
+            cdn_cache: Some(self.cache.stats()),
             active: snapshot.map(|s| s.version.clone()),
             ready,
             reason_code: if ready {

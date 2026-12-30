@@ -124,6 +124,8 @@ pub struct Request {
     key: Option<Key>,
     fill: Option<Fill>,
     hit: bool,
+    disk_hit: bool,
+    joined: bool,
     counted: Option<Arc<Runtime>>,
     internal_prefetch: bool,
     access: Option<AccessContext>,
@@ -366,6 +368,7 @@ impl ProxyHttp for Cdn {
             }
             self.advertise(&mut hit.header)?;
             c.hit = true;
+            c.disk_hit = hit.from_disk;
             c.cache_status = CacheStatus::Hit;
             s.write_response_header(Box::new(hit.header), false).await?;
             s.write_response_body(Some(hit.body), true).await?;
@@ -546,6 +549,9 @@ impl ProxyHttp for Cdn {
                 }
                 c.fill = None;
             }
+        }
+        if !c.internal_prefetch && c.route.is_some() {
+            self.cache.record(c.cache_status, c.disk_hit, c.joined);
         }
         if !c.internal_prefetch
             && let (Some(route), Some(context)) = (c.route.as_ref(), c.meter)

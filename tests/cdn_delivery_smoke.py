@@ -407,6 +407,13 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         _wait_for("disk-only cache and QUIC", features, lambda value:
                   {"http2", "http3", "cache_disk"} <= value and "cache_memory" not in value)
         assert _curl(cert, domain, listen_port, path="/other") == (200, b"alpha/other", b"miss")
+        def metrics():
+            return next((row.get("cdn_cache", {}) for row in node_state().get("modules", [])
+                         if row["module"] == "cdn" and row["ready"]), {})
+        sample = _wait_for("real CDN cache counters", metrics, lambda c:
+                           c.get("disk_hits", 0) >= 1 and c["misses"] >= 1 and c["disk_writes"] >= 1)
+        assert sample["memory_bytes"] == sample["memory_limit"] == 0
+        assert 0 < sample["disk_bytes"] <= sample["disk_limit"] == 1 << 20
         expected_units = {"cdn_request": "requests", "cdn_delivery": "bytes",
                           "cdn_bandwidth_sample": "bytes_per_second"}
         _wait_for("CDN delivery metering",
@@ -510,6 +517,8 @@ def exercise_cdn_delivery(directory, customer, grants, cdn_staff, machine_operat
         _publish(cdn_staff, machine, listen, f"cdn-no-cache-{suffix}", revision=7, memory=0, disk=0)
         assert _curl(cert, domain, listen_port) == (200, b"beta/", b"bypass")
         assert not list((cdn_state / "cache").glob("*.cache"))
+        _wait_for("disabled cache counters", metrics, lambda c:
+                  bool(c) and c["memory_limit"] == c["disk_limit"] == c["disk_bytes"] == 0)
         rust.restart()
         assert _curl(cert, domain, listen_port, http2=True) == (200, b"beta/", b"bypass")
         print("OK  Rejected an oversized machine budget and persisted both disabled cache tiers across restart")

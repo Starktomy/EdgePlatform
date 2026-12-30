@@ -12,7 +12,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex, OnceLock, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -39,6 +39,7 @@ struct Version {
 
 #[derive(Clone)]
 pub struct Object {
+    pub from_disk: bool,
     version: Version,
     pub header: ResponseHeader,
     pub body: Bytes,
@@ -55,6 +56,7 @@ impl Object {
 // This budget does not cover live requests, TLS state or allocator overhead.
 struct Memory {
     entries: LruCache<Key, (Object, u64)>,
+    evictions: u64,
     bytes: u64,
     limit: u64,
 }
@@ -70,6 +72,7 @@ impl Memory {
                 break;
             };
             self.bytes -= cost;
+            self.evictions += 1;
         }
     }
     fn insert(&mut self, key: Key, obj: Object) {
@@ -123,8 +126,18 @@ impl Limits {
     }
 }
 
+#[derive(Default)]
+struct Counters {
+    memory_hits: AtomicU64,
+    disk_hits: AtomicU64,
+    misses: AtomicU64,
+    bypasses: AtomicU64,
+    coalesced: AtomicU64,
+}
+
 #[derive(Clone)]
 pub struct Cache {
+    counters: Arc<Counters>,
     entries: Arc<Mutex<Memory>>,
     generations: Arc<Mutex<Generations>>,
     fills: Arc<Semaphore>,
@@ -274,8 +287,10 @@ fn freshness(headers: &HeaderMap, site_limit: u32) -> Option<(u64, u64)> {
 impl Cache {
     pub fn new() -> Self {
         Self {
+            counters: Arc::default(),
             entries: Arc::new(Mutex::new(Memory {
                 entries: LruCache::unbounded(),
+                evictions: 0,
                 bytes: 0,
                 limit: DEFAULT_MEMORY_BYTES,
             })),
@@ -364,6 +379,41 @@ impl Cache {
         Ok(())
     }
 
+    pub fn record(&self, outcome: crate::access::CacheStatus, disk: bool, joined: bool) {
+        use crate::access::CacheStatus;
+        let counter = match outcome {
+            CacheStatus::Hit if disk => &self.counters.disk_hits,
+            CacheStatus::Hit => &self.counters.memory_hits,
+            CacheStatus::Miss => &self.counters.misses,
+            CacheStatus::Bypass => &self.counters.bypasses,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        if joined && outcome == CacheStatus::Hit {
+            self.counters.coalesced.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn stats(&self) -> crate::pb::CdnCacheStats {
+        let c = &self.counters;
+        let mut sample = crate::pb::CdnCacheStats {
+            memory_hits: c.memory_hits.load(Ordering::Relaxed),
+            disk_hits: c.disk_hits.load(Ordering::Relaxed),
+            misses: c.misses.load(Ordering::Relaxed),
+            bypasses: c.bypasses.load(Ordering::Relaxed),
+            coalesced: c.coalesced.load(Ordering::Relaxed),
+            ..Default::default()
+        };
+        if let Ok(memory) = self.entries.lock() {
+            sample.memory_bytes = memory.bytes;
+            sample.memory_limit = memory.limit;
+            sample.memory_evictions = memory.evictions;
+        }
+        if let Some(disk) = self.disk.get() {
+            disk.stats(&mut sample);
+        }
+        sample
+    }
+
     pub fn memory_enabled(&self) -> bool {
         self.memory_enabled.load(Ordering::Acquire)
     }
@@ -395,7 +445,8 @@ impl Cache {
 
     fn lookup_memory(&self, key: &Key) -> Option<Object> {
         let mut guard = self.entries.lock().ok()?;
-        let obj = guard.entries.get(key)?.0.clone();
+        let mut obj = guard.entries.get(key)?.0.clone();
+        obj.from_disk = false;
         if obj.age() < obj.limit {
             return Some(obj);
         }
@@ -412,6 +463,7 @@ impl Cache {
     fn restore(&self, version: Version, stored: Stored) -> Object {
         let key = version.key;
         let object = Object {
+            from_disk: true,
             version,
             header: stored.header,
             body: stored.body,
@@ -542,6 +594,7 @@ impl Cache {
         version.number = *current;
         let key = version.key;
         let object = Object {
+            from_disk: false,
             version,
             header: fill.header,
             body: Bytes::from(fill.body),

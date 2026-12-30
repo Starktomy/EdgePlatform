@@ -344,6 +344,25 @@ message Health {
   uint64 kernel_fib_count = 10;
   uint64 multipath_route_count = 11;
   uint64 bird_fib_count = 12;
+  CDNCacheStats cdn_cache = 13;
+}
+// Current occupancy and cumulative counters for this process lifetime.
+message CDNCacheStats {
+  uint64 memory_bytes = 1;
+  uint64 memory_limit = 2;
+  uint64 disk_bytes = 3;
+  uint64 disk_limit = 4;
+  uint64 memory_hits = 5;
+  uint64 disk_hits = 6;
+  uint64 misses = 7;
+  uint64 bypasses = 8;
+  uint64 memory_evictions = 9;
+  uint64 disk_evictions = 10;
+  uint64 coalesced = 11;
+  uint64 disk_writes = 12;
+  uint64 disk_write_errors = 13;
+  uint64 disk_write_micros = 14;
+  uint64 disk_pending_bytes = 15;
 }
 message RoutingPeerSample {
   bytes peer_id = 1;

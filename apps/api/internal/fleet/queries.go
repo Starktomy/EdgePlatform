@@ -44,16 +44,35 @@ type Capacity struct {
 	OpenFDs         uint64 `json:"open_fds"`
 }
 
+type CacheStats struct {
+	MemoryBytes      uint64 `json:"memory_bytes"`
+	MemoryLimit      uint64 `json:"memory_limit"`
+	DiskBytes        uint64 `json:"disk_bytes"`
+	DiskLimit        uint64 `json:"disk_limit"`
+	MemoryHits       uint64 `json:"memory_hits"`
+	DiskHits         uint64 `json:"disk_hits"`
+	Misses           uint64 `json:"misses"`
+	Bypasses         uint64 `json:"bypasses"`
+	MemoryEvictions  uint64 `json:"memory_evictions"`
+	DiskEvictions    uint64 `json:"disk_evictions"`
+	Coalesced        uint64 `json:"coalesced"`
+	DiskWrites       uint64 `json:"disk_writes"`
+	DiskWriteErrors  uint64 `json:"disk_write_errors"`
+	DiskWriteMicros  uint64 `json:"disk_write_micros"`
+	DiskPendingBytes uint64 `json:"disk_pending_bytes"`
+}
+
 type ModuleHealth struct {
-	Module              string   `json:"module"`
-	Reachable           bool     `json:"reachable"`
-	Ready               bool     `json:"ready"`
-	BuildID             string   `json:"build_id,omitempty"`
-	Features            []string `json:"features"`
-	ActiveRevision      string   `json:"active_revision,omitempty"`
-	ActiveContentSHA256 string   `json:"active_content_sha256,omitempty"`
-	ReasonCode          string   `json:"reason_code,omitempty"`
-	LastProbeUnixMs     uint64   `json:"last_probe_unix_ms"`
+	CDNCache            *CacheStats `json:"cdn_cache,omitempty"`
+	Module              string      `json:"module"`
+	Reachable           bool        `json:"reachable"`
+	Ready               bool        `json:"ready"`
+	BuildID             string      `json:"build_id,omitempty"`
+	Features            []string    `json:"features"`
+	ActiveRevision      string      `json:"active_revision,omitempty"`
+	ActiveContentSHA256 string      `json:"active_content_sha256,omitempty"`
+	ReasonCode          string      `json:"reason_code,omitempty"`
+	LastProbeUnixMs     uint64      `json:"last_probe_unix_ms"`
 }
 
 type ProbeStatus struct {
@@ -217,7 +236,7 @@ func (s *Service) attachTelemetry(ctx context.Context, items []Machine) error {
 		return err
 	}
 	moduleRows, err := s.db.QueryContext(ctx, `SELECT LOWER(HEX(machine_id)),module,reachable,ready,build_id,features,
- COALESCE(CAST(active_revision AS CHAR),''),COALESCE(LOWER(HEX(active_digest)),''),reason_code,last_probe_unix_ms
+ COALESCE(CAST(active_revision AS CHAR),''),COALESCE(LOWER(HEX(active_digest)),''),reason_code,last_probe_unix_ms,cdn_cache
  FROM machine_worker_health
  WHERE machine_id IN (SELECT id FROM machines WHERE org_id=UNHEX(?))
  AND machine_id IN (`+strings.Join(placeholders, ",")+`)
@@ -230,10 +249,10 @@ func (s *Service) attachTelemetry(ctx context.Context, items []Machine) error {
 		var id, buildID, activeRevision, activeDigest, reason string
 		var module uint16
 		var reachable, ready bool
-		var featuresRaw []byte
+		var featuresRaw, cacheRaw []byte
 		var lastProbe uint64
 		if err := moduleRows.Scan(&id, &module, &reachable, &ready, &buildID, &featuresRaw,
-			&activeRevision, &activeDigest, &reason, &lastProbe); err != nil {
+			&activeRevision, &activeDigest, &reason, &lastProbe, &cacheRaw); err != nil {
 			return err
 		}
 		machine := index[id]
@@ -258,8 +277,15 @@ func (s *Service) attachTelemetry(ctx context.Context, items []Machine) error {
 		if features == nil {
 			features = []string{}
 		}
+		var cache *CacheStats
+		if module == 3 && len(cacheRaw) > 0 {
+			if err := json.Unmarshal(cacheRaw, &cache); err != nil {
+				return err
+			}
+		}
 		machine.Modules = append(machine.Modules, ModuleHealth{
-			Module: moduleName, Reachable: reachable, Ready: ready, BuildID: buildID,
+			CDNCache: cache,
+			Module:   moduleName, Reachable: reachable, Ready: ready, BuildID: buildID,
 			Features: features, ActiveRevision: activeRevision, ActiveContentSHA256: activeDigest,
 			ReasonCode: reason, LastProbeUnixMs: lastProbe,
 		})
