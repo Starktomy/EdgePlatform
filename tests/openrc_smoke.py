@@ -233,8 +233,17 @@ global(net.enableDNS="off" localHostName="localhost")
 module(load="imuxsock" SysSock.Annotate="on" SysSock.ParseTrusted="on")
 action(type="omfile" file="/var/log/edge-test")
 ''' + relay)
-    run('rsyslogd', '-N1')
-    run('rsyslogd', '-i', '/run/rsyslog.pid')
+    # The fixture uses imuxsock only. Clear all inherited runner capabilities
+    # before rsyslog negotiates its own set, including during config validation.
+    logger = ['setpriv', '--no-new-privs', '--bounding-set=-all', '--inh-caps=-all',
+              '--ambient-caps=-all', '--', 'rsyslogd']
+    run(*logger, '-N1')
+    run(*logger, '-i', '/run/rsyslog.pid')
+    log_pid = int(Path('/run/rsyslog.pid').read_text())
+    log_status = Path(f'/proc/{log_pid}/status').read_text().splitlines()
+    for line in log_status:
+        if line.startswith('Cap'):
+            assert int(line.split()[1], 16) == 0, line
     wait_for(lambda: Path('/dev/log').is_socket())
     os.umask(0o077)
     try:
