@@ -63,6 +63,17 @@ func helper(ctx context.Context, in guard.Input) (sec.Report, error) {
 	}
 	return r, nil
 }
+
+// Keep the pinned key authoritative during an OpenRC restart, including
+// the interval between removing the stale socket and binding a new one.
+func helperRequired() bool {
+	if _, err := os.Lstat(guard.Socket); !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	_, err := os.Lstat("/etc/runlevels/default/edge-node-security")
+	return err == nil
+}
+
 func (g *localSecurity) takePending() guard.Input {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -122,7 +133,7 @@ func (g *localSecurity) applyHelperReport(r sec.Report, err error) {
 		g.last.Lost = r.Lost
 	} else {
 		flag := "error"
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) && !helperRequired() {
 			flag = "off"
 		}
 		g.last.Firewall = flag
@@ -230,7 +241,7 @@ func (g *localSecurity) sync(ctx context.Context, client pb.MachineControlClient
 				// the envelope against its pinned key before publishing to workers
 				// or advancing local revision state.
 				trustedByHelper := true
-				if _, statErr := os.Stat(guard.Socket); statErr == nil {
+				if helperRequired() {
 					if hr, hErr := helper(ctx, in); hErr == nil {
 						g.applyHelperReport(hr, nil)
 						in = guard.Input{}

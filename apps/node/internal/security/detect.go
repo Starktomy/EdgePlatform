@@ -85,28 +85,35 @@ var failed = regexp.MustCompile(`^Failed (?:password|publickey|keyboard-interact
 var portProbe = regexp.MustCompile(`^EDGE_PROBE .* SRC=([0-9a-fA-F:.]+) DST=([0-9a-fA-F:.]+) .* PROTO=(TCP|UDP) .*DPT=([0-9]{1,5})(?: |$)`)
 
 func parse(l JournalLine) (Signal, bool) {
-	var s Signal
 	micro, err := strconv.ParseInt(l.Stamp, 10, 64)
 	if err != nil {
-		return s, false
+		return Signal{}, false
 	}
-	s.At = micro / 1000000
+	ssh := (l.Unit == "ssh.service" || l.Unit == "sshd.service" || strings.HasPrefix(l.Unit, "sshd@")) &&
+		slices.Contains([]string{"/usr/sbin/sshd", "/usr/lib/openssh/sshd-session", "/usr/libexec/openssh/sshd-session", "/usr/lib/ssh/sshd-session", "/usr/libexec/sshd-session"}, l.Executable)
+	if !ssh && l.Transport != "kernel" {
+		return Signal{}, false
+	}
+	return parseMessage(micro/1000000, ssh, l.PID, l.Message)
+}
+
+// Only call after verifying the sender using the local logging backend.
+func parseMessage(at int64, ssh bool, pid, message string) (Signal, bool) {
+	s := Signal{At: at}
 	var addr string
-	switch {
-	case (l.Unit == "ssh.service" || l.Unit == "sshd.service" || strings.HasPrefix(l.Unit, "sshd@")) &&
-		slices.Contains([]string{"/usr/sbin/sshd", "/usr/lib/openssh/sshd-session", "/usr/libexec/openssh/sshd-session", "/usr/lib/ssh/sshd-session", "/usr/libexec/sshd-session"}, l.Executable):
-		m := failed.FindStringSubmatch(l.Message)
+	if ssh {
+		m := failed.FindStringSubmatch(message)
 		if m == nil {
 			return s, false
 		}
-		if n, err := strconv.ParseUint(l.PID, 10, 32); err != nil || n == 0 {
+		if n, err := strconv.ParseUint(pid, 10, 32); err != nil || n == 0 || strconv.FormatUint(n, 10) != pid {
 			return s, false
 		}
 		addr = m[1]
-		s.Session = l.PID
+		s.Session = pid
 		s.Kind = "ssh_failure"
-	case l.Transport == "kernel":
-		m := portProbe.FindStringSubmatch(l.Message)
+	} else {
+		m := portProbe.FindStringSubmatch(message)
 		if m == nil {
 			return s, false
 		}
@@ -118,8 +125,6 @@ func parse(l JournalLine) (Signal, bool) {
 		s.Key = dst.String() + "/" + m[3]
 		s.Session = m[4]
 		s.Kind = "port_probe"
-	default:
-		return s, false
 	}
 	ip, err := netip.ParseAddr(addr)
 	if err != nil || !sec.ValidIP(ip.Unmap()) {

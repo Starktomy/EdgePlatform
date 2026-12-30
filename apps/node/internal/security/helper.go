@@ -57,7 +57,7 @@ func trusted(path string) bool {
 }
 
 func readTrustedFile(path string, maxBytes int64) ([]byte, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +97,7 @@ func save(s *State) error {
 	return d.Sync()
 }
 
-func (s *State) reconcile(ctx context.Context, c Config, in Input, now time.Time) (sec.Report, error) {
+func (s *State) reconcile(ctx context.Context, c Config, in Input, now time.Time, logs *logRelay) (sec.Report, error) {
 	r := sec.Report{Version: 1, Firewall: "off", XDP: "off", Journal: "off", CDN: "off", Proxy: "off"}
 	if c.validate() != nil || len(in.Ack) > sec.MaxEvents || s.Plan.Revision > 0 && s.Plan.Machine != c.Machine {
 		return r, sec.ErrInvalid
@@ -115,11 +115,17 @@ func (s *State) reconcile(ctx context.Context, c Config, in Input, now time.Time
 	before := len(s.Pending)
 	if c.Journal {
 		r.Journal = "ready"
+		readLogs := (*State).readJournal
+		if logs != nil {
+			readLogs = logs.collect
+		}
 		scan, cancel := context.WithTimeout(ctx, 2*time.Second)
-		if err := s.readJournal(scan, c, now.Unix()); err != nil {
+		if err := readLogs(s, scan, c, now.Unix()); err != nil {
 			r.Journal = "error"
 		}
 		cancel()
+	} else if logs != nil {
+		logs.close()
 	}
 	if c.Firewall {
 		r.Firewall = "ready"
@@ -142,7 +148,9 @@ func (s *State) reconcile(ctx context.Context, c Config, in Input, now time.Time
 			s.Fingerprint = ""
 		}
 	}
-	if c.Mode == "observe" || c.Mode == "enforce" {
+	if (c.Mode == "observe" || c.Mode == "enforce") && s.Plan.Revision == 0 {
+		r.XDP = "pending"
+	} else if c.Mode == "observe" || c.Mode == "enforce" {
 		r.XDP = "ready"
 		if c.Mode == "observe" {
 			r.XDP = "observe"
@@ -181,7 +189,7 @@ func (c Config) covers(plan sec.Plan, now int64) bool {
 	return true
 }
 
-// Run is reached only via the root-owned systemd unit or a local root action.
+// Run is reached via a root-owned service or a local root action.
 // The control process cannot select a path, executable, device or command.
 func Run(ctx context.Context, action string) error {
 	if os.Geteuid() != 0 || action == "apply" && !controllerPeer(int(os.Stdin.Fd())) {
@@ -202,49 +210,67 @@ func Run(ctx context.Context, action string) error {
 	if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		return err
 	}
+	if action == "serve" {
+		return serveOpenRC(ctx)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
-	if action == "reset" {
-		// The local operator stops the activation socket before this command.
-		return errors.Join(detach(pinPath), nft(ctx, removeTable))
-	}
-	var c Config
-	var s State
-	var in Input
-	raw, err := readTrustedFile(configPath, 256<<10)
-	if err != nil || sec.Decode(raw, &c) != nil {
-		return sec.ErrInvalid
-	}
-	if raw, err = readTrustedFile(statePath, 4<<20); err == nil {
-		if json.Unmarshal(raw, &s) != nil {
-			return sec.ErrInvalid
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
 	switch action {
+	case "reset":
+		return errors.Join(detach(pinPath), nft(ctx, removeTable))
 	case "apply":
 		_ = unix.SetsockoptTimeval(int(os.Stdin.Fd()), unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 5})
-		raw, err = io.ReadAll(io.LimitReader(os.Stdin, 131073))
-		if err != nil || sec.Decode(raw, &in) != nil {
-			return sec.ErrInvalid
-		}
+		return applyRequest(ctx, os.Stdin, os.Stdout, nil)
 	case "restore":
-		s.Fingerprint = ""
+		r, err := runOnce(ctx, Input{}, true, nil)
+		if err != nil {
+			return err
+		}
+		return restoreStatus(r)
 	default:
 		return sec.ErrInvalid
 	}
-	r, err := s.reconcile(ctx, c, in, time.Now())
+}
+
+func applyRequest(ctx context.Context, reader io.Reader, writer io.Writer, logs *logRelay) error {
+	var in Input
+	raw, err := io.ReadAll(io.LimitReader(reader, 131073))
+	if err != nil || sec.Decode(raw, &in) != nil {
+		return sec.ErrInvalid
+	}
+	r, err := runOnce(ctx, in, false, logs)
 	if err != nil {
 		return err
 	}
-	if err = save(&s); err != nil {
-		return err
+	return json.NewEncoder(writer).Encode(r)
+}
+
+// The caller holds the host state lock. Read the pinned key and local
+// authorizations again for every transaction, including offline refreshes.
+func runOnce(ctx context.Context, in Input, restore bool, logs *logRelay) (sec.Report, error) {
+	var c Config
+	var s State
+	raw, err := readTrustedFile(configPath, 256<<10)
+	if err != nil || sec.Decode(raw, &c) != nil {
+		return sec.Report{}, sec.ErrInvalid
 	}
-	if action == "apply" {
-		return json.NewEncoder(os.Stdout).Encode(r)
+	// Both detection windows can be full at the same time, including IPv6
+	// source and destination strings repeated for each distinct session.
+	if raw, err = readTrustedFile(statePath, 16<<20); err == nil {
+		if json.Unmarshal(raw, &s) != nil {
+			return sec.Report{}, sec.ErrInvalid
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return sec.Report{}, err
 	}
-	return restoreStatus(r)
+	if restore {
+		s.Fingerprint = ""
+	}
+	r, err := s.reconcile(ctx, c, in, time.Now(), logs)
+	if err != nil {
+		return sec.Report{}, err
+	}
+	return r, save(&s)
 }
 
 func restoreStatus(r sec.Report) error {

@@ -11,12 +11,70 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	sec "edge.local/platform/contracts/security"
+	"golang.org/x/sys/unix"
 )
+
+func TestOpenRCLogOrigins(t *testing.T) {
+	const failure = " Failed publickey for invalid user guest|test from 2001:db8::5 port 4200 ssh2: ED25519"
+	const probe = "EDGE_PROBE IN=eth0 SRC=192.0.2.7 DST=192.0.2.1 LEN=64 PROTO=TCP SPT=55 DPT=8080 SYN"
+	for _, name := range []string{"sshd", "sshd-session", "sshd-auth"} {
+		sig, _ := parseRelay("1000|imuxsock|0|123|"+name+"|"+failure, 7)
+		if sig.Kind != "ssh_failure" || sig.Session != "123" || sig.Source != "2001:db8::5" || sig.At != 1000 {
+			t.Fatal(sig)
+		}
+	}
+	sig, _ := parseRelay("1000|imkmsg||||"+probe, 7)
+	if sig.Kind != "port_probe" || sig.Session != "8080" {
+		t.Fatal(sig)
+	}
+	_, check := parseRelay("1000|imuxsock|0|7|edge-node| edge-guard-check nonce", 7)
+	if check != "nonce" {
+		t.Fatal("missing relay acknowledgement")
+	}
+	for _, raw := range []string{
+		"1000|imuxsock|100|1|sshd|" + failure,
+		"1000|imuxsock|0|1|logger|" + failure,
+		"1000|imudp|0|1|sshd|" + failure,
+		"1000|imuxsock|0|001|sshd|" + failure,
+		"1000|imuxsock|0|1|sshd|" + probe,
+		"1000|imkmsg||||" + failure,
+		"1000|imuxsock|0|1|sshd|x\n" + failure,
+		"1000|imuxsock|0|8|edge-node| edge-guard-check nonce",
+		"1000|imuxsock|0|7|sshd| edge-guard-check nonce",
+	} {
+		if sig, check := parseRelay(raw, 7); sig.Kind != "" || check != "" {
+			t.Fatal("accepted untrusted record", raw)
+		}
+	}
+	if !rootSender(unix.UnixCredentials(&unix.Ucred{Pid: 2})) ||
+		rootSender(unix.UnixCredentials(&unix.Ucred{Pid: 2, Uid: 22})) || rootSender(nil) {
+		t.Fatal("relay sender credentials")
+	}
+}
+
+func TestOpenRCSocketCleanup(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "other")
+	sock := filepath.Join(dir, "control")
+	if err := os.WriteFile(file, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, sock); err != nil {
+		t.Fatal(err)
+	}
+	if clearSocket(file) == nil || clearSocket(sock) == nil {
+		t.Fatal("removed a non-socket path")
+	}
+	if data, err := os.ReadFile(sock); err != nil || string(data) != "keep" {
+		t.Fatal("changed existing file or link", err)
+	}
+}
 
 func fixture() (Config, State) {
 	key := sec.SigningKey(make([]byte, 32))
@@ -128,11 +186,11 @@ func TestKernelScopeAndSignature(t *testing.T) {
 	c.Mode = "off"
 	raw, _ := json.Marshal(s.Plan)
 	e := sec.Envelope{Data: raw, Signature: ed25519.Sign(sec.SigningKey(make([]byte, 32)), raw)}
-	if _, err := s.reconcile(t.Context(), c, Input{Envelope: &e}, time.Unix(1000, 0)); err != nil {
+	if _, err := s.reconcile(t.Context(), c, Input{Envelope: &e}, time.Unix(1000, 0), nil); err != nil {
 		t.Fatal(err)
 	}
 	e.Data[0] ^= 1
-	if _, err := s.reconcile(t.Context(), c, Input{Envelope: &e}, time.Unix(1000, 0)); err == nil {
+	if _, err := s.reconcile(t.Context(), c, Input{Envelope: &e}, time.Unix(1000, 0), nil); err == nil {
 		t.Fatal("bad signature")
 	}
 }
