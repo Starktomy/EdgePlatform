@@ -172,6 +172,7 @@ func (s *Service) publishIssuedCertificate(ctx context.Context, id []byte) error
 	}
 	siteID := hex.EncodeToString(site)
 	alreadyDelivered := errors.New("certificate already in published snapshot")
+	var pending error
 	for _, machine := range machines {
 		_, err = s.amendPublishedSiteTx(ctx, tx, machine, siteID, func(target *artifact.Site) error {
 			if len(target.SealedCertificateRef) > 0 && bytesEqual(target.CertificateSha256, fingerprint) {
@@ -188,9 +189,19 @@ func (s *Service) publishIssuedCertificate(ctx context.Context, id []byte) error
 			target.SealedCertificateRef = sealed
 			return nil
 		})
+		var unavailable *RuleError
+		if errors.As(err, &unavailable) && unavailable.Code == "machine_key_unavailable" {
+			// Sealing fails before this replica writes anything. Commit online
+			// replicas now and let the next pass skip their new snapshots.
+			pending = err
+			continue
+		}
 		if err != nil && !errors.Is(err, alreadyDelivered) {
 			return err
 		}
+	}
+	if pending != nil {
+		return errors.Join(pending, tx.Commit())
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE acme_orders SET delivery_pending=FALSE,retry_at=NULL WHERE id=?`, id); err != nil {
 		return err

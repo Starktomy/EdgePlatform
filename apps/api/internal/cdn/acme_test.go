@@ -516,3 +516,51 @@ func TestACMERequiresTLSAndRejectsRedirects(t *testing.T) {
 		}
 	}
 }
+
+func TestACMEWaitsForLiveSessionWithoutBlockingOtherReplicas(t *testing.T) {
+	f, peer, order := replicasWithACMEOrder(t, &fakeDNSProvider{})
+	var site string
+	if err := f.db.QueryRowContext(f.ctx, "SELECT LOWER(HEX(site_id)) FROM domain_claims WHERE id=UNHEX(?)", order.ClaimID).Scan(&site); err != nil {
+		t.Fatal(err)
+	}
+	first, second := f.onlineMachine("first"), f.onlineMachine("second")
+	f.exec("UPDATE machines SET fault_domain='second' WHERE id=UNHEX(?)", second)
+	cert := f.certificate("initial")
+	f.place("place", site, first, cert.SHA256, "0")
+	if _, err := f.svc.PublishRelease(f.ctx, f.staff, first, "initial", ReleaseInput{Listen: "127.0.0.1:443", ExpiresInSeconds: 300}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Replicate(f.ctx, f.staff, site, "second-replica", ReplicaInput{
+		MachineID: second, CertificateSHA256: cert.SHA256, Listen: "127.0.0.1:444",
+		PublicCacheTTLSeconds: 120, DeniedPaths: []string{"/private"}, ExpiresInSeconds: 300,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The disconnected machine has two unrevoked credentials. Neither may
+	// receive private material until its actual session is known.
+	installTestMachineCertificate(t, f, second)
+	f.exec("UPDATE machine_sessions SET lease_until=UTC_TIMESTAMP(6) WHERE machine_id=UNHEX(?)", second)
+	if n, err := f.svc.ProcessACMEOrders(f.ctx, 1); n != 1 || err == nil {
+		t.Fatalf("issue with an expired session: %d %v", n, err)
+	}
+	f.count(1, "SELECT COUNT(*) FROM acme_orders WHERE state='issued' AND delivery_pending=TRUE")
+	f.count(1, "SELECT COUNT(*) FROM cdn_releases WHERE revision=2")
+	if len(f.manifest(first, 2).Sites[0].SealedCertificateRef) == 0 {
+		t.Fatal("online replica was skipped")
+	}
+	f.exec("UPDATE machine_sessions SET lease_until=UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE,epoch=2 WHERE machine_id=UNHEX(?)", second)
+	f.exec("UPDATE acme_orders SET retry_at=NULL")
+	if err := peer.publishIssuedCertificates(f.ctx, 1); err == nil {
+		t.Fatal("accepted a stale session epoch")
+	}
+	f.exec("UPDATE machines SET session_epoch=2 WHERE id=UNHEX(?)", second)
+	f.exec("UPDATE acme_orders SET retry_at=NULL")
+	if err := peer.publishIssuedCertificates(f.ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	f.count(0, "SELECT COUNT(*) FROM acme_orders WHERE delivery_pending=TRUE")
+	f.count(4, "SELECT COUNT(*) FROM cdn_releases")
+	if len(f.manifest(second, 2).Sites[0].SealedCertificateRef) == 0 {
+		t.Fatal("reconnected replica was skipped")
+	}
+}
