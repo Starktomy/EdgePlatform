@@ -18,6 +18,7 @@ import (
 
 	"edge.local/platform/apps/api/internal/challengemail"
 	"edge.local/platform/apps/api/internal/strictjson"
+	"github.com/go-sql-driver/mysql"
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
@@ -27,6 +28,7 @@ var (
 	ErrNotConfigured = errors.New("platform SMTP settings are not configured")
 	ErrRevision      = errors.New("platform settings revision is stale")
 	ErrInvalid       = errors.New("invalid platform settings")
+	ErrDelivery      = errors.New("SMTP relay did not accept test message")
 )
 
 type SMTPInput struct {
@@ -52,12 +54,7 @@ type loadedSMTP struct {
 	Updated  time.Time
 }
 
-type persistedSMTP struct {
-	Address  string `json:"address"`
-	From     string `json:"from"`
-	Username string `json:"username"`
-	Password string `json:"password"`
-}
+type persistedSMTP = SMTPInput
 
 type Service struct {
 	reloadMu sync.Mutex
@@ -110,6 +107,13 @@ func (s *Service) InitializeFromFile(ctx context.Context, config challengemail.C
 	if len(actor) != 16 {
 		actor = make([]byte, 16)
 	}
+	if err = s.insert(ctx, actor, sealed); err != nil && !errors.Is(err, ErrRevision) {
+		return err
+	}
+	return s.Reload(ctx)
+}
+
+func (s *Service) insert(ctx context.Context, actor, sealed []byte) error {
 	id, err := randomID()
 	if err != nil {
 		return err
@@ -121,19 +125,23 @@ func (s *Service) InitializeFromFile(ctx context.Context, config challengemail.C
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `INSERT INTO platform_settings
  (id,setting_key,revision,ciphertext,updated_by,updated_at)
- VALUES(?,?,1,?,?,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE setting_key=VALUES(setting_key)`, id, smtpKey, sealed, actor)
+ VALUES(?,?,1,?,?,UTC_TIMESTAMP(6))`, id, smtpKey, sealed, actor)
+	var duplicate *mysql.MySQLError
+	if errors.As(err, &duplicate) && duplicate.Number == 1062 {
+		return ErrRevision
+	}
 	if err != nil {
 		return fmt.Errorf("initialize SMTP platform setting: %w", err)
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return s.Reload(ctx)
+	return tx.Commit()
 }
 
-func (s *Service) SetSMTP(ctx context.Context, actor []byte, expected uint64, input SMTPInput) (SMTPView, error) {
-	if len(actor) != 16 || expected == 0 {
-		return SMTPView{}, ErrRevision
+// SetSMTP tests only against the authenticated operator's own mailbox. Never
+// hold a database transaction open across an SMTP exchange. A zero revision
+// is reserved for insert-only setup authorized by the local CLI.
+func (s *Service) SetSMTP(ctx context.Context, actor []byte, recipient string, expected uint64, input SMTPInput) (SMTPView, error) {
+	if len(actor) != 16 || recipient == "" {
+		return SMTPView{}, ErrInvalid
 	}
 	input.Address = strings.TrimSpace(input.Address)
 	input.From = strings.TrimSpace(input.From)
@@ -142,13 +150,10 @@ func (s *Service) SetSMTP(ctx context.Context, actor []byte, expected uint64, in
 		return SMTPView{}, ErrInvalid
 	}
 	current, err := s.load(ctx)
-	if errors.Is(err, ErrNotConfigured) {
-		return SMTPView{}, ErrRevision
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrNotConfigured) {
 		return SMTPView{}, err
 	}
-	if current.Revision != expected {
+	if current.Revision != expected || (expected == 0 && err == nil) {
 		return SMTPView{}, ErrRevision
 	}
 	password := input.Password
@@ -163,36 +168,49 @@ func (s *Service) SetSMTP(ctx context.Context, actor []byte, expected uint64, in
 		}
 	}
 	config := challengemail.Config{Address: input.Address, From: input.From, Username: input.Username}
-	if err = challengemail.ValidateConfig(config, password); err != nil {
+	send, err := challengemail.NewWithPassword(config, password)
+	if err != nil {
 		return SMTPView{}, ErrInvalid
 	}
-	value := persistedSMTP{Address: config.Address, From: config.From, Username: config.Username, Password: password}
-	sealed, err := s.seal(value)
+	input.Password = password
+	sealed, err := s.seal(input)
 	if err != nil {
 		return SMTPView{}, err
 	}
-	next := expected + 1
-	tx, err := s.beginWrite(ctx)
+	if err = send(ctx, recipient, "smtp_test", ""); err != nil {
+		return SMTPView{}, ErrDelivery
+	}
+	if expected == 0 {
+		err = s.insert(ctx, actor, sealed)
+	} else {
+		err = s.update(ctx, actor, expected, sealed)
+	}
 	if err != nil {
-		return SMTPView{}, err
-	}
-	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE platform_settings
- SET revision=?,ciphertext=?,updated_by=?,updated_at=UTC_TIMESTAMP(6)
- WHERE setting_key=? AND revision=?`, next, sealed, actor, smtpKey, expected)
-	if err != nil {
-		return SMTPView{}, fmt.Errorf("update SMTP platform setting: %w", err)
-	}
-	if affected, err := result.RowsAffected(); err != nil || affected != 1 {
-		return SMTPView{}, ErrRevision
-	}
-	if err = tx.Commit(); err != nil {
 		return SMTPView{}, err
 	}
 	if err = s.Reload(ctx); err != nil {
 		return SMTPView{}, err
 	}
 	return s.SMTP(ctx)
+}
+
+func (s *Service) update(ctx context.Context, actor []byte, expected uint64, sealed []byte) error {
+	next := expected + 1
+	tx, err := s.beginWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE platform_settings
+ SET revision=?,ciphertext=?,updated_by=?,updated_at=UTC_TIMESTAMP(6)
+ WHERE setting_key=? AND revision=?`, next, sealed, actor, smtpKey, expected)
+	if err != nil {
+		return fmt.Errorf("update SMTP platform setting: %w", err)
+	}
+	if affected, err := result.RowsAffected(); err != nil || affected != 1 {
+		return ErrRevision
+	}
+	return tx.Commit()
 }
 
 // Serialize all settings writes with control key activation. A draining
@@ -211,7 +229,7 @@ func (s *Service) beginWrite(ctx context.Context) (*sql.Tx, error) {
 		if err != nil {
 			return nil, err
 		}
-		return nil, ErrRevision
+		return nil, errors.New("active control key changed during SMTP write")
 	}
 	return tx, nil
 }

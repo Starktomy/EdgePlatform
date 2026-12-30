@@ -215,16 +215,15 @@ func TestKeyRotationLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := platformsettings.SMTPInput{Address: "other.example.test:465", From: legacy.From, Username: legacy.Username}
-	if _, err = settings.SetSMTP(ctx, replicaIDs[0], 1, input); !errors.Is(err, platformsettings.ErrInvalid) {
+	if _, err = settings.SetSMTP(ctx, replicaIDs[0], "operator@example.test", 1, input); !errors.Is(err, platformsettings.ErrInvalid) {
 		t.Fatal("reused password for a new relay")
 	}
-	input.Address, input.From = legacy.Address, "changed@example.test"
-	before, err := settings.SetSMTP(ctx, replicaIDs[0], 1, input)
-	if err != nil || before.Revision != 2 {
-		t.Fatalf("change SMTP sender: %v", err)
+	before, err := settings.SMTP(ctx)
+	if err != nil || before.Revision != 1 {
+		t.Fatalf("load imported SMTP sender: %v", err)
 	}
-	if _, err = settings.SetSMTP(ctx, replicaIDs[0], 1, input); !errors.Is(err, platformsettings.ErrRevision) {
-		t.Fatal("overwrote newer SMTP settings")
+	if _, err = settings.SetSMTP(ctx, replicaIDs[0], "operator@example.test", 0, input); !errors.Is(err, platformsettings.ErrRevision) {
+		t.Fatal("overwrote SMTP settings from bootstrap")
 	}
 	controlNext, controlNextText := testSecret(t)
 	writeTestFile(t, files.control+".next", controlNextText, 0400)
@@ -239,7 +238,7 @@ func TestKeyRotationLifecycle(t *testing.T) {
 	}
 	var applied bool
 	rotated, err := platformsettings.New(db, controlNext, func(config challengemail.Config, password string) error {
-		applied = config.From == input.From && password == "synthetic-password"
+		applied = config.From == legacy.From && password == "synthetic-password"
 		return nil
 	})
 	if err != nil {
@@ -254,7 +253,7 @@ func TestKeyRotationLifecycle(t *testing.T) {
 	if err = settings.Reload(ctx); err == nil {
 		t.Fatal("retiring control key could read SMTP credentials")
 	}
-	if err = settings.InitializeFromFile(ctx, challengemail.Config{Address: legacy.Address, From: legacy.From}, nil); !errors.Is(err, platformsettings.ErrRevision) {
+	if err = settings.InitializeFromFile(ctx, challengemail.Config{Address: legacy.Address, From: legacy.From}, nil); err == nil {
 		t.Fatal("retiring control key could write SMTP settings")
 	}
 	if err := os.Rename(files.control+".next", files.control); err != nil {

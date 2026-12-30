@@ -205,6 +205,7 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "POST /api/v1/admin/tickets/{id}/closures", true, supportStaff(s.adminCloseTicket))
 		}
 		if s.Settings != nil {
+			s.route(routes, "POST /api/v1/admin/auth/smtp-setup", false, s.setupSMTP)
 			s.route(routes, "GET /api/v1/admin/settings/smtp", true, settingsStaff(s.smtpSettings))
 			s.route(routes, "PUT /api/v1/admin/settings/smtp", true, settingsStaff(s.updateSMTPSettings))
 		}
@@ -472,6 +473,8 @@ func classify(err error) problem {
 		return invalid
 	case errors.Is(err, subscription.ErrInvalid), errors.Is(err, provision.ErrInvalid), errors.Is(err, tenancy.ErrInvalid), errors.Is(err, support.ErrInvalid):
 		return invalid
+	case errors.Is(err, platformsettings.ErrDelivery):
+		return problem{422, "smtp_test_failed", "SMTP 测试失败，未保存更改。请检查服务器、隐式 TLS 端口、认证信息和发件邮箱。"}
 	case errors.Is(err, platformsettings.ErrInvalid):
 		return invalid
 	case errors.Is(err, commerce.ErrDenied), errors.Is(err, fleet.ErrDenied), errors.Is(err, cdn.ErrDenied),

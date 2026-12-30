@@ -32,8 +32,7 @@ type Config struct {
 	PasswordFile string `json:"password_file"`
 }
 
-// New creates the concurrent callback accepted by identity.New. Passwords are
-// loaded at startup, so rotating a credential requires reloading each replica.
+// New creates a fixed sender for legacy file-based configurations.
 func New(c Config) (func(context.Context, string, string, string) error, error) {
 	password, err := PasswordFromFile(c)
 	if err != nil {
@@ -133,13 +132,15 @@ func newSenderWithPassword(c Config, password string, roots *x509.CertPool) (fun
 			action = "开启登录二次验证"
 		case "customer_mfa_disable":
 			action = "关闭登录二次验证"
+		case "smtp_test":
+			action = "SMTP 测试邮件"
 		case "staff_mfa":
 			action = "员工登录"
 		default:
 			return errors.New("unknown verification purpose")
 		}
 		validCode := len(code) == 6 && strings.Trim(code, "0123456789") == ""
-		if purpose == "password_changed" {
+		if purpose == "password_changed" || purpose == "smtp_test" {
 			validCode = code == ""
 		}
 		if !mailbox(to) || !validCode {
@@ -271,7 +272,11 @@ func writeMessage(w io.Writer, from, to, action, code string) error {
 	}
 	body := quotedprintable.NewWriter(w)
 	if code == "" {
-		if _, err = fmt.Fprint(body, "你的 EdgePlatform 账户密码已修改，所有已有登录会话均已退出。若非本人操作，请立即从客户工作台找回密码并联系支持人员。\r\n"); err != nil {
+		text := "你的 EdgePlatform 账户密码已修改，所有已有登录会话均已退出。若非本人操作，请立即从客户工作台找回密码并联系支持人员。"
+		if action == "SMTP 测试邮件" {
+			text = "这是你在 EdgePlatform 平台设置中发起的 SMTP 测试邮件。收到这封邮件表示当前邮箱可接收来自该中继的邮件。"
+		}
+		if _, err = fmt.Fprint(body, text+"\r\n"); err != nil {
 			return err
 		}
 		return body.Close()

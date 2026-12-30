@@ -1,4 +1,5 @@
 """Exercise independent edge-api serve replicas using a disposable Unix-socket MariaDB."""
+from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
@@ -89,7 +90,7 @@ def certificates(path, dns_names=()):
 
 
 @contextmanager
-def mailbox(cert):
+def mailbox(cert, *, auth=None):
     """Collect local challenges and password change alerts, with no on-disk mail."""
     codes = Queue()
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -99,11 +100,23 @@ def mailbox(cert):
         def handle(self):
             self.request.settimeout(5)
             with tls.wrap_socket(self.request, server_side=True) as conn, conn.makefile('rb') as reader:
+                authenticated = not auth
                 conn.sendall(b'220 localhost\r\n')
                 for line in reader:
+                    if auth and line.upper().startswith(b'EHLO '):
+                        conn.sendall(b'250-localhost\r\n250 AUTH PLAIN\r\n')
+                        continue
+                    if auth and line.startswith(b'AUTH PLAIN '):
+                        token = b64encode(('\0' + auth[0] + '\0' + auth[1]).encode())
+                        authenticated = line.strip() == b'AUTH PLAIN ' + token
+                        conn.sendall(b'235 authenticated\r\n' if authenticated else b'535 rejected\r\n')
+                        continue
                     if line.upper().startswith(b'QUIT'):
                         conn.sendall(b'221 bye\r\n')
                         return
+                    if not authenticated:
+                        conn.sendall(b'530 authentication required\r\n')
+                        continue
                     if line.upper().startswith(b'DATA'):
                         conn.sendall(b'354 continue\r\n')
                         content = bytearray()
@@ -116,7 +129,10 @@ def mailbox(cert):
                             return
                         msg = BytesParser(policy=policy.default).parsebytes(bytes(content))
                         matches = re.findall(r'(?m)^(\d{6})\r?$', msg.get_content())
-                        if '账户密码已修改' in str(msg['Subject']):
+                        if 'SMTP 测试邮件' in str(msg['Subject']):
+                            assert not matches and 'SMTP 测试邮件' in msg.get_content()
+                            code = 'smtp_test'
+                        elif '账户密码已修改' in str(msg['Subject']):
                             assert not matches and '所有已有登录会话' in msg.get_content()
                             code = ''
                         else:
