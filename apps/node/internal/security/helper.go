@@ -164,7 +164,8 @@ func (s *State) reconcile(ctx context.Context, c Config, in Input, now time.Time
 		} else {
 			s.Attached = true
 		}
-	} else if s.Attached || func() bool { _, err := os.Lstat(pinPath); return err == nil }() {
+	} else {
+		// A crash may leave only the staged link, before Attached was saved.
 		if detach(pinPath) != nil {
 			r.XDP = "error"
 		} else {

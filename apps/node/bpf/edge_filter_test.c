@@ -80,7 +80,7 @@ static void check(int version, int proto)
         udp->dest = htons(443);
     }
     struct edge_policy policy = {4, deadline, EDGE_OBSERVE, 0};
-    struct edge_deny deny = {4, deadline};
+    struct edge_deny deny = { .generation = 4, .until_boot_ns = deadline };
     run(eth, size, XDP_PASS);
     update(denies, &key, &deny);
     run(eth, size, XDP_PASS);
@@ -132,7 +132,18 @@ static void check(int version, int proto)
     deny.generation++;
     update(denies, &key, &deny);
     run(eth, size, XDP_PASS);
-    deny.generation--;
+    // A retained deny must apply on both sides of the listener switch.
+    deny.prev_generation = policy.generation;
+    update(denies, &key, &deny);
+    run(eth, size, XDP_DROP);
+    deny.until_boot_ns = 1;
+    update(denies, &key, &deny);
+    run(eth, size, XDP_PASS);
+    policy.generation = deny.generation;
+    update(listeners, &key.listener, &policy);
+    deny.until_boot_ns = deadline;
+    update(denies, &key, &deny);
+    run(eth, size, XDP_DROP);
     deny.until_boot_ns = 1;
     update(denies, &key, &deny);
     run(eth, size, XDP_PASS);
@@ -168,7 +179,7 @@ int main(int argc, char **argv)
         observed += counts[i].observed;
         dropped += counts[i].dropped;
     }
-    assert(observed == 4 && dropped == 4);
+    assert(observed == 4 && dropped == 12);
     free(counts);
     bpf_object__close(obj);
     printf("PASS: %u in-kernel packet tests, %llu observed and %llu dropped, no attachment\n", cases, observed, dropped);

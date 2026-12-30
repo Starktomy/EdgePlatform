@@ -112,3 +112,68 @@ func TestRestrictedXDP(t *testing.T) {
 		}
 	}
 }
+
+func TestStageDenyUsesLiveListenerAfterInterruptedPublish(t *testing.T) {
+	live := xdpDeny{Generation: 4, End: 100}
+	next := xdpDeny{Generation: 5, End: 110}
+	first := stageDeny(next, live, 4)
+	if first.PrevGeneration != 4 || stageDeny(next, first, 4) != first {
+		t.Fatal("retry lost the currently enforced generation")
+	}
+	if got := stageDeny(xdpDeny{Generation: 6, End: 120}, first, 4); got.PrevGeneration != 4 {
+		t.Fatal("superseding a staged policy lost the live generation")
+	}
+	if stageDeny(next, first, 5) != next || stageDeny(next, live, 3) != next {
+		t.Fatal("retained an inactive generation")
+	}
+}
+
+func TestPinnedDenyFormats(t *testing.T) {
+	if os.Getenv("EDGE_GUARD_NETNS") != "1" {
+		t.Skip("requires disposable network and mount namespaces")
+	}
+	newMap := func(key, value uint32) *ebpf.Map {
+		m, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.Hash, KeySize: key, ValueSize: value, MaxEntries: 8})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { m.Close() })
+		return m
+	}
+	dst := xdpListener{Index: 2, Port: 443, Family: 4}
+	src := xdpSource{Listener: dst}
+	for _, size := range []uint32{16, 24} {
+		targets, sources := newMap(24, 24), newMap(40, size)
+		apply := func(revision uint64, rules map[xdpSource]xdpDeny) {
+			t.Helper()
+			listeners := map[xdpListener]xdpPolicy{dst: {Generation: revision, End: 200}}
+			if err := syncXDPRules(targets, sources, listeners, rules); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, revision := range []uint64{1, 2} {
+			apply(revision, map[xdpSource]xdpDeny{src: {Generation: revision, End: 100 + revision}})
+		}
+		var policy xdpPolicy
+		if err := targets.Lookup(dst, &policy); err != nil {
+			t.Fatal(err)
+		}
+		if size == 16 {
+			var v xdpDenyV1
+			if err := sources.Lookup(src, &v); err != nil || v.Generation != policy.Generation || v.End != 102 {
+				t.Fatalf("legacy map: %+v %+v %v", v, policy, err)
+			}
+		} else {
+			var v xdpDeny
+			if err := sources.Lookup(src, &v); err != nil || v.Generation != policy.Generation || v.PrevGeneration != 1 || v.End != 102 {
+				t.Fatalf("current map: %+v %+v %v", v, policy, err)
+			}
+		}
+		apply(3, nil)
+		if data, err := sources.LookupBytes(src); err != nil {
+			t.Fatal(err)
+		} else if data != nil {
+			t.Fatal("withdrawn deny survived")
+		}
+	}
+}

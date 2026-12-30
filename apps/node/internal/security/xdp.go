@@ -30,6 +30,7 @@ type xdpSource struct {
 	Listener xdpListener
 	Source   [16]byte
 }
+type xdpDenyV1 struct{ Generation, End uint64 }
 type xdpDeny struct{ Generation, PrevGeneration, End uint64 }
 type xdpPolicy struct {
 	Generation, End  uint64
@@ -279,6 +280,78 @@ func removeOld[K comparable, V any](m *ebpf.Map, desired map[K]V) error {
 	}
 	return nil
 }
+
+// The listener is the commit point. A retry after a partial write can find
+// the live generation in either field of a staged deny.
+func stageDeny(next, old xdpDeny, active uint64) xdpDeny {
+	if active != next.Generation && (active == old.Generation || active == old.PrevGeneration) {
+		next.PrevGeneration = active
+	}
+	return next
+}
+
+func syncXDPRules(targets, sources *ebpf.Map, listeners map[xdpListener]xdpPolicy, denies map[xdpSource]xdpDeny) error {
+	active := make(map[xdpListener]uint64)
+	it := targets.Iterate()
+	var listener xdpListener
+	var policy xdpPolicy
+	for it.Next(&listener, &policy) {
+		active[listener] = policy.Generation
+	}
+	if err := it.Err(); err != nil {
+		return err
+	}
+	switch sources.ValueSize() {
+	case 16:
+		// A v1.0.0 program can remain pinned across a helper upgrade. It
+		// supports one generation per source. Keep the generation stable on
+		// retained listeners until the link is recreated with the new ABI.
+		legacy := make(map[xdpSource]xdpDenyV1, len(denies))
+		for k, v := range listeners {
+			if gen := active[k]; gen != 0 {
+				v.Generation = gen
+				listeners[k] = v
+			}
+		}
+		for k, v := range denies {
+			legacy[k] = xdpDenyV1{Generation: listeners[k.Listener].Generation, End: v.End}
+		}
+		return publishXDPRules(targets, sources, listeners, legacy)
+	case 24:
+		it := sources.Iterate()
+		var k xdpSource
+		var old xdpDeny
+		for it.Next(&k, &old) {
+			if next, ok := denies[k]; ok {
+				denies[k] = stageDeny(next, old, active[k.Listener])
+			}
+		}
+		if err := it.Err(); err != nil {
+			return err
+		}
+		return publishXDPRules(targets, sources, listeners, denies)
+	default:
+		return sec.ErrInvalid
+	}
+}
+
+func publishXDPRules[V xdpDenyV1 | xdpDeny](targets, sources *ebpf.Map, listeners map[xdpListener]xdpPolicy, denies map[xdpSource]V) error {
+	for k, v := range denies {
+		if err := sources.Put(k, v); err != nil {
+			return err
+		}
+	}
+	for k, v := range listeners {
+		if err := targets.Put(k, v); err != nil {
+			return err
+		}
+	}
+	if err := removeOld(sources, denies); err != nil {
+		return err
+	}
+	return removeOld(targets, listeners)
+}
+
 func applyXDP(c Config, p sec.Plan, r *sec.Report, now int64, pin, object string) error {
 	iface, err := net.InterfaceByName(c.Interface)
 	if err != nil || iface.Flags&net.FlagLoopback != 0 {
@@ -298,36 +371,7 @@ func applyXDP(c Config, p sec.Plan, r *sec.Report, now int64, pin, object string
 	}
 	listeners, denies := xdpEntries(c, p, iface.Index, now, uint64(ts.Nano()))
 	return updateXDP(iface.Index, pin, object, func(maps map[string]*ebpf.Map) error {
-		targets, sources := maps["edge_listeners"], maps["edge_denies"]
-		existing := map[xdpSource]uint64{}
-		it := sources.Iterate()
-		var curKey xdpSource
-		var curVal xdpDeny
-		for it.Next(&curKey, &curVal) {
-			if curVal.Generation > 0 {
-				existing[curKey] = curVal.Generation
-			}
-		}
-		if err = it.Err(); err != nil {
-			return err
-		}
-		for k, v := range denies {
-			if prev, ok := existing[k]; ok && prev != v.Generation {
-				v.PrevGeneration = prev
-			}
-			if err = sources.Put(k, v); err != nil {
-				return err
-			}
-		}
-		for k, v := range listeners {
-			if err = targets.Put(k, v); err != nil {
-				return err
-			}
-		}
-		if err = removeOld(sources, denies); err != nil {
-			return err
-		}
-		if err = removeOld(targets, listeners); err != nil {
+		if err := syncXDPRules(maps["edge_listeners"], maps["edge_denies"], listeners, denies); err != nil {
 			return err
 		}
 		if c.Mode == "enforce" {
