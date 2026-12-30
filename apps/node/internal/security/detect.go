@@ -45,6 +45,42 @@ type JournalLine struct {
 	Message    string `json:"MESSAGE"`
 }
 
+func (l *JournalLine) UnmarshalJSON(data []byte) error {
+	type rawLine struct {
+		Unit       string          `json:"_SYSTEMD_UNIT"`
+		Executable string          `json:"_EXE"`
+		PID        string          `json:"_PID"`
+		Transport  string          `json:"_TRANSPORT"`
+		Cursor     string          `json:"__CURSOR"`
+		Stamp      string          `json:"__REALTIME_TIMESTAMP"`
+		Message    json.RawMessage `json:"MESSAGE"`
+	}
+	var raw rawLine
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	l.Unit = raw.Unit
+	l.Executable = raw.Executable
+	l.PID = raw.PID
+	l.Transport = raw.Transport
+	l.Cursor = raw.Cursor
+	l.Stamp = raw.Stamp
+	l.Message = ""
+	if len(raw.Message) > 0 {
+		var s string
+		if json.Unmarshal(raw.Message, &s) == nil {
+			l.Message = s
+		} else {
+			var b []byte
+			if err := json.Unmarshal(raw.Message, &b); err != nil {
+				return err
+			}
+			l.Message = string(b)
+		}
+	}
+	return nil
+}
+
 var failed = regexp.MustCompile(`^Failed (?:password|publickey|keyboard-interactive(?:/pam)?) for (?:invalid user )?.+ from ([0-9a-fA-F:.]+) port ([0-9]{1,5}) ssh2(?:: .*)?$`)
 var portProbe = regexp.MustCompile(`^EDGE_PROBE .* SRC=([0-9a-fA-F:.]+) DST=([0-9a-fA-F:.]+) .* PROTO=(TCP|UDP) .*DPT=([0-9]{1,5})(?: |$)`)
 
@@ -106,7 +142,11 @@ func (s *State) expire(now int64, ack []string) {
 		return false
 	})
 	for key, signals := range s.Signals {
-		v := slices.DeleteFunc(signals, func(sig Signal) bool { return sig.At < now-60 })
+		maxAge := int64(60)
+		if strings.HasPrefix(key, "port_probe/") {
+			maxAge = 30
+		}
+		v := slices.DeleteFunc(signals, func(sig Signal) bool { return sig.At < now-maxAge })
 		if len(v) == 0 {
 			delete(s.Signals, key)
 		} else {
@@ -138,7 +178,19 @@ func (s *State) observe(sig Signal, c Config, now int64) {
 	if s.Bans == nil {
 		s.Bans = make(map[string]int64)
 	}
-	if len(s.Signals)+len(s.Suppressed) >= 2048 && s.Signals[sig.Key] == nil {
+	kindCount := 0
+	prefix := sig.Kind + "/"
+	for k := range s.Signals {
+		if strings.HasPrefix(k, prefix) {
+			kindCount++
+		}
+	}
+	for k := range s.Suppressed {
+		if strings.HasPrefix(k, prefix) {
+			kindCount++
+		}
+	}
+	if kindCount >= 2048 && s.Signals[sig.Key] == nil {
 		s.Lost++
 		return
 	}
@@ -204,6 +256,7 @@ func (s *State) readJournal(ctx context.Context, c Config, now int64) error {
 }
 func (s *State) consume(r io.Reader, c Config, now int64) (bool, error) {
 	scan := bufio.NewScanner(r)
+	scan.Buffer(make([]byte, 64<<10), 1<<20)
 	for n := 0; scan.Scan(); n++ {
 		var l JournalLine
 		if json.Unmarshal(scan.Bytes(), &l) != nil || len(l.Cursor) > 512 || l.Cursor == "" {

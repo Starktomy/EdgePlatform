@@ -55,6 +55,24 @@ func trusted(path string) bool {
 	var st unix.Stat_t
 	return unix.Lstat(path, &st) == nil && st.Uid == 0 && st.Mode&unix.S_IFMT == unix.S_IFREG && st.Mode&0022 == 0
 }
+
+func readTrustedFile(path string, maxBytes int64) ([]byte, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || st.Uid != 0 || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0022 != 0 || st.Size > maxBytes {
+		return nil, sec.ErrInvalid
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || int64(len(data)) > maxBytes {
+		return nil, sec.ErrInvalid
+	}
+	return data, nil
+}
 func save(s *State) error {
 	f, err := os.CreateTemp(workDir, ".guard-*")
 	if err != nil {
@@ -108,6 +126,9 @@ func (s *State) reconcile(ctx context.Context, c Config, in Input, now time.Time
 		if err := s.firewall(ctx, c, now.Unix()); err != nil {
 			r.Firewall = "error"
 			for i := before; i < len(s.Pending); i++ {
+				if s.Pending[i].Action == "limit" {
+					delete(s.Bans, s.Pending[i].Source)
+				}
 				s.Pending[i].Action = "record"
 				s.Pending[i].Until = 0
 			}
@@ -190,15 +211,12 @@ func Run(ctx context.Context, action string) error {
 	var c Config
 	var s State
 	var in Input
-	if !trusted(configPath) {
-		return sec.ErrInvalid
-	}
-	raw, err := os.ReadFile(configPath)
+	raw, err := readTrustedFile(configPath, 256<<10)
 	if err != nil || sec.Decode(raw, &c) != nil {
 		return sec.ErrInvalid
 	}
-	if raw, err = os.ReadFile(statePath); err == nil {
-		if !trusted(statePath) || json.Unmarshal(raw, &s) != nil {
+	if raw, err = readTrustedFile(statePath, 4<<20); err == nil {
+		if json.Unmarshal(raw, &s) != nil {
 			return sec.ErrInvalid
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -206,6 +224,7 @@ func Run(ctx context.Context, action string) error {
 	}
 	switch action {
 	case "apply":
+		_ = unix.SetsockoptTimeval(int(os.Stdin.Fd()), unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 5})
 		raw, err = io.ReadAll(io.LimitReader(os.Stdin, 131073))
 		if err != nil || sec.Decode(raw, &in) != nil {
 			return sec.ErrInvalid

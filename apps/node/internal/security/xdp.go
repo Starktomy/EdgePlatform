@@ -67,9 +67,11 @@ func installXDP(index int, dir, object string) error {
 	if prog == nil {
 		return sec.ErrInvalid
 	}
-	// BPF_LINK_CREATE fails if another program owns the interface. Never
-	// detach an existing netlink or BPF attachment to make room.
-	l, err := link.AttachXDP(link.XDPOptions{Program: prog, Interface: index, Flags: link.XDPGenericMode})
+	// Try native driver XDP first; fall back to generic SKB mode if unsupported.
+	l, err := link.AttachXDP(link.XDPOptions{Program: prog, Interface: index, Flags: link.XDPDriverMode})
+	if errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EINVAL) {
+		l, err = link.AttachXDP(link.XDPOptions{Program: prog, Interface: index, Flags: link.XDPGenericMode})
+	}
 	if err != nil {
 		return err
 	}
@@ -118,8 +120,27 @@ func openXDP(index int, dir, object string) (map[string]*ebpf.Map, error) {
 	}
 	defer l.Close()
 	info, err := l.Info()
-	if err != nil || info.XDP() == nil || int(info.XDP().Ifindex) != index {
+	if err != nil || info.XDP() == nil {
 		return nil, sec.ErrInvalid
+	}
+	if int(info.XDP().Ifindex) != index {
+		_ = l.Unpin()
+		_ = l.Close()
+		if err = removeObjects(dir); err != nil {
+			return nil, err
+		}
+		if err = installXDP(index, dir, object); err != nil {
+			return nil, errors.Join(err, removeObjects(dir), os.Remove(dir))
+		}
+		l, err = link.LoadPinnedLink(path, nil)
+		if err != nil {
+			return nil, err
+		}
+		defer l.Close()
+		info, err = l.Info()
+		if err != nil || info.XDP() == nil || int(info.XDP().Ifindex) != index {
+			return nil, sec.ErrInvalid
+		}
 	}
 	prog, err := ebpf.LoadPinnedProgram(filepath.Join(dir, "edge_filter"), nil)
 	if err != nil {
@@ -292,12 +313,6 @@ func applyXDP(c Config, p sec.Plan, r *sec.Report, now int64, pin, object string
 	}
 	defer closeMaps(maps)
 	targets, sources := maps["edge_listeners"], maps["edge_denies"]
-	if err = removeOld(targets, listeners); err != nil {
-		return err
-	}
-	if err = removeOld(sources, denies); err != nil {
-		return err
-	}
 	for k, v := range denies {
 		if err = sources.Put(k, v); err != nil {
 			return err
@@ -306,6 +321,32 @@ func applyXDP(c Config, p sec.Plan, r *sec.Report, now int64, pin, object string
 	for k, v := range listeners {
 		if err = targets.Put(k, v); err != nil {
 			return err
+		}
+	}
+	if err = removeOld(sources, denies); err != nil {
+		return err
+	}
+	if err = removeOld(targets, listeners); err != nil {
+		return err
+	}
+	if c.Mode == "enforce" {
+		for _, rule := range p.Rules {
+			if rule.Action != "deny" || rule.Expires <= now {
+				continue
+			}
+			source := netip.MustParsePrefix(rule.Source)
+			if source.Bits() == source.Addr().BitLen() {
+				continue
+			}
+			for _, l := range c.Listeners {
+				if l.XDP && rule.Applies(l.Service) && source.Addr().BitLen() == l.Address.BitLen() {
+					r.XDP = "partial"
+					break
+				}
+			}
+			if r.XDP == "partial" {
+				break
+			}
 		}
 	}
 	var counts []xdpCounts

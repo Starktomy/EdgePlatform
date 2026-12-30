@@ -192,12 +192,34 @@ func (s *State) rules(c Config, now int64) string {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	var v4Bans, v6Bans []string
 	for _, k := range keys {
+		if s.Bans[k] <= now {
+			continue
+		}
 		ip := netip.MustParseAddr(k)
 		if s.Plan.Decision("ssh", ip, now) != "exempt" && !c.rescue(ip) {
-			emit(netip.PrefixFrom(ip, ip.BitLen()), s.Bans[k], []string{"ssh"}, "drop")
+			elem := fmt.Sprintf("%s timeout %ds", ip, s.Bans[k]-now)
+			if ip.Is4() {
+				v4Bans = append(v4Bans, elem)
+			} else {
+				v6Bans = append(v6Bans, elem)
+			}
 		}
 	}
+	emitBanSet := func(name, kind, fam string, elems []string) {
+		if len(elems) == 0 {
+			return
+		}
+		fmt.Fprintf(&out, "set %s { type %s; flags timeout; size 512; elements = { %s }; }\n", name, kind, strings.Join(elems, ", "))
+		for _, l := range c.Listeners {
+			if l.Service == "ssh" && family(l.Address) == fam {
+				fmt.Fprintf(&chain, "%s %s saddr @%s counter drop\n", target(l), fam, name)
+			}
+		}
+	}
+	emitBanSet("ssh_bans_v4", "ipv4_addr", "ip", v4Bans)
+	emitBanSet("ssh_bans_v6", "ipv6_addr", "ip6", v6Bans)
 	for _, l := range c.Listeners {
 		if l.Rate > 0 {
 			fmt.Fprintf(&chain, "%s ct state new limit rate over %d/second burst %d packets counter drop\n", target(l), l.Rate, l.Rate)
