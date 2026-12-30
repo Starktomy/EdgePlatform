@@ -152,6 +152,7 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 			u.Policy = policy
 		}
 		cfg.Connections = w.limitTable
+		cfg.SourceDenied = w.sourceDenied
 		return &configuration{singbox: cfg, egress: sources, quotaPlans: plans, quotas: cfg.GrantLimits, until: cfg.Until}, nil
 	}
 	if len(p.Inbounds) != 2 {

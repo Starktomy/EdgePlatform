@@ -91,10 +91,16 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 	defer cancel()
 	_ = c.client.SetDeadline(deadline)
 	source := connectionSource(c.client)
+	if w.sourceDenied(source) {
+		return
+	}
 	// Limit parser allocation during the untrusted handshake.
 	input := &io.LimitedReader{R: c.client, N: 32768}
 	reader := bufio.NewReader(input)
 	login := func(user, pass string) authDecision {
+		if w.sourceDenied(source) {
+			return authRejected
+		}
 		a := cfg.users[user]
 		if a == nil || len(pass) == 0 || len(pass) > 72 || !a.valid(time.Now()) {
 			return authRejected

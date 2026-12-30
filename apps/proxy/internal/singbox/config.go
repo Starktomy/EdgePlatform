@@ -146,6 +146,7 @@ type Config struct {
 	QuotaFloors  map[[16]byte]uint64
 	GrantLimits  map[[16]byte]*limits.Quota
 	Connections  *limits.Table
+	SourceDenied func(netip.Addr) bool `json:"-"`
 	Until        time.Time
 }
 

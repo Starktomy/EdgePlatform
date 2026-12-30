@@ -274,6 +274,7 @@ func openWorker(dir string, addr netip.AddrPort, public bool) (*Worker, error) {
 		lock.Close()
 		return nil, err
 	}
+	w.loadFilter(true)
 	w.limitTable.SetLeaseAcquirer(w.leases.acquire)
 	w.mu.Lock()
 	err = w.restore()
@@ -332,6 +333,8 @@ func (w *Worker) Serve(ctx context.Context) error {
 	stop := context.AfterFunc(ctx, server.Stop)
 	defer stop()
 	maintenance, cancel := context.WithCancel(ctx)
+	filterDone := make(chan struct{})
+	go func() { defer close(filterDone); w.filterLoop(maintenance) }()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -346,6 +349,7 @@ func (w *Worker) Serve(ctx context.Context) error {
 	cancel()
 	<-done
 	<-usageDone
+	<-filterDone
 	if ctx.Err() != nil {
 		return nil
 	}

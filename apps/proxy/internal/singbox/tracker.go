@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,17 +21,18 @@ import (
 var ErrQuotaExceeded = errors.New("proxy quota exceeded")
 
 type Tracker struct {
-	mu         sync.Mutex
-	revision   uint64
-	configured bool
-	users      map[string]*trackedUser
-	aliases    map[string]string
-	accounts   map[string]string
-	policies   map[string]limits.Policy
-	limits     map[string]*limits.Quota
-	slots      *limits.Table
-	tcp        map[*trackedTCP]struct{}
-	udp        map[*trackedUDP]struct{}
+	sourceDenied func(netip.Addr) bool
+	mu           sync.Mutex
+	revision     uint64
+	configured   bool
+	users        map[string]*trackedUser
+	aliases      map[string]string
+	accounts     map[string]string
+	policies     map[string]limits.Policy
+	limits       map[string]*limits.Quota
+	slots        *limits.Table
+	tcp          map[*trackedTCP]struct{}
+	udp          map[*trackedUDP]struct{}
 }
 
 type trackedUser struct {
@@ -158,7 +160,7 @@ func (t *Tracker) reserve(metadata adapter.InboundContext, expire func()) (strin
 	p, ok := t.policies[owner]
 	rev, slots, configured := t.revision, t.slots, t.configured
 	t.mu.Unlock()
-	if !ok && configured {
+	if (!ok && configured) || (t.sourceDenied != nil && t.sourceDenied(metadata.Source.Addr)) {
 		return owner, p, rev, nil, limits.ErrSourceDenied
 	}
 	if ep, ok := strings.CutPrefix(metadata.Inbound, "singbox-"); ok {

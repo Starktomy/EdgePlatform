@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"edge.local/platform/apps/proxy/internal/limits"
@@ -24,6 +25,7 @@ import (
 )
 
 type Worker struct {
+	security atomic.Pointer[denySnapshot]
 	local.UnimplementedWorkloadServer
 	dir           string
 	target        netip.AddrPort

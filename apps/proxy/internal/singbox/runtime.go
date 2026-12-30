@@ -178,6 +178,7 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]b
 		return nil, ErrInvalid
 	}
 	tracker := NewTracker()
+	tracker.sourceDenied = cfg.SourceDenied
 	tracker.SetConnectionTable(cfg.Connections)
 	tracker.SetAliases(userAliases(cfg))
 	tracker.SetPolicies(userPolicies(cfg), userAccounts(cfg))
