@@ -141,6 +141,39 @@ PYTHON
       cmp migrator-password state/migrations/db-password
     )
   fi
+  # The bootstrap grant only exists on first migration. Do not send the
+  # credentials to a command line, a container log or the portal.
+  python3 - "$(docker compose port edge-api 8081)" <<'PYTHON'
+import http.client
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+path = Path("state/initial-admin/login.json")
+assert path.stat().st_mode & 0o777 == 0o400
+account = json.loads(path.read_text())
+assert account['email'].endswith('@edge.invalid') and len(account['password']) >= 32
+logs = subprocess.check_output(['docker', 'compose', 'logs', '--no-color'])
+assert all(v.encode() not in logs for v in account.values())
+host, port = sys.argv[1].split(':')
+def call(url, body=None, extra=None):
+    conn = http.client.HTTPConnection(host, int(port), timeout=10)
+    headers = {'Host':'console.example.net', 'Origin':'https://console.example.net',
+               'X-Forwarded-For':'192.0.2.31', 'X-Forwarded-Proto':'https', 'Content-Type':'application/json'}
+    conn.request('POST' if body else 'GET', '/api/v1/admin/'+url, json.dumps(body) if body else None, headers | (extra or {}))
+    res = conn.getresponse()
+    assert res.status == 200, (url, res.status)
+    data = json.loads(res.read())
+    conn.close()
+    return data, res.getheader('Set-Cookie')
+session, cookie = call('auth/sessions', account)
+assert session['status'] == 'authenticated' and 'challenge_id' not in session
+user, _ = call('me', extra={'Cookie':cookie.split(';')[0]})
+assert user['roles'] == ['superadmin'] and user['email_mfa'] is False
+path.unlink()
+print('OK  Random superadmin credentials, direct login without SMTP and log redaction')
+PYTHON
   # Restore the previous 1Panel HTTP file layout, keeping the same writer
   # binding and CA. Import must work without either previous website name.
   docker compose stop edge-api
@@ -169,6 +202,7 @@ assert Path("state/server.before-domains.json").is_file()
 PYTHON
   docker compose -f compose.yaml up -d --wait --wait-timeout 45
   docker compose -f compose.yaml exec -T edge-api edge-api check-config --join --config /etc/edge-api/server.json
+  [[ ! -e state/initial-admin/login.json ]]
   docker compose -f compose.yaml down
   rm compose.yaml
   echo "OK  1Panel $mode migration, EdgeAPI readiness and both HTTP web backends"

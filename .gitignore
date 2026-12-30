@@ -31,3 +31,8 @@ mailbox.jsonl
 
 /apps/cdn/target/
 /tools/crs/target/
+
+# Local installation secrets and initial administrator credentials.
+/deploy/docker/1panel/state/
+initial-admin.json
+initial-admin/login.json

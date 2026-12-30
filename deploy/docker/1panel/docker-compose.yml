@@ -6,7 +6,7 @@ services:
     environment: &db-environment
       EDGE_DB_HOST: "${EDGE_DB_HOST:?Set EDGE_DB_HOST in .env}"
       EDGE_DB_PORT: "${EDGE_DB_PORT:-3306}"
-    command: ["migrate", "--config", "/etc/edge-migrations/migrate.json", "--schema", "/opt/edge-api/current/schema.sql"]
+    command: ["migrate", "--config", "/etc/edge-migrations/migrate.json", "--schema", "/opt/edge-api/current/schema.sql", "--initial-admin-file", "/bootstrap/login.json"]
     healthcheck:
       disable: true
     cap_drop: [ALL]
@@ -14,6 +14,11 @@ services:
     read_only: true
     pids_limit: 256
     volumes:
+      - type: bind
+        source: /opt/edgeplatform/state/initial-admin
+        target: /bootstrap
+        bind:
+          create_host_path: false
       - type: bind
         source: /opt/edgeplatform/state/migrations
         target: /etc/edge-migrations

@@ -159,7 +159,7 @@ def exercise(stack, work):
     def sign_in(replica, email, password, role):
         staff = Website('console', cert)
         login = staff.request(replica, '/api/v1/admin/auth/sessions', dict(email=email, password=password))
-        staff.request(replica, '/api/v1/admin/auth/mfa', dict(challenge_id=login['challenge_id'], code=code(email)))
+        assert login['status'] == 'authenticated' and not staff.profile(replica)['email_mfa']
         assert staff.profile(replica)['roles'] == [role]
         return staff
 
@@ -189,7 +189,7 @@ def exercise(stack, work):
     admin = sign_in(cfg, email, password, 'superadmin')
     assert admin.request(cfg, '/api/v1/admin/bgp/approval-policy')['can_manage']
     reject(a, 'single')
-    print('OK  Single host, generated MariaDB account, migrations, TLS readiness, MFA and overwrite refusal')
+    print('OK  Single host, generated MariaDB account, migrations, TLS readiness, password login and overwrite refusal')
 
     local = a / 'opt/edge-api/current/edge-api'
     staff_password = secrets.token_hex(14)
@@ -234,8 +234,12 @@ def exercise(stack, work):
         shutil.copyfile(db.cert['ca_file'], root / 'input/db-ca.pem')
         write(root / 'input/db-password', runtime)
     write(first / 'input/migrator-password', migrator)
-    write(first / 'input/admin-password', password)
-    setup(first, 'init', '--control-host', hosts[0], '--admin-email', email)
+    setup(first, 'init', '--control-host', hosts[0])
+    initial = first / 'input/initial-admin.json'
+    assert initial.stat().st_mode & 0o777 == 0o400
+    generated = json.loads(initial.read_text())
+    email, password = generated['email'], generated['password']
+    assert email.endswith('@edge.invalid') and len(password) >= 32
     reject(second, 'join', '--control-host', hosts[1])
     shutil.copytree(first / 'input/cluster', second / 'input/cluster')
     web_key = second / 'input/cluster/web.key'
@@ -245,6 +249,7 @@ def exercise(stack, work):
     assert not (second / 'etc/edge-api').exists()
     web_key.write_bytes(key)
     setup(second, 'join', '--control-host', hosts[1])
+    assert not (second / 'input/initial-admin.json').exists()
     a, b = config(first), config(second)
     assert Path(a['control']['key_file']).read_bytes() != Path(b['control']['key_file']).read_bytes()
     admin = sign_in(a, email, password, 'superadmin')

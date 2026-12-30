@@ -180,6 +180,9 @@ def prepare():
         api, migr = state / "api", state / "migrations"
         for d in (api, migr):
             d.mkdir(parents=True)
+        initial = state / "initial-admin"
+        initial.mkdir(mode=0o700)
+        os.chown(initial, API, API)
         run("bash", ASSETS / "keys.sh", "init", api / "cluster")
         # Persist the writer binding independently of DNS and rotating keys.
         config["cluster_id"] = secrets.token_hex(32)
@@ -216,7 +219,8 @@ def prepare():
     print("编排文件", "docker-compose.yml" if network else "docker-compose.socket.yml")
     print("客户站 http://127.0.0.1:8080  管理站 http://127.0.0.1:8081")
     print("超级管理员登录后，在平台设置中填写节点控制域名，下载 Alpine 安装脚本。")
-    print("创建超级管理员后，在管理站首次配置邮件。安装目录无需保存 SMTP 密码。")
+    print("空库首次启动成功后，以 root 执行 cat state/initial-admin/login.json 查看管理员账号和密码。")
+    print("登录管理站后请在「账户安全」修改密码，并删除该文件。邮箱二次验证默认关闭。")
     print("请妥善备份 state 的配置和密钥，数据库需另做一致性备份。")
 
 

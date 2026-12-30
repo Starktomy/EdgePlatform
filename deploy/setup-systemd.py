@@ -136,6 +136,9 @@ def prepare_api(args, release, work, stage, config, prefix, owner):
     require(not local or args.mode == 'single', 'Multiple replicas require a shared MariaDB TLS writer')
     require(not join or not args.admin_email, 'Create the initial staff identity only once')
     require(db.get('password_file') == '/etc/edge-api/db-password', 'Use the packaged database password path')
+    initial = [] if join or args.admin_email else ['--initial-admin-file', src / 'initial-admin.json']
+    if initial:
+        require(not os.path.lexists(src / 'initial-admin.json'), 'Refusing to overwrite initial-admin.json')
     staff = []
     if args.admin_email is not None:
         write(work / 'admin-password', read(src / 'admin-password'), owner)
@@ -211,7 +214,7 @@ def prepare_api(args, release, work, stage, config, prefix, owner):
         create_local_database(db, password)
     run(*check, '--empty')
     write(work / 'migrate.json', json.dumps(dict(database=migration)).encode(), (0, 0))
-    run(release / 'edge-api', 'migrate', '--config', work / 'migrate.json', '--schema', release / 'schema.sql')
+    run(release / 'edge-api', 'migrate', '--config', work / 'migrate.json', '--schema', release / 'schema.sql', *initial)
     if args.admin_email:
         run(*api, 'create-staff', '--config', preview, '--role', 'superadmin',
             '--email', args.admin_email, '--password-file', work / 'admin-password')

@@ -4,7 +4,7 @@ services:
     pull_policy: missing
     restart: "no"
     network_mode: none
-    command: ["migrate", "--config", "/etc/edge-migrations/migrate.json", "--schema", "/opt/edge-api/current/schema.sql"]
+    command: ["migrate", "--config", "/etc/edge-migrations/migrate.json", "--schema", "/opt/edge-api/current/schema.sql", "--initial-admin-file", "/bootstrap/login.json"]
     healthcheck:
       disable: true
     cap_drop: [ALL]
@@ -12,6 +12,11 @@ services:
     read_only: true
     pids_limit: 256
     volumes:
+      - type: bind
+        source: /opt/edgeplatform/state/initial-admin
+        target: /bootstrap
+        bind:
+          create_host_path: false
       - type: bind
         source: /opt/edgeplatform/state/migrations
         target: /etc/edge-migrations
