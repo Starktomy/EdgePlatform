@@ -24,7 +24,7 @@ require (
 	github.com/database64128/netx-go v0.1.1 // indirect
 	github.com/database64128/tfo-go/v2 v2.4.2 // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
-	github.com/enfein/mieru/v3 v3.29.0 // indirect
+	github.com/enfein/mieru/v3 v3.41.0 // indirect
 	github.com/florianl/go-nfqueue/v2 v2.1.0 // indirect
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/go-chi/chi/v5 v5.5.0 // indirect
@@ -121,4 +121,4 @@ require (
 
 replace edge.local/platform/contracts => ../../contracts
 
-replace github.com/sagernet/sing-box => github.com/Starktomy/sing-box v1.14.13-0.20261230015854-db49adf079d1
+replace github.com/sagernet/sing-box => github.com/Starktomy/sing-box v1.14.13-0.20261230020542-9f4586284811

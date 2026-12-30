@@ -2,7 +2,7 @@
 
 The optional subscription data plane in `internal/singbox` links
 `github.com/Starktomy/sing-box` at commit
-`db49adf079d1` (`v1.14.13-0.20261230015854-db49adf079d1`), a
+`9f4586284811` (`v1.14.13-0.20261230020542-9f4586284811`), a
 derivative of `github.com/sagernet/sing-box` based on the official
 `stable` branch at v1.14.12. It retains the Cedar2025 Mieru protocol
 addition and multi-user update hooks. The upstream project is distributed
