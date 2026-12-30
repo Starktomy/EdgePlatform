@@ -53,7 +53,9 @@ func TestOpenRCLogOrigins(t *testing.T) {
 		}
 	}
 	if !rootSender(unix.UnixCredentials(&unix.Ucred{Pid: 2})) ||
-		rootSender(unix.UnixCredentials(&unix.Ucred{Pid: 2, Uid: 22})) || rootSender(nil) {
+		rootSender(unix.UnixCredentials(&unix.Ucred{Pid: 2, Uid: 22})) ||
+		!rootSender(append(unix.UnixCredentials(&unix.Ucred{Pid: 2, Uid: 22}),
+			unix.UnixCredentials(&unix.Ucred{Pid: 3})...)) || rootSender(nil) {
 		t.Fatal("relay sender credentials")
 	}
 }

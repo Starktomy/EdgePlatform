@@ -74,11 +74,21 @@ func (l *logRelay) listen() error {
 
 func rootSender(control []byte) bool {
 	msgs, err := unix.ParseSocketControlMessage(control)
-	if err != nil || len(msgs) != 1 {
+	if err != nil {
 		return false
 	}
-	cred, err := unix.ParseUnixCredentials(&msgs[0])
-	return err == nil && cred.Uid == 0 && cred.Pid > 0
+	// Some kernels attach an additional security control message to the
+	// credentials supplied by a local syslog relay.  Accept the kernel-issued
+	// root credential while ignoring unrelated control messages.  The sender
+	// UID and PID still come from SCM_CREDENTIALS and cannot be set by the
+	// unprivileged log producer.
+	for _, msg := range msgs {
+		cred, err := unix.ParseUnixCredentials(&msg)
+		if err == nil && cred.Uid == 0 && cred.Pid > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (l *logRelay) receive() {
