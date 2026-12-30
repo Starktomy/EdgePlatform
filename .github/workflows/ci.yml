@@ -59,6 +59,24 @@ jobs:
           source .venv/bin/activate
           make cdn-test
 
+  database:
+    name: MariaDB integration and recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Run schema, API race and backup tests on a private socket
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mariadb-server mariadb-client
+          bash tests/mariadb_ci.sh
+
   packages:
     name: Linux ${{ matrix.arch }} packages
     runs-on: ${{ matrix.runner }}

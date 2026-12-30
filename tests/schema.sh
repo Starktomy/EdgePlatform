@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 D=$(mktemp -d)
 client=("${MARIADB_BIN:-mariadb}" --no-defaults --socket="${TEST_DB_SOCKET:?provide a scratch MariaDB socket}" -NB)
+if [[ -n ${TEST_DB_USER:-} ]]; then client+=(--user="$TEST_DB_USER"); fi
 db="edge_model_$(date +%s)_${RANDOM}"
 "${client[@]}" -e "CREATE DATABASE $db"
 trap '"${client[@]}" -e "DROP DATABASE $db"; rm -f "$D/sql_out"; rmdir "$D"' EXIT

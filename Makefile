@@ -51,10 +51,15 @@ browser: web
 portal-steering-smoke:
 	node tests/browser/cdn_steering.mjs
 integration: schema smoke
+	$(MAKE) api-db-test
+
+.PHONY: api-db-test
+api-db-test:
+	@test -S "$${TEST_DB_SOCKET:?provide a disposable MariaDB socket}"
 	EDGE_FLEET_TEST_SOCKET="$${TEST_DB_SOCKET}" IDENTITY_TEST_DB_SOCKET="$${TEST_DB_SOCKET}" \
 	EDGE_ROUTING_TEST_SOCKET="$${TEST_DB_SOCKET}" EDGE_SUBSCRIPTION_TEST_SOCKET="$${TEST_DB_SOCKET}" \
 	EDGE_COMMERCE_TEST_SOCKET="$${TEST_DB_SOCKET}" EDGE_CDN_TEST_SOCKET="$${TEST_DB_SOCKET}" \
-	go test -count=1 -race ./apps/api/...
+	go test -count=1 -race -p=2 ./apps/api/...
 
 SERVICE_TESTS = replica-smoke restore-smoke ingress-smoke database-restart-smoke database-failover-smoke node-restart-smoke routing-delivery-smoke
 
