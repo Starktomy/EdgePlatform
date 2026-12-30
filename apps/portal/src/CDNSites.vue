@@ -6,8 +6,8 @@ import CDNOperations from './CDNOperations.vue'
 
 type Entitlement = { id: string; kind: string; state: string; valid_until?: string }
 type Domain = { id: string; domain: string; verified: boolean; expires_at: string; verified_at?: string }
-type Origin = { scheme: 'http' | 'https'; host: string; port: number; weight: number; tls_name?: string; host_header?: string }
-type OriginRow = { scheme: 'http' | 'https'; host: string; port: number; weight: number; tls_name: string; host_header: string }
+type Origin = { scheme: 'http' | 'https' | 'h3'; host: string; port: number; weight: number; tls_name?: string; host_header?: string }
+type OriginRow = { scheme: 'http' | 'https' | 'h3'; host: string; port: number; weight: number; tls_name: string; host_header: string }
 type Site = {
   id: string
   project_id?: string
@@ -64,7 +64,7 @@ const enabled = ref(true)
 const newDomain = ref('')
 const originRows = ref<OriginRow[]>([blankOrigin()])
 const createForm = ref({
-  entitlement_id: '', domain: '', scheme: 'http' as 'http' | 'https', host: '',
+  entitlement_id: '', domain: '', scheme: 'http' as 'http' | 'https' | 'h3', host: '',
   port: 80, weight: 1, tls_name: '', host_header: ''
 })
 let listRequest: AbortController | undefined
@@ -103,11 +103,11 @@ function originRow(origin: Origin): OriginRow {
     tls_name: origin.tls_name ?? '', host_header: origin.host_header ?? '' }
 }
 function originBody(row: OriginRow) {
-  const value: { scheme: 'http' | 'https'; host: string; port: number; weight: number; tls_name?: string; host_header?: string } = {
+  const value: { scheme: 'http' | 'https' | 'h3'; host: string; port: number; weight: number; tls_name?: string; host_header?: string } = {
     scheme: row.scheme, host: row.host.trim(), port: Number(row.port), weight: Number(row.weight)
   }
   const tlsName = row.tls_name.trim()
-  if (row.scheme === 'https' && tlsName) value.tls_name = tlsName
+  if (row.scheme !== 'http' && tlsName) value.tls_name = tlsName
   const hostHeader = row.host_header.trim()
   if (hostHeader) value.host_header = hostHeader
   return value
@@ -470,7 +470,7 @@ defineExpose({ refresh: () => refresh(false) })
         </label>
         <label>回源协议
           <select v-model="createForm.scheme" name="cdn_scheme" :disabled="busy">
-            <option value="http">HTTP</option><option value="https">HTTPS</option>
+            <option value="http">HTTP</option><option value="https">HTTPS</option><option value="h3">HTTP/3 (QUIC)</option>
           </select>
         </label>
         <label>源站公网 IP
@@ -482,7 +482,7 @@ defineExpose({ refresh: () => refresh(false) })
         <label>回源端口
           <input v-model.number="createForm.port" name="cdn_origin_port" type="number" min="1" max="65535" required :disabled="busy"/>
         </label>
-        <label v-if="createForm.scheme === 'https'">源站证书主机名
+        <label v-if="createForm.scheme !== 'http'">源站证书主机名
           <input v-model.trim="createForm.tls_name" name="cdn_tls_name" required maxlength="253" placeholder="origin.example.com" :disabled="busy"/>
         </label>
       </div>
@@ -558,12 +558,12 @@ defineExpose({ refresh: () => refresh(false) })
       <div class="subsection">
         <h4>源站</h4>
         <div v-for="(origin, index) in originRows" :key="index" class="origin-row">
-          <label>协议<select v-model="origin.scheme" :disabled="busy"><option value="http">HTTP</option><option value="https">HTTPS</option></select></label>
+          <label>协议<select v-model="origin.scheme" :disabled="busy"><option value="http">HTTP</option><option value="https">HTTPS</option><option value="h3">HTTP/3 (QUIC)</option></select></label>
           <label>源站公网 IP<input v-model.trim="origin.host" required maxlength="253" placeholder="固定公网 IPv4 或 IPv6" :disabled="busy"/></label>
           <label>回源 Host<input v-model.trim="origin.host_header" maxlength="253" placeholder="origin.example.com" :disabled="busy"/></label>
           <label>端口<input v-model.number="origin.port" type="number" min="1" max="65535" required :disabled="busy"/></label>
           <label>权重<input v-model.number="origin.weight" type="number" min="0" required :disabled="busy"/></label>
-          <label v-if="origin.scheme === 'https'">证书主机名<input v-model.trim="origin.tls_name" required maxlength="253" placeholder="origin.example.com" :disabled="busy"/></label>
+          <label v-if="origin.scheme !== 'http'">证书主机名<input v-model.trim="origin.tls_name" required maxlength="253" placeholder="origin.example.com" :disabled="busy"/></label>
           <button class="quiet danger" type="button" :disabled="busy || originRows.length === 1" @click="removeOrigin(index)">移除</button>
         </div>
         <div class="row between">

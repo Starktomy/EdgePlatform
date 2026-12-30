@@ -152,10 +152,14 @@ func insertSnapshotVersion(ctx context.Context, tx *sql.Tx, siteID string, revis
 		if err != nil {
 			return "", [32]byte{}, err
 		}
+		scheme := origin.Scheme
+		if scheme == "h3" {
+			scheme = "https"
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO origins
- (id,version_id,scheme,host,port,host_header,tls_name,weight,probe_path)
- VALUES(UNHEX(?),UNHEX(?),?,?,?,?,?,?, '/')`, originID, versionID, origin.Scheme, origin.Host,
-			uint16(origin.Port), origin.HostHeader, nullString(origin.TLSName), origin.Weight)
+ (id,version_id,scheme,host,port,host_header,tls_name,weight,probe_path,http3)
+ VALUES(UNHEX(?),UNHEX(?),?,?,?,?,?,?, '/',?)`, originID, versionID, scheme, origin.Host,
+			uint16(origin.Port), origin.HostHeader, nullString(origin.TLSName), origin.Weight, origin.Scheme == "h3")
 		if err != nil {
 			return "", [32]byte{}, err
 		}

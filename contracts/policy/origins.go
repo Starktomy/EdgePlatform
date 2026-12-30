@@ -33,7 +33,7 @@ func ValidSiteOrigins(site *artifact.Site, listen netip.Addr) bool {
 		addr, ok := netip.AddrFromSlice(o.GetAddress())
 		return ok && netpolicy.PublicIP(addr) && addr != listen.Unmap() &&
 			o.Port > 0 && o.Port <= 65535 && o.Weight <= 1000 &&
-			netpolicy.DNSName(o.Host) && (o.TlsName == "" || netpolicy.DNSName(o.TlsName))
+			(!o.Http3 || o.TlsName != "") && netpolicy.DNSName(o.Host) && (o.TlsName == "" || netpolicy.DNSName(o.TlsName))
 	}
 	legacy := site.GetHttpOrigin()
 	if legacy != nil && !allowed(legacy) {

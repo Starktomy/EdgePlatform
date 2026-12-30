@@ -1299,6 +1299,7 @@ type CDNOrigin struct {
 	// Empty for plaintext. Otherwise require TLS and verify this server name.
 	TlsName       string `protobuf:"bytes,4,opt,name=tls_name,json=tlsName,proto3" json:"tls_name,omitempty"`
 	Weight        uint32 `protobuf:"varint,5,opt,name=weight,proto3" json:"weight,omitempty"`
+	Http3         bool   `protobuf:"varint,6,opt,name=http3,proto3" json:"http3,omitempty"` // TLS 1.3 with h3 ALPN to the pinned socket only.
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1366,6 +1367,13 @@ func (x *CDNOrigin) GetWeight() uint32 {
 		return x.Weight
 	}
 	return 0
+}
+
+func (x *CDNOrigin) GetHttp3() bool {
+	if x != nil {
+		return x.Http3
+	}
+	return false
 }
 
 type WAFPolicy struct {
@@ -2160,13 +2168,14 @@ const file_artifact_proto_rawDesc = "" +
 	"generation\x18\x02 \x01(\x04R\n" +
 	"generation\x12\x14\n" +
 	"\x05paths\x18\x03 \x03(\tR\x05paths\x12(\n" +
-	"\x10deadline_unix_ms\x18\x04 \x01(\x03R\x0edeadlineUnixMs\"\x80\x01\n" +
+	"\x10deadline_unix_ms\x18\x04 \x01(\x03R\x0edeadlineUnixMs\"\x96\x01\n" +
 	"\tCDNOrigin\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\fR\aaddress\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\rR\x04port\x12\x12\n" +
 	"\x04host\x18\x03 \x01(\tR\x04host\x12\x19\n" +
 	"\btls_name\x18\x04 \x01(\tR\atlsName\x12\x16\n" +
-	"\x06weight\x18\x05 \x01(\rR\x06weight\"q\n" +
+	"\x06weight\x18\x05 \x01(\rR\x06weight\x12\x14\n" +
+	"\x05http3\x18\x06 \x01(\bR\x05http3\"q\n" +
 	"\tWAFPolicy\x12\x12\n" +
 	"\x04mode\x18\x01 \x01(\tR\x04mode\x12/\n" +
 	"\x05rules\x18\x02 \x03(\v2\x19.edge.artifact.v1.WAFRuleR\x05rules\x12\x1f\n" +

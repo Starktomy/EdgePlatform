@@ -11,7 +11,7 @@ import CDNDeployment from './CDNDeployment.vue'
 import CDNInsights from './CDNInsights.vue'
 
 type Domain = { id: string; domain: string; verified: boolean; expires_at: string; verified_at?: string }
-type Origin = { scheme: 'http' | 'https'; host: string; port: number; weight: number; tls_name?: string; host_header?: string }
+type Origin = { scheme: 'http' | 'https' | 'h3'; host: string; port: number; weight: number; tls_name?: string; host_header?: string }
 type Site = {
   id: string; domain: string; label?: string; state: string; revision: string
   entitlement_id?: string; project_id?: string; enabled: boolean; domains?: Domain[]; origins?: Origin[]
@@ -37,7 +37,7 @@ const error = ref('')
 const notice = ref('')
 const controller = new AbortController()
 const states: Record<string, string> = { pending_domain: '待验证域名', configured: '配置已保存', disabled: '已停用', draft: '草稿' }
-const scheme: Record<string, string> = { http: 'HTTP', https: 'HTTPS' }
+const scheme: Record<string, string> = { http: 'HTTP', https: 'HTTPS', h3: 'HTTP/3 (QUIC)' }
 onScopeDispose(() => controller.abort())
 function blankWAFRule(): WAFRule {
   return { priority: 10, kind: 'path_prefix', expression: '', action: 'block' }

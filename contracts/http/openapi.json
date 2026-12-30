@@ -22376,7 +22376,8 @@
             "type": "string",
             "enum": [
               "http",
-              "https"
+              "https",
+              "h3"
             ]
           },
           "host": {
@@ -26308,7 +26309,8 @@
             "type": "string",
             "enum": [
               "http",
-              "https"
+              "https",
+              "h3"
             ]
           },
           "host": {

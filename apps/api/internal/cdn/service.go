@@ -413,7 +413,7 @@ func normalizeOrigins(input []OriginInput) ([]Origin, error) {
 		if item.Weight == 0 {
 			item.Weight = 1
 		}
-		if item.Scheme != "http" && item.Scheme != "https" || item.Port == 0 || item.Port > 65535 || item.Weight > 1000 {
+		if item.Scheme != "http" && item.Scheme != "https" && item.Scheme != "h3" || item.Port == 0 || item.Port > 65535 || item.Weight > 1000 {
 			return nil, ErrInvalid
 		}
 		ip, err := netip.ParseAddr(item.Host)
@@ -429,7 +429,7 @@ func normalizeOrigins(input []OriginInput) ([]Origin, error) {
 			}
 		}
 		tlsName := ""
-		if item.Scheme == "https" {
+		if item.Scheme != "http" {
 			tlsName, err = normalizeOriginName(item.TLSName)
 			if err != nil {
 				return nil, err

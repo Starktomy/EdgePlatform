@@ -34,6 +34,7 @@ type cdnInput struct {
 		Origin      string   `json:"origin"`
 		Host        string   `json:"host"`
 		TLS         string   `json:"tls_name"`
+		HTTP3       bool     `json:"http3"`
 		Deny        []string `json:"denied_paths"`
 		Namespace   string   `json:"cache_namespace"`
 		TTL         uint32   `json:"public_cache_ttl_seconds"`
@@ -73,7 +74,7 @@ func (in cdnInput) plan() (*artifact.CDNPlan, error) {
 			}
 			hosts[h] = true
 		}
-		site.Backend = &artifact.Site_HttpOrigin{HttpOrigin: &artifact.CDNOrigin{Address: origin.Addr().AsSlice(), Port: uint32(origin.Port()), Host: item.Host, TlsName: item.TLS}}
+		site.Backend = &artifact.Site_HttpOrigin{HttpOrigin: &artifact.CDNOrigin{Address: origin.Addr().AsSlice(), Port: uint32(origin.Port()), Host: item.Host, TlsName: item.TLS, Http3: item.HTTP3}}
 		plan.Sites = append(plan.Sites, site)
 	}
 	if !policy.ValidCDNOrigins(plan) {

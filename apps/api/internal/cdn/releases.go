@@ -321,7 +321,7 @@ func (s *Service) compileSiteForMachineTx(ctx context.Context, tx *sql.Tx, machi
 	artifactSite.SealedCertificateRef = sealedCertificate
 	origins := make([]*artifact.CDNOrigin, 0, len(site.Origins))
 	for _, origin := range site.Origins {
-		if origin.Scheme != "http" && origin.Scheme != "https" {
+		if origin.Scheme != "http" && origin.Scheme != "https" && origin.Scheme != "h3" {
 			return nil, ruleError("invalid_origin", "源站协议无效", ErrConflict)
 		}
 		if !validOriginHostHeader(origin) {
@@ -334,14 +334,14 @@ func (s *Service) compileSiteForMachineTx(ctx context.Context, tx *sql.Tx, machi
 		if originAddr == listen.Addr().Unmap() {
 			return nil, ruleError("origin_listener_conflict", "回源地址不能使用 CDN 监听 IP", ErrConflict)
 		}
-		if (origin.Scheme == "https") != (origin.TLSName != "") ||
+		if (origin.Scheme != "http") != (origin.TLSName != "") ||
 			(origin.TLSName != "" && !netpolicy.DNSName(origin.TLSName)) ||
 			origin.Port == 0 || origin.Port > 65535 || origin.Weight == 0 || origin.Weight > 1000 {
 			return nil, ruleError("invalid_origin", "源站端口、权重或 TLS 主机名无效", ErrConflict)
 		}
 		origins = append(origins, &artifact.CDNOrigin{
 			Address: originAddr.AsSlice(), Port: origin.Port, Host: origin.HostHeader,
-			TlsName: origin.TLSName, Weight: origin.Weight,
+			TlsName: origin.TLSName, Weight: origin.Weight, Http3: origin.Scheme == "h3",
 		})
 	}
 	artifactSite.Origins = origins

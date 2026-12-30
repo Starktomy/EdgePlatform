@@ -127,6 +127,7 @@ message CDNOrigin {
   // Empty for plaintext. Otherwise require TLS and verify this server name.
   string tls_name = 4;
   uint32 weight = 5;
+  bool http3 = 6; // TLS 1.3 with h3 ALPN to the pinned socket only.
 }
 message WAFPolicy {
   string mode = 1;

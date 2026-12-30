@@ -339,7 +339,7 @@ func TestPublishReleaseSnapshotsAndStatus(t *testing.T) {
 	}
 	if _, err := f.svc.UpdateOrigins(f.ctx, f.actor, f.project, site1.Site.ID, "multi-origin", current1.Revision, []OriginInput{
 		{Scheme: "http", Host: "93.184.216.2", HostHeader: "origin.test", Port: 18092, Weight: 1},
-		{Scheme: "http", Host: "93.184.216.2", HostHeader: "origin.test", Port: 18093, Weight: 1},
+		{Scheme: "h3", Host: "93.184.216.2", HostHeader: "origin.test", TLSName: "origin.test", Port: 18093, Weight: 1},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +350,7 @@ func TestPublishReleaseSnapshotsAndStatus(t *testing.T) {
 	f.count(5, "SELECT COUNT(*) FROM cdn_releases WHERE machine_id=UNHEX(?)", machine)
 	multi := sitesByHost(f.manifest(machine, 5))
 	for _, site := range multi {
-		if string(site.Id) == string(mustBytes16(site1.Site.ID)) && len(site.Origins) != 2 {
+		if string(site.Id) == string(mustBytes16(site1.Site.ID)) && (len(site.Origins) != 2 || !site.Origins[0].Http3 || site.Origins[1].Http3) {
 			t.Fatalf("multi-origin manifest = %+v", site.Origins)
 		}
 	}
