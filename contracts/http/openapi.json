@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "EdgePlatform API",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "description": "x-implementation 为 local 的操作已在开发环境开放。其他操作为设计草案。x-reserved 操作默认禁用。所有作用域由服务器再次校验。"
   },
   "paths": {
