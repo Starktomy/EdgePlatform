@@ -1,3 +1,6 @@
+#[path = "protected.rs"]
+mod protected;
+use crate::waf::crs::{Exchange, MAX_RESPONSE};
 use crate::{
     access::{AccessContext, AccessLogger, AccessRecord, CacheStatus},
     cache::{self, Cache, Fill, Key},
@@ -118,6 +121,8 @@ pub struct Request {
     started: Option<Instant>,
     cache_status: CacheStatus,
     waf_hits: Vec<crate::pb::WafHit>,
+    crs: Option<Exchange>,
+    observed_response: Option<(ResponseHeader, Vec<u8>)>,
 }
 impl Drop for Request {
     fn drop(&mut self) {
@@ -250,23 +255,23 @@ impl ProxyHttp for Cdn {
         let policy_path = policy_path.map(|p| p.into_owned());
         let cookie = crate::waf::take_cookie(s.req_header_mut())?;
         if let Some(policy) = route.waf.as_ref() {
-            let Some(peer) = s
-                .client_addr()
-                .and_then(|addr| addr.as_inet())
-                .map(|addr| addr.ip().to_canonical())
-            else {
+            let Some(peer) = s.client_addr().and_then(|addr| addr.as_inet()).copied() else {
                 return reject(s, 400).await;
             };
             let ctx = crate::waf::Context {
                 host: &name,
                 path: policy_path.as_deref(),
                 site: route.binding.site,
-                peer,
+                peer: peer.ip().to_canonical(),
+                remote: peer,
+                local: self.state.cfg.listen,
                 empty: body_empty,
                 cookie: cookie.as_deref(),
                 geo: &self.state.cfg.geo,
             };
-            let done = policy.filter(s, &self.waf, ctx, &mut c.waf_hits).await?;
+            let done = policy
+                .filter(s, &self.waf, ctx, &mut c.waf_hits, &mut c.crs)
+                .await?;
             if self.state.cfg.access_log {
                 for hit in &c.waf_hits {
                     eprintln!(
@@ -307,9 +312,15 @@ impl ProxyHttp for Cdn {
             let age = hit.age().to_string();
             hit.header.insert_header("Age", age)?;
             hit.header.insert_header("X-Edge-Cache", "HIT")?;
+            if let Some(code) = inspect_response(c, &hit.header, hit.body.clone()).await {
+                return reject(s, code).await;
+            }
             s.write_response_header(Box::new(hit.header), false).await?;
             s.write_response_body(Some(hit.body), true).await?;
             return Ok(true);
+        }
+        if c.crs.as_ref().is_some_and(|tx| tx.profile.strict()) {
+            return self.protected_response(s, c).await;
         }
         Ok(false)
     }
@@ -415,6 +426,9 @@ impl ProxyHttp for Cdn {
         c: &mut Request,
     ) -> Result<()> {
         h.remove_header("alt-svc");
+        if c.crs.is_some() {
+            c.observed_response = Some((h.clone(), Vec::new()));
+        }
         if let (Some(key), Some(route)) = (c.key, c.route.as_ref()) {
             c.fill = self.cache.begin(key, h, route.ttl);
             if !c.hit {
@@ -446,6 +460,13 @@ impl ProxyHttp for Cdn {
         _: bool,
         c: &mut Request,
     ) -> Result<Option<Duration>> {
+        if let (Some((_, observed)), Some(data)) = (&mut c.observed_response, body.as_ref()) {
+            if data.len() <= MAX_RESPONSE - observed.len() {
+                observed.extend_from_slice(data)
+            } else {
+                c.observed_response = None;
+            }
+        }
         if let (Some(fill), Some(data)) = (&mut c.fill, body.as_ref())
             && !fill.push(data)
         {
@@ -454,6 +475,16 @@ impl ProxyHttp for Cdn {
         Ok(None)
     }
     async fn logging(&self, s: &mut Session, e: Option<&Error>, c: &mut Request) {
+        if c.crs.is_some() {
+            if let (None, Some((head, data))) = (e, c.observed_response.take()) {
+                inspect_response(c, &head, Bytes::from(data)).await;
+            } else if let Some(tx) = c.crs.take() {
+                if !tx.profile.strict() {
+                    tx.profile.outcome(&mut c.waf_hits, 503);
+                }
+                c.fill = None;
+            }
+        }
         if e.is_none()
             && let Some(fill) = c.fill.take()
         {
@@ -503,6 +534,16 @@ impl ProxyHttp for Cdn {
             );
         }
     }
+}
+
+async fn inspect_response(c: &mut Request, head: &ResponseHeader, body: Bytes) -> Option<u16> {
+    let tx = c.crs.take()?;
+    let profile = tx.profile;
+    if let Err(code) = tx.response(head, body).await {
+        c.fill = None;
+        return profile.outcome(&mut c.waf_hits, code);
+    }
+    None
 }
 
 #[cfg(test)]

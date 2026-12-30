@@ -4,7 +4,7 @@
 
 ## 一条命令验收
 
-在仓库根运行。构建需要 Linux、Rust 和 Cargo 1.93 或更新版本、C 编译环境、Perl、Make、CMake、pkg-config、OpenSSL 和 protoc。缺少 protoc 时可使用仓库的 Python 依赖。检查另需 rustfmt、Clippy。集成验收还需 Linux 网络命名空间权限、iproute2、unshare、nsenter、Go 1.27.5、Python 3.12+、Node.js 22.12+、支持 HTTP/2 的 curl、MariaDB 客户端和隔离的 MariaDB 测试实例。
+在仓库根运行。构建需要 Linux、Rust 和 Cargo 1.94.1 或更新版本、C 编译环境、Perl、Make、CMake、pkg-config、OpenSSL 和 protoc。缺少 protoc 时可使用仓库的 Python 依赖。检查另需 rustfmt、Clippy。集成验收还需 Linux 网络命名空间权限、iproute2、unshare、nsenter、Go 1.27.5、Python 3.12+、Node.js 22.12+、支持 HTTP/2 的 curl、MariaDB 客户端和隔离的 MariaDB 测试实例。
 
 ~~~bash
 python3 -m venv .venv
@@ -150,7 +150,8 @@ Pingora 先核验目标主机与 TLS 身份，拒绝 CONNECT、TRACE 和 Upgrade
 | `body_size_gt` | `1048576` | 声明长度大于指定字节数，范围 1 至 1073741824。分块、重复或无效长度头及非空未知长度均按超限处理。此条件不读取正文 |
 | `body_contains` | `test-marker` | 原始正文中的文本，区分大小写 |
 | `json_pair` | `/user/items/0/id=42` | 等号左边是 JSON Pointer，最多 32 层，`~0` 表示波浪号，`~1` 表示斜杠。右边匹配字符串、数字、布尔值或 null 的文本。仅解析 `application/json` 和 `+json`，其他类型没有 JSON 字段命中 |
-| `managed` | `sqli-v1`、`xss-v1` | 固定版本的 SQL 注入或 XSS 特征，检查解码后的路径、查询、原始正文以及解析出的 JSON 键和字符串、URL 编码表单。内置规则只覆盖部分常见特征，未集成完整 OWASP CRS，不执行用户正则或脚本 |
+| `managed` | `crs-v4-pl1` 至 `crs-v4-pl4` | 内嵌 OWASP CRS 4.25.3。仅允许最后一条独立规则，先在观察模式核对业务流量。 |
+| `managed` | `sqli-v1`、`xss-v1` | 固定版本的 SQL 注入或 XSS 特征，检查解码后的路径、查询、原始正文以及解析出的 JSON 键和字符串、URL 编码表单。内置规则只覆盖部分常见特征，不执行用户正则或脚本 |
 | `bot` | `automated`、`crawler`、`missing` | 分别识别自动化客户端标记、爬虫标记、缺失或空白的 User-Agent。请求头可自行设置，该信号不能证明身份 |
 | `country`、`region`、`asn` | `US`、`US-CA`、`64500` | 用对端地址在本机 MMDB 中查询国家或地区代码、行政区代码或十进制 ASN。无记录时不匹配 |
 
@@ -193,3 +194,10 @@ Pingora 先核验目标主机与 TLS 身份，拒绝 CONNECT、TRACE 和 Upgrade
 事件随访问日志异步回传，EdgeAPI 按下发时的历史站点版本校验规则并在同一事务入库，重复批次不重复计数。事件只有请求编号、模板编号、优先级、处理结果、时间、方法、路径和状态码，不包含完整 IP、查询串、请求头或正文。路径仍可能包含业务标识。统计只覆盖已收到的事件，24 小时窗口不会清理历史记录。批次受本地缓冲和磁盘容量约束，应监控积压和数据库容量。`--access-log` 只控制额外的标准错误输出。
 
 实现见[模板编译](../api/internal/cdn/waf_rules.go)、[请求顺序](src/proxy.rs)、[匹配引擎](src/waf.rs)及[事件查询](../api/internal/cdn/waf_events.go)。
+
+
+### OWASP CRS 运行边界
+
+编译时嵌入[固定规则包](crs/manifest)。启用时按等级校验摘要、加载文件、编译规则并共享只读引擎。需要可写的私有临时目录 `/tmp`。每次检查使用独立事务，跨缓存及回源路径执行。最多 32 个并发事务，每次计算超时 3 秒。超时任务退出前继续占用名额。
+
+模板和站点均执行并选用 block 时，在回源前限制请求体为 64 KiB，发出响应头前最多缓冲 512 KiB 未压缩内容，超限、无法解码或检查失败时拒绝请求。回源等待上限 30 秒。请给下载、长连接和压缩流量使用单独的策略。观察模式保留响应流式发送，超限时记录未检查。命中按模板优先级汇总。[官方回归及已知差异](../../tools/crs/README.md)独立于代理联调，不能据此宣称全部规则语义等价。

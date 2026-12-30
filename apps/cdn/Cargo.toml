@@ -2,10 +2,13 @@
 name = "edge-cdn"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.93"
+rust-version = "1.94.1"
 publish = false
 
 [dependencies]
+tempfile = "3"
+flate2 = {version = "1", default-features = false, features = ["zlib-ng"]}
+zentinel-modsec = { git = "https://github.com/zentinelproxy/zentinel-modsec.git", rev = "f240a18a20decdf01174439dbaddce8f7a0201a7" }
 anyhow = "1"
 arc-swap = "1"
 async-trait = "0.1"

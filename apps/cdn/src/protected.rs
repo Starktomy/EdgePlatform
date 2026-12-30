@@ -1,0 +1,205 @@
+//! A strict CRS response must be complete before Pingora commits the
+//! downstream header. Reuse the normal peer selection, TLS, request
+//! sanitization and cache admission policy. Never replay a sent request.
+use crate::{
+    proxy::{Cdn, Request, inspect_response, reject},
+    waf::crs::MAX_RESPONSE,
+};
+use bytes::Bytes;
+use http::Method;
+use pingora::{
+    Result,
+    connectors::http::Connector,
+    http::{RequestHeader, ResponseHeader},
+    proxy::{ProxyHttp, Session},
+};
+use std::{sync::LazyLock, time::Duration};
+
+static UPSTREAM: LazyLock<Connector> = LazyLock::new(|| Connector::new(None));
+const HOP: [&str; 8] = [
+    "connection",
+    "keep-alive",
+    "upgrade",
+    "transfer-encoding",
+    "te",
+    "trailer",
+    "proxy-connection",
+    "proxy-authenticate",
+];
+
+fn nominated(headers: &http::HeaderMap, key: &str) -> bool {
+    headers
+        .get_all("connection")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .any(|n| n.trim().eq_ignore_ascii_case(key))
+}
+
+impl Cdn {
+    pub(super) async fn protected_response(
+        &self,
+        s: &mut Session,
+        c: &mut Request,
+    ) -> Result<bool> {
+        let result =
+            tokio::time::timeout(Duration::from_secs(30), self.fetch_protected(s, c)).await;
+        let (mut head, body) = match result {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(413)) => {
+                if let Some(tx) = c.crs.take() {
+                    tx.profile.outcome(&mut c.waf_hits, 413);
+                }
+                return reject(s, 413).await;
+            }
+            _ => return reject(s, 502).await,
+        };
+        if let Some(code) = inspect_response(c, &head, body.clone()).await {
+            return reject(s, code).await;
+        }
+        self.response_filter(s, &mut head, c).await?;
+        if let Some(fill) = &mut c.fill
+            && !fill.push(&body)
+        {
+            c.fill = None;
+        }
+        let done = body.is_empty();
+        s.write_response_header(Box::new(head), done).await?;
+        if !done {
+            s.write_response_body(Some(body), true).await?;
+        }
+        Ok(true)
+    }
+
+    async fn fetch_protected(
+        &self,
+        s: &mut Session,
+        c: &mut Request,
+    ) -> std::result::Result<(ResponseHeader, Bytes), u16> {
+        let err = |_| 502u16;
+        let (mut upstream, peer) = loop {
+            let peer = self.upstream_peer(s, c).await.map_err(err)?;
+            match UPSTREAM.get_http_session(peer.as_ref()).await {
+                Ok((upstream, _)) => break (upstream, peer),
+                Err(mut e) => {
+                    self.record_origin_failure(c, true, &mut e);
+                    if c.route
+                        .as_ref()
+                        .is_none_or(|r| c.origin_attempts >= r.origins.len())
+                    {
+                        return Err(502);
+                    }
+                }
+            }
+        };
+        let raw = c.crs.as_ref().ok_or(502u16)?.body.clone();
+        let req = s.req_header();
+        let mut request =
+            RequestHeader::build(req.method.clone(), req.raw_path(), Some(req.headers.len()))
+                .map_err(err)?;
+        for (k, v) in &req.headers {
+            if !HOP.contains(&k.as_str())
+                && !nominated(&req.headers, k.as_str())
+                && !matches!(k.as_str(), "expect" | "content-length" | "accept-encoding")
+            {
+                request.append_header(k.clone(), v.clone()).map_err(err)?;
+            }
+        }
+        if !raw.is_empty() || req.headers.contains_key("content-length") {
+            request
+                .insert_header("Content-Length", raw.len().to_string())
+                .map_err(err)?;
+        }
+        request
+            .insert_header("Accept-Encoding", "identity")
+            .map_err(err)?;
+        self.upstream_request_filter(s, &mut request, c)
+            .await
+            .map_err(err)?;
+        upstream
+            .write_request_header(Box::new(request))
+            .await
+            .map_err(err)?;
+        if !raw.is_empty() {
+            upstream.write_request_body(raw, false).await.map_err(err)?;
+        }
+        upstream.finish_request_body().await.map_err(err)?;
+        let mut interim = 0;
+        let mut head = loop {
+            upstream.read_response_header().await.map_err(err)?;
+            let h = upstream.response_header().ok_or(502u16)?;
+            if !h.status.is_informational() {
+                break h.clone();
+            }
+            interim += 1;
+            if interim > 4 || h.status == 101 {
+                return Err(502);
+            }
+        };
+        let no_body =
+            s.req_header().method == Method::HEAD || matches!(head.status.as_u16(), 204 | 304);
+        if head.headers.get_all("content-length").iter().count() > 1
+            || head.headers.contains_key("transfer-encoding")
+                && head.headers.contains_key("content-length")
+            || head
+                .headers
+                .get_all("transfer-encoding")
+                .iter()
+                .any(|v| !v.as_bytes().eq_ignore_ascii_case(b"chunked"))
+        {
+            return Err(502);
+        }
+        let length = head
+            .headers
+            .get("content-length")
+            .map(|v| {
+                v.to_str()
+                    .ok()
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .ok_or(502u16)
+            })
+            .transpose()?;
+        let mut data = Vec::new();
+        if !no_body {
+            if length.is_some_and(|n| n > MAX_RESPONSE) {
+                return Err(413);
+            }
+            while let Some(b) = upstream.read_response_body().await.map_err(err)? {
+                if b.len() > MAX_RESPONSE - data.len() {
+                    return Err(413);
+                }
+                data.extend_from_slice(&b);
+            }
+            if length.is_some_and(|n| n != data.len()) {
+                return Err(502);
+            }
+        }
+        let close = head
+            .headers
+            .get_all("connection")
+            .iter()
+            .any(|v| !v.as_bytes().eq_ignore_ascii_case(b"keep-alive"));
+        if !close && !no_body && upstream.response_done() {
+            UPSTREAM
+                .release_http_session(upstream, peer.as_ref(), Some(Duration::from_secs(15)))
+                .await;
+        }
+        let remove: Vec<_> = head
+            .headers
+            .keys()
+            .filter(|k| nominated(&head.headers, k.as_str()))
+            .cloned()
+            .collect();
+        for k in remove {
+            head.remove_header(&k);
+        }
+        for h in HOP {
+            head.remove_header(h);
+        }
+        if !no_body {
+            head.insert_header("Content-Length", data.len().to_string())
+                .map_err(err)?;
+        }
+        Ok((head, Bytes::from(data)))
+    }
+}

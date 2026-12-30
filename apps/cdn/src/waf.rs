@@ -1,4 +1,5 @@
 mod challenge;
+pub mod crs;
 pub mod geo;
 mod inspect;
 mod limits;
@@ -68,6 +69,7 @@ pub struct Policy {
     fingerprint: [u8; 32],
     geo: bool,
     challenge: bool,
+    crs: Option<crs::Profile>,
 }
 
 fn parse_leaf(kind: Kind, x: String) -> Result<Matcher> {
@@ -185,7 +187,9 @@ impl Policy {
         let mut rules = Vec::with_capacity(wire.rules.len());
         let mut total = 0;
         let mut geo = false;
+        let mut crs = None;
         for r in wire.rules {
+            ensure!(crs.is_none(), "CRS must run last");
             ensure!(
                 r.priority <= 1_000_000
                     && rules.last().is_none_or(|p: &Rule| p.priority < r.priority),
@@ -194,6 +198,23 @@ impl Policy {
             let action = Action::try_from(r.action)?;
             ensure!(action != Action::Unspecified, "missing WAF action");
             let kind = Kind::try_from(r.kind)?;
+            if kind == Kind::Managed && r.expression.starts_with("crs-v4-") {
+                ensure!(
+                    r.requests == 0
+                        && r.window_seconds == 0
+                        && r.conditions.is_empty()
+                        && action != Action::Challenge
+                        && total < 256,
+                    "invalid CRS action"
+                );
+                crs = Some(crs::Profile::new(
+                    &r.expression,
+                    r.priority,
+                    wire.mode == "enforce" && action == Action::Block,
+                    wire.report_hits,
+                )?);
+                continue;
+            }
             let fingerprint = Sha256::digest(r.encode_to_vec()).into();
             let limit = match (r.requests, r.window_seconds) {
                 (0, 0) => None,
@@ -247,6 +268,7 @@ impl Policy {
                 && rules.iter().any(|r| r.action == Action::Challenge),
             rules,
             report: wire.report_hits,
+            crs,
             fingerprint: Sha256::digest(raw).into(),
             geo,
         })
@@ -373,6 +395,8 @@ pub struct Context<'a> {
     pub path: Option<&'a str>,
     pub site: [u8; 16],
     pub peer: IpAddr,
+    pub remote: std::net::SocketAddr,
+    pub local: std::net::SocketAddr,
     pub empty: bool,
     pub cookie: Option<&'a str>,
     pub geo: &'a geo::Databases,
@@ -447,6 +471,7 @@ impl Policy {
         engine: &Engine,
         ctx: Context<'_>,
         hits: &mut Vec<WafHit>,
+        exchange: &mut Option<crs::Exchange>,
     ) -> pingora::Result<bool> {
         let who = self.challenge.then(|| {
             challenge::binding(
@@ -519,6 +544,31 @@ impl Policy {
                         return crate::proxy::reject(s, 403).await;
                     };
                     return engine.challenges.prompt(s, who, key).await;
+                }
+            }
+        }
+        if let Some(profile) = self.crs {
+            if !ctx.empty && body.is_none() {
+                body = Some(match inspect::inspect(s).await {
+                    Ok(read) => read,
+                    Err(code) => return crate::proxy::reject(s, code).await,
+                });
+            }
+            match profile
+                .request(
+                    s.req_header(),
+                    body.as_ref().unwrap_or(&Body::Empty),
+                    ctx.remote,
+                    ctx.local,
+                    ctx.host,
+                )
+                .await
+            {
+                Ok(tx) => *exchange = Some(tx),
+                Err(code) => {
+                    if let Some(status) = profile.outcome(hits, code) {
+                        return crate::proxy::reject(s, status).await;
+                    }
                 }
             }
         }

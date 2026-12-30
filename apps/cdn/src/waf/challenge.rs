@@ -418,6 +418,8 @@ mod tests {
             path: Some("/"),
             site: [1; 16],
             peer: "192.0.2.9".parse().unwrap(),
+            remote: "192.0.2.9:31234".parse().unwrap(),
+            local: "192.0.2.2:443".parse().unwrap(),
             empty: true,
             cookie: None,
             geo: &db,
@@ -426,7 +428,7 @@ mod tests {
         let (mut get, _get_client) = session("GET / HTTP/1.1\r\nHost: example.test\r\n\r\n").await;
         assert!(
             policy
-                .filter(&mut get, &engine, context(), &mut hits)
+                .filter(&mut get, &engine, context(), &mut hits, &mut None)
                 .await
                 .unwrap()
         );
@@ -455,7 +457,8 @@ mod tests {
                         path: Some(PATH),
                         ..context()
                     },
-                    &mut hits
+                    &mut hits,
+                    &mut None
                 )
                 .await
                 .unwrap()
@@ -483,7 +486,8 @@ mod tests {
                             path: Some(path),
                             ..context()
                         },
-                        &mut hits
+                        &mut hits,
+                        &mut None
                     )
                     .await
                     .unwrap(),
@@ -505,6 +509,7 @@ mod tests {
                     ..context()
                 },
                 &mut vec![],
+                &mut None,
             )
             .await
             .unwrap();

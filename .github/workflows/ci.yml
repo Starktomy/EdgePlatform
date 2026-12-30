@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
-      RUSTUP_TOOLCHAIN: '1.93.1'
+      RUSTUP_TOOLCHAIN: '1.94.1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,7 +62,7 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     # Use the same glibc baseline on both native runners, including edge-cdn.
-    container: rust:1.93.1-bookworm@sha256:7c4ae649a84014c467d79319bbf17ce2632ae8b8be123ac2fb2ea5be46823f31
+    container: rust:1.94.1-bookworm@sha256:6ae102bdbf528294bc79ad6e1fae682f6f7c2a6e6621506ba959f9685b308a55
     defaults:
       run:
         shell: bash
