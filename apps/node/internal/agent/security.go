@@ -27,6 +27,7 @@ type localSecurity struct {
 	dir                 *os.File
 	machine, cdn, proxy string
 	mu                  sync.Mutex
+	helperSeen          bool
 	last                sec.Report
 	pending             *guard.Input
 	wake                chan struct{}
@@ -64,14 +65,24 @@ func helper(ctx context.Context, in guard.Input) (sec.Report, error) {
 	return r, nil
 }
 
-// Keep the pinned key authoritative during an OpenRC restart, including
-// the interval between removing the stale socket and binding a new one.
+func (g *localSecurity) isHelperRequired() bool {
+	g.mu.Lock()
+	seen := g.helperSeen
+	g.mu.Unlock()
+	return seen || helperRequired()
+}
 func helperRequired() bool {
 	if _, err := os.Lstat(guard.Socket); !errors.Is(err, os.ErrNotExist) {
 		return true
 	}
-	_, err := os.Lstat("/etc/runlevels/default/edge-node-security")
-	return err == nil
+	if _, err := os.Lstat("/etc/systemd/system/sockets.target.wants/edge-node-security.socket"); !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if _, err := os.Lstat("/etc/runlevels/default/edge-node-security"); !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	matches, err := filepath.Glob("/etc/runlevels/*/edge-node-security")
+	return err != nil || len(matches) > 0
 }
 
 func (g *localSecurity) takePending() guard.Input {
@@ -113,6 +124,7 @@ func (g *localSecurity) applyHelperReport(r sec.Report, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if err == nil {
+		g.helperSeen = true
 		if r.Revision > g.last.Revision {
 			g.last.Revision = r.Revision
 		}
@@ -133,7 +145,7 @@ func (g *localSecurity) applyHelperReport(r sec.Report, err error) {
 		g.last.Lost = r.Lost
 	} else {
 		flag := "error"
-		if errors.Is(err, os.ErrNotExist) && !helperRequired() {
+		if errors.Is(err, os.ErrNotExist) && !g.helperSeen && !helperRequired() {
 			flag = "off"
 		}
 		g.last.Firewall = flag
@@ -241,7 +253,7 @@ func (g *localSecurity) sync(ctx context.Context, client pb.MachineControlClient
 				// the envelope against its pinned key before publishing to workers
 				// or advancing local revision state.
 				trustedByHelper := true
-				if helperRequired() {
+				if g.isHelperRequired() {
 					if hr, hErr := helper(ctx, in); hErr == nil {
 						g.applyHelperReport(hr, nil)
 						in = guard.Input{}

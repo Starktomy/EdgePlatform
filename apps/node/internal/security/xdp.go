@@ -30,7 +30,7 @@ type xdpSource struct {
 	Listener xdpListener
 	Source   [16]byte
 }
-type xdpDeny struct{ Generation, End uint64 }
+type xdpDeny struct{ Generation, PrevGeneration, End uint64 }
 type xdpPolicy struct {
 	Generation, End  uint64
 	Action, Reserved uint32
@@ -299,7 +299,22 @@ func applyXDP(c Config, p sec.Plan, r *sec.Report, now int64, pin, object string
 	listeners, denies := xdpEntries(c, p, iface.Index, now, uint64(ts.Nano()))
 	return updateXDP(iface.Index, pin, object, func(maps map[string]*ebpf.Map) error {
 		targets, sources := maps["edge_listeners"], maps["edge_denies"]
+		existing := map[xdpSource]uint64{}
+		it := sources.Iterate()
+		var curKey xdpSource
+		var curVal xdpDeny
+		for it.Next(&curKey, &curVal) {
+			if curVal.Generation > 0 {
+				existing[curKey] = curVal.Generation
+			}
+		}
+		if err = it.Err(); err != nil {
+			return err
+		}
 		for k, v := range denies {
+			if prev, ok := existing[k]; ok && prev != v.Generation {
+				v.PrevGeneration = prev
+			}
 			if err = sources.Put(k, v); err != nil {
 				return err
 			}
@@ -353,6 +368,20 @@ func updateXDP(index int, pin, object string, populate func(map[string]*ebpf.Map
 	staged := pin + "_next"
 	if err := detachPins(staged); err != nil {
 		return err
+	}
+	if _, statErr := os.Lstat(pin); errors.Is(statErr, os.ErrNotExist) {
+		maps, err := openXDP(index, staged, object)
+		if err != nil {
+			return errors.Join(err, detachPins(staged))
+		}
+		defer closeMaps(maps)
+		if err = populate(maps); err == nil {
+			err = os.Rename(staged, pin)
+		}
+		if err != nil {
+			return errors.Join(err, detachPins(staged))
+		}
+		return nil
 	}
 	maps, err := openXDP(index, pin, object)
 	if err == nil {

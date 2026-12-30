@@ -186,3 +186,26 @@ func TestWorkerPrunesOnlyAfterCommit(t *testing.T) {
 	check("certs", current+".key", true)
 	check("certs", "operator.key", true)
 }
+
+func TestValidCDNCacheRejectsInvalidBounds(t *testing.T) {
+	if !validCDNCache(&pb.CDNCacheStats{
+		MemoryBytes:      1024,
+		MemoryLimit:      4096,
+		DiskBytes:        2048,
+		DiskPendingBytes: 512,
+		DiskLimit:        4096,
+	}) {
+		t.Fatal("valid stats rejected")
+	}
+	for _, bad := range []*pb.CDNCacheStats{
+		{MemoryLimit: (4 << 30) + 1},
+		{DiskLimit: (16 << 30) + 1},
+		{MemoryBytes: 100, MemoryLimit: 99},
+		{DiskBytes: 100, DiskLimit: 99},
+		{DiskBytes: 80, DiskPendingBytes: 21, DiskLimit: 100},
+	} {
+		if validCDNCache(bad) {
+			t.Fatalf("invalid stats accepted: %+v", bad)
+		}
+	}
+}

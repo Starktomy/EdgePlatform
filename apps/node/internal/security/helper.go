@@ -164,7 +164,7 @@ func (s *State) reconcile(ctx context.Context, c Config, in Input, now time.Time
 		} else {
 			s.Attached = true
 		}
-	} else if s.Attached {
+	} else if s.Attached || func() bool { _, err := os.Lstat(pinPath); return err == nil }() {
 		if detach(pinPath) != nil {
 			r.XDP = "error"
 		} else {

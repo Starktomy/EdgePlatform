@@ -9,6 +9,7 @@ import (
 	"os/user"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	sec "edge.local/platform/contracts/security"
@@ -18,6 +19,8 @@ import (
 // Workers run as the same account. Require the exact child recorded by
 // supervise-daemon and check that the socket's original peer is still alive
 // after reading OpenRC's record, even if the numeric PID has been recycled.
+var peerPidfdUnsupported sync.Once
+
 func openRCPeer(fd int, uid uint32) bool {
 	cred, err := unix.GetsockoptUcred(fd, unix.SOL_SOCKET, unix.SO_PEERCRED)
 	if err != nil || cred.Pid <= 1 || uid == 0 || cred.Uid != uid {
@@ -25,6 +28,11 @@ func openRCPeer(fd int, uid uint32) bool {
 	}
 	pidfd, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_PEERPIDFD)
 	if err != nil {
+		if errors.Is(err, unix.ENOPROTOOPT) {
+			peerPidfdUnsupported.Do(func() {
+				log.Printf("openrc peer check unavailable: kernel lacks SO_PEERPIDFD")
+			})
+		}
 		return false
 	}
 	defer unix.Close(pidfd)
@@ -106,7 +114,9 @@ func serveOpenRC(ctx context.Context) error {
 			r, err := runOnce(call, Input{}, boot, &logs)
 			cancel()
 			if err == nil {
-				boot = false
+				if r.Firewall != "error" {
+					boot = false
+				}
 				err = restoreStatus(r)
 			}
 			if err != nil {

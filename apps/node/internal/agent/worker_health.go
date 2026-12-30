@@ -148,7 +148,7 @@ func (s *store) probeWorkerHealth(ctx context.Context, module pb.Module, dir str
 	}
 	defer conn.Close()
 	client := local.NewWorkloadClient(conn)
-	capabilities, err := client.Describe(probeCtx, &local.DescribeRequest{})
+	capabilities, err := client.Describe(probeCtx, &local.DescribeRequest{}, grpc.MaxCallRecvMsgSize(1<<20))
 	if err != nil {
 		if status.Code(err) == codes.DeadlineExceeded {
 			health.ReasonCode = "probe_timeout"
@@ -169,7 +169,7 @@ func (s *store) probeWorkerHealth(ctx context.Context, module pb.Module, dir str
 	}
 	health.BuildId = buildID
 	health.Features = probeFeatures(module, capabilities.GetFeatures())
-	response, err := client.Status(probeCtx, &local.StatusRequest{Target: s.workerTarget(module)})
+	response, err := client.Status(probeCtx, &local.StatusRequest{Target: s.workerTarget(module)}, grpc.MaxCallRecvMsgSize(1<<20))
 	if err != nil {
 		switch status.Code(err) {
 		case codes.NotFound:
@@ -187,8 +187,14 @@ func (s *store) probeWorkerHealth(ctx context.Context, module pb.Module, dir str
 		return health
 	}
 	health.Active = workerHealth.Active
-	if module == pb.Module_CDN {
-		health.CdnCache = workerHealth.CdnCache
+	if module == pb.Module_CDN && workerHealth.CdnCache != nil {
+		if validCDNCache(workerHealth.CdnCache) {
+			health.CdnCache = workerHealth.CdnCache
+		} else {
+			health.Ready = false
+			health.ReasonCode = "invalid_status"
+			return health
+		}
 	}
 	if module == pb.Module_ROUTING {
 		health.BirdFibCount = workerHealth.BirdFibCount
@@ -209,6 +215,19 @@ func (s *store) probeWorkerHealth(ctx context.Context, module pb.Module, dir str
 	}
 	health.LastProbeUnixMs = time.Now().UnixMilli()
 	return health
+}
+
+func validCDNCache(stats *pb.CDNCacheStats) bool {
+	if stats == nil || len(stats.ProtoReflect().GetUnknown()) > 0 {
+		return false
+	}
+	if stats.MemoryLimit > 4<<30 || stats.DiskLimit > 16<<30 {
+		return false
+	}
+	if stats.MemoryBytes > stats.MemoryLimit || stats.DiskBytes > stats.DiskLimit {
+		return false
+	}
+	return stats.DiskPendingBytes <= stats.DiskLimit-stats.DiskBytes
 }
 
 func (s *store) workerHealth(ctx context.Context) []*pb.Health {

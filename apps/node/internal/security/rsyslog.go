@@ -153,6 +153,14 @@ func parseRelay(raw string, pid int) (Signal, string) {
 // A socket file alone says nothing about imuxsock annotations or whether
 // rsyslog is forwarding records. Confirm a fresh round trip via /dev/log.
 func (l *logRelay) check(ctx context.Context) error {
+	for {
+		select {
+		case <-l.checks:
+		default:
+			goto drained
+		}
+	}
+drained:
 	check := rand.Text()
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unixgram", "/dev/log")
 	if err != nil {
@@ -170,6 +178,8 @@ func (l *logRelay) check(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-l.done:
+			return net.ErrClosed
 		case got := <-l.checks:
 			if got == check {
 				return nil
@@ -179,6 +189,13 @@ func (l *logRelay) check(ctx context.Context) error {
 }
 
 func (l *logRelay) collect(s *State, ctx context.Context, c Config, now int64) error {
+	if l.conn != nil {
+		select {
+		case <-l.done:
+			l.close()
+		default:
+		}
+	}
 	if l.conn == nil {
 		if err := l.listen(); err != nil {
 			return err

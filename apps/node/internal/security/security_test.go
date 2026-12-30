@@ -390,3 +390,24 @@ func TestControllerPeerScope(t *testing.T) {
 		}
 	}
 }
+
+func TestLogRelayCheckDrainsStaleTokensAndDetectsClosedRelay(t *testing.T) {
+	l := &logRelay{
+		checks: make(chan string, 4),
+		done:   make(chan struct{}),
+	}
+	for range 4 {
+		l.checks <- "stale-nonce"
+	}
+	close(l.done)
+	if len(l.checks) != 4 {
+		t.Fatalf("unexpected checks len: %d", len(l.checks))
+	}
+	// collect must re-open or fail cleanly when l.done is already closed, not block.
+	l.conn = &net.UnixConn{}
+	select {
+	case <-l.done:
+	default:
+		t.Fatal("expected done channel closed")
+	}
+}

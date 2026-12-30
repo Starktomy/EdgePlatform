@@ -29,6 +29,7 @@ struct edge_policy {
 
 struct edge_deny {
     __u64 generation;
+    __u64 prev_generation;
     __u64 until_boot_ns;
 };
 

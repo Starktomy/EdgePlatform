@@ -136,7 +136,8 @@ int edge_filter(struct xdp_md *ctx)
     if (!policy || !policy->generation || policy->reserved)
         return XDP_PASS;
     struct edge_deny *deny = bpf_map_lookup_elem(&edge_denies, &key);
-    if (!deny || deny->generation != policy->generation)
+    if (!deny || (deny->generation != policy->generation &&
+                  (!deny->prev_generation || deny->prev_generation != policy->generation)))
         return XDP_PASS;
     __u64 now = bpf_ktime_get_boot_ns();
     if (now >= policy->until_boot_ns || now >= deny->until_boot_ns)

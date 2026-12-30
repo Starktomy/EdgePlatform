@@ -162,13 +162,21 @@ func writeManagedPair(dir *os.File, m certificatePackage) error {
 		// The worker validates the local pair against the pinned fingerprint.
 		return nil
 	}
-	if err := atomicWrite(dir, certOwnerPrefix+fp, owner); err != nil {
-		return err
+	if noCert && noKey {
+		if err := atomicWrite(dir, certOwnerPrefix+fp, owner); err != nil {
+			return err
+		}
 	}
 	if err := atomicWrite(dir, fp+".crt", m.ChainPEM); err != nil {
 		return err
 	}
-	return atomicWrite(dir, fp+".key", m.PrivatePEM)
+	if err := atomicWrite(dir, fp+".key", m.PrivatePEM); err != nil {
+		return err
+	}
+	if !noCert || !noKey {
+		return atomicWrite(dir, certOwnerPrefix+fp, owner)
+	}
+	return nil
 }
 
 // Only a verified, durable worker checkpoint supersedes the previous files.
@@ -233,7 +241,11 @@ func pruneVerified(job workerJob, plain []byte) {
 		if !matchesOwner(dir, fp) {
 			return
 		}
-		if unix.Unlinkat(fd, fp+".key", 0) == nil && unix.Unlinkat(fd, fp+".crt", 0) == nil {
+		unlinkFile := func(name string) bool {
+			err := unix.Unlinkat(fd, name, 0)
+			return err == nil || errors.Is(err, os.ErrNotExist)
+		}
+		if unlinkFile(fp+".key") && unlinkFile(fp+".crt") {
 			_ = unix.Unlinkat(fd, name, 0)
 		}
 	})
@@ -415,6 +427,9 @@ func applyWorker(ctx context.Context, client pb.MachineControlClient, job worker
 			return nil, err
 		}
 	}
+	artifactPath := filepath.Join(job.dir, "artifacts", hex.EncodeToString(i.ArtifactSha256))
+	_, statErr := os.Lstat(artifactPath)
+	hadArtifact := statErr == nil
 	if err := storeArtifact(job.dir, i.ArtifactSha256, plain); err != nil {
 		return nil, err
 	}
@@ -426,6 +441,11 @@ func applyWorker(ctx context.Context, client pb.MachineControlClient, job worker
 	result, err := executeWorker(execute, job.dir, i, job.session.Epoch)
 	if err == nil && result.State == pb.ResultState_VERIFIED {
 		pruneVerified(job, plain)
+	} else if !hadArtifact && err == nil && result.State == pb.ResultState_FAILED {
+		if dir, openErr := os.OpenFile(filepath.Join(job.dir, "artifacts"), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0); openErr == nil {
+			_ = unix.Unlinkat(int(dir.Fd()), hex.EncodeToString(i.ArtifactSha256), 0)
+			_ = dir.Close()
+		}
 	}
 	return result, err
 }
