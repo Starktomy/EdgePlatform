@@ -98,7 +98,7 @@ func (s *Service) acquire(ctx context.Context, machineID, certDigest []byte) (*s
 		return nil, err
 	}
 	switch state {
-	case "online":
+	case "online", "draining":
 	case "enrolled", "unknown":
 		if !lifecycle.Allowed("machines", state, "online") {
 			return nil, errIdentity
@@ -119,7 +119,7 @@ func (s *Service) acquire(ctx context.Context, machineID, certDigest []byte) (*s
 		return nil, err
 	}
 	c.wire.Epoch++
-	if _, err := tx.ExecContext(ctx, "UPDATE machines SET lifecycle='online',session_epoch=? WHERE id=?", c.wire.Epoch, c.machine); err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE machines SET lifecycle=IF(lifecycle='draining','draining','online'),session_epoch=? WHERE id=?", c.wire.Epoch, c.machine); err != nil {
 		return nil, err
 	}
 	// A new control lease cannot attest to the previous routing probe.
@@ -150,7 +150,7 @@ const leaseQuery = `SELECT TIMESTAMPDIFF(MICROSECOND,UTC_TIMESTAMP(6),LEAST(s.le
 const currentOwner = ` FROM machine_sessions s JOIN machine_credentials k ON k.cert_digest=s.cert_digest AND k.machine_id=s.machine_id
  JOIN machines m ON m.id=s.machine_id AND m.session_epoch=s.epoch AND m.auth_epoch=k.auth_epoch
  WHERE s.machine_id=? AND s.session_id=? AND s.epoch=? AND s.owner_api=? AND s.cert_digest=?
- AND k.revoked_at IS NULL AND k.auth_epoch=? AND m.lifecycle='online' AND m.org_id=?`
+ AND k.revoked_at IS NULL AND k.auth_epoch=? AND m.lifecycle IN ('online','draining') AND m.org_id=?`
 
 func (s *Service) scope(c *session) []any {
 	return []any{c.machine, c.wire.SessionId, c.wire.Epoch, s.owner, c.cert, c.authEpoch, c.org}

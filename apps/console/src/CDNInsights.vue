@@ -12,6 +12,10 @@ type AccessLog = {
   request_id: string; status: number; method: string; path: string; delivered_bytes: string
   cache: string; duration_ms: number; sampled_at: string
 }
+type CacheSummary = {
+  total_requests: string; hit_requests: string; miss_requests: string; bypass_requests: string
+  total_bytes: string; hit_bytes: string; miss_bytes: string; bypass_bytes: string
+}
 
 const props = defineProps<{ siteId: string; siteLabel: string }>()
 const emit = defineEmits<{ expired: [] }>()
@@ -32,6 +36,53 @@ const metricNames: Record<string, string> = {
 const usage = collection<Usage>(() => base + '/analytics', () => emit('expired'))
 const logs = collection<AccessLog>(() => base + '/access-logs', () => emit('expired'))
 const matchedPolicy = computed(() => policies.value.find(policy => policy.id === binding.value?.policy_id))
+const cacheSummary = ref<CacheSummary>()
+const simMethod = ref('GET')
+const simPath = ref('/assets/app.js')
+const simCookie = ref(false)
+const simAuth = ref(false)
+const simNoStore = ref(false)
+const simResult = computed(() => {
+  const steps: string[] = []
+  const path = simPath.value.trim() || '/'
+  if (!path.startsWith('/') || path.includes('/../') || path.includes('//') || path.includes('\\')) {
+    steps.push('1. 路径规范化：拒绝或旁路（invalid-path）')
+    return { decision: 'BYPASS (invalid-path)', steps }
+  }
+  steps.push('1. 路径规范化：通过')
+  if (matchedPolicy.value) {
+    const sorted = [...matchedPolicy.value.rules].sort((a, b) => a.priority - b.priority)
+    const hit = sorted.find(r => r.kind === 'path_prefix' && !!r.expression && path.startsWith(r.expression))
+    if (hit) {
+      steps.push(`2. WAF 规则命中：优先级 ${hit.priority} (${hit.kind}: ${hit.expression}) -> ${binding.value?.mode === 'observe' ? '仅记录' : hit.action}`)
+      if (binding.value?.mode !== 'observe' && hit.action === 'block') {
+        return { decision: 'WAF BLOCK (403)', steps }
+      }
+    } else {
+      steps.push(`2. WAF 规则检查：未命中（已评估 ${sorted.length} 条规则）`)
+    }
+  } else {
+    steps.push('2. WAF 规则检查：未绑定策略')
+  }
+  if (simMethod.value !== 'GET') {
+    steps.push('3. 缓存准入：旁路（method，仅缓存 GET）')
+    return { decision: 'BYPASS (method)', steps }
+  }
+  if (simCookie.value || simAuth.value) {
+    steps.push('3. 缓存准入：旁路（credentials，含 Cookie 或 Authorization）')
+    return { decision: 'BYPASS (credentials)', steps }
+  }
+  if (simNoStore.value) {
+    steps.push('3. 缓存准入：旁路（request-directive，Cache-Control: no-store/no-cache）')
+    return { decision: 'BYPASS (request-directive)', steps }
+  }
+  steps.push('3. 缓存准入：可缓存（按站点主机名 + 规范化路径 + Accept-Encoding 建键，共享给所有浏览器）')
+  return { decision: 'ELIGIBLE (HIT / MISS)', steps }
+})
+function pct(part: string, total: string) {
+  const p = Number(part), t = Number(total)
+  return t > 0 ? ((p * 100) / t).toFixed(1) + '%' : '—'
+}
 
 onScopeDispose(() => controller.abort())
 
@@ -65,16 +116,18 @@ function quantity(value: string, unit: string) {
 async function loadWAF() {
   error.value = ''
   try {
-    const [policyList, current] = await Promise.all([
+    const [policyList, current, summary] = await Promise.all([
       pages<WAFPolicy>('/api/v1/admin/cdn/waf-templates', signal),
       request<WAFBinding>(base + '/waf', { signal }).catch(err => {
         if (err instanceof RequestError && err.status === 404) return undefined
         throw err
-      })
+      }),
+      request<CacheSummary>(base + '/cache-summary', { signal }).catch(() => undefined)
     ])
     if (signal.aborted) return
     policies.value = policyList
     binding.value = current
+    cacheSummary.value = summary
   } catch (err) {
     error.value = handle(err)
   } finally {
@@ -96,6 +149,37 @@ onMounted(() => { void loadWAF() })
       <button class="quiet" type="button" :disabled="loading || usage.loading || logs.loading" @click="refresh">刷新观测数据</button>
     </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
+
+    <section class="insight-section" v-if="cacheSummary">
+      <div class="row between">
+        <h4>24 小时缓存效率</h4>
+        <span class="muted">总请求 {{ Number(cacheSummary.total_requests).toLocaleString('zh-CN') }}</span>
+      </div>
+      <div class="row" style="gap: 18px; margin-top: 8px; flex-wrap: wrap">
+        <span>请求命中率 <b>{{ pct(cacheSummary.hit_requests, cacheSummary.total_requests) }}</b></span>
+        <span>字节命中率 <b>{{ pct(cacheSummary.hit_bytes, cacheSummary.total_bytes) }}</b></span>
+        <span>命中流量 <b>{{ quantity(cacheSummary.hit_bytes, 'bytes') }}</b></span>
+        <span>未命中回源 <b>{{ quantity(cacheSummary.miss_bytes, 'bytes') }}</b></span>
+        <span>旁路流量 <b>{{ quantity(cacheSummary.bypass_bytes, 'bytes') }}</b></span>
+      </div>
+    </section>
+
+    <section class="insight-section">
+      <h4>请求规则与缓存决策预览</h4>
+      <div class="row" style="gap: 10px; margin-top: 8px; flex-wrap: wrap; align-items: center">
+        <select v-model="simMethod" aria-label="模拟方法">
+          <option value="GET">GET</option><option value="POST">POST</option><option value="HEAD">HEAD</option>
+        </select>
+        <input v-model="simPath" placeholder="/assets/app.js" style="min-width: 220px" aria-label="模拟路径" />
+        <label class="inline-check"><input type="checkbox" v-model="simCookie"/> 带 Cookie</label>
+        <label class="inline-check"><input type="checkbox" v-model="simAuth"/> 带 Authorization</label>
+        <label class="inline-check"><input type="checkbox" v-model="simNoStore"/> Cache-Control: no-store</label>
+      </div>
+      <p style="margin-top: 8px"><b>预期决策：</b><code>{{ simResult.decision }}</code></p>
+      <ul class="muted" style="margin: 4px 0 0 18px; padding: 0">
+        <li v-for="step in simResult.steps" :key="step">{{ step }}</li>
+      </ul>
+    </section>
 
     <section class="insight-section">
       <div class="row between">

@@ -181,3 +181,10 @@ func (s *server) proxyRevokeRight(r *request) (any, error) {
 		r.Header.Get("Idempotency-Key"), r.PathValue("entitlement"), r.PathValue("id"))
 	return receipt(r, id, "revoked"), proxyRuleProblem(err)
 }
+
+func (s *server) proxyEntitlementQuota(r *request) (any, error) {
+	if s.Metering == nil {
+		return nil, errors.New("metering unavailable")
+	}
+	return s.Metering.AdminQuotaBreakdown(r.Context(), r.PathValue("entitlement"))
+}

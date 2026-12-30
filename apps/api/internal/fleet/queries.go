@@ -91,7 +91,7 @@ const machineQuery = `SELECT LOWER(HEX(m.id)),m.name,m.fault_domain,
  COALESCE(LOWER(HEX(s.owner_api)),''),COALESCE(DATE_FORMAT(s.lease_until,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
  EXISTS(SELECT 1 FROM forward_control f WHERE f.id=1 AND f.machine_id=m.id),m.capabilities
  FROM machines m LEFT JOIN machine_sessions s ON s.machine_id=m.id AND s.epoch=m.session_epoch
- AND s.lease_until>UTC_TIMESTAMP(6) AND m.lifecycle='online'
+ AND s.lease_until>UTC_TIMESTAMP(6) AND m.lifecycle IN ('online','draining')
  AND EXISTS(SELECT 1 FROM machine_credentials c WHERE c.machine_id=m.id AND c.cert_digest=s.cert_digest
  AND c.auth_epoch=m.auth_epoch AND c.revoked_at IS NULL AND c.expires_at>UTC_TIMESTAMP(6))
  WHERE m.org_id=UNHEX(?)`
@@ -291,6 +291,57 @@ func (s *Service) attachTelemetry(ctx context.Context, items []Machine) error {
 		})
 	}
 	return moduleRows.Err()
+}
+
+func (s *Service) MachineHistory(ctx context.Context, id string, limit int) ([]Capacity, error) {
+	if !validID(id) {
+		return nil, ErrInvalid
+	}
+	if limit <= 0 {
+		limit = 120
+	}
+	if limit > 512 {
+		limit = 512
+	}
+	var exists int
+	err := s.db.QueryRowContext(ctx, "SELECT 1 FROM machines WHERE org_id=UNHEX(?) AND id=UNHEX(?)", scope, id).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT DATE_FORMAT(sampled_at,'%Y-%m-%dT%H:%i:%s.%fZ'),
+ cpu_millis,ram_bytes,disk_bytes,open_fds
+ FROM capacity_samples WHERE machine_id=UNHEX(?)
+ ORDER BY sampled_at DESC LIMIT ?`, id, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]Capacity, 0, limit)
+	for rows.Next() {
+		var item Capacity
+		var cpu, ram, disk, fds int64
+		if err := rows.Scan(&item.SampledAt, &cpu, &ram, &disk, &fds); err != nil {
+			return nil, err
+		}
+		if cpu < 0 || ram < 0 || disk < 0 || fds < 0 {
+			continue
+		}
+		item.CPUMillis = uint64(cpu)
+		item.MemoryUsedBytes = uint64(ram)
+		item.DiskUsedBytes = uint64(disk)
+		item.OpenFDs = uint64(fds)
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
+		items[i], items[j] = items[j], items[i]
+	}
+	return items, nil
 }
 
 func (s *Service) ProbeStatus(ctx context.Context, machine, job string) (ProbeStatus, error) {

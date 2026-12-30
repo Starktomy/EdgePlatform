@@ -513,6 +513,12 @@ defineExpose({ refresh: () => refresh(false) })
       <p v-if="detailLoading" class="muted" role="status">正在刷新站点配置…</p>
 
       <div v-if="deployment" class="deployment-summary" role="status">
+        <div class="row" style="gap: 10px; margin-bottom: 10px; flex-wrap: wrap" aria-label="建站进度">
+          <span class="tag" :class="detail.domains?.some(d => d.verified) ? 'verified' : 'pending'">1. 域名验证</span>
+          <span class="tag" :class="deployment.placement_revision ? 'verified' : 'pending'">2. 证书与节点放置</span>
+          <span class="tag" :class="detail.origins?.length ? 'verified' : 'pending'">3. 源站配置</span>
+          <span class="tag" :class="deployment.state === 'verified' ? 'verified' : 'pending'">4. 节点发布</span>
+        </div>
         <div class="row between">
           <b>节点部署状态</b>
           <span class="tag" :class="deployment.state">{{ deploymentStateName(deployment.state) }}</span>

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"slices"
+	"strconv"
 	"time"
 
 	"edge.local/platform/apps/api/internal/fleet"
@@ -83,6 +84,38 @@ func (s *server) revokeMachine(r *request) (any, error) {
 	}
 	result, err := s.command(r, fleet.Command{Action: fleet.Revoke, MachineID: r.PathValue("id"), Reason: body.Reason})
 	return receipt(r, result.ID, "revoked"), err
+}
+
+func (s *server) drainMachine(r *request) (any, error) {
+	if err := decode(r, &struct{}{}); err != nil {
+		return nil, err
+	}
+	result, err := s.command(r, fleet.Command{Action: fleet.Drain, MachineID: r.PathValue("id")})
+	return receipt(r, result.ID, "draining"), err
+}
+
+func (s *server) undrainMachine(r *request) (any, error) {
+	if err := decode(r, &struct{}{}); err != nil {
+		return nil, err
+	}
+	result, err := s.command(r, fleet.Command{Action: fleet.Undrain, MachineID: r.PathValue("id")})
+	return receipt(r, result.ID, "online"), err
+}
+
+func (s *server) machineHistory(r *request) (any, error) {
+	limit := 120
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 512 {
+			return nil, invalid
+		}
+		limit = n
+	}
+	items, err := s.Fleet.MachineHistory(r.Context(), r.PathValue("id"), limit)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"items": items}, nil
 }
 
 func (s *server) startProbe(r *request) (any, error) {

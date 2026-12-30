@@ -2,6 +2,7 @@ package metering
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 )
@@ -48,6 +49,44 @@ func (s *Service) ProjectUsage(ctx context.Context, actor, project, prefix strin
 		return nil, ErrNotFound
 	}
 	return s.queryUsage(ctx, `ul.project_id=UNHEX(?)`, []any{project}, prefix, offset, limit)
+}
+
+type QuotaBreakdown struct {
+	EntitlementID  string `json:"entitlement_id"`
+	PoolKey        string `json:"pool_key"`
+	Unit           string `json:"unit"`
+	LimitUnits     string `json:"limit_units"`
+	ConsumedUnits  string `json:"consumed_units"`
+	ReservedUnits  string `json:"reserved_units"`
+	AvailableUnits string `json:"available_units"`
+}
+
+// AdminQuotaBreakdown returns the active quota period limits, consumed units,
+// and currently reserved but unreturned node grants for an entitlement.
+func (s *Service) AdminQuotaBreakdown(ctx context.Context, entitlementID string) (QuotaBreakdown, error) {
+	if s == nil || s.db == nil || len(entitlementID) != 32 {
+		return QuotaBreakdown{}, ErrInvalid
+	}
+	var out QuotaBreakdown
+	out.EntitlementID = entitlementID
+	err := s.db.QueryRowContext(ctx, `SELECT q.pool_key, q.unit_key,
+ CAST(qp.limit_units AS CHAR), CAST(qp.consumed_units AS CHAR),
+ CAST(COALESCE((SELECT SUM(g.reserved - g.consumed) FROM quota_grants g
+   WHERE g.entitlement_id=qp.entitlement_id AND g.period_id=qp.id
+     AND g.state='active' AND g.expires_at>UTC_TIMESTAMP(6) AND g.reserved>=g.consumed), 0) AS CHAR),
+ CAST(GREATEST(CAST(qp.limit_units AS SIGNED) - CAST(qp.consumed_units AS SIGNED) -
+   COALESCE((SELECT SUM(g.reserved - g.consumed) FROM quota_grants g
+     WHERE g.entitlement_id=qp.entitlement_id AND g.period_id=qp.id
+       AND g.state='active' AND g.expires_at>UTC_TIMESTAMP(6) AND g.reserved>=g.consumed), 0), 0) AS CHAR)
+ FROM quota_periods qp
+ JOIN quota_pools q ON q.id=qp.pool_id
+ WHERE qp.entitlement_id=UNHEX(?) AND qp.starts_at<=UTC_TIMESTAMP(6) AND qp.ends_at>UTC_TIMESTAMP(6)
+ ORDER BY qp.starts_at DESC LIMIT 1`, entitlementID).
+		Scan(&out.PoolKey, &out.Unit, &out.LimitUnits, &out.ConsumedUnits, &out.ReservedUnits, &out.AvailableUnits)
+	if errors.Is(err, sql.ErrNoRows) {
+		return QuotaBreakdown{}, ErrNotFound
+	}
+	return out, err
 }
 
 func (s *Service) AdminUsage(ctx context.Context, prefix string, offset, limit int) ([]Usage, error) {

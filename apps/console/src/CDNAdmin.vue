@@ -17,6 +17,13 @@ type Site = {
   entitlement_id?: string; project_id?: string; enabled: boolean; domains?: Domain[]; origins?: Origin[]
 }
 type Pool = { id: string; name: string; region: string }
+type CDNMachine = {
+  id: string; name: string; lifecycle: string
+  cdn_cache?: {
+    memory_bytes: number; memory_limit: number; disk_bytes: number; disk_limit: number
+    memory_hits: number; disk_hits: number; misses: number; bypasses: number
+  }
+}
 const props = defineProps<{ csrf: string }>()
 const emit = defineEmits<{ expired: [] }>()
 const base = '/api/v1/admin/cdn'
@@ -38,6 +45,31 @@ const notice = ref('')
 const controller = new AbortController()
 const states: Record<string, string> = { pending_domain: '待验证域名', configured: '配置已保存', disabled: '已停用', draft: '草稿' }
 const scheme: Record<string, string> = { http: 'HTTP', https: 'HTTPS', h3: 'HTTP/3 (QUIC)' }
+const cdnMachines = ref<CDNMachine[]>([])
+const fleetCache = computed(() => {
+  let mem = 0, memCap = 0, disk = 0, diskCap = 0, hits = 0, misses = 0, bypasses = 0, nodes = 0
+  for (const m of cdnMachines.value) {
+    if (!m.cdn_cache) continue
+    nodes++
+    mem += m.cdn_cache.memory_bytes
+    memCap += m.cdn_cache.memory_limit
+    disk += m.cdn_cache.disk_bytes
+    diskCap += m.cdn_cache.disk_limit
+    hits += m.cdn_cache.memory_hits + m.cdn_cache.disk_hits
+    misses += m.cdn_cache.misses
+    bypasses += m.cdn_cache.bypasses
+  }
+  return {
+    nodes, mem, memCap, disk, diskCap, hits, misses, bypasses,
+    hitRate: hits + misses > 0 ? ((hits * 100) / (hits + misses)).toFixed(1) + '%' : '—'
+  }
+})
+function fmtBytes(v: number) {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
+  let s = v, i = 0
+  while (s >= 1024 && i < units.length - 1) { s /= 1024; i++ }
+  return (s >= 10 || i === 0 ? s.toFixed(0) : s.toFixed(1)) + ' ' + units[i]
+}
 onScopeDispose(() => controller.abort())
 function blankWAFRule(): WAFRule {
   return { priority: 10, kind: 'path_prefix', expression: '', action: 'block' }
@@ -81,7 +113,12 @@ async function createWAFPolicy() {
     if (!controller.signal.aborted) wafBusy.value = false
   }
 }
-onMounted(() => { void loadPolicies() })
+onMounted(() => {
+  void loadPolicies()
+  void pages<CDNMachine>(base + '/machines', controller.signal)
+    .then(items => { if (!controller.signal.aborted) cdnMachines.value = items })
+    .catch(() => {})
+})
 function handle(err: unknown) {
   if (err instanceof RequestError && err.status === 401) {
     emit('expired')
@@ -123,6 +160,14 @@ async function createPool() {
     <p class="muted">查看客户站点版本、域名与区域回执，登记证书、管理多副本放置、发布完整快照，并维护 WAF 模板与站点观测数据。</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+
+    <section v-if="fleetCache.nodes" class="panel" style="margin-bottom: 14px" aria-label="全网 CDN 缓存汇总">
+      <div class="row between" style="flex-wrap: wrap; gap: 12px">
+        <span><b>全网 CDN 缓存</b>（{{ fleetCache.nodes }} 台节点）</span>
+        <span>总命中率 <b>{{ fleetCache.hitRate }}</b>（命中 {{ fleetCache.hits }} / 未命中 {{ fleetCache.misses }} / 旁路 {{ fleetCache.bypasses }}）</span>
+        <span>内存 {{ fmtBytes(fleetCache.mem) }} / {{ fmtBytes(fleetCache.memCap) }} · 磁盘 {{ fmtBytes(fleetCache.disk) }} / {{ fmtBytes(fleetCache.diskCap) }}</span>
+      </div>
+    </section>
 
     <RecordsPanel :list="sites" title="CDN 站点列表" name="站点">
       <table>

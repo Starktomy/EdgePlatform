@@ -98,3 +98,53 @@ func (s *Service) AdminSiteAccessLogs(ctx context.Context, actor, siteID string,
 	}
 	return accessLogsTx(ctx, tx, orgID, siteID, offset, limit)
 }
+
+type SiteCacheSummary struct {
+	TotalRequests  uint64 `json:"total_requests,string"`
+	HitRequests    uint64 `json:"hit_requests,string"`
+	MissRequests   uint64 `json:"miss_requests,string"`
+	BypassRequests uint64 `json:"bypass_requests,string"`
+	TotalBytes     uint64 `json:"total_bytes,string"`
+	HitBytes       uint64 `json:"hit_bytes,string"`
+	MissBytes      uint64 `json:"miss_bytes,string"`
+	BypassBytes    uint64 `json:"bypass_bytes,string"`
+}
+
+// AdminSiteCacheSummary aggregates 24-hour request and byte cache hit statistics
+// for a site from immutable access log batches.
+func (s *Service) AdminSiteCacheSummary(ctx context.Context, actor, siteID string) (SiteCacheSummary, error) {
+	if !validID(actor) || !validID(siteID) {
+		return SiteCacheSummary{}, ErrInvalid
+	}
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return SiteCacheSummary{}, err
+	}
+	defer tx.Rollback()
+	if err := authorizeStaff(ctx, tx, actor, false); err != nil {
+		return SiteCacheSummary{}, err
+	}
+	var exists int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM cdn_sites WHERE id=UNHEX(?)`, siteID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SiteCacheSummary{}, ErrNotFound
+	}
+	if err != nil {
+		return SiteCacheSummary{}, err
+	}
+	var out SiteCacheSummary
+	err = tx.QueryRowContext(ctx, `SELECT
+ COUNT(*),
+ COALESCE(SUM(CASE WHEN l.cache_state='hit' THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN l.cache_state='miss' THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN l.cache_state='bypass' THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(l.delivered_bytes),0),
+ COALESCE(SUM(CASE WHEN l.cache_state='hit' THEN l.delivered_bytes ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN l.cache_state='miss' THEN l.delivered_bytes ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN l.cache_state='bypass' THEN l.delivered_bytes ELSE 0 END),0)
+ FROM cdn_access_logs l JOIN cdn_access_batches b ON b.batch_id=l.batch_id
+ WHERE b.site_id=UNHEX(?) AND l.sampled_at>=UTC_TIMESTAMP(6)-INTERVAL 1 DAY`, siteID).
+		Scan(&out.TotalRequests, &out.HitRequests, &out.MissRequests, &out.BypassRequests,
+			&out.TotalBytes, &out.HitBytes, &out.MissBytes, &out.BypassBytes)
+	return out, err
+}

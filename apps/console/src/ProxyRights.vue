@@ -2,11 +2,16 @@
 import { computed, ref, watch } from 'vue'
 import { localTime } from '../../../packages/ui/format'
 import { collection } from '../../../packages/ui/pager'
+import { request, RequestError } from '../../../packages/ui/http'
 import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
 import { proxyActions, proxyBase, proxyOptions, type ProxyGroup } from './proxy'
 
 type Entitlement = { id: string; project_id: string; organization_id: string; product: string; valid_until: string }
 type Right = { id: string; group_id: string; valid_until: string; follows_contract: boolean }
+type QuotaBreakdown = {
+  entitlement_id: string; pool_key: string; unit: string
+  limit_units: string; consumed_units: string; reserved_units: string; available_units: string
+}
 
 const props = defineProps<{ csrf: string }>()
 const emit = defineEmits<{ expired: [] }>()
@@ -25,6 +30,23 @@ const path = () => selected.value ? '/entitlements/' + selected.value.id + '/rig
 const { items: rights, error: rightError, loading, reload: refreshRights } = proxyOptions<Right>(path, expired)
 const available = computed(() => groups.value.filter(g => !rights.value.some(r => r.group_id === g.id)))
 const locked = computed(() => busy.value || !!groupError.value || loading.value || !!rightError.value)
+const quota = ref<QuotaBreakdown>()
+async function loadQuota(id: string) {
+  quota.value = undefined
+  try {
+    quota.value = await request<QuotaBreakdown>(proxyBase + '/entitlements/' + id + '/quota')
+  } catch (err) {
+    if (err instanceof RequestError && err.status === 401) expired()
+  }
+}
+function formatQuota(v: string, unit: string) {
+  const n = BigInt(v)
+  if (unit !== 'bytes') return n.toLocaleString('zh-CN') + ' ' + unit
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
+  let s = n, i = 0
+  while (s >= 1024n && i < units.length - 1) { s = (s + 512n) / 1024n; i++ }
+  return s.toLocaleString('zh-CN') + ' ' + units[i]
+}
 function groupName(id: string) {
   const item = groups.value.find(g => g.id === id)
   return item ? item.name + ' · ' + item.region : id
@@ -34,6 +56,8 @@ function open(item?: Entitlement) {
   error.value = notice.value = group.value = until.value = ''
   if (selected.value?.id === item?.id && item) void refreshRights()
   selected.value = item
+  if (item) void loadQuota(item.id)
+  else quota.value = undefined
 }
 watch(() => grants.items, items => {
   if (selected.value) open(items.find(e => e.id === selected.value?.id))
@@ -101,6 +125,12 @@ function submit() {
     </div>
     <p>权益 <code>{{ selected.id }}</code></p>
     <p class="muted">项目 <code>{{ selected.project_id }}</code> · 合同截止 {{ localTime(selected.valid_until) }}</p>
+    <div v-if="quota" class="row" style="gap: 16px; margin: 10px 0; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 8px">
+      <span>周期总额 <b>{{ formatQuota(quota.limit_units, quota.unit) }}</b></span>
+      <span>节点已预留（未回收） <b>{{ formatQuota(quota.reserved_units, quota.unit) }}</b></span>
+      <span>已实耗 <b>{{ formatQuota(quota.consumed_units, quota.unit) }}</b></span>
+      <span>当前可分配 <b>{{ formatQuota(quota.available_units, quota.unit) }}</b></span>
+    </div>
     <p role="alert" v-if="groupError || rightError || error" class="error">{{ groupError || rightError || error }}</p>
     <p role="status" v-if="notice" class="notice">{{ notice }}</p>
     <form class="grant" @submit.prevent="review()" v-if="available.length">

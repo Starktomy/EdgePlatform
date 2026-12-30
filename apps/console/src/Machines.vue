@@ -72,7 +72,7 @@ type ControlMeta = { control_version?: string; endpoints?: string[] }
 type Receipt = { resource_id: string }
 type Probe = { id: string; state: string; receipt_id?: string; executed_under_epoch?: string; received_at?: string }
 const states: Record<string, string> = {
-  created: '待注册', enrolled: '已注册', online: '在线', unknown: '离线', revoked: '已撤销',
+  created: '待注册', enrolled: '已注册', online: '在线', unknown: '离线', draining: '排空中', revoked: '已撤销',
   queued: '等待连接', running: '等待回执', completed: '探测成功', failed: '探测失败', cancelled: '已取消'
 }
 const capabilityLabels: Record<string, string> = {
@@ -383,6 +383,40 @@ async function revoke() {
   notice.value = m.name + ' 的证书和注册令牌已撤销。'
   await list.reload()
 }
+const historyTarget = ref<Machine>()
+const historyItems = ref<Capacity[]>([])
+const historyLoading = ref(false)
+async function loadHistory(m: Machine) {
+  historyTarget.value = m
+  historyLoading.value = true
+  try {
+    const res = await request<{ items: Capacity[] }>(base + '/' + m.id + '/history?limit=60', { signal })
+    if (!signal.aborted) historyItems.value = res.items ?? []
+  } catch (err) {
+    failure(err)
+  } finally {
+    if (!signal.aborted) historyLoading.value = false
+  }
+}
+function sparkline(vals: number[]) {
+  if (!vals.length) return ''
+  const w = 240, h = 44
+  return vals.map((v, i) => {
+    const x = vals.length === 1 ? w / 2 : (i * w) / (vals.length - 1)
+    const y = h - Math.max(0, Math.min(100, v)) * (h - 6) / 100 - 3
+    return `${x.toFixed(1)},${y.toFixed(1)}`
+  }).join(' ')
+}
+async function drainMachine(m: Machine) {
+  await write<Receipt>('/' + m.id + '/drain', {})
+  notice.value = m.name + ' 已切换为排空状态（停止新调度）。'
+  await list.reload()
+}
+async function undrainMachine(m: Machine) {
+  await write<Receipt>('/' + m.id + '/undrain', {})
+  notice.value = m.name + ' 已恢复上线调度。'
+  await list.reload()
+}
 function confirmRevoke() {
   dialog.value?.close()
   void submit(revoke)
@@ -484,6 +518,9 @@ function confirmRevoke() {
             <div v-if="m.lifecycle !== 'revoked'" class="row actions">
               <button v-if="m.lifecycle === 'created'" :disabled="busy" @click="submit(() => issue(m))">签发令牌</button>
               <button v-else :disabled="busy" @click="submit(() => startProbe(m))">链路探测</button>
+              <button v-if="m.lifecycle !== 'created'" type="button" class="quiet" :disabled="busy" @click="loadHistory(m)">负载趋势</button>
+              <button v-if="m.lifecycle === 'online' || m.lifecycle === 'unknown'" type="button" class="quiet" :disabled="busy" @click="submit(() => drainMachine(m))">排空</button>
+              <button v-else-if="m.lifecycle === 'draining'" type="button" class="quiet" :disabled="busy" @click="submit(() => undrainMachine(m))">恢复调度</button>
               <button v-if="m.lifecycle !== 'created'" type="button" class="quiet" :disabled="busy" @click="upgradeTarget = m; upgradeDialog?.showModal()">升级命令</button>
               <button class="quiet danger" :disabled="busy" @click="removal = m; reason = ''; dialog?.showModal()">撤销</button>
             </div>
@@ -493,6 +530,40 @@ function confirmRevoke() {
       </tbody>
     </table>
   </RecordsPanel>
+  <section class="panel records" v-if="historyTarget" aria-label="节点负载历史">
+    <div class="row between">
+      <h2>负载历史 · {{ historyTarget.name }}</h2>
+      <div class="row">
+        <button type="button" class="quiet" :disabled="historyLoading" @click="loadHistory(historyTarget)">刷新</button>
+        <button type="button" class="quiet" @click="historyTarget = undefined">收起</button>
+      </div>
+    </div>
+    <p v-if="historyLoading" class="muted">正在加载最近采样…</p>
+    <p v-else-if="!historyItems.length" class="muted">暂无历史采样记录。</p>
+    <div v-else class="row" style="gap: 18px; flex-wrap: wrap">
+      <div>
+        <div class="muted">CPU 使用率（最近 {{ historyItems.length }} 次采样）</div>
+        <svg width="240" height="44" viewBox="0 0 240 44" aria-label="CPU 历史曲线">
+          <polyline fill="none" stroke="currentColor" stroke-width="2"
+            :points="sparkline(historyItems.map(c => historyTarget?.inventory?.logical_cpus ? Math.round(c.cpu_millis * 100 / (historyTarget.inventory.logical_cpus * 1000)) : 0))" />
+        </svg>
+      </div>
+      <div>
+        <div class="muted">内存使用率</div>
+        <svg width="240" height="44" viewBox="0 0 240 44" aria-label="内存历史曲线">
+          <polyline fill="none" stroke="currentColor" stroke-width="2"
+            :points="sparkline(historyItems.map(c => percent(c.memory_used_bytes, historyTarget?.inventory?.memory_total_bytes)))" />
+        </svg>
+      </div>
+      <div>
+        <div class="muted">磁盘使用率</div>
+        <svg width="240" height="44" viewBox="0 0 240 44" aria-label="磁盘历史曲线">
+          <polyline fill="none" stroke="currentColor" stroke-width="2"
+            :points="sparkline(historyItems.map(c => percent(c.disk_used_bytes, historyTarget?.inventory?.disk_total_bytes)))" />
+        </svg>
+      </div>
+    </div>
+  </section>
   <section class="panel records" v-if="activeOnboarding">
     <div class="row between">
       <h2>一键接入向导 · {{ activeOnboarding.label }}</h2>

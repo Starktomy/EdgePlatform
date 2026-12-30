@@ -59,10 +59,12 @@ func (s *Service) SeedDevelopmentPool(ctx context.Context) error {
 type Action string
 
 const (
-	Create Action = "machine.create"
-	Issue  Action = "machine.issue"
-	Revoke Action = "machine.revoke"
-	Probe  Action = "machine.probe"
+	Create  Action = "machine.create"
+	Issue   Action = "machine.issue"
+	Drain   Action = "machine.drain"
+	Undrain Action = "machine.undrain"
+	Revoke  Action = "machine.revoke"
+	Probe   Action = "machine.probe"
 )
 
 type Command struct {
@@ -234,6 +236,41 @@ func (c Command) apply(ctx context.Context, tx *sql.Tx, actor, key string, diges
 		h := sha256.Sum256(token)
 		_, err = tx.ExecContext(ctx, `INSERT INTO enrollments(token_digest,machine_id,expires_at) VALUES(?,UNHEX(?),?)`, h[:], c.MachineID, c.ExpiresAt.UTC())
 		return Result{ID: c.MachineID, Token: base64.RawURLEncoding.EncodeToString(token)}, err
+	case Drain:
+		if !lifecycle.Allowed("machines", state, "draining") {
+			return Result{}, ErrConflict
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE machines SET lifecycle='draining' WHERE id=UNHEX(?)", c.MachineID); err != nil {
+			return Result{}, err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE pool_members SET drain=1 WHERE machine_id=UNHEX(?)", c.MachineID); err != nil {
+			return Result{}, err
+		}
+		return Result{ID: c.MachineID}, nil
+	case Undrain:
+		if state != "draining" {
+			return Result{}, ErrConflict
+		}
+		var hasSession int
+		err = tx.QueryRowContext(ctx, `SELECT 1 FROM machine_sessions s JOIN machines m ON m.id=s.machine_id AND m.session_epoch=s.epoch
+ WHERE s.machine_id=UNHEX(?) AND s.lease_until>UTC_TIMESTAMP(6) LIMIT 1`, c.MachineID).Scan(&hasSession)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return Result{}, err
+		}
+		nextState := "unknown"
+		if hasSession == 1 {
+			nextState = "online"
+		}
+		if !lifecycle.Allowed("machines", state, nextState) {
+			return Result{}, ErrConflict
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE machines SET lifecycle=? WHERE id=UNHEX(?)", nextState, c.MachineID); err != nil {
+			return Result{}, err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE pool_members SET drain=0 WHERE machine_id=UNHEX(?)", c.MachineID); err != nil {
+			return Result{}, err
+		}
+		return Result{ID: c.MachineID}, nil
 	case Revoke:
 		if !validText(c.Reason, 256) {
 			return Result{}, ErrInvalid

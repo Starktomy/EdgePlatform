@@ -12,12 +12,13 @@ import (
 // Session ownership, lease timing, epoch and proxy assignment are not needed
 // by an operator choosing a node.
 type cdnMachine struct {
-	ID          string           `json:"id"`
-	Name        string           `json:"name"`
-	FaultDomain string           `json:"fault_domain"`
-	Lifecycle   string           `json:"lifecycle"`
-	Inventory   *fleet.Inventory `json:"inventory,omitempty"`
-	Capacity    *fleet.Capacity  `json:"capacity,omitempty"`
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	FaultDomain string            `json:"fault_domain"`
+	Lifecycle   string            `json:"lifecycle"`
+	Inventory   *fleet.Inventory  `json:"inventory,omitempty"`
+	Capacity    *fleet.Capacity   `json:"capacity,omitempty"`
+	CDNCache    *fleet.CacheStats `json:"cdn_cache,omitempty"`
 }
 
 func cdnRuleProblem(err error) error {
@@ -45,9 +46,17 @@ func (s *server) cdnMachines(r *request) (any, error) {
 		}
 		items := make([]cdnMachine, 0, len(machines))
 		for _, machine := range machines {
+			var cache *fleet.CacheStats
+			for _, mod := range machine.Modules {
+				if mod.Module == "cdn" && mod.CDNCache != nil {
+					cache = mod.CDNCache
+					break
+				}
+			}
 			items = append(items, cdnMachine{
 				ID: machine.ID, Name: machine.Name, FaultDomain: machine.FaultDomain,
 				Lifecycle: machine.Lifecycle, Inventory: machine.Inventory, Capacity: machine.Capacity,
+				CDNCache: cache,
 			})
 		}
 		return items, nil
@@ -195,4 +204,9 @@ func (s *server) cdnAdminSiteAccessLogs(r *request) (any, error) {
 	return cdnOffsetPage(s, r, func(offset, limit int) ([]cdn.AccessLog, error) {
 		return s.CDN.AdminSiteAccessLogs(r.Context(), r.principal.ID, r.PathValue("site"), offset, limit)
 	})
+}
+
+func (s *server) cdnAdminSiteCacheSummary(r *request) (any, error) {
+	summary, err := s.CDN.AdminSiteCacheSummary(r.Context(), r.principal.ID, r.PathValue("site"))
+	return summary, cdnRuleProblem(err)
 }
