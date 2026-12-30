@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"edge.local/platform/apps/api/internal/challengemail"
 	"edge.local/platform/apps/api/internal/migrations"
+	"edge.local/platform/apps/api/internal/platformsettings"
 	"github.com/go-sql-driver/mysql"
 )
 
@@ -199,7 +202,31 @@ func TestKeyRotationLifecycle(t *testing.T) {
 	}
 
 	// Control rotation uses the same staged/commit/retire lifecycle.
-	_, controlNextText := testSecret(t)
+	settings, err := platformsettings.New(db, controlRaw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := challengemail.Config{Address: "relay.example.test:465", From: "accounts@example.test", Username: "admin", PasswordFile: filepath.Join(dir, "smtp-password")}
+	writeTestFile(t, legacy.PasswordFile, []byte("synthetic-password"), 0600)
+	if err = settings.InitializeFromFile(ctx, legacy, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(legacy.PasswordFile); err != nil {
+		t.Fatal(err)
+	}
+	input := platformsettings.SMTPInput{Address: "other.example.test:465", From: legacy.From, Username: legacy.Username}
+	if _, err = settings.SetSMTP(ctx, replicaIDs[0], 1, input); !errors.Is(err, platformsettings.ErrInvalid) {
+		t.Fatal("reused password for a new relay")
+	}
+	input.Address, input.From = legacy.Address, "changed@example.test"
+	before, err := settings.SetSMTP(ctx, replicaIDs[0], 1, input)
+	if err != nil || before.Revision != 2 {
+		t.Fatalf("change SMTP sender: %v", err)
+	}
+	if _, err = settings.SetSMTP(ctx, replicaIDs[0], 1, input); !errors.Is(err, platformsettings.ErrRevision) {
+		t.Fatal("overwrote newer SMTP settings")
+	}
+	controlNext, controlNextText := testSecret(t)
 	writeTestFile(t, files.control+".next", controlNextText, 0400)
 	if err := runKeyOperation(ctx, db, cfg, keyCommandOptions{operation: "stage", purpose: purposeControl}); err != nil {
 		t.Fatal(err)
@@ -209,6 +236,26 @@ func TestKeyRotationLifecycle(t *testing.T) {
 	writeReplicaObservations(replicaIDs[1], state, nil)
 	if err := runKeyOperation(ctx, db, cfg, keyCommandOptions{operation: "commit", purpose: purposeControl}); err != nil {
 		t.Fatal(err)
+	}
+	var applied bool
+	rotated, err := platformsettings.New(db, controlNext, func(config challengemail.Config, password string) error {
+		applied = config.From == input.From && password == "synthetic-password"
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after, err := rotated.SMTP(ctx); err != nil || after != before {
+		t.Fatalf("control rotation changed SMTP metadata: %v", err)
+	}
+	if err = rotated.Reload(ctx); err != nil || !applied {
+		t.Fatalf("control rotation lost SMTP credentials: %v", err)
+	}
+	if err = settings.Reload(ctx); err == nil {
+		t.Fatal("retiring control key could read SMTP credentials")
+	}
+	if err = settings.InitializeFromFile(ctx, challengemail.Config{Address: legacy.Address, From: legacy.From}, nil); !errors.Is(err, platformsettings.ErrRevision) {
+		t.Fatal("retiring control key could write SMTP settings")
 	}
 	if err := os.Rename(files.control+".next", files.control); err != nil {
 		t.Fatal(err)

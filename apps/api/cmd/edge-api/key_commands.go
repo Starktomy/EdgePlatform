@@ -9,6 +9,7 @@ import (
 	"os"
 	"time"
 
+	"edge.local/platform/apps/api/internal/platformsettings"
 	"edge.local/platform/apps/api/internal/privatefile"
 )
 
@@ -329,7 +330,7 @@ func commitKeyVersion(ctx context.Context, conn *sql.Conn, files keyFiles, state
 	if err != nil {
 		return fmt.Errorf("local active key set does not match the database: %w", err)
 	}
-	current.clearSecrets()
+	defer current.clearSecrets()
 	if len(state.retiring[options.purpose]) != 0 {
 		return fmt.Errorf("retire the previous retiring %s version before committing another", options.purpose)
 	}
@@ -359,6 +360,19 @@ func commitKeyVersion(ctx context.Context, conn *sql.Conn, files keyFiles, state
 	}
 	if err = validateStagedObservationSet(state, staged, replicas); err != nil {
 		return err
+	}
+	if options.purpose == purposeControl {
+		next, err := keyFile(files.control + ".next")
+		if err != nil {
+			return err
+		}
+		defer clear(next)
+		if secretDigest(next) != staged.Digest || current.ControlDigest != state.active[purposeControl].Digest {
+			return errors.New("control key material changed during rotation")
+		}
+		if err = platformsettings.RotateSMTP(ctx, tx, current.Control, next); err != nil {
+			return fmt.Errorf("rotate SMTP settings: %w", err)
+		}
 	}
 	active := state.active[options.purpose]
 	result, err := tx.ExecContext(ctx, `UPDATE platform_key_versions SET state='retiring' WHERE id=? AND state='active'`, active.ID)

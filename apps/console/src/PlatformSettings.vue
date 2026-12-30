@@ -63,8 +63,9 @@ onMounted(() => { void load() })
       <label>SMTP 用户名（留空表示不认证）
         <input v-model.trim="username" maxlength="254" autocomplete="off" :disabled="busy">
       </label>
-      <label>SMTP 密码或授权码（留空保持原密码）
-        <input v-model="password" type="password" maxlength="512" autocomplete="new-password" :disabled="busy">
+      <label>SMTP 密码或授权码（地址和用户名不变时可留空）
+        <input v-model="password" type="password" maxlength="512" autocomplete="new-password"
+          :required="!!username && (address !== data.address || username !== data.username)" :disabled="busy">
       </label>
       <div class="buttons"><span class="muted">当前版本 {{ data.revision }} · {{ data.configured ? '已配置' : '未配置' }}</span>
         <button :disabled="busy">{{ busy ? '保存中…' : '保存 SMTP 设置' }}</button>

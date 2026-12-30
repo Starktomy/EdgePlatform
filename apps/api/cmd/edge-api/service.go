@@ -423,21 +423,13 @@ func (c serviceConfig) serve(ctx context.Context, bootstrap *sql.DB, options *my
 		return err
 	}
 	initialKeys := initial.keys
-	startup, stop := context.WithTimeout(ctx, 10*time.Second)
-	if err = c.configureMail(startup, bootstrap, initial, true); err != nil {
-		stop()
-		initialKeys.clearSecrets()
-		_ = bootstrap.Close()
-		return err
-	}
-	stop()
 	if err = initial.validateHandlers(bootstrap); err != nil {
 		initialKeys.clearSecrets()
 		_ = bootstrap.Close()
 		return err
 	}
 	digest := initial.clusterDigest()
-	startup, stop = context.WithTimeout(ctx, 10*time.Second)
+	startup, stop := context.WithTimeout(ctx, 10*time.Second)
 	err = withKeyLock(startup, bootstrap, func(conn *sql.Conn) error {
 		state, err := ensureKeyVersions(startup, conn, files, time.Now())
 		if err != nil {
@@ -474,7 +466,8 @@ func (c serviceConfig) serve(ctx context.Context, bootstrap *sql.DB, options *my
 		if err != nil {
 			return err
 		}
-		if err = c.configureMail(ctx, db, r, false); err != nil {
+		// Import only on a verified writer, using the active key (possibly .next).
+		if err = c.configureMail(ctx, db, r, first); err != nil {
 			r.keys.clearSecrets()
 			return err
 		}

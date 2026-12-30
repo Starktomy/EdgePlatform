@@ -4,6 +4,7 @@
 package platformsettings
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"edge.local/platform/apps/api/internal/challengemail"
@@ -58,9 +60,10 @@ type persistedSMTP struct {
 }
 
 type Service struct {
-	db    *sql.DB
-	key   []byte
-	apply func(challengemail.Config, string) error
+	reloadMu sync.Mutex
+	db       *sql.DB
+	key      []byte
+	apply    func(challengemail.Config, string) error
 }
 
 func New(db *sql.DB, key []byte, apply func(challengemail.Config, string) error) (*Service, error) {
@@ -79,6 +82,9 @@ func (s *Service) SMTP(ctx context.Context) (SMTPView, error) {
 }
 
 func (s *Service) Reload(ctx context.Context) error {
+	// A periodic refresh must not overwrite a newer sender applied by a PUT.
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
 	loaded, err := s.load(ctx)
 	if err != nil {
 		return err
@@ -108,11 +114,19 @@ func (s *Service) InitializeFromFile(ctx context.Context, config challengemail.C
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO platform_settings
+	tx, err := s.beginWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `INSERT INTO platform_settings
  (id,setting_key,revision,ciphertext,updated_by,updated_at)
  VALUES(?,?,1,?,?,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE setting_key=VALUES(setting_key)`, id, smtpKey, sealed, actor)
 	if err != nil {
 		return fmt.Errorf("initialize SMTP platform setting: %w", err)
+	}
+	if err = tx.Commit(); err != nil {
+		return err
 	}
 	return s.Reload(ctx)
 }
@@ -142,7 +156,7 @@ func (s *Service) SetSMTP(ctx context.Context, actor []byte, expected uint64, in
 		switch {
 		case input.Username == "":
 			// Clearing the username intentionally disables relay auth.
-		case input.Username == current.Config.Username && current.Password != "":
+		case input.Address == current.Config.Address && input.Username == current.Config.Username && current.Password != "":
 			password = current.Password
 		default:
 			return SMTPView{}, ErrInvalid
@@ -158,7 +172,12 @@ func (s *Service) SetSMTP(ctx context.Context, actor []byte, expected uint64, in
 		return SMTPView{}, err
 	}
 	next := expected + 1
-	result, err := s.db.ExecContext(ctx, `UPDATE platform_settings
+	tx, err := s.beginWrite(ctx)
+	if err != nil {
+		return SMTPView{}, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE platform_settings
  SET revision=?,ciphertext=?,updated_by=?,updated_at=UTC_TIMESTAMP(6)
  WHERE setting_key=? AND revision=?`, next, sealed, actor, smtpKey, expected)
 	if err != nil {
@@ -167,10 +186,60 @@ func (s *Service) SetSMTP(ctx context.Context, actor []byte, expected uint64, in
 	if affected, err := result.RowsAffected(); err != nil || affected != 1 {
 		return SMTPView{}, ErrRevision
 	}
+	if err = tx.Commit(); err != nil {
+		return SMTPView{}, err
+	}
 	if err = s.Reload(ctx); err != nil {
 		return SMTPView{}, err
 	}
 	return s.SMTP(ctx)
+}
+
+// Serialize all settings writes with control key activation. A draining
+// replica must never write ciphertext encrypted with a retired key.
+func (s *Service) beginWrite(ctx context.Context) (*sql.Tx, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	var active []byte
+	err = tx.QueryRowContext(ctx, `SELECT digest FROM platform_key_versions
+ WHERE purpose='control' AND state='active' LOCK IN SHARE MODE`).Scan(&active)
+	digest := sha256.Sum256(s.key)
+	if err != nil || !bytes.Equal(active, digest[:]) {
+		_ = tx.Rollback()
+		if err != nil {
+			return nil, err
+		}
+		return nil, ErrRevision
+	}
+	return tx, nil
+}
+
+// RotateSMTP is called under the key ledger lock in the activation transaction.
+// Changing the wrapping key preserves the operator, timestamp and revision.
+func RotateSMTP(ctx context.Context, tx *sql.Tx, current, next []byte) error {
+	if len(current) < 32 || len(next) < 32 {
+		return errors.New("invalid control key")
+	}
+	var ciphertext []byte
+	err := tx.QueryRowContext(ctx, `SELECT ciphertext FROM platform_settings WHERE setting_key=? FOR UPDATE`, smtpKey).Scan(&ciphertext)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var value persistedSMTP
+	if err = (&Service{key: current}).open(ciphertext, &value); err != nil {
+		return err
+	}
+	sealed, err := (&Service{key: next}).seal(value)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE platform_settings SET ciphertext=? WHERE setting_key=?`, sealed, smtpKey)
+	return err
 }
 
 func (s *Service) load(ctx context.Context) (loadedSMTP, error) {
