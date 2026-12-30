@@ -8,7 +8,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.94.1-a94313)](apps/cdn/Cargo.toml)
 [![Vue](https://img.shields.io/badge/Vue-3-257d5b)](apps/console/package.json)
 
-[快速开始](#快速开始) · [三模块节点配置](#统一配置) · [运维与可观测性](#运维与可观测性) · [性能基准](#性能基准) · [开发手册](docs/development.md)
+[快速开始](#快速开始) · [1Panel 单机部署](deploy/docker/1panel/README.md) · [三模块节点配置](#统一配置) · [运维与可观测性](#运维与可观测性) · [性能基准](#性能基准) · [开发手册](docs/development.md)
 
 ## 系统架构
 
@@ -73,6 +73,8 @@ flowchart TB
 | 常规节点 | `edge-node-linux-<arch>.tar.gz` | glibc、systemd，工作进程需要 iproute2 的 `ss` |
 | Alpine 节点 | `edge-node-alpine-<arch>.tar.gz` | 持久化 Alpine、musl、OpenRC、Python 3.12+、挂载命名空间、OpenSSL 3 和 libgcc。[依赖安装命令](deploy/edge-node.README.md#alpine-linux-and-openrc) |
 
+每个节点包都包含 `edge-node`、`edge-router`、`edge-proxy` 和 `edge-cdn` 四个可执行文件。`edge-bird` 是启动系统 `/usr/sbin/bird` 的服务名。
+
 - **主机安装器**需要 root。systemd 主机准备 Python 3.11.4+（支持 tarfile 的 data 过滤器）、Bash、OpenSSL、GNU tar、coreutils、awk、diff、util-linux 和 useradd。下载示例另用 curl。安装器不会修改现有 DNS 或开放防火墙端口。
 - **控制机**可使用本机 MariaDB 或支持 TLS 的外部单写入口，已测试 MariaDB 11.8。模板使用客户站 TCP 8443、员工站 TCP 9443、控制通道 TCP 7443。代理到标准 443 时保留 Host 和 SNI，限制员工入口来源。
 - **路由节点**另装 BIRD 2、iproute2 和 WireGuard 工具，内核需支持 WireGuard。接入前确认原有 BIRD 服务、接口和端口无冲突，保留独立救援通道。
@@ -132,7 +134,7 @@ runuser -u edge-api -- /opt/edge-api/current/edge-api ready \
 
 安装器创建数据库、迁移至 `025`、生成集群密钥和设备 CA，再启动服务并检查两个网站。备份数据库和密钥后清理临时密码。按模板直连时，分别访问 `https://portal.example.net:8443` 和 `https://console.example.net:9443` 对应的实际域名。
 
-**其他部署方式**可选 [Docker Compose](deploy/docker/edge-api/README.md) 或[多副本安装](deploy/README.md#多副本)。容器部署先准备挂载文件、密钥和迁移。若镜像访问受限，请使用有包读取权限的账号[登录 GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。多副本使用 `edge-api.example.json`，首台执行 `init`，其他主机以 `join` 加入同一集群。Alpine 主机使用 `package/setup-openrc.py`。
+**其他部署方式**可选 [Docker Compose](deploy/docker/edge-api/README.md) 或[多副本安装](deploy/README.md#多副本)。容器部署先准备挂载文件、密钥和迁移。若镜像访问受限，请使用有包读取权限的账号[登录 GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。多副本使用 `edge-api.example.json`，首台执行 `init`，其他主机以 `join` 加入同一集群。Alpine 主机使用 `package/setup-openrc.py`。在 1Panel 单独安装 MariaDB 和 OpenResty 时，可用[单机编排与初始化脚本](deploy/docker/1panel/README.md)。
 
 ### 3. 注册第一台机器
 
@@ -155,7 +157,7 @@ runuser -u edge-api -- /opt/edge-api/current/edge-api create-staff \
 
 ### 最小三模块节点
 
-在**校验完节点包的同一终端**运行以下命令，生成安装器直接读取的 `cdn.env` 和 `proxy.env`。先设置 `NODE_IP` 为本机可绑定的 IPv4，`ORIGIN_IP` 为另一台主机上已获授权的固定公网 IPv4，`CONTROL` 为真实控制地址（含端口）。示例以节点 IPv4 作为 BGP Router ID，需在网络内唯一。公网或私网混合环境可单独指定 `ROUTER_ID`。
+全新的 Alpine 节点可使用[一键安装脚本](deploy/edge-node.README.md#alpine-linux-and-openrc)自动安装依赖并启用所选服务。手工按包安装时，在**校验完节点包的同一终端**运行以下命令，生成安装器直接读取的 `cdn.env` 和 `proxy.env`。先设置 `NODE_IP` 为本机可绑定的 IPv4，`ORIGIN_IP` 为另一台主机上已获授权的固定公网 IPv4，`CONTROL` 为真实控制地址（含端口）。示例以节点 IPv4 作为 BGP Router ID，需在网络内唯一。公网或私网混合环境可单独指定 `ROUTER_ID`。
 
 ```bash
 set -eu
