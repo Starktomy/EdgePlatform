@@ -19,9 +19,9 @@ import (
 func fixture() (Config, State) {
 	key := sec.SigningKey(make([]byte, 32))
 	c := Config{Machine: strings.Repeat("01", 16), PublicKey: hex.EncodeToString(key.Public().(ed25519.PublicKey)), Journal: true, Firewall: true, AutomaticSSH: true, ProtectedUDP: []uint16{51900}, Rescue: []netip.Prefix{netip.MustParsePrefix("192.0.2.4/32")}, Interface: "edge-test", Mode: "observe", Listeners: []Listener{
-		{"ssh", netip.MustParseAddr("192.0.2.1"), "tcp", 22, 5, false},
-		{"cdn", netip.MustParseAddr("192.0.2.1"), "tcp", 443, 100, true},
-		{"proxy", netip.MustParseAddr("2001:db8::1"), "udp", 443, 500, true},
+		{"ssh", netip.MustParseAddr("192.0.2.1"), "tcp", 22, 5, 3, false},
+		{"cdn", netip.MustParseAddr("192.0.2.1"), "tcp", 443, 100, 50, true},
+		{"proxy", netip.MustParseAddr("2001:db8::1"), "udp", 443, 500, 100, true},
 	}}
 	p := sec.Plan{Version: 1, Machine: c.Machine, Revision: 2, Issued: 1000, Rules: []sec.Rule{
 		{ID: c.Machine, Action: "deny", Services: []string{"host"}, Source: "192.0.2.5/32", Expires: 1060},
@@ -109,6 +109,11 @@ func TestIsolatedProtection(t *testing.T) {
 		t.Fatal("missing fixture interface")
 	}
 	ctx := context.Background()
+	s.Plan.Rules = append(s.Plan.Rules, sec.Rule{ID: strings.Repeat("03", 16), Action: "exempt", Services: []string{"cdn"}, Source: "192.0.2.5/32", Expires: 1300})
+	script := s.rules(c, 1000)
+	if !strings.Contains(script, "meter source") || strings.Index(script, "counter return") < strings.Index(script, "limit rate over 500/second") || strings.Index(script, "counter return") > strings.Index(script, "meter source") {
+		t.Fatal("invalid exemption precedence")
+	}
 	cmd := exec.CommandContext(ctx, "/usr/sbin/nft", "-f", "-")
 	cmd.Stdin = strings.NewReader(s.rules(c, 1000))
 	if b, err := cmd.CombinedOutput(); err != nil {

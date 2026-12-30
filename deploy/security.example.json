@@ -11,6 +11,7 @@
       "protocol": "tcp",
       "port": 22,
       "rate": 30,
+      "source_rate": 4,
       "xdp": false
     },
     {
@@ -19,6 +20,7 @@
       "protocol": "tcp",
       "port": 443,
       "rate": 500,
+      "source_rate": 50,
       "xdp": true
     }
   ],

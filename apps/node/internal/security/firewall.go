@@ -17,12 +17,13 @@ import (
 )
 
 type Listener struct {
-	Service  string     `json:"service"`
-	Address  netip.Addr `json:"address"`
-	Protocol string     `json:"protocol"`
-	Port     uint16     `json:"port"`
-	Rate     uint32     `json:"rate"`
-	XDP      bool       `json:"xdp"`
+	Service    string     `json:"service"`
+	Address    netip.Addr `json:"address"`
+	Protocol   string     `json:"protocol"`
+	Port       uint16     `json:"port"`
+	Rate       uint32     `json:"rate"`
+	SourceRate uint32     `json:"source_rate"`
+	XDP        bool       `json:"xdp"`
 }
 type Config struct {
 	Machine      string         `json:"machine"`
@@ -70,7 +71,7 @@ func (c Config) validate() error {
 	}
 	ssh, xdp := false, false
 	for i, l := range c.Listeners {
-		if !sec.ValidIP(l.Address) || l.Port == 0 || l.Rate > 1000000 || (l.Protocol != "tcp" && l.Protocol != "udp") || c.protected(l.Protocol, l.Port) || !slices.Contains([]string{"ssh", "cdn", "proxy"}, l.Service) {
+		if !sec.ValidIP(l.Address) || l.Port == 0 || l.Rate > 1000000 || l.SourceRate > l.Rate || (l.Protocol != "tcp" && l.Protocol != "udp") || c.protected(l.Protocol, l.Port) || !slices.Contains([]string{"ssh", "cdn", "proxy"}, l.Service) {
 			return sec.ErrInvalid
 		}
 		if l.Service == "ssh" {
@@ -152,7 +153,7 @@ func (s *State) rules(c Config, now int64) string {
 	// Group prefixes by service and address family. Give each prefix its own
 	// timeout set, so overlapping bans expire independently without merging.
 	n := 0
-	emit := func(source netip.Prefix, end int64, services []string) {
+	emit := func(source netip.Prefix, end int64, services []string, verdict string) {
 		if end <= now {
 			return
 		}
@@ -160,22 +161,22 @@ func (s *State) rules(c Config, now int64) string {
 		if fam == "ip6" {
 			kind = "ipv6_addr"
 		}
-		name := fmt.Sprintf("deny%d", n)
+		name := fmt.Sprintf("entry%d", n)
 		n++
 		fmt.Fprintf(&out, "set %s { type %s; flags interval,timeout; size 4; elements = { %s timeout %ds }; }\n", name, kind, source, end-now)
 		if slices.Contains(services, "host") {
-			fmt.Fprintf(&chain, "%s saddr @%s counter drop\n", fam, name)
+			fmt.Fprintf(&chain, "%s saddr @%s counter %s\n", fam, name, verdict)
 			return
 		}
 		for _, l := range c.Listeners {
 			if family(l.Address) == fam && slices.Contains(services, l.Service) {
-				fmt.Fprintf(&chain, "%s %s saddr @%s counter drop\n", target(l), fam, name)
+				fmt.Fprintf(&chain, "%s %s saddr @%s counter %s\n", target(l), fam, name, verdict)
 			}
 		}
 	}
 	for _, r := range s.Plan.Rules {
 		if r.Action == "deny" {
-			emit(netip.MustParsePrefix(r.Source), r.Expires, r.Services)
+			emit(netip.MustParsePrefix(r.Source), r.Expires, r.Services, "drop")
 		}
 	}
 	var keys []string
@@ -186,12 +187,24 @@ func (s *State) rules(c Config, now int64) string {
 	for _, k := range keys {
 		ip := netip.MustParseAddr(k)
 		if s.Plan.Decision("ssh", ip, now) != "exempt" && !c.rescue(ip) {
-			emit(netip.PrefixFrom(ip, ip.BitLen()), s.Bans[k], []string{"ssh"})
+			emit(netip.PrefixFrom(ip, ip.BitLen()), s.Bans[k], []string{"ssh"}, "drop")
 		}
 	}
 	for _, l := range c.Listeners {
 		if l.Rate > 0 {
 			fmt.Fprintf(&chain, "%s ct state new limit rate over %d/second burst %d packets counter drop\n", target(l), l.Rate, l.Rate)
+		}
+	}
+	// Exemptions skip only the per-source budget. Explicit denies and total
+	// capacity ceilings above still apply, even to a narrower exemption.
+	for _, r := range s.Plan.Rules {
+		if r.Action == "exempt" {
+			emit(netip.MustParsePrefix(r.Source), r.Expires, r.Services, "return")
+		}
+	}
+	for i, l := range c.Listeners {
+		if l.SourceRate > 0 {
+			fmt.Fprintf(&chain, "%s ct state new meter source%d size 4096 { %s saddr timeout 60s limit rate over %d/second burst %d packets } counter drop\n", target(l), i, family(l.Address), l.SourceRate, l.SourceRate)
 		}
 		fmt.Fprintf(&chain, "%s return\n", target(l))
 	}
