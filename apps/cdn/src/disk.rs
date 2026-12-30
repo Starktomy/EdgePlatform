@@ -720,13 +720,22 @@ impl DiskCache {
             if new_size + state.media.reserved() > state.max_bytes
                 || state.max_entries <= state.media.count()
             {
+                let _ = state.retire(&self.dir, key, None);
+                if state.entries.contains(key)
+                    && unlink_name(&self.dir, &name_for(key)).is_ok()
+                    && let Some(entry) = state.entries.pop(key)
+                {
+                    state.bytes = state.bytes.saturating_sub(entry.size);
+                    drop(state);
+                    let _ = requalify_dir(&self.dir);
+                }
                 return Ok(false);
             }
-            check_space(&self.dir, new_size + state.media.reserved())?;
             let available = state.max_bytes - new_size - state.media.reserved();
             let count =
                 state.max_entries - state.media.count() - usize::from(!state.entries.contains(key));
             self.make_room(&mut state, available, count)?;
+            check_space(&self.dir, new_size + state.media.reserved())?;
         }
         let temp = write_temp(&self.dir, &self.seq, &data)?;
         let mut guard = match self.state.lock() {
@@ -1064,5 +1073,21 @@ mod tests {
         assert!(cache.lookup(&key).is_none());
         drop(cache);
         assert!(DiskCache::open(&modes.0, 1 << 20, 32).is_err());
+    }
+
+    #[test]
+    fn rejected_small_write_retires_stale_disk_entry() {
+        let tmp = Temp::new("retire-stale");
+        let cache = DiskCache::open(&tmp.0, 1 << 20, 4).unwrap();
+        let key = [19; 32];
+        cache.store(&key, &response(), b"old1", 0, 90).unwrap();
+        assert!(cache.lookup(&key).is_some());
+        // Force write_object to return Ok(false) by setting max_entries == media.count().
+        {
+            let mut s = cache.state.lock().unwrap();
+            s.max_entries = 0;
+        }
+        cache.store(&key, &response(), b"new2", 0, 90).unwrap();
+        assert!(cache.lookup(&key).is_none());
     }
 }

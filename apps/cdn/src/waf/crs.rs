@@ -12,7 +12,8 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use zentinel_modsec::{ModSecurity, Transaction};
 
 static ENGINES: [OnceLock<ModSecurity>; 4] = [const { OnceLock::new() }; 4];
-static SLOTS: Semaphore = Semaphore::const_new(32);
+static SLOTS: Semaphore = Semaphore::const_new(128);
+static CPU_SLOTS: Semaphore = Semaphore::const_new(32);
 pub const MAX_RESPONSE: usize = 512 * 1024;
 
 fn compile(level: usize) -> Result<ModSecurity> {
@@ -215,11 +216,20 @@ impl Profile {
     }
 }
 
-// Own the permit in the blocking task, including after a timeout.
+// Own CPU concurrency in the blocking task without holding it across origin I/O.
 async fn run<T: Send + 'static>(
     job: impl FnOnce() -> Result<Result<T, Failure>> + Send + 'static,
 ) -> Result<T, Failure> {
-    match tokio::time::timeout(Duration::from_secs(3), tokio::task::spawn_blocking(job)).await {
+    let permit = CPU_SLOTS.try_acquire().map_err(|_| 503u16)?;
+    match tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            job()
+        }),
+    )
+    .await
+    {
         Ok(Ok(Ok(v))) => v,
         _ => Err(503u16.into()),
     }
@@ -289,7 +299,7 @@ mod tests {
             header.insert_header("Content-Type", "text/html").unwrap();
             // Other requests consume the entire remaining budget while this
             // origin responds. The admitted response must still be inspected.
-            let busy = SLOTS.try_acquire_many(31).unwrap();
+            let busy = SLOTS.try_acquire_many(127).unwrap();
             assert!(matches!(
                 p.request(&req, &Body::Empty, a, a, "example.org").await,
                 Err(Failure { code: 503, .. })
@@ -298,7 +308,7 @@ mod tests {
                 .await
                 .unwrap();
             drop(busy);
-            assert_eq!(SLOTS.available_permits(), 32);
+            assert_eq!(SLOTS.available_permits(), 128);
             let bad = p
                 .request(&req, &Body::Empty, a, a, "example.org")
                 .await

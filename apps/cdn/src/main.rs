@@ -208,7 +208,7 @@ fn main() -> Result<()> {
         state.cache.clone(),
         meter.clone(),
         access.clone(),
-        guard,
+        guard.clone(),
     );
     if state.cfg.http3 {
         let socket =
@@ -220,6 +220,7 @@ fn main() -> Result<()> {
                 socket,
                 state: state.clone(),
                 proxy: Arc::new(pingora::proxy::http_proxy(&srv.configuration, cdn.clone())),
+                guard,
             },
         ));
     }

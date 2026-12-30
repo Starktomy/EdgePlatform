@@ -94,9 +94,13 @@ fn sanitize(h: &mut HeaderMap) {
     let remove: Vec<_> = h
         .get_all("connection")
         .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .map(|v| v.trim().to_owned())
+        .flat_map(|v| {
+            String::from_utf8_lossy(v.as_bytes())
+                .split(',')
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        })
         .collect();
     for k in remove {
         h.remove(k);
@@ -306,6 +310,9 @@ impl Session for Downstream {
         Ok(())
     }
     async fn write_trailers(&mut self, mut trailers: HeaderMap) -> Result<()> {
+        if self.ended || self.response.is_none() {
+            return Ok(());
+        }
         sanitize(&mut trailers);
         for name in ["content-length", "host", "alt-svc"] {
             trailers.remove(name);
@@ -492,5 +499,16 @@ mod tests {
         sanitize(&mut h);
         assert_eq!(h.len(), 1);
         assert_eq!(h["cache-control"], "test");
+
+        let mut raw = HeaderMap::new();
+        raw.append(
+            "connection",
+            http::HeaderValue::from_bytes(b"x-secret, \xff").unwrap(),
+        );
+        raw.append("x-secret", "1".parse().unwrap());
+        raw.append("cache-control", "public".parse().unwrap());
+        sanitize(&mut raw);
+        assert_eq!(raw.len(), 1);
+        assert_eq!(raw["cache-control"], "public");
     }
 }

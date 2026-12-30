@@ -350,8 +350,8 @@ impl Reservation {
             let Some(count) = state.max_entries.checked_sub(state.media.count() + 1) else {
                 return Ok(None);
             };
-            check_space(&disk.dir, plan.size + state.media.reserved())?;
             disk.make_room(&mut state, bytes, count)?;
+            check_space(&disk.dir, plan.size + state.media.reserved())?;
             let fd = openat(
                 &disk.dir,
                 &name,
@@ -359,7 +359,9 @@ impl Reservation {
                 Mode::RUSR | Mode::WUSR,
             )
             .map_err(rerr)?;
-            let file = Arc::new(Mutex::new(Some(File::from(fd))));
+            let file = File::from(fd);
+            rfs::fchmod(&file, Mode::RUSR | Mode::WUSR).map_err(rerr)?;
+            let file = Arc::new(Mutex::new(Some(file)));
             state
                 .media
                 .pending
@@ -561,7 +563,7 @@ pub struct Reader {
     pub header: ResponseHeader,
     parts: std::collections::VecDeque<Part>,
     disk: Arc<DiskCache>,
-    _permit: OwnedSemaphorePermit,
+    lookups: Arc<tokio::sync::Semaphore>,
 }
 
 impl Reader {
@@ -569,16 +571,19 @@ impl Reader {
         disk: Arc<DiskCache>,
         base: Key,
         range: Slice,
-        permit: OwnedSemaphorePermit,
+        lookups: Arc<tokio::sync::Semaphore>,
     ) -> Option<Self> {
         if let Ok(state) = disk.state.try_lock()
             && !state.media.parts.contains_key(&base)
         {
             return None;
         }
+        let permit = lookups.clone().try_acquire_owned().ok()?;
+        let readers = lookups.clone();
         tokio::time::timeout(
             Duration::from_millis(500),
             tokio::task::spawn_blocking(move || {
+                let _permit = permit;
                 let mut s = disk.state.lock().ok()?;
                 let ids = s.media.parts.get(&base)?.clone();
                 let now = now_ms();
@@ -634,7 +639,7 @@ impl Reader {
                     header,
                     parts,
                     disk,
-                    _permit: permit,
+                    lookups: readers,
                 })
             }),
         )
@@ -676,7 +681,15 @@ impl Reader {
         self.parts.is_empty()
     }
     pub async fn next(mut self) -> io::Result<(Self, Bytes)> {
+        let permit = tokio::time::timeout(
+            Duration::from_millis(500),
+            self.lookups.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "disk lookup busy"))?
+        .map_err(io::Error::other)?;
         tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             let data = self.read()?.ok_or_else(bad)?;
             Ok((self, data))
         })

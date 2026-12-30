@@ -643,6 +643,12 @@ impl ProxyHttp for Cdn {
                 observed.extend_from_slice(data)
             } else {
                 c.observed_response = None;
+                if let Some(tx) = c.crs.take() {
+                    if !tx.profile.strict() {
+                        tx.profile.outcome(&mut c.waf_hits, 503);
+                    }
+                    c.fill = None;
+                }
             }
         }
         if let (Some(stream), Some(data)) = (&mut c.media, body.as_ref())

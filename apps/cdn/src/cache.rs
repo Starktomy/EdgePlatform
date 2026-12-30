@@ -274,6 +274,16 @@ pub fn variant(req: &RequestHeader, namespace: Key, host: &str) -> Option<Key> {
             return None;
         }
     }
+    for value in req.headers.get_all("connection") {
+        let Ok(raw) = value.to_str() else {
+            return None;
+        };
+        for token in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if !token.eq_ignore_ascii_case("close") && !token.eq_ignore_ascii_case("keep-alive") {
+                return None;
+            }
+        }
+    }
     cacheable_referrer(req)?;
     let mut h = Sha256::new();
     h.update(namespace);
@@ -616,8 +626,7 @@ impl Cache {
     }
     pub async fn media(&self, key: Key, range: range::Slice) -> Option<crate::disk::media::Reader> {
         let disk = self.disk()?;
-        let slot = self.lookups.clone().try_acquire_owned().ok()?;
-        crate::disk::media::Reader::open(disk, key, range, slot).await
+        crate::disk::media::Reader::open(disk, key, range, self.lookups.clone()).await
     }
 
     pub fn begin(&self, key: Key, header: &ResponseHeader, ttl: u32) -> Option<Fill> {
@@ -1012,6 +1021,22 @@ mod tests {
         drop(cache);
         let reopened = Cache::with_disk(&dir.0, MIN_DISK_BYTES).unwrap();
         assert!(reopened.lookup_async(&key).await.is_none());
+    }
+
+    #[test]
+    fn connection_nominated_headers_bypass_cache() {
+        let ns = [9; 32];
+        let mut req = RequestHeader::build("GET", b"/asset.js", None).unwrap();
+        req.insert_header("Host", "a.test").unwrap();
+        req.insert_header("Accept-Encoding", "gzip").unwrap();
+        req.insert_header("Connection", "keep-alive").unwrap();
+        assert!(variant(&req, ns, "a.test").is_some());
+
+        req.insert_header("Connection", "accept-encoding").unwrap();
+        assert!(variant(&req, ns, "a.test").is_none());
+
+        req.insert_header("Connection", "close, user-agent").unwrap();
+        assert!(variant(&req, ns, "a.test").is_none());
     }
 
     #[test]

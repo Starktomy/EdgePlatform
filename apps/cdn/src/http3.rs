@@ -100,6 +100,7 @@ pub struct Service {
     pub socket: UdpSocket,
     pub state: Arc<Runtime>,
     pub proxy: Arc<HttpProxy<Cdn>>,
+    pub guard: Arc<crate::security::Guard>,
 }
 #[async_trait]
 impl BackgroundService for Service {
@@ -135,6 +136,10 @@ impl Service {
                 incoming.ignore();
                 continue;
             };
+            if self.guard.blocked(incoming.remote_address().ip()) {
+                incoming.ignore();
+                continue;
+            }
             if !incoming.remote_address_validated() {
                 let _ = incoming.retry();
                 continue;
@@ -144,11 +149,12 @@ impl Service {
                 continue;
             };
             let proxy = self.proxy.clone();
+            let guard = self.guard.clone();
             let local = self.state.cfg.listen;
             let watch = stop.clone();
             tasks.spawn(async move {
                 let _slot = slot;
-                let _ = serve(incoming, snapshot, proxy, local, watch).await;
+                let _ = serve(incoming, snapshot, proxy, guard, local, watch).await;
             });
         }
         self.state.h3_ready.store(false, Ordering::Release);
@@ -165,6 +171,7 @@ async fn serve(
     incoming: quinn::Incoming,
     snapshot: Arc<Snapshot>,
     proxy: Arc<HttpProxy<Cdn>>,
+    guard: Arc<crate::security::Guard>,
     local: std::net::SocketAddr,
     mut stop: ShutdownWatch,
 ) -> Result<()> {
@@ -213,6 +220,10 @@ async fn serve(
             resolver = h3.accept() => resolver,
         };
         let Ok(Some(resolver)) = resolver else { break };
+        if guard.blocked(remote.ip()) {
+            connection.close(0u32.into(), b"blocked");
+            break;
+        }
         let Ok(slot) = STREAMS.try_acquire() else {
             connection.close(
                 h3::error::Code::H3_EXCESSIVE_LOAD.value().try_into()?,
@@ -252,17 +263,19 @@ pub(crate) async fn exercise(state: Arc<Runtime>) -> Result<()> {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.set_nonblocking(true)?;
     let addr = socket.local_addr()?;
+    let guard = Guard::new(state.cfg.dir.clone(), hex::encode(&state.cfg.machine));
     let cdn = Cdn::new(
         state.clone(),
         state.cache.clone(),
         Metering::open(&state.cfg.dir)?,
         AccessLogger::open(&state.cfg.dir)?,
-        Guard::new(state.cfg.dir.clone(), hex::encode(&state.cfg.machine)),
+        guard.clone(),
     );
     let service = Service {
         socket,
         state: state.clone(),
         proxy: Arc::new(pingora::proxy::http_proxy(&Default::default(), cdn)),
+        guard,
     };
     let (stop, mut watch) = tokio::sync::watch::channel(false);
     let server = tokio::spawn(async move { service.run(&mut watch).await });

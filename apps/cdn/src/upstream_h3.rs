@@ -4,13 +4,17 @@ use super::{Cdn, MAX_RESPONSE, Request, inspect_response, reject};
 use crate::snapshot::OriginRoute;
 use anyhow::{Context, Result, ensure};
 use bytes::{Buf, Bytes};
+use h3::error::Code;
 use http::{Method, Version};
 use pingora::{
     Error, ErrorType,
     http::ResponseHeader,
     proxy::{ProxyHttp, Session},
 };
-use quinn::{ClientConfig, Endpoint, crypto::rustls::QuicClientConfig};
+use quinn::{
+    ClientConfig, Endpoint,
+    crypto::rustls::{HandshakeData, QuicClientConfig},
+};
 use std::{
     sync::{Arc, OnceLock},
     time::Duration,
@@ -73,13 +77,61 @@ struct Peer {
 }
 #[derive(Default)]
 pub struct Pool(Mutex<Option<Peer>>);
-async fn sender(o: &OriginRoute) -> Result<Sender> {
+
+struct UpstreamStream {
+    inner: Stream,
+    send_finished: bool,
+    recv_finished: bool,
+}
+
+impl UpstreamStream {
+    fn new(inner: Stream) -> Self {
+        Self {
+            inner,
+            send_finished: false,
+            recv_finished: false,
+        }
+    }
+}
+
+impl Drop for UpstreamStream {
+    fn drop(&mut self) {
+        if !self.send_finished {
+            self.inner.stop_stream(Code::H3_REQUEST_CANCELLED);
+        }
+        if !self.recv_finished {
+            self.inner.stop_sending(Code::H3_REQUEST_CANCELLED);
+        }
+    }
+}
+
+async fn evict_peer(pool: &Option<Arc<Pool>>, failed_id: usize) {
+    let Some(pool) = pool else { return };
+    let old = {
+        let mut guard = pool.0.lock().await;
+        if guard
+            .as_ref()
+            .is_some_and(|peer| peer.connection.stable_id() == failed_id)
+        {
+            guard.take()
+        } else {
+            None
+        }
+    };
+    if let Some(peer) = old {
+        peer.connection.close(0u32.into(), b"evict");
+    }
+}
+
+async fn sender(o: &OriginRoute) -> Result<(Sender, usize)> {
     let pool = o.quic.as_ref().context("not an HTTP/3 origin")?;
-    let mut guard = pool.0.lock().await;
-    if let Some(peer) = guard.as_ref()
-        && peer.connection.close_reason().is_none()
     {
-        return Ok(peer.sender.clone());
+        let guard = pool.0.lock().await;
+        if let Some(peer) = guard.as_ref()
+            && peer.connection.close_reason().is_none()
+        {
+            return Ok((peer.sender.clone(), peer.connection.stable_id()));
+        }
     }
     let cfg = tokio::task::spawn_blocking(config).await??;
     let bind = if o.address.is_ipv4() {
@@ -89,6 +141,14 @@ async fn sender(o: &OriginRoute) -> Result<Sender> {
     };
     let endpoint = Endpoint::client(bind.parse()?)?;
     let connection = endpoint.connect_with(cfg, o.address, &o.tls_name)?.await?;
+    let alpn_ok = connection
+        .handshake_data()
+        .and_then(|v| v.downcast::<HandshakeData>().ok())
+        .is_some_and(|h| h.protocol.as_deref() == Some(b"h3"));
+    if !alpn_ok {
+        connection.close(0u32.into(), b"alpn");
+        anyhow::bail!("unexpected ALPN from HTTP/3 origin");
+    }
     let (mut driver, tx) = h3::client::builder()
         .send_grease(false)
         .max_field_section_size(64 * 1024)
@@ -97,24 +157,44 @@ async fn sender(o: &OriginRoute) -> Result<Sender> {
     tokio::spawn(async move {
         driver.wait_idle().await;
     });
+    let mut guard = pool.0.lock().await;
+    if let Some(peer) = guard.as_ref()
+        && peer.connection.close_reason().is_none()
+    {
+        let id = peer.connection.stable_id();
+        let sender = peer.sender.clone();
+        drop(guard);
+        connection.close(0u32.into(), b"duplicate");
+        return Ok((sender, id));
+    }
+    let id = connection.stable_id();
     *guard = Some(Peer {
         _endpoint: endpoint,
         connection,
         sender: tx.clone(),
     });
-    Ok(tx)
+    Ok((tx, id))
 }
 pub async fn healthy(o: &OriginRoute) -> bool {
     let run = async {
-        let mut tx = sender(o).await?;
+        let (mut tx, id) = sender(o).await?;
         let req = http::Request::get(format!("https://{}/", o.host))
             .header("user-agent", "edge-cdn-health/1")
             .header("accept", "*/*")
             .body(())?;
-        let mut stream = tx.send_request(req).await?;
-        stream.finish().await?;
-        let response = stream.recv_response().await?;
-        Ok::<_, anyhow::Error>((200..500).contains(&response.status().as_u16()))
+        let res = async {
+            let mut stream = UpstreamStream::new(tx.send_request(req).await?);
+            stream.inner.finish().await?;
+            stream.send_finished = true;
+            let response = stream.inner.recv_response().await?;
+            stream.recv_finished = true;
+            Ok::<_, anyhow::Error>((200..500).contains(&response.status().as_u16()))
+        }
+        .await;
+        if res.is_err() {
+            evict_peer(&o.quic, id).await;
+        }
+        res
     };
     matches!(timeout(Duration::from_secs(4), run).await, Ok(Ok(true)))
 }
@@ -149,7 +229,8 @@ impl Cdn {
             c.origin = Some(origin.clone());
             // A failed handshake has not sent any request. It is always safe
             // to choose another configured peer at this point.
-            let Ok(Ok(mut tx)) = timeout(Duration::from_secs(5), sender(origin)).await else {
+            let Ok(Ok((mut tx, peer_id))) = timeout(Duration::from_secs(5), sender(origin)).await
+            else {
                 route.mark_origin_failure(i, now);
                 c.excluded_origins.push(i);
                 continue;
@@ -160,14 +241,17 @@ impl Cdn {
                 .path_and_query()
                 .map_or("/", |v| v.as_str())
                 .to_owned();
-            let nominated: Vec<String> = req
-                .headers
-                .get_all("connection")
-                .iter()
-                .filter_map(|v| v.to_str().ok())
-                .flat_map(|v| v.split(','))
-                .map(|v| v.trim().to_owned())
-                .collect();
+            let mut nominated = Vec::new();
+            for value in req.headers.get_all("connection") {
+                let Ok(raw) = value.to_str() else {
+                    return reject(s, 400).await;
+                };
+                nominated.extend(
+                    raw.split(',')
+                        .map(|v| v.trim().to_owned())
+                        .filter(|v| !v.is_empty()),
+                );
+            }
             if nominated.iter().any(|k| {
                 matches!(
                     k.to_ascii_lowercase().as_str(),
@@ -200,17 +284,16 @@ impl Cdn {
             parts.version = Version::HTTP_3;
             let request = http::Request::from_parts(parts, ());
             let result = timeout(IO, tx.send_request(request)).await;
-            let Ok(Ok(mut stream)) = result else {
+            let Ok(Ok(raw_stream)) = result else {
                 route.mark_origin_failure(i, now);
-                if let Some(pool) = &origin.quic {
-                    pool.0.lock().await.take();
-                }
+                evict_peer(&origin.quic, peer_id).await;
                 if s.req_header().method.is_safe() && s.is_body_empty() {
                     c.excluded_origins.push(i);
                     continue;
                 }
                 return reject(s, 502).await;
             };
+            let mut stream = UpstreamStream::new(raw_stream);
             let mut sent = 0u64;
             let mut buffered = s.as_ref().get_retry_buffer();
             loop {
@@ -226,7 +309,7 @@ impl Cdn {
                 if expected.is_some_and(|n| sent > n) {
                     return reject(s, 400).await;
                 }
-                if !matches!(timeout(IO, stream.send_data(chunk)).await, Ok(Ok(()))) {
+                if !matches!(timeout(IO, stream.inner.send_data(chunk)).await, Ok(Ok(()))) {
                     return reject(s, 502).await;
                 }
             }
@@ -234,8 +317,9 @@ impl Cdn {
                 return reject(s, 400).await;
             }
             let receive = async {
-                stream.finish().await?;
-                let response = stream.recv_response().await?;
+                stream.inner.finish().await?;
+                stream.send_finished = true;
+                let response = stream.inner.recv_response().await?;
                 ensure!(!response.status().is_informational());
                 let headers = response.headers();
                 ensure!(!HOP.iter().any(|k| headers.contains_key(*k)));
@@ -244,6 +328,7 @@ impl Cdn {
             };
             let Ok(Ok((response, len))) = timeout(IO, receive).await else {
                 route.mark_origin_failure(i, now);
+                evict_peer(&origin.quic, peer_id).await;
                 if sent == 0 && s.req_header().method.is_safe() {
                     c.excluded_origins.push(i);
                     continue;
@@ -252,13 +337,19 @@ impl Cdn {
             };
             let mut head = ResponseHeader::from(response.into_parts().0);
             head.set_version(Version::HTTP_11);
+            if head.status.as_u16() == 204 {
+                head.remove_header("content-length");
+            }
             let no_body =
                 s.req_header().method == Method::HEAD || matches!(head.status.as_u16(), 204 | 304);
             let strict = c.crs.as_ref().is_some_and(|tx| tx.profile.strict());
             if strict {
-                let result = timeout(IO, collect(&mut stream, len, no_body)).await;
+                let result = timeout(IO, collect(&mut stream.inner, len, no_body)).await;
                 let body = match result {
-                    Ok(Ok(data)) => data,
+                    Ok(Ok(data)) => {
+                        stream.recv_finished = true;
+                        data
+                    }
                     Ok(Err(413)) => {
                         if let Some(tx) = c.crs.take() {
                             tx.profile.outcome(&mut c.waf_hits, 413);
@@ -292,11 +383,12 @@ impl Cdn {
             self.response_filter(s, &mut head, c).await?;
             s.write_response_header(Box::new(head), no_body).await?;
             if no_body {
+                stream.recv_finished = true;
                 return Ok(true);
             }
             let mut received = 0u64;
             loop {
-                let Ok(Ok(data)) = timeout(IO, stream.recv_data()).await else {
+                let Ok(Ok(data)) = timeout(IO, stream.inner.recv_data()).await else {
                     return Err(upstream_error());
                 };
                 let Some(mut data) = data else { break };
@@ -312,10 +404,11 @@ impl Cdn {
                 s.write_response_body(chunk, false).await?;
             }
             if len.is_some_and(|v| v != received)
-                || !matches!(timeout(IO, stream.recv_trailers()).await, Ok(Ok(None)))
+                || !matches!(timeout(IO, stream.inner.recv_trailers()).await, Ok(Ok(None)))
             {
                 return Err(upstream_error());
             }
+            stream.recv_finished = true;
             s.write_response_body(None, true).await?;
             return Ok(true);
         }
