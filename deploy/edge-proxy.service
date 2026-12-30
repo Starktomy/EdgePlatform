@@ -7,6 +7,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=exec
 User=edge-node
+InaccessiblePaths=-/run/edge-node-security.sock -/var/lib/edge-security
 Group=edge-node
 WorkingDirectory=/opt/edge-node/current
 StateDirectory=edge-node/proxy

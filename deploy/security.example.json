@@ -1,0 +1,36 @@
+{
+  "machine": "replace-with-enrolled-machine-id",
+  "public_key": "replace-with-pinned-cluster-public-key",
+  "journal": true,
+  "automatic_ssh": false,
+  "firewall": false,
+  "listeners": [
+    {
+      "service": "ssh",
+      "address": "192.0.2.1",
+      "protocol": "tcp",
+      "port": 22,
+      "rate": 30,
+      "xdp": false
+    },
+    {
+      "service": "cdn",
+      "address": "192.0.2.1",
+      "protocol": "tcp",
+      "port": 443,
+      "rate": 500,
+      "xdp": true
+    }
+  ],
+  "rescue": [
+    "192.0.2.4/32"
+  ],
+  "protected_tcp": [
+    50051
+  ],
+  "protected_udp": [
+    51820
+  ],
+  "interface": "eth0",
+  "xdp": "off"
+}

@@ -2,6 +2,7 @@
 from hashlib import sha256
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -43,7 +44,13 @@ def build():
         if header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != {"amd64": 62, "arm64": 183}.get(arch):
             raise ValueError("CDN executable does not match the target Linux architecture")
         shutil.copyfile(binary, output / "edge-cdn")
-        for filename in ("edge-node.service", "edge-router.service", "edge-proxy.service", "edge-bird.service",
+        multiarch = subprocess.check_output(["cc", "-dumpmachine"], text=True).strip()
+        subprocess.run([os.environ.get("XDP_CLANG", "clang"), "-Wall", "-Werror", "-O2", "-g",
+                        "-target", "bpfel", *shlex.split(os.environ.get("CPPFLAGS", "")),
+                        "-I/usr/include/" + multiarch, "-c", "apps/node/bpf/edge_filter.bpf.c",
+                        "-o", output / "edge_filter.bpf.o"], cwd=ROOT, check=True)
+        for filename in ("edge-node-security.socket", "edge-node-security@.service",
+                         "edge-node-security-restore.service", "security.example.json", "edge-node.service", "edge-router.service", "edge-proxy.service", "edge-bird.service",
                          "edge-cdn.service", "edge-node.README.md", "install.sh", "upgrade.sh", "auto-update.sh", "edge-update@.service", "edge-update@.timer", "updates.md", "rotate-keys.sh", "setup-systemd.py"):
             (output / filename).write_bytes((ROOT / "deploy" / filename).read_bytes())
         files = sorted(f for f in output.rglob("*") if f.is_file())

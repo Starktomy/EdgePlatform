@@ -36,7 +36,14 @@ def exercise():
         assert (release / "edge-node.service").stat().st_mode & 0o777 == 0o644
         for script in ("install.sh", "upgrade.sh", "auto-update.sh", "rotate-keys.sh", "setup-systemd.py"):
             assert (release / script).stat().st_mode & 0o777 == 0o755
+        assert (release / "edge_filter.bpf.o").read_bytes()[:4] == b"\x7fELF"
+        assert (release / "security.example.json").exists()
         units = []
+        for suffix in (".socket", "@.service", "-restore.service"):
+            unit = work / ("edge-node-security" + suffix)
+            content = (release / unit.name).read_text().replace("/opt/edge-node/current", str(release))
+            unit.write_text(content)
+            units.append(unit)
         for role in ("node", "proxy", "cdn", "router", "bird"):
             service = "edge-" + role
             unit = work / (service + ".service")

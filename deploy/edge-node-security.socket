@@ -1,0 +1,16 @@
+[Unit]
+Description=EdgeNode private host protection socket
+ConditionPathExists=/etc/edge-node/security.json
+
+[Socket]
+ListenStream=/run/edge-node-security.sock
+SocketUser=root
+SocketGroup=edge-node
+SocketMode=0660
+Accept=yes
+MaxConnections=1
+Backlog=2
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

@@ -85,7 +85,7 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            cmake protobuf-compiler python3
+            cmake protobuf-compiler python3 clang libbpf-dev
           npm --prefix apps/portal ci
           npm --prefix apps/console ci
       - name: Build native release archives
