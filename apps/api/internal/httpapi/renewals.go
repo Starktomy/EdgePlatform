@@ -16,7 +16,7 @@ func (s *server) configureRenewalMandate(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.Commerce.ConfigureRenewalMandate(r.Context(), r.principal.ID, r.PathValue("org"), r.PathValue("id"),
+	return s.Commerce.ConfigureRenewalMandate(commerce.WithRequestID(r.Context(), r.requestID), r.principal.ID, r.PathValue("org"), r.PathValue("id"),
 		r.Header.Get("Idempotency-Key"), body.ChannelID, body.PaymentMethodRef, body.PriceID, maxMinor)
 }
 
@@ -31,6 +31,6 @@ func (s *server) setContractAutoRenew(r *request) (any, error) {
 	if body.AutoRenew == nil {
 		return nil, commerce.ErrInvalid
 	}
-	return s.Commerce.SetAutoRenew(r.Context(), r.principal.ID, r.PathValue("org"), r.PathValue("id"),
+	return s.Commerce.SetAutoRenew(commerce.WithRequestID(r.Context(), r.requestID), r.principal.ID, r.PathValue("org"), r.PathValue("id"),
 		*body.AutoRenew, body.MandateID, r.Header.Get("Idempotency-Key"))
 }

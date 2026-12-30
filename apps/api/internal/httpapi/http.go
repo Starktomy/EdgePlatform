@@ -66,9 +66,13 @@ type Config struct {
 
 type server struct {
 	Config
-	cookie   string
-	host     string
-	throttle limiter
+	cookie          string
+	host            string
+	authThrottle    limiter
+	publicThrottle  limiter
+	accountThrottle limiter
+	webhookThrottle limiter
+	subThrottle     limiter
 }
 
 type operation func(*request) (any, error)
@@ -114,7 +118,6 @@ func New(cfg Config) (http.Handler, error) {
 	cfg.Key = bytes.Clone(cfg.Key)
 	s := &server{Config: cfg, host: u.Host}
 	routes := http.NewServeMux()
-	s.route(routes, "POST /api/v1/hooks/payments/{channel}", false, s.paymentWebhook)
 	switch s.Audience {
 	case Staff:
 		s.cookie = "__Host-console"
@@ -239,6 +242,7 @@ func New(cfg Config) (http.Handler, error) {
 		}
 	case Customer:
 		s.cookie = "__Host-portal"
+		s.route(routes, "POST /api/v1/hooks/payments/{channel}", false, s.paymentWebhook)
 		s.route(routes, "POST /api/v1/auth/email-challenges", false, s.challenge)
 		s.route(routes, "POST /api/v1/auth/registrations", false, s.register)
 		s.route(routes, "POST /api/v1/auth/recoveries", false, s.recoverPassword)
@@ -350,6 +354,9 @@ func New(cfg Config) (http.Handler, error) {
 		if r.TLS == nil || !strings.EqualFold(r.Host, s.host) {
 			http.Error(w, "misdirected request", 421)
 			return
+		}
+		if !strings.HasPrefix(s.host, "localhost") && !strings.HasPrefix(s.host, "127.0.0.1") {
+			w.Header().Set("Strict-Transport-Security", "max-age=86400")
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/s/") {
 			routes.ServeHTTP(w, r)
@@ -514,7 +521,13 @@ func (s *server) process(r *request, auth bool, op operation) (any, error) {
 		if !ok {
 			return nil, invalid
 		}
-		if !s.throttle.allow(ip.String(), time.Now()) {
+		allowed := false
+		if webhook {
+			allowed = s.webhookThrottle.allow(ipBucket(ip), time.Now(), 240)
+		} else {
+			allowed = s.authThrottle.allow(ipBucket(ip), time.Now(), 24)
+		}
+		if !allowed {
 			return nil, rateLimited
 		}
 	}
@@ -547,6 +560,14 @@ func (s *server) source(r *http.Request) (netip.Addr, bool) {
 	return ip, validSource(ip)
 }
 
+func ipBucket(ip netip.Addr) string {
+	ip = ip.Unmap()
+	if ip.Is6() {
+		return netip.PrefixFrom(ip, 64).Masked().String()
+	}
+	return ip.String()
+}
+
 // This bounded throttle is local to one listener. An ingress may impose a
 // stricter, shared request budget across the whole deployment.
 type limiter struct {
@@ -555,7 +576,7 @@ type limiter struct {
 	counts map[string]int
 }
 
-func (l *limiter) allow(ip string, now time.Time) bool {
+func (l *limiter) allow(key string, now time.Time, maxPerMin int) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	slot := now.Unix() / 60
@@ -563,13 +584,29 @@ func (l *limiter) allow(ip string, now time.Time) bool {
 		l.window = slot
 		l.counts = make(map[string]int)
 	}
-	if _, ok := l.counts[ip]; !ok && len(l.counts) >= 4096 {
+	if _, ok := l.counts[key]; !ok && len(l.counts) >= 8192 {
+		// Evict lowest-count entries instead of failing closed globally for all callers.
+		for k, v := range l.counts {
+			if v <= 1 {
+				delete(l.counts, k)
+			}
+			if len(l.counts) < 6144 {
+				break
+			}
+		}
+		if len(l.counts) >= 8192 {
+			for k := range l.counts {
+				delete(l.counts, k)
+				if len(l.counts) < 6144 {
+					break
+				}
+			}
+		}
+	}
+	if l.counts[key] >= maxPerMin {
 		return false
 	}
-	if l.counts[ip] >= 24 {
-		return false
-	}
-	l.counts[ip]++
+	l.counts[key]++
 	return true
 }
 
@@ -592,7 +629,11 @@ func requiredRevision(r *request, stale error) (uint64, error) {
 func decode(r *request, out any) error {
 	raw, err := io.ReadAll(http.MaxBytesReader(r.w, r.Body, 64<<10))
 	if err != nil {
-		return problem{413, "body_too_large", "请求体过大"}
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return problem{413, "body_too_large", "请求体过大"}
+		}
+		return invalid
 	}
 	if strictjson.Decode(raw, out) != nil {
 		return invalid

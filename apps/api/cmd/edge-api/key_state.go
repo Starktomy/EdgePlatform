@@ -384,19 +384,11 @@ func buildKeyObservation(files keyFiles, state keyState, replicaID []byte, now t
 					allowed[version.Digest] = true
 				}
 				allowed[bundle.activeDigest()] = true
-				unknown := false
-				var trusted [][32]byte
-				for digest := range bundle.byDigest {
-					if allowed[digest] {
-						trusted = append(trusted, digest)
-					} else {
-						unknown = true
-					}
-				}
-				trust := trustDigest(trusted)
+				required := append(state.machineTrustDigests(), bundle.activeDigest())
+				_, trust, trustErr := bundle.trustFor(allowed, required, now)
 				digest := bundle.activeDigest()
 				revision := observationRevision(state, purposeMachineCA, digest, keyStateStaged)
-				if unknown {
+				if trustErr != nil {
 					revision = 0
 				}
 				observations = append(observations, keyObservation{ReplicaID: id, Purpose: purposeMachineCA, State: "staged",

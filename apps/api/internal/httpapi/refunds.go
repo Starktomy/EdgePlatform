@@ -43,7 +43,7 @@ func (s *server) requestRefund(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.Commerce.RequestRefund(r.Context(), r.principal.ID, r.PathValue("org"), r.PathValue("id"),
+	return s.Commerce.RequestRefund(commerce.WithRequestID(r.Context(), r.requestID), r.principal.ID, r.PathValue("org"), r.PathValue("id"),
 		r.Header.Get("Idempotency-Key"), amount, body.Reason)
 }
 
@@ -66,7 +66,7 @@ func (s *server) adminCreateRefund(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.Commerce.AdminCreateRefund(r.Context(), r.principal.ID, r.Header.Get("Idempotency-Key"),
+	return s.Commerce.AdminCreateRefund(commerce.WithRequestID(r.Context(), r.requestID), r.principal.ID, r.Header.Get("Idempotency-Key"),
 		body.PaymentID, amount, body.Reason)
 }
 
@@ -78,7 +78,7 @@ func (s *server) adminReviewRefund(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	return s.Commerce.ReviewRefund(r.Context(), r.principal.ID, r.Header.Get("Idempotency-Key"),
+	return s.Commerce.ReviewRefund(commerce.WithRequestID(r.Context(), r.requestID), r.principal.ID, r.Header.Get("Idempotency-Key"),
 		r.PathValue("id"), body.Decision, body.Reason)
 }
 
@@ -87,7 +87,7 @@ func (s *server) adminSubmitRefund(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	return s.Commerce.SubmitRefund(r.Context(), r.principal.ID, r.PathValue("id"), r.Header.Get("Idempotency-Key"))
+	return s.Commerce.SubmitRefund(commerce.WithRequestID(r.Context(), r.requestID), r.principal.ID, r.PathValue("id"), r.Header.Get("Idempotency-Key"))
 }
 
 func (s *server) adminPaymentChannels(r *request) (any, error) {
@@ -111,6 +111,6 @@ func (s *server) adminCreatePaymentChannel(r *request) (any, error) {
 		strings.TrimSpace(body.SigningRef) != body.SigningRef {
 		return nil, invalid
 	}
-	return s.Commerce.CreatePaymentChannel(r.Context(), r.principal.ID, r.Header.Get("Idempotency-Key"),
+	return s.Commerce.CreatePaymentChannel(commerce.WithRequestID(r.Context(), r.requestID), r.principal.ID, r.Header.Get("Idempotency-Key"),
 		body.Method, body.AccountKey, body.SigningRef)
 }

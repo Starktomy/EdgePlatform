@@ -13,7 +13,7 @@ func (s *server) knowledge(r *request) (any, error) {
 	if !ok || len(r.URL.Query()["search"]) > 1 {
 		return nil, invalid
 	}
-	if !s.throttle.allow("knowledge:"+ip.String(), time.Now()) {
+	if !s.publicThrottle.allow(ipBucket(ip), time.Now(), 60) {
 		return nil, rateLimited
 	}
 	return rowPage(s, r, func(after string, limit int) ([]support.Article, error) {

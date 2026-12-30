@@ -52,7 +52,7 @@ func (s *server) paymentWebhook(r *request) (any, error) {
 	if err != nil || len(payload) > maxBody {
 		return nil, problem{413, "body_too_large", "回调内容过大"}
 	}
-	paymentID, err := s.Commerce.HandlePaymentWebhook(r.Context(), r.PathValue("channel"), payload, r.Header.Get("Stripe-Signature"))
+	paymentID, err := s.Commerce.HandlePaymentWebhook(commerce.WithRequestID(r.Context(), r.requestID), r.PathValue("channel"), payload, r.Header.Get("Stripe-Signature"))
 	if errors.Is(err, commerce.ErrDenied) {
 		return nil, problem{401, "invalid_webhook_signature", "回调签名无效"}
 	}

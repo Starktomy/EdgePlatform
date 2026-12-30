@@ -60,6 +60,13 @@ func (s *server) revokeProxySubscription(r *request) (any, error) {
 }
 
 func (s *server) subscriptionToken(r *request) (any, error) {
+	ip, ok := s.source(r.Request)
+	if !ok {
+		return nil, invalid
+	}
+	if !s.subThrottle.allow(ipBucket(ip), time.Now(), 60) {
+		return nil, rateLimited
+	}
 	raw, err := s.Subscription.RenderToken(r.Context(), r.PathValue("token"))
 	if err != nil {
 		return nil, err

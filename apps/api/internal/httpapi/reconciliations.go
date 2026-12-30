@@ -30,6 +30,6 @@ func (s *server) adminCreateReconciliation(r *request) (any, error) {
 	if err != nil || strconv.FormatInt(amount, 10) != body.ReportedMinor {
 		return nil, invalid
 	}
-	return s.Commerce.ReconcilePaymentChannel(r.Context(), r.principal.ID, r.Header.Get("Idempotency-Key"),
+	return s.Commerce.ReconcilePaymentChannel(commerce.WithRequestID(r.Context(), r.requestID), r.principal.ID, r.Header.Get("Idempotency-Key"),
 		body.MerchantID, body.BusinessDay, body.Currency, amount)
 }

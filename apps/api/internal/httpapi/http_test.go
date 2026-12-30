@@ -122,11 +122,11 @@ func TestListenerRateLimit(t *testing.T) {
 	var l limiter
 	now := time.Unix(120, 0)
 	for range 24 {
-		if !l.allow("127.0.0.1", now) {
+		if !l.allow("127.0.0.1", now, 24) {
 			t.Fatal("early limit")
 		}
 	}
-	if l.allow("127.0.0.1", now) || !l.allow("127.0.0.2", now) || !l.allow("127.0.0.1", now.Add(time.Minute)) {
+	if l.allow("127.0.0.1", now, 24) || !l.allow("127.0.0.2", now, 24) || !l.allow("127.0.0.1", now.Add(time.Minute), 24) {
 		t.Fatal("incorrect peer or window isolation")
 	}
 }

@@ -104,10 +104,11 @@ func (s *controlAPI) ReportUsage(stream pb.MachineControl_ReportUsageServer) err
 		var ack *pb.UsageAck
 		if authErr == nil {
 			ack, err = s.metering.Ingest(ctx, id, batch)
-		} else {
-			err = authErr
 		}
 		cancel()
+		if authErr != nil {
+			return authErr
+		}
 		if err != nil {
 			return status.Error(codes.Unavailable, "usage storage unavailable")
 		}
@@ -143,10 +144,11 @@ func (s *controlAPI) ReportCDNAccess(stream pb.MachineControl_ReportCDNAccessSer
 		var ack *pb.CDNAccessAck
 		if authErr == nil {
 			ack, err = s.cdnlogs.Ingest(ctx, id, batch)
-		} else {
-			err = authErr
 		}
 		cancel()
+		if authErr != nil {
+			return authErr
+		}
 		if err != nil {
 			return status.Error(codes.Unavailable, "CDN access storage unavailable")
 		}

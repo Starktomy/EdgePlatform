@@ -141,7 +141,7 @@ func (s *server) beginMFA(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	if !s.throttle.allow("password:"+r.principal.ID, time.Now()) {
+	if !s.accountThrottle.allow("password:"+r.principal.ID, time.Now(), 24) {
 		return nil, rateLimited
 	}
 	id, err := s.Identity.BeginCustomerMFA(r.Context(), r.token, body.Password, body.Action)
@@ -172,7 +172,7 @@ func (s *server) changePassword(r *request) (any, error) {
 	if e := decode(r, &body); e != nil {
 		return nil, e
 	}
-	if !s.throttle.allow("password:"+r.principal.ID, time.Now()) {
+	if !s.accountThrottle.allow("password:"+r.principal.ID, time.Now(), 24) {
 		return nil, rateLimited
 	}
 	if e := s.Identity.ChangePassword(r.Context(), r.token, body.Old, body.New); e != nil {
