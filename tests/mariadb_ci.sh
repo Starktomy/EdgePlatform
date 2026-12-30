@@ -18,7 +18,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 export TEST_DB_SOCKET="$dir/db.sock" TEST_DB_USER=root
-args=(--no-defaults --basedir="$base" --datadir="$dir/data" --skip-networking
+args=(--no-defaults --basedir="$base" --datadir="$dir/data" --tmpdir="$dir" --skip-networking
       --innodb-buffer-pool-size=64M --innodb-log-file-size=16M)
 # The temporary root login is reachable only via this user's private directory.
 "$base/bin/mariadb-install-db" "${args[@]}" --skip-test-db --auth-root-authentication-method=normal > /dev/null
