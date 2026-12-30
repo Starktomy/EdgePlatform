@@ -10,8 +10,9 @@ An enrolled controller can also operate alone.
 For a fresh host running either **systemd** or **Alpine OpenRC**, download
 [install-node.sh](https://github.com/Starktomy/EdgePlatform/releases/download/v1.0.2/install-node.sh)
 (or use your control plane's `/api/v1/public/node-installer` endpoint and the
-onboarding wizard in EdgeConsole). `--modules cdn` defaults `--listen` to
-`0.0.0.0:443` and no longer requires `--allow-origin` at install time:
+onboarding wizard in EdgeConsole). Installation runs via the bundled Go
+`edge-node install` binary with zero Python dependency. `--modules cdn` defaults
+`--listen` to `0.0.0.0:443` and no longer requires `--allow-origin` at install time:
 
 ~~~sh
 sh /root/install-node.sh --endpoints control.example.net:7443 \

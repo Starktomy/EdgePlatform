@@ -11,6 +11,8 @@ services:
     pids_limit: 256
     environment:
       EDGE_ENDPOINTS: "${EDGE_ENDPOINTS:?Set control.example.net:7443}"
+      EDGE_CA_URL: "${EDGE_CA_URL:-}"
+      EDGE_CA_SHA256: "${EDGE_CA_SHA256:-}"
       EDGE_MODULES: "${EDGE_MODULES:-cdn}"
       EDGE_CDN_ARGS: "${EDGE_CDN_ARGS:-}"
       EDGE_PROXY_ARGS: "${EDGE_PROXY_ARGS:-}"

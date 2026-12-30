@@ -7,13 +7,19 @@ CA_TARGET="$STATE/machine-ca.pem"
 TOKEN_FILE=${EDGE_TOKEN_FILE:-$STATE/enrollment.token}
 MODULES=${EDGE_MODULES:-cdn}
 
-if [ ! -f "$STATE/agent.json" ]; then
+if [ ! -f "$STATE/state.json" ]; then
     if [ -n "${EDGE_CA_FILE:-}" ] && [ -f "$EDGE_CA_FILE" ]; then
         cp "$EDGE_CA_FILE" "$CA_TARGET"
     elif [ -n "${EDGE_CA:-}" ]; then
         printf '%s\n' "$EDGE_CA" > "$CA_TARGET"
+    elif [ -n "${EDGE_CA_URL:-}" ]; then
+        curl -q -fsSL --proto =https --proto-redir =https --max-filesize 65536 -o "$CA_TARGET" "$EDGE_CA_URL"
     fi
-    [ -s "$CA_TARGET" ] || { echo "Missing machine CA ($CA_TARGET or EDGE_CA_FILE/EDGE_CA)" >&2; exit 1; }
+    [ -s "$CA_TARGET" ] || { echo "Missing machine CA ($CA_TARGET or EDGE_CA_FILE/EDGE_CA/EDGE_CA_URL)" >&2; exit 1; }
+    if [ -n "${EDGE_CA_SHA256:-}" ]; then
+        ACTUAL_CA=$(sha256sum "$CA_TARGET" | awk '{print $1}')
+        [ "$ACTUAL_CA" = "$EDGE_CA_SHA256" ] || { echo "Machine CA SHA-256 mismatch" >&2; exit 1; }
+    fi
     [ -n "${EDGE_ENDPOINTS:-}" ] || { echo "Missing EDGE_ENDPOINTS for first-time enrollment" >&2; exit 1; }
     [ -s "$TOKEN_FILE" ] || { echo "Missing enrollment token file ($TOKEN_FILE)" >&2; exit 1; }
 
@@ -27,6 +33,8 @@ if [ ! -f "$STATE/agent.json" ]; then
         rm -f -- "$TOKEN_FILE"
     fi
 fi
+
+MACHINE_ID=$("$BIN_DIR/edge-node" machine-id --state "$STATE")
 
 pids=""
 cleanup() {
@@ -43,9 +51,16 @@ for mod in $MODULES; do
     case "$mod" in
         cdn)
             mkdir -p "$STATE/cdn"
-            # Word splitting on EDGE_CDN_ARGS is intentional for operator CLI flags.
-            # shellcheck disable=SC2086
-            "$BIN_DIR/edge-cdn" --state "$STATE/cdn" ${EDGE_CDN_ARGS:-} &
+            case " ${EDGE_CDN_ARGS:-} " in
+                *" --machine "*)
+                    # shellcheck disable=SC2086
+                    "$BIN_DIR/edge-cdn" --state "$STATE/cdn" ${EDGE_CDN_ARGS:-} &
+                    ;;
+                *)
+                    # shellcheck disable=SC2086
+                    "$BIN_DIR/edge-cdn" --state "$STATE/cdn" --machine "$MACHINE_ID" ${EDGE_CDN_ARGS:-} &
+                    ;;
+            esac
             pids="$pids $!"
             node_flags="$node_flags --cdn-state $STATE/cdn"
             ;;

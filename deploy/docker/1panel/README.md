@@ -17,15 +17,15 @@
    - `EDGE_DB_NETWORK`：1Panel MariaDB 所在网络（通常为 `1panel-network`）
    - `EDGE_DB_HOST` / `EDGE_DB_PORT` / `EDGE_DB_NAME` / `EDGE_DB_USER` / `EDGE_DB_PASSWORD`
    - `EDGE_DB_TLS`：若本地 MariaDB 未配置匹配证书，填 `local-plain`（仅允许单标签 Docker 服务名或私网/回环 IP）；已启用 TLS 时保持 `required`
-3. 点击创建并启动，等待 `migrate` 退出码为 `0` 且 `edgeplatform-api` 状态为 `healthy`。首次初始化生成的超级管理员随机密码保存在 `edge_bootstrap` 卷中，查看后登录管理站改密并删除该文件：
+3. 点击创建并启动，等待 `migrate` 退出码为 `0` 且 `edgeplatform-api` 状态为 `healthy`。首次初始化生成的超级管理员随机密码保存在 `edge_bootstrap` 卷中，使用同一编排即可查看（无需猜测卷名前缀或额外拉镜像），登录管理站改密后删除该文件：
 
 ```bash
-docker run --rm -v edge_bootstrap:/bootstrap:ro alpine:3.25.1 cat /bootstrap/login.json
+docker compose run --rm --no-deps --entrypoint cat migrate /bootstrap/login.json
 # 登录并改密后删除一次性凭据文件：
-docker run --rm -v edge_bootstrap:/bootstrap alpine:3.25.1 rm -f /bootstrap/login.json
+docker compose run --rm --no-deps --entrypoint rm migrate -f /bootstrap/login.json
 ```
 
-> 若希望使用 1Panel 图形化表单安装，可将 [`appstore/edgeplatform`](appstore/edgeplatform/README.md) 复制到 `/opt/1panel/resource/apps/local/`。若需要在宿主机目录离线审计、使用私有 MariaDB CA（`db-ca.pem`）或 Unix Socket 模式，请继续使用下方的宿主机脚本流程。
+> 控制端和边缘节点均**不再依赖宿主机 Python**。若 OpenResty 反代访问返回 `421`，请核对请求头是否包含单个 `X-Forwarded-Proto: https`，且容器看到的入口网关 IP 在 `EDGE_TRUSTED_PROXY_IPS`（默认自动探测本机与默认网关）中。若希望使用 1Panel 图形化表单安装，可将 [`appstore/edgeplatform`](appstore/edgeplatform/README.md) 复制到 `/opt/1panel/resource/apps/local/`。若需要在宿主机目录离线审计、使用私有 MariaDB CA（`db-ca.pem`）或 Unix Socket 模式，请继续使用下方的宿主机脚本流程。
 
 ## 方式 B：宿主机目录准备、私有 CA 与 Unix Socket 模式（进阶）
 

@@ -285,13 +285,16 @@ const onboardingCommand = computed(() => {
     const dockerModules = modules.filter(m => m !== 'router')
     const endpoint = cur.endpoints[0] ?? 'control.example.net:7443'
     const tag = controlVersion.value ? 'v' + controlVersion.value : 'v1.0.2'
+    const image = `ghcr.io/starktomy/edgeplatform/edge-node:${tag}`
+    const caUrl = window.location.origin + '/api/v1/public/control-ca.pem'
     const lines = [
-      'install -d -m 700 /opt/edge-node && umask 077 && cat > /opt/edge-node/enrollment.token <<\'EOF\'',
+      `docker run --rm -i -v edge_node_state:/var/lib/edge-node --entrypoint sh ${image} -ec 'umask 077; cat > /var/lib/edge-node/enrollment.token' <<'EOF'`,
       cur.value,
       'EOF',
       'docker run -d --name edge-node --restart unless-stopped --network host --read-only \\',
       '  --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges:true \\',
       `  -e EDGE_ENDPOINTS="${endpoint}" \\`,
+      `  -e EDGE_CA_URL="${caUrl}" \\`,
       `  -e EDGE_MODULES="${dockerModules.join(',') || 'cdn'}" \\`,
     ]
     if (wizHttp3.value || wizCdnListen.value) {
@@ -302,7 +305,7 @@ const onboardingCommand = computed(() => {
     if (wizProxy.value && wizPublicEgress.value) {
       lines.push('  -e EDGE_PROXY_ARGS="--public-egress" \\')
     }
-    lines.push(`  -v /opt/edge-node:/var/lib/edge-node ghcr.io/starktomy/edgeplatform/edge-node:${tag}`)
+    lines.push(`  -v edge_node_state:/var/lib/edge-node ${image}`)
     return lines.join('\n')
   }
   const args: string[] = []
@@ -312,12 +315,12 @@ const onboardingCommand = computed(() => {
   if (wizCdn.value && wizCdnListen.value) args.push('--cdn-listen', wizCdnListen.value)
   if (wizCdn.value && wizAllowOrigin.value) args.push('--allow-origin', wizAllowOrigin.value)
   if (wizCdn.value && wizHttp3.value) args.push('--http3')
-  const suffix = args.length ? ' -s -- ' + args.join(' ') : ''
+  const suffix = args.length ? ' ' + args.join(' ') : ''
   return [
     'install -d -m 700 /root/edge-enroll && umask 077 && cat > /root/edge-enroll/enrollment.token <<\'EOF\'',
     cur.value,
     'EOF',
-    `curl -fsSL ${installerUrl} | sh${suffix}`
+    `tmp=$(mktemp) && curl -fsSL ${installerUrl} -o "$tmp" && sh "$tmp"${suffix}; rm -f "$tmp"`
   ].join('\n')
 })
 function isOutdated(m: Machine) {

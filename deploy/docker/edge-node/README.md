@@ -4,9 +4,10 @@
 
 ## 快速启动
 
-1. 从管理站下载集群设备 CA 公共证书放到 `/opt/edge-node/machine-ca.pem`（或通过 `EDGE_CA` 传入）。
-2. 在管理站「边缘节点」签发单机或批量注册令牌，写入 `/opt/edge-node/enrollment.token`（权限 `0600`）。
-3. 启动容器（使用 `host` 网络以绑定 `80`/`443` 与 QUIC UDP 端口，注册完成后自动清理可写的令牌文件）：
+1. 在管理站「边缘节点」签发单机或批量注册令牌，并选择 **Docker 容器** 模式。
+2. 控制台会生成完整复制命令：先通过镜像内置的非特权用户 `10002` 把一次性令牌写入命名卷 `edge_node_state`，再启动容器；容器首次启动自动通过 `EDGE_CA_URL`（如 `https://console.example.net/api/v1/public/control-ca.pem`）拉取集群设备 CA 完成注册并清理令牌文件。
+
+也可以配合 `docker-compose.yml` 启动：
 
 ```bash
 docker compose -f deploy/docker/edge-node/docker-compose.yml up -d

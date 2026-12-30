@@ -73,6 +73,9 @@ jobs:
             docker load --input "artifacts/image-$arch/image-$arch.tar.gz"
             test "$(docker image inspect --format '{{.Architecture}}' "edge-api:$arch")" = "$arch"
             test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "edge-api:$arch")" = "$GITHUB_SHA"
+            docker load --input "$alpine/node-image-$arch.tar.gz"
+            test "$(docker image inspect --format '{{.Architecture}}' "edge-node:$arch")" = "$arch"
+            test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "edge-node:$arch")" = "$GITHUB_SHA"
           done
           python3 tools/release_installers.py "$TAG" release "$GITHUB_REPOSITORY"
           sh -n release/install-node.sh
@@ -82,8 +85,11 @@ jobs:
           for file in docker-compose.yml docker-compose.socket.yml; do
             docker compose --env-file panel-test/edgeplatform/.env.example -f "panel-test/edgeplatform/$file" config --quiet
           done
+          EDGE_ENDPOINTS=control.example.net:7443 docker compose -f deploy/docker/edge-node/docker-compose.yml config --quiet
+          docker compose -f deploy/docker/1panel/appstore/edgeplatform/v1.0.2/docker-compose.yml config --quiet
           (cd release && sha256sum *.tar.gz *.zip *.sh > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/edge-api" >> "$GITHUB_ENV"
+          echo "NODE_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/edge-node" >> "$GITHUB_ENV"
       - name: Stage archives and checksums on a draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -97,7 +103,7 @@ jobs:
               --title "$TAG" --generate-notes --notes "EdgeAPI container: \`$IMAGE:$TAG\` (linux/amd64, linux/arm64)."
           fi
           gh release upload "$TAG" release/* --clobber
-      - name: Publish and inspect the multi-platform EdgeAPI image
+      - name: Publish and inspect the multi-platform EdgeAPI and EdgeNode images
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -106,9 +112,14 @@ jobs:
           for arch in amd64 arm64; do
             docker tag "edge-api:$arch" "$IMAGE:$arch-$TAG"
             docker push "$IMAGE:$arch-$TAG"
+            docker tag "edge-node:$arch" "$NODE_IMAGE:$arch-$TAG"
+            docker push "$NODE_IMAGE:$arch-$TAG"
           done
           docker buildx imagetools create -t "$IMAGE:$TAG" "$IMAGE:amd64-$TAG" "$IMAGE:arm64-$TAG"
           docker buildx imagetools inspect --raw "$IMAGE:$TAG" | jq -e \
+            '[.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64","linux/arm64"]'
+          docker buildx imagetools create -t "$NODE_IMAGE:$TAG" "$NODE_IMAGE:amd64-$TAG" "$NODE_IMAGE:arm64-$TAG"
+          docker buildx imagetools inspect --raw "$NODE_IMAGE:$TAG" | jq -e \
             '[.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64","linux/arm64"]'
       - name: Publish release and advance the stable image alias
         env:
@@ -119,4 +130,5 @@ jobs:
           gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE"
           if [[ $PRERELEASE == false && $(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name) == "$TAG" ]]; then
             docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$TAG"
+            docker buildx imagetools create -t "$NODE_IMAGE:latest" "$NODE_IMAGE:$TAG"
           fi
