@@ -185,7 +185,8 @@ CHROME_PATH=/path/to/chromium make browser
 | `make portal-steering-smoke` | 在浏览器中验证 DNSPod 和 Bunny 的凭据录入、区域规则、移动端布局及停用清理 | 使用本地模拟接口，依赖门户和浏览器测试包，通过 `CHROME_PATH` 指定 Chromium |
 | `make cdn-check` | Rust 格式、Clippy 和单元测试 | Rust / Cargo 1.94.1+ 及 [CDN 构建依赖](../apps/cdn/README.md) |
 | `bash tests/worker_isolation.sh` | 临时 systemd 服务验证四类工作进程只能访问各自的状态目录，BIRD 配置只读 | Linux、systemd、root、nobody 用户，自动清理独立测试目录 |
-| `make cdn-smoke` | 真实 Rust 进程、HTTPS 回源、缓存、HTTP/1.1 和 HTTP/2 正文重放、WAF 事件与规则计数、清理预热、用量和访问日志回传 | `smoke` 环境、CDN 构建依赖、支持 HTTP/2 的 curl、Python 3.12+、网络命名空间权限、iproute2 和 util-linux |
+| `node tests/browser/cdn_budgets.mjs` | 验证管理端切换节点、取消编辑、单层禁用、租期和移动端布局 | 使用本地模拟接口，依赖管理端和浏览器测试包，支持 `CHROME_PATH` |
+| `make cdn-smoke` | 真实 Rust 进程、HTTPS 回源、两级缓存额度、HTTP/1.1、HTTP/2 和 HTTP/3 正文转发、WAF 事件与规则计数、清理预热、用量和访问日志回传 | `smoke` 环境、CDN 构建依赖、支持 HTTP/2 的 curl、Python 3.12+ 和 `aioquic`、网络命名空间权限、iproute2 和 util-linux |
 | `make routing-delivery-smoke` | 双端审批和回执、WireGuard 上的 iBGP、停掉 EdgeNode 后的转发、API 接管和 BFD 撤路 | `replica-smoke` 环境和下方隔离网络条件 |
 | `make routing-integration` | BIRD 配置、双栈 eBGP、BFD 撤路和内核 WireGuard | 仅限隔离实验环境，需要网络命名空间权限、BIRD 2、birdc、iproute2 和 util-linux |
 

@@ -149,6 +149,26 @@ device-only configuration. Existing BIRD configuration is checked in place.
 | `proxy` | `proxy.env` with `EDGE_PROXY_ARGS=--allow-target 127.0.0.1:18080` for an isolated origin. Use `EDGE_PROXY_ARGS=--public-egress` only on an approved outbound node |
 | `cdn` | `cdn.env` with `EDGE_CDN_ARGS=--machine MACHINE_HEX --listen 192.0.2.10:443 --allow-origin YOUR_PUBLIC_ORIGIN_IP:80`. Replace both addresses and the machine ID. Only use approved public origins on other hosts. Private, local, mapped and special-purpose addresses prevent worker startup |
 
+CDN serves HTTP/1.1 and HTTP/2 over TLS. To enable HTTP/3, append
+`--http3` to the same `EDGE_CDN_ARGS` line. Reserve UDP on the HTTPS
+address and port, allow TCP and UDP through every firewall, and restart
+only `edge-cdn` with systemd or OpenRC. A UDP bind conflict prevents startup.
+Republish and check the receipt. Use an external HTTP/3-capable client
+with `curl --http3-only` to verify the public path. Remove the flag and
+restart the worker to withdraw HTTP/3 advertisements.
+
+Set machine-wide memory and disk budgets in the console's CDN machine
+release form. Each tier accepts a separate MiB value and zero turns it off.
+Without a published budget the worker defaults to 32 MiB of memory and
+no disk. A disk budget uses `/var/lib/edge-node/cdn/cache` by default.
+Use `--memory-cache-bytes` and `--disk-cache-bytes` to set local defaults
+and enforce lower ceilings than 4 GiB and 16 GiB respectively. The old
+`--cache-bytes` option sets the disk ceiling. The limits apply to cached
+objects. Leave headroom for process memory, filesystem overhead, logs and
+durable usage records. Site TTL must be positive. Both tiers accept only
+eligible public GET responses up to 64 KiB. Upgrade the worker before
+publishing the new settings.
+
 For country and subdivision rules append `--geo-mmdb /usr/share/GeoIP/GeoLite2-City.mmdb`
 to `EDGE_CDN_ARGS`. A Country database works for country rules alone.
 ASN rules require `--asn-mmdb /usr/share/GeoIP/GeoLite2-ASN.mmdb`.
@@ -162,8 +182,8 @@ Upgrade the API to migration 023, then the controller and CDN worker, before
 republishing sites to collect WAF events. Limits and browser clearance are
 local to the worker. Keep a browser on one worker while it completes a
 challenge. Review body rules in observe mode before enforcing them. Enforcing
-rules that require inspection reject compressed, unknown-length and oversized
-bodies. The inspection budget is 64 KiB.
+rules that require inspection reject compressed or oversized bodies.
+Requests without a declared length are bounded while reading. The inspection budget is 64 KiB.
 
 Set the initial comma-separated worker list, for example `router` or
 `proxy,cdn`. Omit it for a controller alone. The installer writes

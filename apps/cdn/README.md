@@ -1,15 +1,15 @@
-# Edge CDN 开发版运行手册
+# Edge CDN 运行手册
 
 `edge-cdn` 用 Rust 和 Pingora 0.9.1 直接接收 HTTPS 请求。纯 CDN 节点运行两个进程。Go `edge-node` 持有机器凭据，通过 mTLS 双向 gRPC 接收指令、拉取清单、持久化并转交回执。Rust 进程通过 `worker.sock` 提供本机控制接口，在内存中选择证书、匹配站点、查缓存和回源。没有 OpenResty、Lua、远程 CDN 管理端口或额外的网络隧道。
 
 ## 一条命令验收
 
-在仓库根运行。构建需要 Linux、Rust 和 Cargo 1.94.1 或更新版本、C 编译环境、Perl、Make、CMake、pkg-config、OpenSSL 和 protoc。缺少 protoc 时可使用仓库的 Python 依赖。检查另需 rustfmt、Clippy。集成验收还需 Linux 网络命名空间权限、iproute2、unshare、nsenter、Go 1.27.5、Python 3.12+、Node.js 22.12+、支持 HTTP/2 的 curl、MariaDB 客户端和隔离的 MariaDB 测试实例。
+在仓库根运行。构建需要 Linux、Rust 和 Cargo 1.94.1 或更新版本、C 编译环境、Perl、Make、CMake、pkg-config、OpenSSL 和 protoc。缺少 protoc 时可使用仓库的 Python 依赖。检查另需 rustfmt、Clippy。集成验收还需 Linux 网络命名空间权限、iproute2、unshare、nsenter、Go 1.27.5、Python 3.12+、Node.js 22.12+、支持 HTTP/2 的 curl、aioquic、MariaDB 客户端和隔离的 MariaDB 测试实例。
 
 ~~~bash
 python3 -m venv .venv
 source .venv/bin/activate
-python3 -m pip install -r tools/requirements.txt
+python3 -m pip install -r tools/requirements.txt aioquic
 npm --prefix apps/portal ci
 npm --prefix apps/console ci
 export TEST_DB_SOCKET=/path/to/test-mariadb.sock
@@ -19,7 +19,7 @@ make cdn-smoke
 
 - `make cdn` 单独构建开发程序，默认输出 `apps/cdn/target/debug/edge-cdn`。设置了 `CARGO_TARGET_DIR` 时使用该目录。优化构建可运行 `cargo build --locked --release --manifest-path apps/cdn/Cargo.toml`。
 - `make cdn-check` 运行格式、Clippy 和 Rust 单测。Rust 类型从仓库的共享 proto 生成。修改契约后同时运行 `make proto` 更新 Go 代码。
-- `make cdn-smoke` 建立临时库、两个完整的 EdgeAPI 副本、真实注册节点和独立网络命名空间中的测试源站。两个命名空间通过 veth 相连，均无默认路由。自动验证同端口两套 TLS 证书、HTTP/2、跨站拒绝、缓存隔离、HTTP 切换到 HTTPS 源站、私钥权限、候选拒绝、重启恢复、控制副本切换、缓存换代、空清单下线，以及离线到期后重启仍拒绝访问。结束时清理本次临时资源。测试账户须能创建和删除测试库。
+- `make cdn-smoke` 建立临时库、两个完整的 EdgeAPI 副本、真实注册节点和独立网络命名空间中的测试源站。两个命名空间通过 veth 相连，均无默认路由。自动验证同端口两套 TLS 证书、HTTP/1.1、HTTP/2、HTTP/3、跨协议缓存和限流、跨站拒绝、节点额度变更、HTTP 切换到 HTTPS 源站、私钥权限、候选拒绝、重启恢复、控制副本切换、缓存换代、空清单下线，以及离线到期后重启仍拒绝访问。结束时清理本次临时资源。测试账户须能创建和删除测试库。
 
 ## 手动启动
 
@@ -45,7 +45,7 @@ mv "$CDN_STATE/leaf.crt" "$CDN_STATE/certs/$FP.crt"
 mv "$CDN_STATE/leaf.key" "$CDN_STATE/certs/$FP.key"
 "${CARGO_TARGET_DIR:-apps/cdn/target}/debug/edge-cdn" --state "$CDN_STATE" \
   --machine "$MACHINE" --listen 127.0.0.1:18443 --allow-origin "$ORIGIN" \
-  --cache-dir "$CDN_STATE/cache" --cache-bytes 268435456 &
+  --http3 --cache-dir "$CDN_STATE/cache" --disk-cache-bytes 268435456 &
 CDN_PID=$!
 "$DEV_DIR/edge-node" run --state "$STATE" --cdn-state "$CDN_STATE" &
 NODE_PID=$!
@@ -57,9 +57,50 @@ NODE_PID=$!
 
 可以重复传入 `--allow-origin IP:PORT`。监听和回源地址均须明确指定，变更清单无法扩大该列表。加 `--access-log` 可在 stderr 打印站点编号、响应码、发送字节和缓存命中标记，默认关闭。代理共机时另外传入 `edge-node run` 的 `--proxy-state`，各模块使用独立目录和独立发布队列。
 
-`--cache-dir DIR` 启用可选磁盘缓存，未指定时仅使用内存缓存。目录不存在时创建，已有目录必须属于当前用户且权限为 `0700`，不能是符号链接，也不能包含非本缓存格式的文件。目录不符合要求时拒绝磁盘层并退回仅内存运行，不影响正常回源。缓存文件以 `0600` 写入，采用同目录临时文件、同步和原子替换；启动时校验摘要、响应头、写入时间、有效期和内容长度，命中时再按需读回。`--cache-bytes` 指定缓存文件内容总字节上限，默认 256 MiB，允许 1 MiB 到 16 GiB，默认最多 4096 条。进程内按最近使用顺序淘汰，重启后按文件写入时间恢复近似顺序。替换已有对象时先移除旧文件，写入期间不会超过配置的内容上限。运行期间磁盘写满或单次读写失败只使本次绕过或未命中，不影响回源响应。
+## 按机器配置两级缓存
+
+在 EdgeConsole 进入「CDN 管理 → 查看配置 → 节点部署 → 发布完整快照」，选择**发布节点**，点击「调整缓存」。内存和磁盘分别填写整数 MiB，填 0 关闭对应层。额度由所选机器上的全部站点共享。另一台机器有自己的额度和缓存对象。**发布会同时下发该机所有已放置的站点**，先检查待发布的改动、监听地址和到期策略。空快照会下线该机所有站点。调整额度后无需重启服务。
+
+管理员也可用 `POST /api/v1/admin/cdn/machines/{machine}/releases` 发布。下面的请求体给单机分配 128 MiB 内存和 2 GiB 磁盘。将示例监听地址换成该机的 `--listen` 值。
+
+~~~json
+{
+  "listen": "192.0.2.10:443",
+  "expires_in_seconds": 3600,
+  "auto_renew": true,
+  "cache_limits": {"memory_mib": 128, "disk_mib": 2048}
+}
+~~~
+
+省略 `cache_limits` 会继承这台机器最近一次下发的设置，首次省略使用本机默认值。显式调整时两个字段都必填。通过同一路径的 GET 核对版本、`verified`、`expired` 和 `error_code`。显示的额度是该版本的请求值。失败时仍以旧快照为准，下次发布应修正失败的值。节点模块状态的 `cache_memory` 和 `cache_disk` 表明对应层已经启用。
+
+| 层级 | 本机默认值 | 控制台范围 | 计量方式 |
+| --- | --- | --- | --- |
+| 内存 | 32 MiB | 0 至 4096 MiB | 正文、响应头与元数据估算，最多 65536 条。进程还需要连接、索引、WAF、日志和运行时内存 |
+| 磁盘 | 关闭。仅指定目录时为 256 MiB | 0 至 16384 MiB | 按缓存文件长度计费，写临时文件前预留空间。条数上限为额度除以 4096 字节，最多 262144 条。另留文件系统块、inode 和其他状态文件的空间 |
+
+本机可在 `EDGE_CDN_ARGS` 中设置 `--memory-cache-bytes`、`--disk-cache-bytes`，单位为字节。显式值同时作为本机默认值和下发硬上限，磁盘非零时最小 1 MiB。`--cache-bytes` 是磁盘参数的旧拼法。超限或无法应用下发额度时，节点拒绝该版本。缩容会淘汰超额对象，即使发布回退也无法恢复已淘汰的文件。升级时先更新工作进程和 EdgeNode，再发布带新字段的快照。
+
+站点的 `public_cache_ttl_seconds` 决定是否允许缓存，0 关闭，最长 3600 秒。源站还需明确给出 `Cache-Control: public, max-age=...`、有效日期和唯一的内容长度。只缓存完整的 GET 200 响应，正文为 1 至 65536 字节。带身份、Cookie、Range、条件请求头或其他未允许的请求头均绕过。带 Set-Cookie、Vary 或不支持的缓存指令的响应也绕过。大文件可按站点策略回源，严格 CRS 响应检查另有大小限制。
+
+1. 请求先做站点授权和 WAF 检查，按站点分区、域名、原始路径及查询串和请求变体查内存。内存未命中再读磁盘，磁盘命中会回填启用的内存层。
+2. 两层都未命中时回源，完整传输且符合策略才写入启用的层。两层分别按最近使用情况淘汰。响应头 `X-Edge-Cache` 的 `HIT`、`MISS` 和 `BYPASS` 分别表示命中、尝试填充和旁路。
+3. `--cache-dir DIR` 指定专用目录，否则下发磁盘额度时使用 `$STATE/cache`，这里的 `$STATE` 是工作进程的 `--state`。目录必须为服务用户私有的 0700 目录，禁止符号链接和不相关文件。以 0600 写临时文件、同步并原子替换，重启按文件时间恢复近似淘汰顺序。每次读回检查摘要、有效期和长度。
 
 私有状态目录中的 `namespaces.bin` 只保存当前成功快照的站点内容身份与随机缓存分区映射，并绑定 checkpoint 原始摘要、机器、目标、版本和制品。冷启动仅在全部绑定和文件完整性核对通过时复用原分区，因此重启可继续命中磁盘对象；切源、换代和回滚仍生成新分区，旧内容不能复活。映射缺失、损坏、权限不对或是符号链接时忽略该映射并生成新分区，安全退回缓存未命中。
+
+## HTTP/2 与 HTTP/3
+
+HTTPS 默认在 TCP 上协商 HTTP/1.1 和 HTTP/2。若要开启访客侧 HTTP/3，在 `/etc/edge-node/cdn.env` 的 `EDGE_CDN_ARGS` 末尾加 `--http3`，确认相同 IP 和端口的 UDP 空闲，放行主机和上游防火墙的 UDP 流量，并确认负载均衡器会把同一 QUIC 连接持续送往同一节点。使用 443 时同时保留 TCP 443 和 UDP 443。更改启动参数后用 `systemctl restart edge-cdn` 或 `rc-service edge-cdn restart` 重启该工作进程。UDP 绑定失败会导致启用了此选项的工作进程启动失败。
+
+Quinn、rustls 和 h3 在原有 Rust 进程中接收 QUIC，使用 TLS 1.3 和 ALPN `h3`。关闭 0-RTT 和连接迁移。每个请求流都进入同一套 Pingora 策略、WAF、缓存和计量流程，回源继续使用站点设置的 HTTP 或 HTTPS。工作进程自行生成 `Alt-Svc`，通告有效期为 300 秒。关闭选项并重启后，成功的站点响应发送 `Alt-Svc: clear`，包括缓存命中。不要将其他进程的 UDP 服务放在同一地址与端口。
+
+启用后重新发布并确认回执。发布探测逐域名检查本机 HTTP/2 和可选的 HTTP/3 握手、协议协商和证书，失败时回退。公网仍需从独立网络验证。使用具备相应协议支持的 curl，对同一个真实站点测试并核对输出版本。
+
+~~~bash
+curl --http2 --silent --show-error --dump-header - --output /dev/null --write-out '%{http_version}\n' https://www.example.com/
+curl --http3-only --silent --show-error --dump-header - --output /dev/null --write-out '%{http_version}\n' https://www.example.com/
+~~~
 
 ## 发布与检查
 
@@ -108,7 +149,7 @@ kill -TERM "$NODE_PID" "$CDN_PID"
 | 有效时间 | `expires_at` 为 RFC 3339，提交时须在未来 15 秒至 24 小时内。开发命令使用固定期限。员工 API 和控制台可选自动续期。到期后拒绝新请求。节点失联期间无法即时撤权。一次 CDN 拉取和执行最多等待 20 秒，结果不明时重连核对 |
 | 证书与恢复 | 配置预检核对私钥、证书指纹、精确 DNS SAN、有效期和所供链的相邻签名。允许测试自签证书。握手与请求分别核对主机名、项目、站点和权益。预检失败整份拒绝。切换后的本机 TLS 探测失败会回退，探测期间可能短暂对外提供候选。重启校验上次成功的清单，单站密钥损坏时跳过该站，健康状态降级 |
 | 回源和路径 | `origin` 为准许的固定公网 IP 和端口，`host` 为回源 Host。指定 `tls_name` 时启用 HTTPS 并验证源站证书和主机名。拒绝 CONNECT、TRACE 和 Upgrade。访问控制、WAF 和路径清理使用同一解码路径，缓存对象键和回源保留原始 URI。拒绝歧义路径或让它们绕过缓存 |
-| 缓存 | 默认禁用，站点 TTL 上限 3600 秒。限明确声明 public 和 max-age 的完整 GET 200 小对象。带身份、Cookie、Range、Vary 或不支持的头时旁路。内存至多 512 条、每对象 64 KiB、64 个并发填充。指定 `--cache-dir` 后额外使用有上限的磁盘层，文件按含站点随机 namespace 的摘要寻址，切源、缓存换代和回滚不会读出旧内容；重启后仍保留未过期对象。磁盘故障不影响回源 |
+| 缓存 | 默认禁用，站点 TTL 上限 3600 秒。限明确声明 public 和 max-age 的完整 GET 200 小对象。带身份、Cookie、Range、Vary 或不支持的头时旁路。每对象最多 64 KiB、64 个并发填充。两层分别执行单机额度。磁盘文件按含站点随机 namespace 的摘要寻址，切源、缓存换代和回滚不会读出旧内容；重启后仍保留未过期对象。磁盘故障不影响回源 |
 | 持久状态 | `current.pb` 记录最后一次成功执行，`namespaces.bin` 绑定并保存该快照的站点缓存分区，`artifacts/` 按摘要保存清单；映射文件为 `0600` 并以私有临时文件原子替换。内存缓存重启后为空，启用的磁盘缓存按上限保留并验证文件。旧发布制品和缓存尚无独立的手动清理命令。设备身份越权边界见 EdgeNode，开发版仍需依靠本机用户信任 |
 
 ## 后续边界
@@ -180,7 +221,7 @@ Pingora 先核验目标主机与 TLS 身份，拒绝 CONNECT、TRACE 和 Upgrade
 
 - `observe` 只记录。`enforce` 下 `log` 继续检查，`block` 直接返回 403，带限流的 `block` 在超限时返回 429。`challenge` 需要有效的验证凭据。阻断后停止匹配，已记录的其他规则仍会回传。
 - `rate_limit` 可加在任意规则上。计数单位为单个工作进程、站点、规则内容和对端 IP，从第一次匹配开始固定计时。`requests` 允许 1 至 1000000，`window_seconds` 允许 1 至 3600。相同规则续期保留计数，进程重启清空，多节点独立计算。最多保留 65536 个活跃窗口，满时新键按超限处理。前置代理或 NAT 可能将多个访客合并为一个来源。WAF 不采信 `X-Forwarded-For`。
-- 只有需要检查正文时才预读。AND 中其他条件不匹配、OR 中其他条件已命中时可跳过读取。要求未压缩、有明确长度且最多 64 KiB，HTTP/1.1 和 HTTP/2 通过检查后按原字节回源。文件上传和流式接口应单独设计规则范围。遇到无效 JSON（含重复键）、无法确定长度或超限、不支持的内容编码、128 个预读槽位已满时，执行拦截或验证的规则分别返回 400、413、415、503。仅记录时标记 `uninspected` 并继续。读取超时 10 秒或正文已截断时终止请求，以免转发不完整内容。
+- 只有需要检查正文时才预读。AND 中其他条件不匹配、OR 中其他条件已命中时可跳过读取。要求未压缩且最多 64 KiB，HTTP/1.1、HTTP/2 和 HTTP/3 通过检查后按原字节回源。未声明长度时在读取过程中检查上限。文件上传和流式接口应单独设计规则范围。遇到无效 JSON（含重复键）、正文超限、不支持的内容编码、128 个预读槽位已满时，执行拦截或验证的规则分别返回 400、413、415、503。仅记录时标记 `uninspected` 并继续。读取超时 10 秒或正文已截断时终止请求，以免转发不完整内容。
 - 人机验证对无正文 GET 返回 403 和同源图片验证页，需要 JavaScript。其他方法在验证前返回 403，不自动重发写请求。预留 `/.well-known/edge-waf/verify`，不要占用或在站点路径拒绝列表中覆盖它。五位数字验证票据有效 120 秒，只能尝试一次。验证成功后写入 `__Host-EdgeClearance`，带 Secure、HttpOnly、SameSite=Strict 和 Path=/，有效 300 秒。它绑定主机、站点、策略内容、对端 IP 和 User-Agent，进入缓存或源站前被移除。通过后继续执行其他规则。
 - 同一站点、规则和来源每分钟最多签发 15 次验证，验证提交按站点和来源每分钟最多 30 次，最多并发读取 128 个提交。工作进程最多持有 8192 张待验证票据和 32768 个已验证凭据。重启、切换工作进程或容量淘汰后可能需重新验证。多节点应保证一次验证过程落到同一工作进程。图形验证只适合降低简单自动化请求的频率，无法替代账号认证和上游流量防护。
 - 地址库由运营自行提供、授权和更新。在每台目标节点的 `EDGE_CDN_ARGS` 追加 `--geo-mmdb /usr/share/GeoIP/GeoLite2-City.mmdb --asn-mmdb /usr/share/GeoIP/GeoLite2-ASN.mmdb`。仅国家规则也可使用 Country 库，行政区要求 City 库，ASN 要求 ASN 库。只启用需要的参数。更新文件后重启该工作进程。缺少必需库时拒绝激活新快照。
