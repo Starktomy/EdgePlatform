@@ -1,4 +1,4 @@
-# Signed systemd updates
+# Signed updates for systemd and OpenRC
 
 Updates are opt-in on standard `/opt/edge-api` or `/opt/edge-node` installations.
 Do the first installation with a separately verified package. The running
@@ -15,20 +15,27 @@ every replica does not start the update at the same time.
 ~~~bash
 set -eu
 component=node
+target=linux
+scope=$component
+if [ "$component" = node ] && [ "$target" = alpine ]; then scope=node-alpine; fi
 arch=amd64
 channel=canary
 serial=2026122901
-archive="dist/edge-$component-linux-$arch.tar.gz"
+archive="dist/edge-$component-$target-$arch.tar.gz"
 digest=$(sha256sum < "$archive" | cut -d' ' -f1)
 expires=$(($(date +%s) + 86400))
 mkdir -p "$channel"
-manifest="$channel/edge-$component-linux-$arch.release"
+manifest="$channel/edge-$component-$target-$arch.release"
 cp "$archive" "$channel/$digest.tar.gz"
-printf 'edge-v1 %s %s %s %s %s %s\n' "$component" "$arch" "$channel" "$serial" "$expires" "$digest" > "$manifest"
+printf 'edge-v1 %s %s %s %s %s %s\n' "$scope" "$arch" "$channel" "$serial" "$expires" "$digest" > "$manifest"
 openssl pkeyutl -sign -inkey /secure/release-ed25519.pem -rawin -in "$manifest" -out "$manifest.sig"
 ~~~
 
-## Configure a host
+Use `target=alpine` for Alpine node builds. The updater checks both the
+manifest filename and its signed `node-alpine` scope. API releases use
+`target=linux` on both init systems. Docker deployments use image tags.
+
+## Configure a systemd host
 
 Install the corresponding Ed25519 PEM public key as `/etc/edge-node/update.pub`
 through the trusted host provisioning channel. Create a root-owned
@@ -60,3 +67,22 @@ manual installation and preserve `.update-serial` when restoring a host.
 Coordinate database migrations, key rotation and traffic draining separately.
 Disable the timer before an incompatible release. Upgrade each custom
 instance template explicitly.
+
+## Configure an Alpine node
+
+Install the same pinned public key at `/etc/edge-node/update.pub`. Alpine's
+periodic jobs can invoke the signed updater. Set the channel, serial floor
+and HTTPS origin in a root-owned mode 0700 file named
+`/etc/periodic/15min/edge-node-update`. Verify that crond runs this directory.
+Remove the job before maintenance. The serial and rollback rules above
+apply to each OpenRC installation.
+
+~~~sh
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export EDGE_UPDATE_URL=https://releases.example.net/edge
+export EDGE_UPDATE_CHANNEL=canary
+export EDGE_UPDATE_MIN_SERIAL=2026122901
+exec /opt/edge-node/current/auto-update.sh node
+~~~

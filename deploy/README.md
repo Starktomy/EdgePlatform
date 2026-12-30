@@ -22,7 +22,9 @@ EdgeNode ── 主动建立 gRPC 连接 ─────────────
 
 ## 选择部署方式
 
-同一个 Linux 发布包提供两种方式。使用 [Docker Compose](docker/edge-api/README.md) 时，每台主机运行一个非特权容器，按下文准备数据库、集群密钥和站点配置，使用容器手册里的启动命令。使用 systemd 时，按下文安装到 `/opt/edge-api`。两种方式共用相同的配置字段和数据库迁移流程。
+使用 [Docker Compose](docker/edge-api/README.md) 时，每台主机运行一个基于 Alpine 的非特权容器，按下文准备数据库、集群密钥和站点配置，使用容器手册里的启动命令。使用 systemd 时，按下文安装到 `/opt/edge-api`。两种方式共用相同的配置字段和数据库迁移流程。
+
+Alpine 主机也可直接使用同一份 `edge-api-linux-<arch>.tar.gz` 中的 `setup-openrc.py`。按[Alpine 依赖说明](edge-node.README.md#alpine-linux-and-openrc)安装第一组工具，本机数据库模式还需 MariaDB 服务和 `mariadb-client`。将下文的一键安装入口替换为 `package/setup-openrc.py`，使用 `rc-service edge-api status` 和 `edge-api ready` 核对副本。容器部署无需安装 OpenRC。节点另用 [Alpine 节点包](edge-node.README.md#alpine-linux-and-openrc)。
 
 ## systemd 一键安装
 

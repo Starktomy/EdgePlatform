@@ -25,6 +25,8 @@ EdgeConsole 中的「安全中心」只对拥有全局 `superadmin` 授权的员
 
 ## 仅在本机授权主机防护
 
+Alpine OpenRC 节点支持站点 WAF、CDN 和代理拒绝名单。下列主机执行单元依赖 systemd 套接字、服务控制组和 journal。Alpine 包不含这些单元，SSH 监测、主机防火墙和 XDP 自动执行仍需 systemd 节点。
+
 安装包带有同一 EdgeNode 二进制、固定 BPF 对象、配置样例和 [systemd 套接字](edge-node-security.socket)。默认不改动主机规则。本地执行端读取套接字对端的内核凭据，只接受默认 `/system.slice/edge-node.service` 的普通用户进程。自定义 slice 和容器内控制进程不会得到主机执行权限。控制进程保持普通用户和空能力集，特权任务按需运行后退出，BIRD、CDN 和代理仍是独立服务。使用已验证的原生 Linux 安装包，要求 systemd、可读的本机 journal 和支持原子批处理、带超时集合与 meter 的 nftables。XDP 还需要内核 BPF Link、已挂载的 bpffs 以及专属业务接口。升级时核对执行单元是否变化。
 
 先在本机 root 会话中准备文件。已有配置应备份并逐项对照，避免覆盖。

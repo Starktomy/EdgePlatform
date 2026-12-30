@@ -1,9 +1,62 @@
 # EdgeNode installation
 
-The Linux archive contains the EdgeNode controller, the router, proxy and
-Pingora workers, five systemd units and the release scripts. Select workers
+The node archive contains the EdgeNode controller, the router, proxy and
+Pingora workers, service definitions and the release scripts. Select workers
 on each host. Routing uses the system BIRD 2 package and kernel WireGuard.
 An enrolled controller can also operate alone.
+
+## Alpine Linux and OpenRC
+
+Use `edge-node-alpine-amd64.tar.gz` on x86_64 or
+`edge-node-alpine-arm64.tar.gz` on aarch64. The CDN worker uses musl,
+libgcc and the host OpenSSL 3 libraries. The systemd archive targets glibc.
+Use a persistent Alpine system with OpenRC, Python 3.12 or newer and mount
+namespace support. The tested runtime is Alpine 3.25.1.
+
+Run as root. Install the first group on every node, the second for workers,
+and the final group only on routers. The `bird2` package provides both
+`bird` and `birdc`. Check that the distribution's `bird` service is stopped
+and absent from all runlevels before enabling routing. Resolve any existing
+peers, interfaces and listener conflicts before enrollment.
+
+~~~sh
+apk add --no-cache bash ca-certificates coreutils curl diffutils findutils flock \
+  openssl python3 runuser setpriv shadow tar
+apk add --no-cache iproute2-ss libgcc
+apk add --no-cache bird2 iproute2 wireguard-tools-wg
+~~~
+
+Verify the release digest independently before extraction. Set `VERSION`,
+`ARCHIVE` and export `EDGE_RELEASE_SHA256`. Use the same root-only input
+directory, one-time token, CA and optional module files described below.
+Replace the example endpoint and router ID. Omit both router flags for a
+controller alone.
+
+~~~sh
+printf '%s  %s\n' "$EDGE_RELEASE_SHA256" "$ARCHIVE" | sha256sum --strict -c -
+mkdir package
+tar --no-same-owner --strip-components=1 -xzf "$ARCHIVE" -C package
+package/setup-openrc.py node "$ARCHIVE" "$VERSION" /root/edge-enroll \
+  --endpoints control.example.net:7443 --modules router --router-id 192.0.2.10
+rc-service edge-node ready
+rc-service edge-router ready
+birdc -s /run/edge-bird/bird.ctl show protocols
+~~~
+
+Use a single assignment per module file, owned by root with mode 0600.
+Blank lines and whole-line comments are allowed. The launcher splits
+arguments without shell expansion. Each service uses its own OpenRC
+supervisor in the default runlevel. Check `rc-service edge-node status`
+and syslog. The `ready` command checks the child process. Verify the live
+control session with a probe in EdgeConsole. For a controller restart use
+`rc-service edge-node restart`. BIRD, router, CDN and proxy stay running.
+The upgrade commands below work with the Alpine archive and preserve the
+existing enrollment. See [signed updates](updates.md) for scheduling.
+
+Application WAF and service deny lists work on Alpine. The optional host
+security helper requires a systemd service cgroup, socket activation and
+journald. Host SSH monitoring, nftables and XDP enforcement through that
+helper are unavailable on OpenRC.
 
 ## Automated systemd setup
 
@@ -88,7 +141,7 @@ device-only configuration. Existing BIRD configuration is checked in place.
 
 | Selected module | Local settings under `/etc/edge-node` |
 | --- | --- |
-| `router` | Optional `router.env` with `EDGE_ROUTER_ARGS=--bird-site /etc/edge-node/site.conf` for trusted local policy |
+| `router` | Optional `router.env` with `EDGE_ROUTER_ARGS=--bird-site /etc/edge-router/site.conf` for trusted local policy. Keep this file root-owned and readable by the edge-node group with mode 0640 |
 | `proxy` | `proxy.env` with `EDGE_PROXY_ARGS=--allow-target 127.0.0.1:18080` for an isolated origin. Use `EDGE_PROXY_ARGS=--public-egress` only on an approved outbound node |
 | `cdn` | `cdn.env` with `EDGE_CDN_ARGS=--machine MACHINE_HEX --listen 192.0.2.10:443 --allow-origin YOUR_PUBLIC_ORIGIN_IP:80`. Replace both addresses and the machine ID. Only use approved public origins on other hosts. Private, local, mapped and special-purpose addresses prevent worker startup |
 
@@ -126,7 +179,7 @@ bind only their own state back into that view. The router can also write
 the BIRD configuration directory. BIRD sees the configuration read-only.
 The proxy and CDN have no direct view of the BIRD runtime, controller
 state or sibling data directories. Their environment files are read by
-systemd. Put runtime material inside the corresponding worker directory.
+the service manager or its launcher. Put runtime material inside the corresponding worker directory.
 All processes still share a Unix account for local RPC. Use separate
 machines for mutually untrusted workloads.
 
