@@ -92,3 +92,53 @@ func (s *server) startProbe(r *request) (any, error) {
 	result, err := s.command(r, fleet.Command{Action: fleet.Probe, MachineID: r.PathValue("id")})
 	return receipt(r, result.ID, "queued"), err
 }
+
+func (s *server) discoveryTokens(r *request) (any, error) {
+	items, err := s.Fleet.DiscoveryTokens(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"items": items}, nil
+}
+
+func (s *server) createDiscoveryToken(r *request) (any, error) {
+	var body struct {
+		NamePrefix  string    `json:"name_prefix"`
+		FaultDomain string    `json:"fault_domain"`
+		MaxUses     uint32    `json:"max_uses"`
+		ExpiresAt   time.Time `json:"expires_at"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	endpoints := s.ControlEndpoints
+	if s.Control != nil {
+		endpoints = s.Control.Current().Endpoints()
+		if len(endpoints) == 0 {
+			return nil, problem{409, "control_not_configured", "请超级管理员先在平台设置中填写节点控制域名。"}
+		}
+	}
+	item, value, err := s.Fleet.CreateDiscoveryToken(r.Context(), r.principal.ID, r.Header.Get("Idempotency-Key"), r.requestID, fleet.DiscoveryTokenInput{
+		NamePrefix:  body.NamePrefix,
+		FaultDomain: body.FaultDomain,
+		MaxUses:     body.MaxUses,
+		ExpiresAt:   body.ExpiresAt,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return fleet.IssuedDiscoveryToken{
+		DiscoveryToken: item,
+		Value:          value,
+		Endpoints:      endpoints,
+	}, nil
+}
+
+func (s *server) revokeDiscoveryToken(r *request) (any, error) {
+	if err := decode(r, &struct{}{}); err != nil {
+		return nil, err
+	}
+	id := r.PathValue("id")
+	err := s.Fleet.RevokeDiscoveryToken(r.Context(), r.principal.ID, r.Header.Get("Idempotency-Key"), r.requestID, id)
+	return receipt(r, id, "revoked"), err
+}

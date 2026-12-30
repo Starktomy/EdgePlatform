@@ -13328,6 +13328,194 @@
         "x-implementation": "local"
       }
     },
+    "/api/v1/admin/machines/discovery-tokens": {
+      "get": {
+        "operationId": "get_api_v1_admin_machines_discovery_tokens",
+        "tags": [
+          "平台"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.machine",
+        "x-reserved": false,
+        "x-implementation": "local",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoveryTokenList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_api_v1_admin_machines_discovery_tokens",
+        "tags": [
+          "平台"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.machine",
+        "x-reserved": false,
+        "x-implementation": "local",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscoveryTokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedDiscoveryToken"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 96,
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/machines/discovery-tokens/{id}/revocations": {
+      "post": {
+        "operationId": "post_api_v1_admin_machines_discovery_tokens_id_revocations",
+        "tags": [
+          "平台"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.machine",
+        "x-reserved": false,
+        "x-implementation": "local",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "已受理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 96,
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "当前站点的完整 HTTPS 来源。浏览器自动发送。"
+          }
+        ]
+      }
+    },
     "/api/v1/admin/machines/{id}": {
       "get": {
         "operationId": "get_api_v1_admin_machines_id",
@@ -30649,6 +30837,154 @@
             "type": "boolean",
             "default": false,
             "description": "确认节点已迁移，保留当前主域名并停用上一个域名。"
+          }
+        }
+      },
+      "DiscoveryToken": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name_prefix",
+          "fault_domain",
+          "max_uses",
+          "used_count",
+          "expires_at",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "name_prefix": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "fault_domain": {
+            "type": "string",
+            "maxLength": 96
+          },
+          "max_uses": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "used_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "revoked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DiscoveryTokenList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiscoveryToken"
+            }
+          }
+        }
+      },
+      "DiscoveryTokenRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name_prefix",
+          "fault_domain",
+          "max_uses",
+          "expires_at"
+        ],
+        "properties": {
+          "name_prefix": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+          },
+          "fault_domain": {
+            "type": "string",
+            "maxLength": 96
+          },
+          "max_uses": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "IssuedDiscoveryToken": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name_prefix",
+          "fault_domain",
+          "max_uses",
+          "used_count",
+          "expires_at",
+          "created_at",
+          "value",
+          "endpoints"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "name_prefix": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "fault_domain": {
+            "type": "string",
+            "maxLength": 96
+          },
+          "max_uses": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "used_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "endpoints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },

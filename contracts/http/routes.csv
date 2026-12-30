@@ -249,6 +249,9 @@
 员工,网络,POST,/api/v1/admin/bgp/changes/{change}/rollbacks,staff.network.apply,本地已实现
 员工,平台,GET,/api/v1/admin/machines,staff.machine,本地已实现
 员工,平台,POST,/api/v1/admin/machines,staff.machine,本地已实现
+员工,平台,GET,/api/v1/admin/machines/discovery-tokens,staff.machine,本地已实现
+员工,平台,POST,/api/v1/admin/machines/discovery-tokens,staff.machine,本地已实现
+员工,平台,POST,/api/v1/admin/machines/discovery-tokens/{id}/revocations,staff.machine,本地已实现
 员工,平台,GET,/api/v1/admin/machines/{id},staff.machine,本地已实现
 员工,平台,POST,/api/v1/admin/machines/{id}/enrollments,staff.machine,本地已实现
 员工,平台,POST,/api/v1/admin/machines/{id}/revocations,staff.machine,本地已实现

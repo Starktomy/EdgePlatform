@@ -8,7 +8,10 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"database/sql"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"slices"
 	"time"
 
 	"edge.local/platform/apps/api/internal/lifecycle"
@@ -81,6 +84,9 @@ func (s *Service) Enroll(ctx context.Context, in *pb.Enrollment) (*pb.Certificat
 
 	var machineID []byte
 	err = tx.QueryRowContext(ctx, "SELECT machine_id FROM enrollments WHERE token_digest=?", token[:]).Scan(&machineID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s.enrollWithDiscoveryTx(ctx, tx, in, key, token, digest)
+	}
 	if err != nil {
 		return nil, dbError(err)
 	}
@@ -123,6 +129,83 @@ func (s *Service) Enroll(ctx context.Context, in *pb.Enrollment) (*pb.Certificat
 		return nil, dbError(err)
 	}
 	if err = tx.Commit(); err != nil {
+		return nil, dbError(err)
+	}
+	return s.response(c), nil
+}
+
+func discoveryMachineName(prefix string, seq uint32, machineID []byte) string {
+	return fmt.Sprintf("%s-%02d-%s", prefix, seq, hex.EncodeToString(machineID[:3]))
+}
+
+func (s *Service) enrollWithDiscoveryTx(ctx context.Context, tx *sql.Tx, in *pb.Enrollment, key ed25519.PublicKey, token, digest [32]byte) (*pb.Certificate, error) {
+	var discID, orgID []byte
+	var prefix, faultDomain string
+	var maxUses, usedCount uint32
+	var expiresAt time.Time
+	var revokedAt sql.NullTime
+	err := tx.QueryRowContext(ctx, `SELECT id,org_id,name_prefix,fault_domain,max_uses,used_count,expires_at,revoked_at
+ FROM discovery_tokens WHERE token_digest=? FOR UPDATE`, token[:]).Scan(
+		&discID, &orgID, &prefix, &faultDomain, &maxUses, &usedCount, &expiresAt, &revokedAt)
+	if err != nil {
+		return nil, dbError(err)
+	}
+	reqTokenDigest := sha256.Sum256(append(slices.Clone(in.Token), in.EnrollmentId...))
+	var existingMachineID, reqID, stored, ref []byte
+	var consumed bool
+	err = tx.QueryRowContext(ctx, `SELECT machine_id,request_id,request_digest,certificate_ref,consumed_at IS NOT NULL
+ FROM enrollments WHERE token_digest=? FOR UPDATE`, reqTokenDigest[:]).Scan(&existingMachineID, &reqID, &stored, &ref, &consumed)
+	if err == nil {
+		m, err := lockMachine(ctx, tx, existingMachineID)
+		if err != nil {
+			return nil, err
+		}
+		if !consumed || !m.active() || !bytes.Equal(in.EnrollmentId, reqID) || !bytes.Equal(stored, digest[:]) {
+			return nil, denied
+		}
+		return s.recover(ctx, tx, m, ref, nil, reqID, stored)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, dbError(err)
+	}
+	if revokedAt.Valid || !expiresAt.UTC().After(time.Now().UTC()) || usedCount >= maxUses {
+		return nil, denied
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE discovery_tokens SET used_count=used_count+1
+ WHERE id=? AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(6) AND used_count<max_uses`, discID)
+	if err != nil {
+		return nil, dbError(err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return nil, denied
+	}
+	machineID := make([]byte, 16)
+	if _, err := rand.Read(machineID); err != nil {
+		return nil, unavailable
+	}
+	name := discoveryMachineName(prefix, usedCount+1, machineID)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO machines(id,org_id,name,fault_domain,lifecycle,auth_epoch,capabilities)
+ VALUES(?,?,?,?,'enrolled',1,'[]')`, machineID, orgID, name, faultDomain); err != nil {
+		return nil, dbError(err)
+	}
+	poolMemberID := make([]byte, 16)
+	if _, err := rand.Read(poolMemberID); err != nil {
+		return nil, unavailable
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO pool_members(id,machine_id,pool_id,drain,weight)
+ VALUES(?,?,UNHEX('00000000000000000000000000000002'),0,1)`, poolMemberID, machineID); err != nil {
+		return nil, dbError(err)
+	}
+	m := machine{id: machineID, org: orgID, state: "enrolled", epoch: 1}
+	c, err := s.issue(ctx, tx, m, key, in.EnrollmentId, digest[:], nil)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO enrollments(token_digest,machine_id,request_id,request_digest,expires_at,certificate_ref,consumed_at)
+ VALUES(?,?,?,?,?,?,UTC_TIMESTAMP(6))`, reqTokenDigest[:], machineID, in.EnrollmentId, digest[:], expiresAt.UTC(), c.digest[:]); err != nil {
+		return nil, dbError(err)
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, dbError(err)
 	}
 	return s.response(c), nil

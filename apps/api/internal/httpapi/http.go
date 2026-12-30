@@ -176,6 +176,9 @@ func New(cfg Config) (http.Handler, error) {
 		if s.Fleet != nil {
 			s.route(routes, "GET /api/v1/admin/machines", true, machineOnly(s.machines))
 			s.route(routes, "POST /api/v1/admin/machines", true, machineOnly(s.createMachine))
+			s.route(routes, "GET /api/v1/admin/machines/discovery-tokens", true, machineOnly(s.discoveryTokens))
+			s.route(routes, "POST /api/v1/admin/machines/discovery-tokens", true, machineOnly(s.createDiscoveryToken))
+			s.route(routes, "POST /api/v1/admin/machines/discovery-tokens/{id}/revocations", true, machineOnly(s.revokeDiscoveryToken))
 			s.route(routes, "GET /api/v1/admin/machines/{id}", true, machineOnly(s.machine))
 			s.route(routes, "POST /api/v1/admin/machines/{id}/enrollments", true, machineOnly(s.issueEnrollment))
 			s.route(routes, "POST /api/v1/admin/machines/{id}/revocations", true, machineOnly(s.revokeMachine))
