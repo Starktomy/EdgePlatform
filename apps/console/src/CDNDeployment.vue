@@ -52,6 +52,8 @@ type Placement = {
 }
 type CacheLimits = { memory_mib: number, disk_mib: number }
 type Release = {
+  listen?: string
+  renew_seconds?: number
   cache_limits?: CacheLimits
   revision: string
   assignment_id: string
@@ -89,6 +91,8 @@ const release = ref<Release>()
 const loading = ref(true)
 const busy = ref(false)
 const releaseBusy = ref(false)
+const releaseLoading = ref(false)
+let releaseRead = 0
 const replicaBusy = ref(false)
 const releasePolling = ref(false)
 const error = ref('')
@@ -216,19 +220,29 @@ async function loadPlacement() {
   }
 }
 
-async function loadLatestRelease(id: string, silentNotFound = true) {
-  if (!id) return
+async function loadLatestRelease(id: string, initialize = false) {
+  if (!id || releaseBusy.value) return
+  const read = ++releaseRead
+  releaseLoading.value = true
   try {
     const latest = await request<Release>(base + '/machines/' + id + '/releases', { signal })
-    if (!signal.aborted && releaseMachineID.value === id) release.value = latest
+    if (signal.aborted || releaseMachineID.value !== id || read !== releaseRead) return
+    release.value = latest
+    if (initialize) {
+      listen.value = latest.listen ?? listen.value
+      autoRenew.value = latest.auto_renew
+      expiresInSeconds.value = latest.renew_seconds ?? 86400
+    }
   } catch (err) {
-    if (signal.aborted || releaseMachineID.value !== id) return
-    if (err instanceof RequestError && err.status === 404 && silentNotFound) {
+    if (signal.aborted || releaseMachineID.value !== id || read !== releaseRead) return
+    if (err instanceof RequestError && err.status === 404) {
       release.value = undefined
       return
     }
     if (err instanceof RequestError && err.status === 401) emit('expired')
     else error.value = handle(err)
+  } finally {
+    if (read === releaseRead) releaseLoading.value = false
   }
 }
 
@@ -431,7 +445,7 @@ async function pollRelease(id: string, remaining = 30) {
 }
 
 async function publish() {
-  if (releaseBusy.value || !releaseMachineID.value) return
+  if (releaseBusy.value || releaseLoading.value || !releaseMachineID.value) return
   clearMessages()
   const seconds = Number(expiresInSeconds.value)
   const minimum = autoRenew.value ? 60 : 15
@@ -474,7 +488,11 @@ watch(releaseMachineID, id => {
   release.value = undefined
   cacheEdit.value = false
   autoRenew.value = false
-  if (id) void loadLatestRelease(id)
+  listen.value = '127.0.0.1:18443'
+  expiresInSeconds.value = 86400
+  releaseRead++
+  releaseLoading.value = false
+  if (id) void loadLatestRelease(id, true)
 })
 onMounted(() => void loadCatalog())
 onScopeDispose(() => {
@@ -601,7 +619,7 @@ onScopeDispose(() => {
       <section class="deployment-section release-section" aria-label="完整快照发布">
         <div class="row between">
           <h3>发布完整快照</h3>
-          <button class="quiet" type="button" :disabled="!releaseMachineID || releasePolling" @click="loadLatestRelease(releaseMachineID)">查询最新回执</button>
+          <button class="quiet" type="button" :disabled="!releaseMachineID || releaseLoading || releasePolling || releaseBusy" @click="loadLatestRelease(releaseMachineID)">查询最新回执</button>
         </div>
         <p class="muted">每次发布包含该节点的全部站点。发布空快照会下线该节点的所有站点。</p>
         <form class="form-grid" @submit.prevent="publish">
@@ -611,18 +629,19 @@ onScopeDispose(() => {
               <option v-for="machine in machines" :key="machine.id" :value="machine.id">{{ machine.name }} · {{ machineSummary(machine) }}</option>
             </select>
           </label>
-          <label>监听地址<input v-model.trim="listen" name="cdn_release_listen" required maxlength="64" placeholder="127.0.0.1:18443" :disabled="releaseBusy"/></label>
-          <label>有效期（秒）<input v-model.number="expiresInSeconds" name="cdn_release_expires" type="number" :min="autoRenew ? 60 : 15" max="86400" step="1" required :disabled="releaseBusy"/></label>
+          <label>监听地址<input v-model.trim="listen" name="cdn_release_listen" required maxlength="64" placeholder="127.0.0.1:18443" :disabled="releaseBusy || releaseLoading"/></label>
+          <label>有效期（秒）<input v-model.number="expiresInSeconds" name="cdn_release_expires" type="number" :min="autoRenew ? 60 : 15" max="86400" step="1" required :disabled="releaseBusy || releaseLoading"/></label>
           <label>到期策略
-            <select v-model="autoRenew" name="cdn_release_renew" :disabled="releaseBusy">
+            <select v-model="autoRenew" name="cdn_release_renew" :disabled="releaseBusy || releaseLoading">
               <option :value="false">到期停止服务</option>
               <option :value="true">自动续期（至少 60 秒）</option>
             </select>
           </label>
-          <fieldset class="cache-budget" :disabled="releaseBusy || !releaseMachineID">
+          <fieldset class="cache-budget" :disabled="releaseBusy || releaseLoading || !releaseMachineID">
             <legend>节点缓存上限</legend>
             <div class="row between">
-              <span v-if="release?.cache_limits">最近发布 · 内存 {{ formatLimit(release.cache_limits.memory_mib) }} · 磁盘 {{ formatLimit(release.cache_limits.disk_mib) }}</span>
+              <span v-if="releaseLoading">正在读取节点配置…</span>
+              <span v-else-if="release?.cache_limits">最近发布 · 内存 {{ formatLimit(release.cache_limits.memory_mib) }} · 磁盘 {{ formatLimit(release.cache_limits.disk_mib) }}</span>
               <span v-else>沿用节点配置</span>
               <button v-if="!cacheEdit" type="button" class="quiet" @click="startCacheEdit">调整缓存</button>
               <button v-else type="button" class="quiet" @click="cacheEdit = false">取消调整</button>
@@ -635,7 +654,7 @@ onScopeDispose(() => {
               <p class="muted small">此节点的全部站点共享额度。填 0 关闭该层。发布后立即淘汰超额对象，超过本机允许的上限会拒绝发布。</p>
             </template>
           </fieldset>
-          <button type="submit" :disabled="releaseBusy || releasePolling || !releaseMachineID">{{ releaseBusy ? '提交中…' : '发布完整快照' }}</button>
+          <button type="submit" :disabled="releaseBusy || releaseLoading || releasePolling || !releaseMachineID">{{ releaseBusy ? '提交中…' : '发布完整快照' }}</button>
         </form>
         <p v-if="autoRenew" class="muted small">仅续期在线节点已验证的非空快照。待发布的改动不会随续期上线。各站点受各自的合同和证书有效期限制。</p>
         <p v-if="releaseMachine" class="muted small">发布目标 {{ releaseMachine.name }} · {{ releaseMachine.id }}</p>
