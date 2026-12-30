@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""First installation on one systemd host. No network downloads or remote shell."""
+"""First installation on systemd or Alpine OpenRC. No network downloads or remote shell."""
 import argparse
 import fcntl
 import grp
@@ -55,7 +55,7 @@ def account(name):
     try:
         user = pwd.getpwnam(name)
     except KeyError:
-        run('useradd', '--system', '--user-group', '--no-create-home', '--shell', '/usr/sbin/nologin', name)
+        run('useradd', '--system', '--user-group', '--no-create-home', '--shell', shutil.which('nologin'), name)
         user = pwd.getpwnam(name)
     group = grp.getgrnam(name)
     require(user.pw_uid > 0 and user.pw_gid == group.gr_gid > 0 and
@@ -68,7 +68,7 @@ def account(name):
     return user.pw_uid, user.pw_gid
 
 
-def unpack(archive, work, service):
+def unpack(archive, work, service, alpine):
     digest = os.environ.get('EDGE_RELEASE_SHA256', '')
     require(re.fullmatch('[a-f0-9]{64}', digest), 'Set EDGE_RELEASE_SHA256 from a trusted release record')
     require(stat.S_ISREG(archive.lstat().st_mode), 'Expected a regular release archive')
@@ -78,7 +78,8 @@ def unpack(archive, work, service):
         require(hashlib.file_digest(stream, 'sha256').hexdigest() == digest, 'Release digest mismatch')
     arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine())
     require(arch, 'Only Linux amd64 and arm64 are supported')
-    name = f'{service}-linux-{arch}'
+    target = 'alpine' if alpine and service == 'edge-node' else 'linux'
+    name = f'{service}-{target}-{arch}'
     with tarfile.open(copy, 'r:gz') as package:
         for item in package:
             path = Path(item.name)
@@ -278,15 +279,34 @@ def setup(args, root=Path('/')):
     private_directory(args.input)
     require(not any(os.path.lexists(p) for p in (config, prefix / 'current', prefix / 'releases' / args.version)),
             'Existing installation or configuration found. Use the upgrade or recovery procedure')
+    alpine = (root / 'etc/alpine-release').is_file()
+    units_dir = root / ('etc/init.d' if alpine else 'etc/systemd/system')
     require(not prefix.is_symlink() and not (prefix / 'releases').is_symlink() and
-            (root / 'etc/systemd/system').is_dir(), 'Invalid prefix or systemd directory')
+            units_dir.is_dir() and not units_dir.is_symlink(), 'Invalid prefix or service directory')
     for existing in (prefix, prefix / 'releases'):
         if existing.exists():
             info = existing.stat()
             require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
                     'Existing program directories must be protected and owned by root')
-    for required in ('openssl', 'tar', 'awk', 'sha256sum', 'runuser', 'flock', 'diff', 'systemctl'):
+    manager = ('rc-service', 'rc-update', 'supervise-daemon', 'logger', 'setpriv') if alpine else ('systemctl',)
+    for required in ('bash', 'openssl', 'tar', 'awk', 'sha256sum', 'runuser', 'flock', 'diff',
+                     'useradd', 'nologin', *manager):
         require(shutil.which(required), f'Missing tool: {required}')
+    if alpine:
+        require(hasattr(os, 'unshare') and (root / 'run/openrc/softlevel').exists() and
+                os.access(root / 'bin/setpriv', os.X_OK),
+                'Alpine requires Python 3.12+ and a running OpenRC host')
+        # Fail before consuming a node token on hosts without mount namespaces.
+        run(sys.executable, '-I', '-c', 'import os; os.unshare(os.CLONE_NEWNS)')
+        for tool in ('tar', 'sha256sum', 'find', 'diff', 'mv'):
+            info = run(tool, '--version', stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            require(b'GNU' in info.stdout, f'Install the GNU version of {tool}')
+        if component == 'node' and 'router' in args.modules.split(','):
+            require(not any((root / 'etc/runlevels').glob('*/bird')) and
+                    subprocess.run(['rc-service', 'bird', 'status'], capture_output=True).returncode != 0,
+                    'Resolve the active or enabled distribution bird service before installing edge-bird')
+            bird = run(root / 'usr/sbin/bird', '--version', stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            require(b'BIRD version 2.' in bird.stdout, 'Install the Alpine bird2 package')
     units = [service]
     if component == 'node':
         require(not args.admin_email and not args.control_host, 'Do not supply API options in node mode')
@@ -294,13 +314,21 @@ def setup(args, root=Path('/')):
     else:
         require(not (args.endpoints or args.modules or args.router_id), 'Do not supply node options in API mode')
     for unit in units:
+        if alpine:
+            require(not os.path.lexists(units_dir / unit) and
+                    not os.path.lexists(root / 'etc/conf.d' / unit) and
+                    not any((root / 'etc/runlevels').glob('*/' + unit)), f'Existing OpenRC service: {unit}')
+            continue
         loaded = run('systemctl', 'show', '--property=LoadState', '--value', unit + '.service',
                      text=True, stdout=subprocess.PIPE).stdout.strip()
         require(loaded == 'not-found', f'Existing systemd unit: {unit}')
     with TemporaryDirectory(dir=root / 'opt', prefix='.edge-setup-') as tmp, \
             TemporaryDirectory(dir=root / 'etc', prefix='.edge-setup-') as staging:
         work, stage = Path(tmp), Path(staging) / service
-        release, archive = unpack(args.archive, work, service)
+        release, archive = unpack(args.archive, work, service, alpine)
+        if alpine:
+            require((release / 'edge.openrc').is_file() and os.access(release / 'openrc-launch.py', os.X_OK),
+                    'Release does not include OpenRC services')
         owner = account(service)
         for path in (work, stage.parent):
             os.chown(path, 0, owner[1])
@@ -330,7 +358,7 @@ if __name__ == '__main__':
     os.umask(0o077)
     try:
         require(hasattr(tarfile, 'data_filter'), 'Install Python 3 with tarfile data filter support')
-        require(os.geteuid() == 0 and sys.platform == 'linux', 'Run as root on a Linux systemd host')
+        require(os.geteuid() == 0 and sys.platform == 'linux', 'Run as root on Linux')
         os.environ['PATH'] = '/usr/sbin:/usr/bin:/sbin:/bin'
         with open('/run/edge-systemd-setup.lock', 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

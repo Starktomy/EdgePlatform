@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Switch a release and its selected systemd units as one recoverable operation.
+# Switch a release and its selected services as one recoverable operation.
 set -euo pipefail
 umask 022
 die() { echo "$*" >&2; exit 1; }
@@ -26,10 +26,40 @@ fi
 # A private staging root lets the release tests exercise real file operations.
 root=${EDGE_SYSTEM_ROOT:-}
 unitdir=$root/etc/systemd/system
+manager=systemd target=linux suffix=.service service_mode=0644
+if [[ -f $root/etc/alpine-release ]]; then
+    manager=openrc unitdir=$root/etc/init.d suffix= service_mode=0755
+    if [[ $component == node ]]; then target=alpine; fi
+fi
+case $(uname -m) in
+    x86_64) arch=amd64 ;;
+    aarch64) arch=arm64 ;;
+    *) die 'unsupported host architecture' ;;
+esac
+manage() {
+    local action=$1 name=${2:-}
+    if [[ $manager == systemd ]]; then
+        case $action in
+            reload) systemctl daemon-reload ;;
+            is-active|is-enabled) systemctl "$action" --quiet "$name.service" ;;
+            *) systemctl "$action" "$name.service" ;;
+        esac
+        return
+    fi
+    # Do not pass the release lock to long-lived supervisors.
+    case $action in
+        reload) : ;;
+        is-enabled) compgen -G "$root/etc/runlevels/*/$name" >/dev/null ;;
+        is-active) rc-service "$name" status >/dev/null 2>&1 9>&- ;;
+        enable) rc-update add "$name" default ;;
+        disable) rc-update del "$name" default ;;
+        *) rc-service "$name" "$action" 9>&- ;;
+    esac
+}
 config=$root/etc/edge-node
 state=$root/var/lib/edge-node
 release=$prefix/releases/$version
-[[ -d $unitdir ]] || die 'systemd unit directory is missing'
+[[ -d $unitdir && ! -L $unitdir ]] || die 'invalid service directory'
 [[ -d $prefix/releases ]] || install -d -m 0755 "$prefix/releases"
 exec 9>"$prefix/.release.lock"
 flock -n 9 || die 'another release operation is running'
@@ -109,22 +139,22 @@ cleanup() {
     if (( rollback )); then
         echo "restoring previous $component release and units" >&2
         for u in "${touched[@]}"; do
-            if [[ ${active[$u]} == no ]]; then systemctl stop "$u.service"; fi
-            if [[ $mode == install && ${enabled[$u]} == no ]]; then systemctl disable "$u.service"; fi
+            if [[ ${active[$u]} == no ]]; then manage stop "$u"; fi
+            if [[ $mode == install && ${enabled[$u]} == no ]]; then manage disable "$u"; fi
         done
         if [[ -n $previous ]]; then switch_release "$previous"; else rm -f "$prefix/current"; fi
         for u in "${activate[@]}"; do
-            if [[ -e $stage/saved/$u.service ]]; then
-                cp -p "$stage/saved/$u.service" "$unitdir/$u.service"
+            if [[ -e $stage/saved/$u$suffix ]]; then
+                cp -p "$stage/saved/$u$suffix" "$unitdir/$u$suffix"
             else
-                rm -f "$unitdir/$u.service"
+                rm -f "$unitdir/$u$suffix"
             fi
         done
         if (( new_env )); then rm -f "$config/node.env"; fi
-        systemctl daemon-reload
+        manage reload
         for u in "${touched[@]}"; do
             if [[ ${active[$u]} == yes && $u != edge-bird ]]; then
-                systemctl restart "$u.service" || echo "failed to restore $u" >&2
+                manage restart "$u" || echo "failed to restore $u" >&2
             fi
         done
         if [[ $(readlink -f "$prefix/current") != "$release" ]]; then rm -rf -- "$release"; fi
@@ -141,7 +171,8 @@ if [[ -n ${EDGE_RELEASE_SHA256:-} ]]; then
     [[ $EDGE_RELEASE_SHA256 =~ ^[0-9a-f]{64}$ ]] || die 'invalid release digest'
     [[ $(sha256sum <"$stage/package") == "$EDGE_RELEASE_SHA256  -" ]] || die 'release digest mismatch'
 fi
-tar -tzf "$stage/package" | awk '/^\// || /(^|\/)\.\.(\/|$)/ { exit 1 }' || die 'unsafe archive path'
+tar -tzf "$stage/package" | awk -F/ -v expected="$service-$target-$arch" \
+    '$1!=expected || /(^|\/)\.\.(\/|$)/ { exit 1 }' || die 'wrong release target or unsafe archive path'
 tar -tvzf "$stage/package" | awk 'substr($0,1,1) !~ /^[-d]$/ { exit 1 }' || die 'unexpected archive entry'
 tar --no-same-owner --no-same-permissions -xzf "$stage/package" --strip-components=1 -C "$stage/unpacked"
 (
@@ -155,19 +186,29 @@ chown -R root:root "$stage/unpacked"
 chmod -R go-w "$stage/unpacked"
 chmod 0755 "$stage/unpacked"
 for u in "${units[@]}"; do
-    [[ -f $stage/unpacked/$u.service ]] || die "missing $u unit"
     [[ $u == edge-bird || -x $stage/unpacked/$u ]] || die "missing $u executable"
-    [[ ! -L $unitdir/$u.service ]] || die "refusing to replace a symlink for $u"
-    if [[ -e $unitdir/$u.service ]]; then cp -p "$unitdir/$u.service" "$stage/saved/"; fi
+    [[ ! -L $unitdir/$u$suffix ]] || die "refusing to replace a symlink for $u"
+    if [[ -e $unitdir/$u$suffix ]]; then cp -p "$unitdir/$u$suffix" "$stage/saved/"; fi
     active[$u]=no enabled[$u]=no
-    if systemctl is-active --quiet "$u.service"; then active[$u]=yes; fi
-    if systemctl is-enabled --quiet "$u.service"; then enabled[$u]=yes; fi
-    sed "s|/opt/$service/current|$prefix/current|g" "$stage/unpacked/$u.service" > "$stage/$u.service"
+    if [[ $manager == openrc ]]; then
+        [[ -f $stage/unpacked/edge.openrc && -x $stage/unpacked/openrc-launch.py ]] || die 'missing OpenRC support'
+        if [[ $mode == install && ( -e $unitdir/$u || -e $root/etc/conf.d/$u || -L $root/etc/conf.d/$u ) ]]; then
+            die "existing OpenRC service configuration for $u"
+        fi
+        sed "s|@CURRENT@|$prefix/current|g; s|@UNIT@|$u|g" "$stage/unpacked/edge.openrc" > "$stage/$u.unit"
+    else
+        [[ -f $stage/unpacked/$u.service ]] || die "missing $u unit"
+        sed "s|/opt/$service/current|$prefix/current|g" "$stage/unpacked/$u.service" > "$stage/$u.unit"
+    fi
+    if manage is-active "$u"; then active[$u]=yes; fi
+    if manage is-enabled "$u"; then enabled[$u]=yes; fi
     # Keep healthy workers running on both the forward and rollback paths.
     # current is shared, so even a later service restart must see the same
     # worker payload when the operator requests a controller-only upgrade.
     if [[ $mode == upgrade && $u != "$service" ]]; then
-        if [[ ${active[$u]} == yes ]] && cmp -s "$stage/$u.service" "$unitdir/$u.service" &&
+        if [[ ${active[$u]} == yes ]] && cmp -s "$stage/$u.unit" "$unitdir/$u$suffix" &&
+            { [[ $manager == systemd ]] || cmp -s "$previous/openrc-launch.py" "$stage/unpacked/openrc-launch.py"; } &&
+            { [[ $manager == systemd ]] || manage ready "$u"; } &&
             { [[ $u == edge-bird ]] || cmp -s "$stage/unpacked/$u" "$previous/$u"; }; then
             continue
         fi
@@ -177,13 +218,17 @@ for u in "${units[@]}"; do
 done
 if [[ $mode == upgrade && $component == node ]]; then
     for u in edge-bird edge-router edge-proxy edge-cdn; do
-        if [[ ! -v active[$u] ]] && { systemctl is-active --quiet "$u.service" || systemctl is-enabled --quiet "$u.service"; }; then
+        if [[ ! -v active[$u] ]] && { manage is-active "$u" || manage is-enabled "$u"; }; then
             die "node.env omits configured worker $u"
         fi
     done
 fi
 if [[ -v active[edge-bird] ]]; then
     [[ -x $root/usr/sbin/bird ]] || die 'install BIRD 2 first'
+    if [[ $manager == openrc ]]; then
+        [[ $("$root/usr/sbin/bird" --version 2>&1) == "BIRD version 2."* ]] || die 'install the Alpine bird2 package'
+        if manage is-active bird || manage is-enabled bird; then die 'conflicting distribution bird service'; fi
+    fi
     if [[ ! -s $state/bird/edge.conf ]]; then
         id=${EDGE_ROUTER_ID:-}
         [[ $mode == install && $id =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die 'provide EDGE_ROUTER_ID on first install'
@@ -219,17 +264,19 @@ if (( new_env )); then
     printf 'EDGE_MODULES="%s"\n' "${node_flags[*]}" >"$stage/node.env"
     install -m 0600 "$stage/node.env" "$config/node.env"
 fi
-for u in "${activate[@]}"; do install -m 0644 "$stage/$u.service" "$unitdir/$u.service"; done
+for u in "${activate[@]}"; do install -m "$service_mode" "$stage/$u.unit" "$unitdir/$u$suffix"; done
 switch_release "$release"
-systemctl daemon-reload
+manage reload
 for u in "${activate[@]}"; do
     touched+=("$u")
-    if [[ $mode == install ]]; then systemctl enable "$u.service"; fi
+    if [[ $mode == install ]]; then manage enable "$u"; fi
     # BIRD is supplied by the OS. Do not flap established sessions.
     if [[ $u == edge-bird ]]; then
-        systemctl start "$u.service"
+        if [[ $manager == systemd || ${active[$u]} == no ]]; then manage start "$u"; fi
+    elif [[ $manager == openrc && ${active[$u]} == no ]]; then
+        manage start "$u"
     else
-        systemctl restart "$u.service"
+        manage restart "$u"
     fi
 done
 listening() {
@@ -238,7 +285,8 @@ listening() {
 healthy() {
     local u code
     for u in "${units[@]}"; do
-        systemctl is-active --quiet "$u.service" || return 1
+        manage is-active "$u" || return 1
+        if [[ $manager == openrc ]]; then manage ready "$u" || return 1; fi
         case $u in
             edge-bird) listening "$root/run/edge-bird/bird.ctl" || return 1 ;;
             edge-router|edge-proxy|edge-cdn) listening "$state/${u#edge-}/worker.sock" || return 1 ;;

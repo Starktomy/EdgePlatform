@@ -213,3 +213,24 @@ sed "s|/opt/edge-%i/current|$prefix/current|" "$prefix/current/edge-update@.serv
 cp "$prefix/current/edge-update@.timer" "$work"
 systemd-analyze verify --man=no "$work/edge-update@api.service" "$work/edge-update@api.timer"
 echo 'OK  Ed25519 signature, expiry, wrong audience, tamper rejection and replay after rollback'
+
+# An authentic glibc signature must not authorize a musl package and vice versa.
+touch "$EDGE_SYSTEM_ROOT/etc/alpine-release"
+cp "$EDGE_SYSTEM_ROOT/etc/edge-api/update.pub" "$EDGE_SYSTEM_ROOT/etc/edge-node/update.pub"
+manifest="$work/channel/edge-node-alpine-$arch.release"
+auto_update() { "$prefix/current/auto-update.sh" node; }
+mkdir -p "$EDGE_SYSTEM_ROOT/opt/edge-node/current"
+cat >"$EDGE_SYSTEM_ROOT/opt/edge-node/current/upgrade.sh" <<'SH'
+#!/usr/bin/env bash
+[[ $1 == node && $3 == auto-9 && $EDGE_UPDATE_SERIAL == 9 && $(sha256sum < "$2") == "$EDGE_RELEASE_SHA256  -" ]]
+SH
+chmod +x "$EDGE_SYSTEM_ROOT/opt/edge-node/current/upgrade.sh"
+sign_release node 9 "$expires"
+reject_update
+sign_release node-alpine 9 "$expires"
+auto_update
+rm "$EDGE_SYSTEM_ROOT/etc/alpine-release"
+cp "$manifest" "$work/channel/edge-node-linux-$arch.release"
+cp "$manifest.sig" "$work/channel/edge-node-linux-$arch.release.sig"
+reject_update
+echo 'OK  Separate signed update scopes for Alpine and systemd nodes'
