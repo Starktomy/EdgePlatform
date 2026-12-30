@@ -295,6 +295,7 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 	}
 	seenBinding := make(map[string]struct{})
 	seenCredential := make(map[string]struct{})
+	seenLogin := make(map[string]struct{})
 	for _, b := range bundle.Upsert {
 		if b == nil || len(b.PrincipalId) != 16 || len(b.CredentialId) != 16 || len(b.EntitlementId) != 16 ||
 			len(b.RealmId) != 16 || !bytes.Equal(b.RealmId, realm[:]) || b.Generation == 0 ||
@@ -342,25 +343,43 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 			if endpointProtocol[string(raw)] != identity.Protocol {
 				return nil, ErrInvalid
 			}
-			if _, duplicate := endpoints[string(raw)]; duplicate {
+			epHex := hex.EncodeToString(raw)
+			if _, duplicate := endpoints[epHex]; duplicate {
 				return nil, ErrInvalid
 			}
-			endpoints[hex.EncodeToString(raw)] = struct{}{}
+			endpoints[epHex] = struct{}{}
 		}
 		var principal, credential, entitlement, policyID [16]byte
 		copy(principal[:], b.PrincipalId)
 		copy(credential[:], b.CredentialId)
 		copy(entitlement[:], b.EntitlementId)
 		copy(policyID[:], b.AccessPolicyId)
-		var inboundEntry Inbound
+		var material []byte
+		validated := false
 		for _, entry := range cfg.Inbounds {
-			if entry.Protocol == identity.Protocol {
-				inboundEntry = entry
-				break
+			if entry.Protocol != identity.Protocol {
+				continue
+			}
+			if _, ok := endpoints[strings.TrimPrefix(entry.Tag, "singbox-")]; !ok {
+				continue
+			}
+			m, err := handler.ValidateMaterial(entry, identity.SealedMaterial)
+			if err != nil {
+				return nil, ErrInvalid
+			}
+			material = m
+			validated = true
+			if lh, ok := handler.(protocolLoginHandler); ok {
+				if login := lh.Login(entry, material); login != "" {
+					loginKey := entry.Tag + "|" + login
+					if _, exists := seenLogin[loginKey]; exists {
+						return nil, ErrInvalid
+					}
+					seenLogin[loginKey] = struct{}{}
+				}
 			}
 		}
-		material, err := handler.ValidateMaterial(inboundEntry, identity.SealedMaterial)
-		if err != nil {
+		if !validated {
 			return nil, ErrInvalid
 		}
 		cfg.Users = append(cfg.Users, User{

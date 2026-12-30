@@ -11,13 +11,14 @@ import (
 type Quota struct {
 	mu        sync.Mutex
 	remaining uint64
+	ceiling   uint64
 	until     int64
 	sealed    bool
 	inFlight  uint64
 }
 
 func NewQuota(units uint64) *Quota {
-	return &Quota{remaining: units}
+	return &Quota{remaining: units, ceiling: units}
 }
 
 func (q *Quota) Remaining() uint64 {
@@ -80,8 +81,11 @@ func (t *Transfer) Finish(transferred int) {
 	t.quota = nil
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if transferred > 0 {
+		q.ceiling -= min(q.ceiling, uint64(transferred))
+	}
 	if transferred >= 0 && transferred < t.reserved {
-		q.remaining += uint64(t.reserved - transferred)
+		q.remaining = min(q.remaining+uint64(t.reserved-transferred), q.ceiling)
 	}
 	q.inFlight--
 }
@@ -91,6 +95,7 @@ func (t *Transfer) Finish(transferred int) {
 func (q *Quota) Install(units uint64, until int64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.ceiling = min(q.ceiling, units)
 	q.remaining = min(q.remaining, units)
 	if until > q.until {
 		q.sealed = false

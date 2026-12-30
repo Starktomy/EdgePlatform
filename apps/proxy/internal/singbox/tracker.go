@@ -12,6 +12,7 @@ import (
 
 	"edge.local/platform/apps/proxy/internal/limits"
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/transport/v2raywebsocket"
 	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/buf"
 	M "github.com/sagernet/sing/common/metadata"
@@ -20,19 +21,25 @@ import (
 
 var ErrQuotaExceeded = errors.New("proxy quota exceeded")
 
+type aliasKey struct {
+	inbound string
+	user    string
+}
+
 type Tracker struct {
-	sourceDenied func(netip.Addr) bool
-	mu           sync.Mutex
-	revision     uint64
-	configured   bool
-	users        map[string]*trackedUser
-	aliases      map[string]string
-	accounts     map[string]string
-	policies     map[string]limits.Policy
-	limits       map[string]*limits.Quota
-	slots        *limits.Table
-	tcp          map[*trackedTCP]struct{}
-	udp          map[*trackedUDP]struct{}
+	sourceDenied     func(netip.Addr) bool
+	mu               sync.Mutex
+	revision         uint64
+	configured       bool
+	quotasConfigured bool
+	users            map[string]*trackedUser
+	aliases          map[aliasKey]string
+	accounts         map[string]string
+	policies         map[string]limits.Policy
+	limits           map[string]*limits.Quota
+	slots            *limits.Table
+	tcp              map[*trackedTCP]struct{}
+	udp              map[*trackedUDP]struct{}
 }
 
 type trackedUser struct {
@@ -44,6 +51,7 @@ type trackedUser struct {
 type trackedTCP struct {
 	net.Conn
 	owner   string
+	source  netip.Addr
 	tra     *Tracker
 	stats   *trackedUser
 	release func()
@@ -56,6 +64,7 @@ type trackedTCP struct {
 type trackedUDP struct {
 	N.PacketConn
 	owner   string
+	source  netip.Addr
 	tra     *Tracker
 	stats   *trackedUser
 	release func()
@@ -68,7 +77,7 @@ type trackedUDP struct {
 func NewTracker() *Tracker {
 	return &Tracker{
 		users:    make(map[string]*trackedUser),
-		aliases:  make(map[string]string),
+		aliases:  make(map[aliasKey]string),
 		accounts: make(map[string]string),
 		policies: make(map[string]limits.Policy),
 		limits:   make(map[string]*limits.Quota),
@@ -78,19 +87,20 @@ func NewTracker() *Tracker {
 	}
 }
 
-func (t *Tracker) SetAliases(aliases map[string]string) {
+func (t *Tracker) SetAliases(aliases map[aliasKey]string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.revision++
-	t.aliases = make(map[string]string, len(aliases))
-	for login, key := range aliases {
-		t.aliases[login] = key
+	t.aliases = make(map[aliasKey]string, len(aliases))
+	for k, key := range aliases {
+		t.aliases[k] = key
 	}
 }
 
 func (t *Tracker) SetQuotaLimits(quotas map[string]*limits.Quota) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.quotasConfigured = len(quotas) > 0
 	t.limits = make(map[string]*limits.Quota, len(quotas))
 	for key, limit := range quotas {
 		t.limits[key] = limit
@@ -124,14 +134,38 @@ func (t *Tracker) SetConnectionTable(table *limits.Table) {
 func (t *Tracker) limitFor(owner string) *limits.Quota {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if key := t.aliases[owner]; key != "" {
-		owner = key
-	}
 	limit := t.limits[owner]
-	if limit == nil && len(t.limits) > 0 {
+	if limit == nil && t.quotasConfigured {
 		return &limits.Quota{}
 	}
 	return limit
+}
+
+func realPeerAddr(conn any, fallback netip.Addr) netip.Addr {
+	for cur := conn; cur != nil; {
+		if wsConn, ok := cur.(*v2raywebsocket.WebsocketConn); ok && wsConn != nil && wsConn.Conn != nil {
+			if addr := M.SocksaddrFromNet(wsConn.Conn.RemoteAddr()).Addr.Unmap(); addr.IsValid() {
+				return addr
+			}
+			cur = wsConn.Conn
+			continue
+		}
+		if upstream, ok := cur.(interface{ Upstream() any }); ok {
+			next := upstream.Upstream()
+			if next == cur {
+				break
+			}
+			cur = next
+			continue
+		}
+		if c, ok := cur.(net.Conn); ok && c.RemoteAddr() != nil {
+			if addr := M.SocksaddrFromNet(c.RemoteAddr()).Addr.Unmap(); addr.IsValid() {
+				return addr
+			}
+		}
+		break
+	}
+	return fallback.Unmap()
 }
 
 func (t *Tracker) user(name string) *trackedUser {
@@ -147,10 +181,11 @@ func (t *Tracker) user(name string) *trackedUser {
 
 // A policy reload can race a remote acquisition. Validate the same
 // revision under the tracker lock before exposing the new connection.
-func (t *Tracker) reserve(metadata adapter.InboundContext, expire func()) (string, limits.Policy, uint64, func(), error) {
+func (t *Tracker) reserve(conn any, metadata adapter.InboundContext, expire func()) (string, netip.Addr, limits.Policy, uint64, func(), error) {
+	sourceAddr := realPeerAddr(conn, metadata.Source.Addr)
 	t.mu.Lock()
 	owner := metadata.User
-	if alias := t.aliases[owner]; alias != "" {
+	if alias := t.aliases[aliasKey{inbound: metadata.Inbound, user: owner}]; alias != "" {
 		owner = alias
 	}
 	account := t.accounts[owner]
@@ -159,29 +194,34 @@ func (t *Tracker) reserve(metadata adapter.InboundContext, expire func()) (strin
 	}
 	p, ok := t.policies[owner]
 	rev, slots, configured := t.revision, t.slots, t.configured
+	limit := t.limits[owner]
+	quotasConfigured := t.quotasConfigured
 	t.mu.Unlock()
-	if (!ok && configured) || (t.sourceDenied != nil && t.sourceDenied(metadata.Source.Addr)) {
-		return owner, p, rev, nil, limits.ErrSourceDenied
+	if (!ok && configured) || (t.sourceDenied != nil && t.sourceDenied(sourceAddr)) {
+		return owner, sourceAddr, p, rev, nil, limits.ErrSourceDenied
+	}
+	if limit != nil && limit.Remaining() == 0 || (quotasConfigured && limit == nil) {
+		return owner, sourceAddr, p, rev, nil, ErrQuotaExceeded
 	}
 	if ep, ok := strings.CutPrefix(metadata.Inbound, "singbox-"); ok {
 		if raw, err := hex.DecodeString(ep); err == nil && len(raw) == 16 {
 			p.Binding.Endpoint = [16]byte(raw)
 		}
 	}
-	release, err := slots.Acquire(account, p, metadata.Source.Addr, expire)
-	return owner, p, rev, release, err
+	release, err := slots.Acquire(account, p, sourceAddr, expire)
+	return owner, sourceAddr, p, rev, release, err
 }
 
 func (t *Tracker) RoutedConnection(_ context.Context, conn net.Conn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {
 	ctx, cancel := context.WithCancel(context.Background())
-	owner, policy, rev, release, err := t.reserve(metadata, cancel)
+	owner, sourceAddr, policy, rev, release, err := t.reserve(conn, metadata, cancel)
 	if err != nil {
 		cancel()
 		_ = conn.Close()
 		return rejectedConn{Conn: conn, err: err}
 	}
 	u := t.user(owner)
-	c := &trackedTCP{Conn: conn, owner: owner, tra: t, stats: u, release: release, rate: limits.NewRateLimiter(policy.RateBPS), ctx: ctx, cancel: cancel}
+	c := &trackedTCP{Conn: conn, owner: owner, source: sourceAddr, tra: t, stats: u, release: release, rate: limits.NewRateLimiter(policy.RateBPS), ctx: ctx, cancel: cancel}
 	t.mu.Lock()
 	if rev != t.revision || ctx.Err() != nil {
 		t.mu.Unlock()
@@ -201,14 +241,14 @@ func (t *Tracker) RoutedConnection(_ context.Context, conn net.Conn, metadata ad
 
 func (t *Tracker) RoutedPacketConnection(_ context.Context, conn N.PacketConn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) N.PacketConn {
 	ctx, cancel := context.WithCancel(context.Background())
-	owner, policy, rev, release, err := t.reserve(metadata, cancel)
+	owner, sourceAddr, policy, rev, release, err := t.reserve(conn, metadata, cancel)
 	if err != nil {
 		cancel()
 		_ = conn.Close()
 		return rejectedPacketConn{PacketConn: conn, err: err}
 	}
 	u := t.user(owner)
-	c := &trackedUDP{PacketConn: conn, owner: owner, tra: t, stats: u, release: release, rate: limits.NewRateLimiter(policy.RateBPS), ctx: ctx, cancel: cancel}
+	c := &trackedUDP{PacketConn: conn, owner: owner, source: sourceAddr, tra: t, stats: u, release: release, rate: limits.NewRateLimiter(policy.RateBPS), ctx: ctx, cancel: cancel}
 	t.mu.Lock()
 	if rev != t.revision || ctx.Err() != nil {
 		t.mu.Unlock()
@@ -243,7 +283,12 @@ func (c rejectedPacketConn) ReadPacket(*buf.Buffer) (M.Socksaddr, error) {
 	return M.Socksaddr{}, c.err
 }
 
-func (c rejectedPacketConn) WritePacket(*buf.Buffer, M.Socksaddr) error { return c.err }
+func (c rejectedPacketConn) WritePacket(buffer *buf.Buffer, _ M.Socksaddr) error {
+	if buffer != nil {
+		buffer.Release()
+	}
+	return c.err
+}
 
 // RoutedFlow is unused because this worker exposes stream and packet listeners only.
 func (t *Tracker) RoutedFlow(_ context.Context, _ adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) tun.FlowTracker {
@@ -326,35 +371,40 @@ func (c *trackedUDP) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 	if err != nil {
 		return destination, err
 	}
-	if n := buffer.Len(); n > 0 {
-		transfer, ok := c.tra.limitFor(c.owner).Reserve(n)
-		if !ok {
+	n := buffer.Len()
+	charge := max(n, 28)
+	transfer, ok := c.tra.limitFor(c.owner).Reserve(charge)
+	if !ok {
+		_ = c.Close()
+		return M.Socksaddr{}, ErrQuotaExceeded
+	}
+	if c.rate != nil {
+		if err = c.rate.Wait(c.ctx, charge); err != nil {
+			transfer.Finish(0)
 			_ = c.Close()
-			return M.Socksaddr{}, ErrQuotaExceeded
+			return M.Socksaddr{}, err
 		}
-		if c.rate != nil {
-			if err = c.rate.Wait(c.ctx, n); err != nil {
-				transfer.Finish(0)
-				_ = c.Close()
-				return M.Socksaddr{}, err
-			}
-		}
+	}
+	if n > 0 {
 		c.stats.up.Add(uint64(n))
 		c.stats.deltaUp.Add(uint64(n))
-		transfer.Finish(n)
 	}
+	transfer.Finish(charge)
 	return destination, err
 }
 
 func (c *trackedUDP) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
 	n := buffer.Len()
-	transfer, ok := c.tra.limitFor(c.owner).Reserve(n)
+	charge := max(n, 28)
+	transfer, ok := c.tra.limitFor(c.owner).Reserve(charge)
 	if !ok {
+		buffer.Release()
 		_ = c.Close()
 		return ErrQuotaExceeded
 	}
 	if c.rate != nil {
-		if err := c.rate.Wait(c.ctx, n); err != nil {
+		if err := c.rate.Wait(c.ctx, charge); err != nil {
+			buffer.Release()
 			transfer.Finish(0)
 			_ = c.Close()
 			return err
@@ -362,13 +412,15 @@ func (c *trackedUDP) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) er
 	}
 	err := c.PacketConn.WritePacket(buffer, destination)
 	if err != nil {
-		c.rate.Refund(n)
+		c.rate.Refund(charge)
 		transfer.Finish(0)
 		return err
 	}
-	c.stats.down.Add(uint64(n))
-	c.stats.deltaDown.Add(uint64(n))
-	transfer.Finish(n)
+	if n > 0 {
+		c.stats.down.Add(uint64(n))
+		c.stats.deltaDown.Add(uint64(n))
+	}
+	transfer.Finish(charge)
 	return nil
 }
 
@@ -387,6 +439,33 @@ func (c *trackedUDP) Close() error {
 		return c.PacketConn.Close()
 	}
 	return nil
+}
+
+func (t *Tracker) CloseDenied(denied func(netip.Addr) bool) int {
+	if denied == nil {
+		return 0
+	}
+	t.mu.Lock()
+	var closeTCP []*trackedTCP
+	for c := range t.tcp {
+		if denied(c.source) {
+			closeTCP = append(closeTCP, c)
+		}
+	}
+	var closeUDP []*trackedUDP
+	for c := range t.udp {
+		if denied(c.source) {
+			closeUDP = append(closeUDP, c)
+		}
+	}
+	t.mu.Unlock()
+	for _, c := range closeTCP {
+		_ = c.Close()
+	}
+	for _, c := range closeUDP {
+		_ = c.Close()
+	}
+	return len(closeTCP) + len(closeUDP)
 }
 
 func (t *Tracker) CloseUser(user string) int {

@@ -18,7 +18,7 @@ func (naiveHandler) ListenerTransport() artifact.Listener_Transport {
 	return artifact.Listener_TCP
 }
 
-func (naiveHandler) UpdatesSupported() bool { return true }
+func (naiveHandler) UpdatesSupported() bool { return false }
 
 func (naiveHandler) RegisterInbound(registry *inbound.Registry) {
 	naive.RegisterInbound(registry)

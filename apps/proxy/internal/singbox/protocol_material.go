@@ -77,21 +77,23 @@ func protocolLogin(handler ProtocolHandler, in Inbound, user User) string {
 	return user.Key
 }
 
-func userAliases(cfg *Config) map[string]string {
-	aliases := make(map[string]string, len(cfg.Users))
-	inbounds := make(map[string]Inbound, len(cfg.Inbounds))
+func userAliases(cfg *Config) map[aliasKey]string {
+	aliases := make(map[aliasKey]string, len(cfg.Users))
 	for _, in := range cfg.Inbounds {
-		if _, ok := inbounds[in.Protocol]; !ok {
-			inbounds[in.Protocol] = in
-		}
-	}
-	for _, user := range cfg.Users {
-		in, ok := inbounds[user.Protocol]
-		handler, known := ProtocolHandlerFor(user.Protocol)
-		if !ok || !known {
+		handler, known := ProtocolHandlerFor(in.Protocol)
+		if !known {
 			continue
 		}
-		aliases[protocolLogin(handler, in, user)] = user.Key
+		ep := strings.TrimPrefix(in.Tag, "singbox-")
+		for _, user := range cfg.Users {
+			if user.Protocol != in.Protocol {
+				continue
+			}
+			if _, ok := user.Endpoints[ep]; !ok && len(user.Endpoints) > 0 {
+				continue
+			}
+			aliases[aliasKey{inbound: in.Tag, user: protocolLogin(handler, in, user)}] = user.Key
+		}
 	}
 	return aliases
 }

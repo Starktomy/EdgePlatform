@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"edge.local/platform/contracts/netpolicy"
@@ -32,7 +33,20 @@ func (s Sources) ForTarget(ip netip.Addr) (netip.Addr, bool) {
 	return source, source.IsValid() && source.Is4() == ip.Is4()
 }
 
+var (
+	localAddrMu    sync.Mutex
+	localAddrCache map[netip.Addr]bool
+	localAddrAt    time.Time
+)
+
 func localAddresses() (map[netip.Addr]bool, error) {
+	localAddrMu.Lock()
+	if localAddrCache != nil && time.Since(localAddrAt) < 2*time.Second {
+		cached := localAddrCache
+		localAddrMu.Unlock()
+		return cached, nil
+	}
+	localAddrMu.Unlock()
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return nil, err
@@ -45,6 +59,10 @@ func localAddresses() (map[netip.Addr]bool, error) {
 		}
 		result[prefix.Addr().Unmap()] = true
 	}
+	localAddrMu.Lock()
+	localAddrCache = result
+	localAddrAt = time.Now()
+	localAddrMu.Unlock()
 	return result, nil
 }
 

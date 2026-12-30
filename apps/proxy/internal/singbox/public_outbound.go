@@ -11,6 +11,7 @@ import (
 	"github.com/sagernet/sing-box/log"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+	"github.com/sagernet/sing/service"
 )
 
 const publicType = "edge-public"
@@ -29,6 +30,30 @@ func registerPublic(registry *outbound.Registry, sources egress.Sources) {
 			sources: sources,
 		}, nil
 	})
+}
+
+func (o *publicOutbound) NewConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
+	if rej, ok := conn.(rejectedConn); ok {
+		N.CloseOnHandshakeFailure(conn, onClose, rej.err)
+		return
+	}
+	if manager := service.FromContext[adapter.ConnectionManager](ctx); manager != nil {
+		manager.NewConnection(ctx, o, conn, metadata, onClose)
+		return
+	}
+	N.CloseOnHandshakeFailure(conn, onClose, egress.ErrDenied)
+}
+
+func (o *publicOutbound) NewPacketConnection(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
+	if rej, ok := conn.(rejectedPacketConn); ok {
+		N.CloseOnHandshakeFailure(conn, onClose, rej.err)
+		return
+	}
+	if manager := service.FromContext[adapter.ConnectionManager](ctx); manager != nil {
+		manager.NewPacketConnection(ctx, o, conn, metadata, onClose)
+		return
+	}
+	N.CloseOnHandshakeFailure(conn, onClose, egress.ErrDenied)
 }
 
 func (o *publicOutbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {

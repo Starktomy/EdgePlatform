@@ -16,7 +16,7 @@ import (
 
 func TestTrackerEnforcesPerAccountConnectionAndDeviceLimits(t *testing.T) {
 	tracker := NewTracker()
-	tracker.SetAliases(map[string]string{"login": "user"})
+	tracker.SetAliases(map[aliasKey]string{{user: "login"}: "user"})
 	tracker.SetPolicies(
 		map[string]limits.Policy{"user": {MaxConnections: 1, MaxDevices: 1}},
 		map[string]string{"user": "account"},

@@ -18,7 +18,7 @@ func (trojanHandler) ListenerTransport() artifact.Listener_Transport {
 	return artifact.Listener_TCP
 }
 
-func (trojanHandler) UpdatesSupported() bool { return true }
+func (trojanHandler) UpdatesSupported() bool { return false }
 
 func (trojanHandler) RegisterInbound(registry *inbound.Registry) {
 	trojan.RegisterInbound(registry)

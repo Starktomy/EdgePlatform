@@ -59,6 +59,7 @@ func (shadowsocksHandler) ValidateInbound(in *artifact.Inbound) error {
 	options := inboundOptionsFromProto(in.GetSingbox())
 	if options.WSPath != "" || options.GRPCService != "" || options.HTTPPath != "" || len(options.HTTPHost) != 0 ||
 		options.AlterID != 0 || options.RealityPrivateKey != "" || len(options.RealityShortID) != 0 ||
+		options.RealityHandshake != "" || options.RealityHandshakePort != 0 || options.RealityServerName != "" ||
 		options.Obfs != "" || options.ObfsPassword != "" || options.UpMbps != 0 || options.DownMbps != 0 ||
 		options.CongestionControl != "" || len(options.ALPN) != 0 || options.PaddingScheme != "" ||
 		options.MieruTransport != "" || options.TrafficPattern != "" {
@@ -100,7 +101,12 @@ func (shadowsocksHandler) BuildInbound(in Inbound, users []User) (map[string]any
 	}
 	base := map[string]any{
 		"type": "shadowsocks", "tag": in.Tag, "listen": "127.0.0.1", "listen_port": in.Port,
-		"network": []string{in.Transport}, "method": in.Options.Method, "users": rawUsers,
+		"network": []string{in.Transport}, "method": in.Options.Method,
+	}
+	if len(rawUsers) == 0 {
+		base["managed"] = true
+	} else {
+		base["users"] = rawUsers
 	}
 	if strings.HasPrefix(in.Options.Method, "2022-") {
 		base["password"] = in.Options.ServerPassword
