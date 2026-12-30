@@ -174,7 +174,7 @@ CHROME_PATH=/path/to/chromium make browser
 | `make restore-smoke` | 跨库导入、吊销与注销保留、原设备完成排队任务 | `replica-smoke` 环境和 mariadb-dump |
 | `make api-bundle-smoke` | 构建、解压、校验清单和模板，启动包内两套服务 | `replica-smoke` 环境、Python 3.11.4+ 和 sha256sum |
 | `make node-bundle-smoke` | 构建独立 EdgeNode 包，校验清单、权限、安装升级脚本和 systemd 单元 | Go、Python 3.11.4+、systemd-analyze、CDN 构建依赖 |
-| `make alpine-node-smoke` | 构建 musl 节点包，在无外网的 OpenRC 容器中验证注册、权限、独立重启与失败回滚 | Linux、Docker、Go、Python、readelf，使用原生 amd64 或 arm64 |
+| `make alpine-node-smoke` | 构建 musl 节点包，在无外网的 OpenRC 容器中验证注册、权限、主机防护、独立重启与失败回滚 | Linux、Docker、Go、Python、readelf、Clang BPF 后端和 libbpf 头文件，使用原生 amd64 或 arm64 |
 | `make systemd-setup-smoke` | 用两个实际发布包、临时 MariaDB 和模拟的 systemctl 验证单机、双副本、权限、员工 MFA、节点注册和跨副本审批开关 | Linux root、可创建挂载、PID 和网络命名空间，Python 3.11.4+、本机完整 MariaDB 环境及两包构建依赖 |
 | `make release-scripts-smoke` | 执行包内安装和升级脚本，模拟 systemd 和就绪响应，检查目录权限与失败回退 | 两站构建环境、Bash、GNU coreutils、flock、iproute2 |
 | `make backup-smoke` | 验证增量迁移、私有逻辑备份、SHA-256 清单和空库恢复 | 隔离 MariaDB、`TEST_DB_SOCKET`、mariadb 客户端 |
@@ -202,7 +202,9 @@ EDGE_VERSION=local EDGE_WEB_BIND=127.0.0.1 docker compose -f deploy/docker/edge-
 
 `make node-bundle` 的 CDN 使用构建机的 glibc。GitHub Actions 在两种原生架构上使用 Debian 12 构建 systemd 节点包。EdgeAPI、EdgeNode、路由及代理使用静态 Go 二进制。EdgeAPI 容器基于 Alpine 3.25，包含 MariaDB 客户端和转储工具。
 
-`make alpine-node-bundle` 使用固定摘要的 Rust Alpine 镜像构建 musl 版 CDN，链接系统 OpenSSL 3。打包前校验目标 CPU 和 ELF 加载器。输出为 `dist/edge-node-alpine-<arch>.tar.gz`。运行 `make alpine-node-smoke` 会额外在仅有回环的 Alpine 3.25 容器中启动 OpenRC、独立 BIRD 2 和全部工作进程。测试使用独立的 mTLS 控制端和临时注册令牌。容器需要挂载命名空间、网络管理和检查子进程状态的权限，在隔离的构建机上执行。
+`make alpine-node-bundle` 使用固定摘要的 Rust Alpine 镜像构建 musl 版 CDN，链接系统 OpenSSL 3。打包前校验目标 CPU 和 ELF 加载器，并用构建机上的 Clang 编译小端 BPF 对象。输出为 `dist/edge-node-alpine-<arch>.tar.gz`。
+
+`make alpine-node-smoke` 在初始仅有回环的 Alpine 3.25 容器中启动 OpenRC、BIRD 2、工作进程、rsyslog 和主机防护服务。临时 mTLS 控制端下发签名名单，验证 SSH 合成事件、同账号进程拒绝、nftables、私有 veth 上的 XDP、进程崩溃恢复和离线重建。容器需要挂载命名空间、网络管理、检查子进程状态及 BPF、PERFMON 权限。在支持 `SO_PEERPIDFD`、bpffs 和 XDP Link 的隔离构建机上执行。
 
 ## GitHub Actions 与发版
 

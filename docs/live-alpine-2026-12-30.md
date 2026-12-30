@@ -1,6 +1,6 @@
 # Alpine 节点与 EdgeAPI 容器验收 · 2026-12-30
 
-提交 `81b6ac7` 的 9 项 CI 检查全部通过。复核了 amd64 和 arm64 的 6 份归档，包括下载摘要、包内文件清单、ELF 架构和安装入口。两个架构均在原生 runner 上启动了 OpenRC 节点和 EdgeAPI 容器。BuyVM 真机使用其中的 `edge-node-alpine-amd64.tar.gz`。[CI 运行记录](https://github.com/Starktomy/EdgePlatform/actions/runs/52670636138)
+提交 `81b6ac7` 的 9 项 CI 检查全部通过。复核了 amd64 和 arm64 的 6 份归档，包括下载摘要、包内文件清单、ELF 架构和安装入口。两个架构均在原生 runner 上启动了 OpenRC 节点和 EdgeAPI 容器。BuyVM 真机使用其中的 `edge-node-alpine-amd64.tar.gz`。[基础 CI 运行记录](https://github.com/Starktomy/EdgePlatform/actions/runs/52670636138)
 
 ## BuyVM 节点
 
@@ -19,7 +19,13 @@
 
 一次早期复测的 `birdc` 文本比较失败，诊断代码重新查询后打印了两份相同结果，首次差异未能保留。补充原始采样和套接字标识后连续两轮通过。另一次隔离路由测试覆盖 BFD 撤路、双栈网关切换、路由反射、ECMP 和测试 RPKI 数据。注入 10,000 条合成路由后，内核安装 10,000 条，耗时 4.957 秒，接收端 BIRD RSS 约 4 MiB。
 
-测试结束后已移除临时文件系统并复核 SSH、双栈默认路由和 OpenRC 服务。公网 eBGP、真实前缀宣告、控制面下发生产路由计划及全表容量尚待这台重装主机单独验收。当前 Alpine 支持业务 WAF 和服务拒绝名单，主机 SSH 日志采集及 nftables、XDP 执行器依赖 systemd。[节点安装说明](../deploy/edge-node.README.md#alpine-linux-and-openrc)
+测试结束后已移除临时文件系统并复核 SSH、双栈默认路由和 OpenRC 服务。公网 eBGP、真实前缀宣告、控制面下发生产路由计划及全表容量尚待这台重装主机单独验收。[节点安装说明](../deploy/edge-node.README.md#alpine-linux-and-openrc)
+
+## OpenRC 主机防护
+
+后续增加了独立的 `edge-node-security` 服务。测试使用私有网络、临时 bpffs 和专用 veth，控制端通过 mTLS 下发签名名单。真实 rsyslog 接收合成 SSH 失败记录，八个具有可信进程元数据的会话触发十分钟 SSH 限制。普通用户用同名进程和相同标签提交的记录未触发限制。单独以 `edge-node` 账号连接控制套接字的请求也被拒绝。[本机授权和恢复](../deploy/security.md#alpine-openrc)
+
+本地升级演练从 `81b6ac7` 的旧 Alpine 包开始。首次升级后 BIRD、路由、代理和 CDN 继续运行，主机防护保持待授权状态。启用后，控制进程重启、同包切换和故意触发的就绪失败回退均保留防护进程。手动停止防护再做完整升级，服务保持停止。强制终止防护进程后，OpenRC 重新启动服务并替换残留套接字。执行端持锁时拒绝重置，停止后可定向清理，再次启动可离线恢复。
 
 ## EdgeAPI Docker
 

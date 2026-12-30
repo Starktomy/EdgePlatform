@@ -151,6 +151,8 @@ package/setup-systemd.py node "$ARCHIVE" "$VERSION" /root/edge-enroll --endpoint
 
 **EdgeNode 统一管理配置和回执，systemd 或 OpenRC 独立管理进程。** 上表只统计业务进程。OpenRC 还为各服务运行监督和日志进程。修改控制连接时只重启 EdgeNode。路由节点可在操作前后核对会话建立时间、隧道握手与内核下一跳。
 
+按需开启主机防护后，Alpine 会额外运行独立的 `edge-node-security`，通过 rsyslog 接收本机事件。systemd 主机通过套接字按需启动防护任务。[主机防护部署与恢复](deploy/security.md#仅在本机授权主机防护)
+
 ```bash
 if [ -f /etc/alpine-release ]; then
   rc-service edge-node restart
@@ -170,7 +172,7 @@ wg show all latest-handshakes
 
 - **代理**支持订阅和账号密码两类服务。订阅由 sing-box 承载 VLESS、VMess、Trojan、Shadowsocks、Hysteria、Hysteria2、TUIC、Naive、AnyTLS、Mieru。正向代理支持 HTTP、CONNECT 与 SOCKS5，公网出口需显式启用，可用双栈地址和 SOCKS5 UDP。设备数按活跃来源 IP 去重。运营侧可管理线路组和共享出口池，节点本地授权可使用的源地址。[代理运营](apps/console/README.md#代理运营)
 - **CDN**由 Rust/Pingora 处理 HTTPS、HTTP/2、缓存、WAF 和多源站切换。客户可管理站点、发布、回滚、预热与清理。[WAF](apps/cdn/README.md#waf-规则与生效顺序)支持 SQL 注入和 XSS 特征检测、正文与 JSON、组合条件、按 IP 限流、人机验证及地理规则。先绑定模板并以仅记录模式发布，核对安全事件和近 24 小时统计后再启用拦截。运营侧管理节点放置、证书和日志。自动签发和区域调度依赖 DNS 与 CA，DNSPod、Bunny 的真实线路及外部 ACME 仍需现场验收。[CDN 运行手册](apps/cdn/README.md)
-- **安全中心**由超级管理员查看主机事件、WAF 规则命中与误报、24 小时趋势及各节点回执，可发布和撤销限时拒绝与自动处置豁免。OWASP CRS 4.25.3 在 Rust CDN 内按站点启用。Alpine 节点支持业务层 WAF 和拒绝名单。主机日志采集、nftables 和 XDP 自动执行依赖 systemd 主机执行单元，需在本机配置。启用前核对[运行边界和验收方法](deploy/security.md)。
+- **安全中心**由超级管理员查看主机事件、WAF 规则命中与误报、24 小时趋势及各节点回执，可发布和撤销限时拒绝与自动处置豁免。OWASP CRS 4.25.3 在 Rust CDN 内按站点启用。systemd 和 Alpine OpenRC 节点均支持 SSH 失败与端口探测采集、nftables 和 XDP 自动执行。启用前在本机固定策略公钥，配置救援网段与专属入口。[运行边界和验收方法](deploy/security.md)
 - **运营网络**由 `network` 角色管理前缀、邻居和骨干链路。默认由一人提交、另外两人审批。超级管理员可直接发布，也可在[网络变更审批](apps/console/README.md#网络变更审批)中切换全平台审批要求。`edge-router` 校验计划，协调 BIRD 和内核 WireGuard。只有已发布且启用 BGP 的骨干链路启用 WireGuard。BGP 支持 RPKI、BFD、ECMP 及全表、筛选、默认路由和空 FIB 策略。[BuyVM 与 DartNode 联合验收](docs/live-routing-2026-12-29.md)
 - **商业运营**包括组织与项目权限、账号找回、MFA、套餐、下单、合同、续费、退款、工单、公告、知识库与站内信。订单履约后仍需检查节点发布和回执。启用真实扣款前，需完成商户环境的支付方式授权、追加验证和异常对账。[全流程验收记录](docs/review-2026-12-29.md)
 

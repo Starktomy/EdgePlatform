@@ -2,7 +2,7 @@
 
 **执行状态与目标设计 · 2026-12-30**
 
-实际部署请按[安全中心部署与验收](../../deploy/security.md)。本版已实现按站点启用的 Rust CRS、EdgeNode 主机证据队列、签名名单和撤销、nftables、通用 XDP、业务层预算与超级管理员安全中心。EdgeNode 通过现有机器 mTLS 服务的 `SyncSecurity` 交换证据、回执和完整快照，CDN 沿用原访问日志批次。执行器按需启动。安全策略不需要路由模块。
+实际部署请按[安全中心部署与验收](../../deploy/security.md)。本版已实现按站点启用的 Rust CRS、EdgeNode 主机证据队列、签名名单和撤销、nftables、XDP、业务层预算与超级管理员安全中心。EdgeNode 通过现有机器 mTLS 服务的 `SyncSecurity` 交换证据、回执和完整快照，CDN 沿用原访问日志批次。systemd 按需激活执行器，Alpine OpenRC 独立监督 `edge-node security serve`，两者共享同一套签名校验和内核策略。安全策略不需要路由模块。
 
 下文是更完整的目标设计与验收条件。文中拟议的独立事件流、单站点动态名单、独立安全角色、自适应预算、容器转发保护、自动超时回退和跨节点告警通知尚未交付。完整规则包的兼容性差异见[CRS 回归](../../tools/crs/README.md)，隔离环境验证见[XDP 回归](../../apps/node/bpf/README.md)。
 
