@@ -15,22 +15,29 @@ import (
 
 func validAudience(audience string) bool { return audience == customer || audience == staff }
 
-// Login never issues a staff session on password verification alone.
-func (s *Service) Login(ctx context.Context, audience, email, password string) (LoginResult, error) {
+type passwordCheck struct {
+	verified
+	email string
+	mfa   bool
+}
+
+// Shared by login and the narrowly scoped first-mail setup. Callers must
+// complete their own second factor before authorizing an action.
+func (s *Service) checkPassword(ctx context.Context, audience, email, password string) (passwordCheck, error) {
 	if len(s.key) < 32 {
-		return LoginResult{}, errConfig
+		return passwordCheck{}, errConfig
 	}
 	email, err := normalizeEmail(email)
 	if err != nil || !validAudience(audience) {
-		return LoginResult{}, ErrInvalid
+		return passwordCheck{}, ErrInvalid
 	}
 	if !validPassword(password) {
-		return LoginResult{}, ErrDenied
+		return passwordCheck{}, ErrDenied
 	}
 	// Reserve before user lookup and bcrypt. Unknown and inactive accounts
 	// consume exactly the same budget as active ones.
 	if err := s.reserve(ctx, "login/"+audience, email, 10); err != nil {
-		return LoginResult{}, err
+		return passwordCheck{}, err
 	}
 	var user verified
 	var hash []byte
@@ -40,14 +47,24 @@ func (s *Service) Login(ctx context.Context, audience, email, password string) (
 	if errors.Is(err, sql.ErrNoRows) {
 		// Also perform a password derivation when no active identity exists.
 		_, _ = bcrypt.GenerateFromPassword([]byte(password), passwordCost)
-		return LoginResult{}, ErrDenied
+		return passwordCheck{}, ErrDenied
 	}
+	if err != nil {
+		return passwordCheck{}, err
+	}
+	if bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil {
+		return passwordCheck{}, ErrDenied
+	}
+	return passwordCheck{verified: user, email: email, mfa: mfa}, nil
+}
+
+// Login never issues a staff session on password verification alone.
+func (s *Service) Login(ctx context.Context, audience, email, password string) (LoginResult, error) {
+	check, err := s.checkPassword(ctx, audience, email, password)
 	if err != nil {
 		return LoginResult{}, err
 	}
-	if bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil {
-		return LoginResult{}, ErrDenied
-	}
+	user, email, mfa := check.verified, check.email, check.mfa
 	if audience == staff {
 		return s.issue(ctx, staffMFA, email, user.id, user.epoch)
 	}

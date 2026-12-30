@@ -18,6 +18,7 @@ import (
 	"edge.local/platform/apps/api/internal/challengemail"
 	"edge.local/platform/apps/api/internal/dbwriter"
 	"edge.local/platform/apps/api/internal/fleet"
+	"edge.local/platform/apps/api/internal/httpapi"
 	"edge.local/platform/apps/api/internal/identity"
 	"edge.local/platform/apps/api/internal/migrations"
 	"edge.local/platform/apps/api/internal/platformsettings"
@@ -59,6 +60,8 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	case "restore":
 		flags.StringVar(&input, "input", "", "backup input")
 		flags.StringVar(&checksum, "sha256", "", "required backup SHA-256")
+	case "smtp-setup":
+		flags.StringVar(&email, "email", "", "superadmin email for the first SMTP configuration")
 	case "create-staff":
 		flags.StringVar(&role, "role", "", "finance, catalog, customers, support, machine, cdn, proxy, network or superadmin")
 		flags.StringVar(&email, "email", "", "staff login")
@@ -157,6 +160,39 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	}
 	if err = migrations.Check(startup, db); err != nil {
 		return err
+	}
+	if command == "smtp-setup" {
+		if email == "" {
+			return errors.New("smtp-setup requires --email for an existing superadmin")
+		}
+		r, err := cfg.prepareGeneration(startup, db, cfg.keyFiles(), randomKey()[:16])
+		if err != nil {
+			return err
+		}
+		defer r.keys.clearSecrets()
+		if err = r.check(startup); err != nil {
+			return err
+		}
+		settings, err := platformsettings.New(db, r.controlKey, nil)
+		if err != nil {
+			return err
+		}
+		if _, err = settings.SMTP(startup); err == nil {
+			return errors.New("SMTP already configured, use the console platform settings")
+		} else if !errors.Is(err, platformsettings.ErrNotConfigured) {
+			return err
+		}
+		staffKey, _, err := webKeys(r.webKey, httpapi.Staff)
+		if err != nil {
+			return err
+		}
+		defer clear(staffKey)
+		proof, err := identity.New(db, staffKey, nil).SMTPSetupCode(startup, email)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Open %s/#smtp-setup and enter this setup code within 10 minutes:\n%s\n", cfg.Console.Origin, proof)
+		return nil
 	}
 	if command == "check-config" {
 		// A join must never initialize a second cluster by accident. Only
@@ -269,8 +305,10 @@ func (c serviceConfig) configureMail(ctx context.Context, db *sql.DB, r *replica
 	if !errors.Is(err, platformsettings.ErrNotConfigured) {
 		return err
 	}
-	if c.SMTP.Address == "" {
-		return platformsettings.ErrNotConfigured
+	if c.SMTP == (challengemail.Config{}) {
+		// A fresh install can configure SMTP in the console. The empty
+		// dispatcher rejects all mail until a verified relay is stored.
+		return nil
 	}
 	if initialize {
 		return settings.InitializeFromFile(ctx, c.SMTP, nil)
