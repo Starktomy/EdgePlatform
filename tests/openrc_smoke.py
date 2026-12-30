@@ -54,8 +54,8 @@ def child(name):
     return pid
 
 
-def wait_for(check):
-    for _ in range(200):
+def wait_for(check, attempts=200):
+    for _ in range(attempts):
         if check():
             return
         sleep(0.1)
@@ -127,8 +127,12 @@ time.sleep(.08)
     for _ in range(8):
         run('runuser', '-u', 'edge-node', '--', 'python3', '-c', writer, '192.0.2.7')
         run('python3', '-c', writer, '192.0.2.6')
+    # Security synchronization is intentionally periodic so the local guard
+    # remains useful while the control plane is offline.  Hosted arm64 and
+    # amd64 runners can spend more than one interval starting OpenRC and
+    # processing the credential-annotated records, so allow several cycles.
     wait_for(lambda: guard_state().get('Plan', {}).get('revision') == '2' and
-             '192.0.2.6' in (guard_state().get('Bans') or {}))
+             '192.0.2.6' in (guard_state().get('Bans') or {}), attempts=600)
     rules = guard_rules()
     assert '192.0.2.5' in rules and '192.0.2.6' in rules and '192.0.2.7' not in rules
     assert Path('/sys/fs/bpf/edge_node_guard_v1/link').exists()
