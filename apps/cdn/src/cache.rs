@@ -153,31 +153,75 @@ impl Fill {
     }
 }
 
+// Use one ordered list for admission and hashing. Browsers automatically
+// send client hints and Fetch Metadata, which can affect origin responses.
+// Keep the original four fields first so existing variants stay readable.
+const VARIANT_HEADERS: &[&str] = &[
+    "accept",
+    "accept-encoding",
+    "accept-language",
+    "user-agent",
+    "priority",
+    "sec-ch-ua",
+    "sec-ch-ua-mobile",
+    "sec-ch-ua-platform",
+    "sec-fetch-dest",
+    "sec-fetch-mode",
+    "sec-fetch-site",
+    "sec-fetch-user",
+    "upgrade-insecure-requests",
+    "dnt",
+    "sec-gpc",
+    "referer",
+];
+
+// Subresources normally carry the page URL. Only admit a single HTTPS
+// referrer for the already validated authority, without query or fragment.
+// Its exact value participates in the digest, never in the file name.
+fn cacheable_referrer(req: &RequestHeader) -> Option<()> {
+    let mut values = req.headers.get_all("referer").iter();
+    let Some(value) = values.next() else {
+        return Some(());
+    };
+    let url = value.to_str().ok()?;
+    if values.next().is_some() || url.len() > 8192 || url.contains(['?', '#', '\\']) {
+        return None;
+    }
+    let uri = url.parse::<http::Uri>().ok()?;
+    let authority = req
+        .uri
+        .authority()
+        .map(|a| a.as_str())
+        .or_else(|| req.headers.get("host")?.to_str().ok())?;
+    (uri.scheme_str() == Some("https") && uri.authority()?.as_str().eq_ignore_ascii_case(authority))
+        .then_some(())
+}
+
 pub fn key(req: &RequestHeader, namespace: Key, host: &str) -> Option<Key> {
     if req.method != Method::GET || req.raw_path().len() > 8192 {
         return None;
     }
     // Sites opt in to caching. Bypass requests with credentials, conditionals,
     // bodies, range/upgrade, cache directives or undeclared variant headers.
+    for name in req.headers.keys() {
+        let name = name.as_str();
+        if !matches!(name, "host" | "connection") && !VARIANT_HEADERS.contains(&name) {
+            return None;
+        }
+    }
+    cacheable_referrer(req)?;
     let mut h = Sha256::new();
     h.update(namespace);
     for raw in [host.as_bytes(), req.raw_path()] {
         h.update((raw.len() as u64).to_be_bytes());
         h.update(raw);
     }
-    for name in ["accept", "accept-encoding", "accept-language", "user-agent"] {
+    for &name in VARIANT_HEADERS {
         for value in req.headers.get_all(name) {
             h.update(name);
             h.update([0]);
             h.update((value.as_bytes().len() as u64).to_be_bytes());
             h.update(value);
-        }
-    }
-    for (name, _) in &req.headers {
-        match name.as_str() {
-            "host" | "connection" | "accept" | "accept-encoding" | "accept-language"
-            | "user-agent" => {}
-            _ => return None,
         }
     }
     Some(h.finalize().into())
@@ -584,6 +628,46 @@ mod tests {
             assert!(key(&req, [1; 32], "a.test").is_none());
             req.remove_header(name);
         }
+    }
+    #[test]
+    fn browser_variants_are_keyed_and_private_referrers_bypass() {
+        let mut req = RequestHeader::build("GET", b"/asset.js", None).unwrap();
+        req.insert_header("host", "a.test:18443").unwrap();
+        let lookup = |req: &RequestHeader| key(req, [1; 32], "a.test");
+        let base = lookup(&req).unwrap();
+        for &name in VARIANT_HEADERS {
+            if name == "referer" {
+                continue;
+            }
+            req.insert_header(name, "first").unwrap();
+            let first = lookup(&req).unwrap();
+            assert_ne!(first, base, "{name}");
+            req.insert_header(name, "second").unwrap();
+            assert_ne!(lookup(&req).unwrap(), first, "{name}");
+            req.remove_header(name);
+        }
+        for url in [
+            "https://b.test:18443/",
+            "https://a.test/",
+            "http://a.test:18443/",
+            "https://user@a.test:18443/",
+            "https://a.test:18443/?token=private",
+            "https://a.test:18443/#private",
+            "/relative",
+        ] {
+            req.insert_header("referer", url).unwrap();
+            assert!(lookup(&req).is_none(), "{url}");
+        }
+        req.insert_header("referer", "https://a.test:18443/one")
+            .unwrap();
+        let first = lookup(&req).unwrap();
+        assert_ne!(first, base);
+        req.insert_header("referer", "https://a.test:18443/two")
+            .unwrap();
+        assert_ne!(lookup(&req).unwrap(), first);
+        req.append_header("referer", "https://a.test:18443/one")
+            .unwrap();
+        assert!(lookup(&req).is_none());
     }
     #[tokio::test]
     async fn only_complete_public_objects() {

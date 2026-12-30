@@ -81,6 +81,24 @@ async def exercise(cert, port):
         for state in (b'MISS', b'HIT'):
             status, body, headers = await client.request('/quic?lang=en')
             assert (status, body, headers.get(b'x-edge-cache')) == (200, b'alpha/quic?lang=en', state)
+        browser = [
+            (b'priority', b'u=0, i'), (b'sec-ch-ua', b'"Chromium";v="156"'),
+            (b'sec-ch-ua-mobile', b'?0'), (b'sec-ch-ua-platform', b'"Linux"'),
+            (b'sec-fetch-site', b'none'), (b'sec-fetch-mode', b'navigate'),
+            (b'sec-fetch-dest', b'document'), (b'sec-fetch-user', b'?1'),
+            (b'upgrade-insecure-requests', b'1'),
+        ]
+        page = f'https://a.test:{port}/page'.encode()
+        asset = browser[:4] + [(b'sec-fetch-site', b'same-origin'), (b'sec-fetch-mode', b'cors'),
+                               (b'sec-fetch-dest', b'empty'), (b'referer', page)]
+        for path, fields in [('/page', browser), ('/asset.js', asset)]:
+            for state in (b'MISS', b'HIT'):
+                status, body, headers = await client.request(path, headers=fields)
+                assert (status, body, headers[b'x-edge-cache']) == (200, b'alpha' + path.encode(), state)
+            assert (await client.request(path, headers=fields + [(b'cookie', b'session=1')]))[2][b'x-edge-cache'] == b'BYPASS'
+        for ref, state in [(page + b'2', b'MISS'), (page + b'?id=1', b'BYPASS'), (page, b'HIT')]:
+            fields = asset[:-1] + [(b'referer', ref)]
+            assert (await client.request('/asset.js', headers=fields))[2][b'x-edge-cache'] == state
         assert (await client.request('/echo', data=b'post body'))[:2] == (200, b'post body')
         status, body, headers = await client.request('/streaming')
         assert status == 200 and body == b'x' * (256 * 1024) and headers[b'x-edge-cache'] == b'BYPASS'
