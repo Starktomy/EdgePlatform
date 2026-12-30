@@ -445,7 +445,7 @@ func (c serviceConfig) prepareGeneration(ctx context.Context, db *sql.DB, files 
 			keys.clearSecrets()
 			return nil, e
 		}
-		r.managed, err = newManagedControl(store, keys.CA, c.Control.AlpineInstaller)
+		r.managed, err = newManagedControl(store, keys.CA, c.Control.NodeInstaller, c.Control.AlpineInstaller)
 		if err == nil {
 			err = r.managed.reload(ctx)
 		}

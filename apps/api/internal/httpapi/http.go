@@ -66,23 +66,30 @@ type Config struct {
 	SandboxCheckout  bool
 	// TLS is nil for the historical HTTPS-only listener. Set it to false when
 	// the private listener is plain HTTP behind a trusted HTTPS reverse proxy.
-	TLS      *bool
-	Settings *platformsettings.Service
+	TLS           *bool
+	Settings      *platformsettings.Service
+	NodeInstaller func() string
 }
 
 type server struct {
 	Config
-	cookie          string
-	authThrottle    limiter
-	publicThrottle  limiter
-	accountThrottle limiter
-	webhookThrottle limiter
-	subThrottle     limiter
+	cookie            string
+	authThrottle      limiter
+	publicThrottle    limiter
+	accountThrottle   limiter
+	webhookThrottle   limiter
+	subThrottle       limiter
+	installerThrottle limiter
 }
 
 type operation func(*request) (any, error)
 
 type acceptedResponse struct{ body any }
+
+type textResponse struct {
+	contentType string
+	body        string
+}
 
 func accepted(body any) any { return acceptedResponse{body: body} }
 
@@ -165,6 +172,7 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "POST /api/v1/admin/payment-channels", true, financeStaff(s.adminCreatePaymentChannel))
 		s.route(routes, "GET /api/v1/admin/reconciliations", true, financeStaff(s.adminReconciliations))
 		s.route(routes, "POST /api/v1/admin/reconciliations", true, financeStaff(s.adminCreateReconciliation))
+		s.route(routes, "GET /api/v1/public/node-installer", false, s.publicNodeInstaller)
 		if s.Fleet != nil {
 			s.route(routes, "GET /api/v1/admin/machines", true, machineOnly(s.machines))
 			s.route(routes, "POST /api/v1/admin/machines", true, machineOnly(s.createMachine))
@@ -280,6 +288,7 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "PATCH /api/v1/me", true, s.customerChange("profile"))
 		s.route(routes, "DELETE /api/v1/me/sessions/{id}", true, s.logout)
 		s.route(routes, "GET /api/v1/public/catalog", false, s.catalog)
+		s.route(routes, "GET /api/v1/public/node-installer", false, s.publicNodeInstaller)
 		s.route(routes, "GET /api/v1/organizations", true, s.organizations)
 		s.route(routes, "GET /api/v1/organizations/{org}/projects", true, s.projects)
 		s.route(routes, "POST /api/v1/organizations/{org}/projects", true, s.createOrganizationProject)
@@ -427,6 +436,10 @@ func (s *server) route(mux *http.ServeMux, pattern string, auth bool, op operati
 			}
 			w.WriteHeader(p.status)
 			data = map[string]any{"code": p.code, "detail": p.detail, "request_id": req.requestID, "retryable": p.status == 429 || p.status == 503}
+		} else if response, ok := data.(textResponse); ok {
+			w.Header().Set("Content-Type", response.contentType)
+			_, _ = w.Write([]byte(response.body))
+			return
 		} else {
 			w.Header().Set("Content-Type", "application/json")
 			if response, ok := data.(acceptedResponse); ok {

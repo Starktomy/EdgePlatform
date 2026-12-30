@@ -36,7 +36,7 @@ func TestManagedControlLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	replica := func() *managedControl {
-		m, err := newManagedControl(store, ca, installer)
+		m, err := newManagedControl(store, ca, "", installer)
 		if err != nil {
 			t.Fatal(err)
 		}

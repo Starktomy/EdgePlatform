@@ -75,6 +75,7 @@ jobs:
             test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "edge-api:$arch")" = "$GITHUB_SHA"
           done
           python3 tools/release_installers.py "$TAG" release "$GITHUB_REPOSITORY"
+          sh -n release/install-node.sh
           sh -n release/install-node-alpine.sh
           unzip -q release/edge-api-1panel.zip -d panel-test
           (cd panel-test/edgeplatform && sha256sum --strict -c SHA256SUMS)

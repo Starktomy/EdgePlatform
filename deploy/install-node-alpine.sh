@@ -103,7 +103,7 @@ def parse_args():
     parser.add_argument("--ca", type=Path)
     parser.add_argument("--modules", default="")
     parser.add_argument("--router-id")
-    parser.add_argument("--cdn-listen", type=address)
+    parser.add_argument("--cdn-listen", type=address, default="0.0.0.0:443")
     parser.add_argument("--allow-origin", action="append", type=address, default=[])
     parser.add_argument("--http3", action="store_true")
     parser.add_argument("--public-egress", action="store_true")
@@ -114,7 +114,7 @@ def parse_args():
     require(set(modules) <= MODULES and len(modules) == len(set(modules)), "Unknown or duplicate module.")
     require(("router" in modules) == bool(args.router_id), "Use --router-id only with the router module.")
     require(not args.public_egress or "proxy" in modules, "--public-egress needs the proxy module.")
-    require(not (args.cdn_listen or args.allow_origin or args.http3) or "cdn" in modules,
+    require(not (args.cdn_listen != "0.0.0.0:443" or args.allow_origin or args.http3) or "cdn" in modules,
             "CDN flags need the cdn module.")
     return args, modules
 
@@ -142,8 +142,7 @@ def prepare_modules(args, modules):
             ensure_file(path, f'EDGE_PROXY_ARGS="{flags}"\n'.encode())
     if "cdn" in modules:
         path = INPUT / "cdn.env"
-        if args.cdn_listen or args.allow_origin or args.http3 or not os.path.lexists(path):
-            require(args.cdn_listen and args.allow_origin, "Provide --cdn-listen and --allow-origin or cdn.env.")
+        if args.cdn_listen != "0.0.0.0:443" or args.allow_origin or args.http3 or not os.path.lexists(path):
             flags = ["--machine", "@MACHINE_ID@", "--listen", args.cdn_listen]
             for origin in args.allow_origin:
                 host, _ = origin.rsplit(":", 1)

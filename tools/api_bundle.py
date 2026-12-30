@@ -14,7 +14,7 @@ def install_mode(info):
     # A restrictive build umask must not break read access for the service UID.
     info.uid = info.gid = 0
     info.uname = info.gname = 'root'
-    scripts = {'edge-api', 'keys.sh', 'install.sh', 'upgrade.sh', 'auto-update.sh', 'rotate-keys.sh',
+    scripts = {'edge-api', 'keys.sh', 'install.sh', 'install-node.sh', 'install-node-alpine.sh', 'upgrade.sh', 'auto-update.sh', 'rotate-keys.sh',
                'setup-systemd.py', 'setup-openrc.py', 'openrc-launch.py'}
     info.mode = 0o755 if info.isdir() or Path(info.name).name in scripts else 0o644
     return info
@@ -46,6 +46,7 @@ def build():
         shutil.copyfile(ROOT / 'db/schema.sql', output / 'schema.sql')
         for filename in ('README.md', 'edge-node.README.md', 'edge-api.example.json', 'edge-api.single.json', 'migrate.example.json',
                          'edge-api.service', 'edge.openrc', 'openrc-launch.py', 'keys.sh', 'haproxy.cfg', 'install.sh',
+                         'install-node.sh', 'install-node-alpine.sh',
                          'upgrade.sh', 'auto-update.sh', 'edge-update@.service', 'edge-update@.timer', 'updates.md', 'rotate-keys.sh', 'setup-systemd.py'):
             shutil.copy(ROOT / 'deploy' / filename, output / filename)
         shutil.copyfile(output / 'setup-systemd.py', output / 'setup-openrc.py')

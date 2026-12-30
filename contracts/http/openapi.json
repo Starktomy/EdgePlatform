@@ -151,6 +151,42 @@
         ]
       }
     },
+    "/api/v1/public/node-installer": {
+      "get": {
+        "operationId": "get_api_v1_public_node_installer",
+        "tags": [
+          "认证和目录"
+        ],
+        "security": [],
+        "x-audience": "访客",
+        "x-permission": "anonymous.throttled",
+        "x-reserved": false,
+        "x-implementation": "local",
+        "description": "返回嵌入当前控制域名和设备 CA 公共证书的通用节点安装脚本，不含任何注册令牌或私钥。",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "text/x-shellscript": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/public/knowledge": {
       "get": {
         "operationId": "get_api_v1_public_knowledge",
@@ -30649,6 +30685,15 @@
               "type": "string",
               "maxLength": 260
             }
+          },
+          "control_version": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "控制端当前软件版本。"
+          },
+          "node_installer": {
+            "type": "string",
+            "description": "填入当前控制地址和设备 CA 公共证书的通用节点安装脚本（适配 Debian/Ubuntu systemd 与 Alpine OpenRC），不含注册令牌或私钥。"
           },
           "alpine_installer": {
             "type": "string",

@@ -313,3 +313,40 @@ func TestProxyManagedOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicNodeInstallerEndpoint(t *testing.T) {
+	for _, audience := range []string{Staff, Customer} {
+		origin := "https://portal.example.test"
+		if audience == Staff {
+			origin = "https://console.example.test"
+		}
+		hUnconfigured, err := New(Config{
+			Audience: audience, Origin: origin, Key: make([]byte, 32),
+			Identity: &identity.Service{}, Commerce: &commerce.Service{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodGet, origin+"/api/v1/public/node-installer", nil)
+		r.RemoteAddr = "198.51.100.10:1234"
+		w := httptest.NewRecorder()
+		hUnconfigured.ServeHTTP(w, r)
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s unconfigured returned %d, want 503", audience, w.Code)
+		}
+
+		hReady, err := New(Config{
+			Audience: audience, Origin: origin, Key: make([]byte, 32),
+			Identity: &identity.Service{}, Commerce: &commerce.Service{},
+			NodeInstaller: func() string { return "#!/bin/sh\necho ok\n" },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w2 := httptest.NewRecorder()
+		hReady.ServeHTTP(w2, r)
+		if w2.Code != http.StatusOK || !strings.HasPrefix(w2.Header().Get("Content-Type"), "text/x-shellscript") || w2.Body.String() != "#!/bin/sh\necho ok\n" {
+			t.Fatalf("%s configured returned %d ct=%q body=%q", audience, w2.Code, w2.Header().Get("Content-Type"), w2.Body.String())
+		}
+	}
+}

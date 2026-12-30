@@ -6,8 +6,10 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"edge.local/platform/apps/api/internal/platformsettings"
+	"edge.local/platform/contracts/release"
 )
 
 func settingsStaff(fn operation) operation {
@@ -69,25 +71,51 @@ func (s *server) updateSMTPSettings(r *request) (any, error) {
 type ControlSettings interface {
 	Current() platformsettings.ControlDomain
 	Save(context.Context, []byte, uint64, string, bool) (platformsettings.ControlDomain, error)
+	NodeInstaller(platformsettings.ControlDomain) string
 	AlpineInstaller(platformsettings.ControlDomain) string
 }
 
 type controlView struct {
 	platformsettings.ControlDomain
-	Managed   bool     `json:"managed"`
-	Endpoints []string `json:"endpoints"`
-	Installer string   `json:"alpine_installer,omitempty"`
+	Managed        bool     `json:"managed"`
+	Endpoints      []string `json:"endpoints"`
+	Version        string   `json:"control_version,omitempty"`
+	NodeInstaller  string   `json:"node_installer,omitempty"`
+	AlpineInstaller string  `json:"alpine_installer,omitempty"`
 }
 
 func (s *server) controlView(r *request, c platformsettings.ControlDomain) (any, error) {
 	r.w.Header().Set("ETag", revisionTag(c.Revision))
-	view := controlView{ControlDomain: c, Endpoints: append([]string{}, s.ControlEndpoints...)}
+	view := controlView{
+		ControlDomain: c,
+		Endpoints:     append([]string{}, s.ControlEndpoints...),
+		Version:       release.Version,
+	}
 	if s.Control != nil {
 		view.Managed = true
 		view.Endpoints = c.Endpoints()
-		view.Installer = s.Control.AlpineInstaller(c)
+		view.NodeInstaller = s.Control.NodeInstaller(c)
+		view.AlpineInstaller = s.Control.AlpineInstaller(c)
 	}
 	return view, nil
+}
+
+func (s *server) publicNodeInstaller(r *request) (any, error) {
+	ip, ok := s.source(r.Request)
+	if !ok {
+		return nil, invalid
+	}
+	if !s.installerThrottle.allow(ipBucket(ip), time.Now(), 60) {
+		return nil, rateLimited
+	}
+	if s.NodeInstaller == nil {
+		return nil, problem{503, "control_not_configured", "请超级管理员先在平台设置中填写节点控制域名。"}
+	}
+	script := s.NodeInstaller()
+	if script == "" {
+		return nil, problem{503, "control_not_configured", "请超级管理员先在平台设置中填写节点控制域名。"}
+	}
+	return textResponse{contentType: "text/x-shellscript; charset=utf-8", body: script}, nil
 }
 
 func (s *server) getControl(r *request) (any, error) {

@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,11 +23,12 @@ import (
 // A replica owns its short-lived TLS key. Only the domain settings and the
 // existing machine CA are shared. Handshakes never wait on database I/O.
 type managedControl struct {
-	store     *platformsettings.Service
-	ca        *caBundle
-	installer string
-	mu        sync.Mutex
-	active    atomic.Pointer[controlSnapshot]
+	store           *platformsettings.Service
+	ca              *caBundle
+	nodeInstaller   string
+	alpineInstaller string
+	mu              sync.Mutex
+	active          atomic.Pointer[controlSnapshot]
 }
 
 type controlSnapshot struct {
@@ -43,30 +45,60 @@ func (c controlConfig) validateManaged() error {
 	return nil
 }
 
-func newManagedControl(store *platformsettings.Service, ca *caBundle, installerPath string) (*managedControl, error) {
+func loadInstallerTemplate(path, fallback string, ca *caBundle) (string, error) {
+	if path == "" && fallback != "" {
+		if info, err := os.Stat(fallback); err == nil && info.Mode().IsRegular() {
+			path = fallback
+		}
+	}
+	if path == "" {
+		return "", nil
+	}
+	raw, err := readRegularFile(path, 128<<10)
+	if err != nil {
+		return "", err
+	}
+	script := string(raw)
+	if strings.Count(script, `DEFAULT_CA = ""`) != 1 || strings.Count(script, `DEFAULT_ENDPOINTS = ""`) != 1 || strings.Contains(script, "PRIVATE KEY-----") {
+		return "", errors.New("invalid node installer template")
+	}
+	public, _ := json.Marshal(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Active.Raw})))
+	return strings.Replace(script, `DEFAULT_CA = ""`, "DEFAULT_CA = "+string(public), 1), nil
+}
+
+func newManagedControl(store *platformsettings.Service, ca *caBundle, nodeInstallerPath, alpineInstallerPath string) (*managedControl, error) {
 	m := &managedControl{store: store, ca: ca}
-	if installerPath != "" {
-		raw, err := readRegularFile(installerPath, 128<<10)
-		if err != nil {
-			return nil, err
-		}
-		script := string(raw)
-		if strings.Count(script, `DEFAULT_CA = ""`) != 1 || strings.Count(script, `DEFAULT_ENDPOINTS = ""`) != 1 || strings.Contains(script, "PRIVATE KEY-----") {
-			return nil, errors.New("invalid Alpine installer template")
-		}
-		public, _ := json.Marshal(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Active.Raw})))
-		m.installer = strings.Replace(script, `DEFAULT_CA = ""`, "DEFAULT_CA = "+string(public), 1)
+	var err error
+	m.nodeInstaller, err = loadInstallerTemplate(nodeInstallerPath, "/opt/edge-api/current/install-node.sh", ca)
+	if err != nil {
+		return nil, err
+	}
+	m.alpineInstaller, err = loadInstallerTemplate(alpineInstallerPath, "/opt/edge-api/current/install-node-alpine.sh", ca)
+	if err != nil {
+		return nil, err
 	}
 	return m, nil
 }
 
-// AlpineInstaller never contains enrollment tokens or issuer keys.
-func (m *managedControl) AlpineInstaller(cfg platformsettings.ControlDomain) string {
-	if cfg.Domain == "" || m.installer == "" {
+func renderInstallerTemplate(template string, cfg platformsettings.ControlDomain) string {
+	if cfg.Domain == "" || template == "" {
 		return ""
 	}
 	endpoint, _ := json.Marshal(cfg.Endpoints()[0])
-	return strings.Replace(m.installer, `DEFAULT_ENDPOINTS = ""`, "DEFAULT_ENDPOINTS = "+string(endpoint), 1)
+	return strings.Replace(template, `DEFAULT_ENDPOINTS = ""`, "DEFAULT_ENDPOINTS = "+string(endpoint), 1)
+}
+
+// NodeInstaller never contains enrollment tokens or issuer keys.
+func (m *managedControl) NodeInstaller(cfg platformsettings.ControlDomain) string {
+	if rendered := renderInstallerTemplate(m.nodeInstaller, cfg); rendered != "" {
+		return rendered
+	}
+	return renderInstallerTemplate(m.alpineInstaller, cfg)
+}
+
+// AlpineInstaller never contains enrollment tokens or issuer keys.
+func (m *managedControl) AlpineInstaller(cfg platformsettings.ControlDomain) string {
+	return renderInstallerTemplate(m.alpineInstaller, cfg)
 }
 
 func (m *managedControl) Current() platformsettings.ControlDomain {
