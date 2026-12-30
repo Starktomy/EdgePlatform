@@ -264,13 +264,53 @@ func (w *Worker) serve(ctx context.Context, c *connection) {
 		_, _ = io.Copy(downWriter, up)
 		return
 	}
+	relayTunnel(c, reader, upWriter, downWriter, forwardIdleTimeout)
+}
+
+// Both directions share the same idle clock. A long download must also
+// keep the client read side alive. Account and lease expiry remain separate.
+type activityWriter struct {
+	dst   io.Writer
+	timer *time.Timer
+	idle  time.Duration
+}
+
+func (w activityWriter) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	if n > 0 {
+		w.timer.Reset(w.idle)
+	}
+	return n, err
+}
+
+func relayTunnel(c *connection, reader io.Reader, upWriter, downWriter io.Writer, idle time.Duration) {
+	up := c.upstream
+	_ = c.client.SetDeadline(time.Time{})
+	_ = up.SetDeadline(time.Time{})
+	timer := time.AfterFunc(idle, func() {
+		c.cancel()
+		_ = c.client.Close()
+		_ = up.Close()
+	})
+	defer timer.Stop()
+	observe := func(dst io.Writer) io.Writer {
+		// A rate limiter may split one Copy write across many idle periods.
+		// Record each successful socket write, including partial progress.
+		if metered, ok := dst.(countingWriter); ok {
+			metered.writer = activityWriter{metered.writer, timer, idle}
+			return metered
+		}
+		return activityWriter{dst, timer, idle}
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = io.Copy(upWriter, reader)
-		_ = up.(*net.TCPConn).CloseWrite()
+		_, _ = io.Copy(observe(upWriter), reader)
+		if tcp, ok := up.(interface{ CloseWrite() error }); ok {
+			_ = tcp.CloseWrite()
+		}
 	}()
-	_, _ = io.Copy(downWriter, up)
+	_, _ = io.Copy(observe(downWriter), up)
 	_ = c.client.Close()
 	_ = up.Close()
 	<-done
