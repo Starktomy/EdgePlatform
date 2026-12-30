@@ -165,16 +165,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build the native Pingora worker for musl
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Build the musl node package and exercise isolated OpenRC services
+        env:
+          ARCH: ${{ matrix.arch }}
+          GOTOOLCHAIN: local
         run: |
-          docker run --rm -v "$PWD:/src" -w /src \
-            rust:1.94.1-alpine3.23@sha256:77237dd363a0b127bb5ef532c2d64c0deb380b738e43a9c4bdac73398d6d0a08 \
-            sh tools/build-alpine-cdn.sh
+          test "$(go env GOARCH)" = "$ARCH"
+          make alpine-node-smoke
+          cd dist
+          sha256sum "edge-node-alpine-$ARCH.tar.gz" > "checksums-alpine-$ARCH"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cdn-musl-${{ matrix.arch }}
-          path: dist/edge-cdn-musl
+          name: packages-alpine-${{ matrix.arch }}
+          path: |
+            dist/edge-node-alpine-${{ matrix.arch }}.tar.gz
+            dist/checksums-alpine-${{ matrix.arch }}
           if-no-files-found: error
+          compression-level: 0
           retention-days: 5
 
   image:
@@ -219,6 +230,12 @@ jobs:
             --label "org.opencontainers.image.version=$EDGE_VERSION" \
             -f deploy/docker/edge-api/Dockerfile -t "edge-api:$ARCH" .
           test "$(docker image inspect --format '{{.Architecture}}' "edge-api:$ARCH")" = "$ARCH"
+          docker run --rm --read-only --network none --cap-drop ALL --entrypoint sh "edge-api:$ARCH" -ec '
+            test -f /etc/alpine-release
+            test "$(id -u):$(id -g)" = 10001:10001
+            test -r /etc/ssl/certs/ca-certificates.crt
+            mariadb --version
+            mariadb-dump --version'
           docker run --rm --read-only --network none --cap-drop ALL "edge-api:$ARCH" serve --help
       - name: Save the verified image for publishing
         if: startsWith(github.ref, 'refs/tags/')

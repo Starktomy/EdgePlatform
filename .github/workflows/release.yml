@@ -51,7 +51,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
-      - name: Verify both package sets and image identities
+      - name: Verify systemd and Alpine package sets and image identities
         run: |
           set -euo pipefail
           mkdir release
@@ -63,6 +63,10 @@ jobs:
               test -s "$source_dir/$archive"
               cp "$source_dir/$archive" release/
             done
+            alpine="artifacts/packages-alpine-$arch"
+            (cd "$alpine" && sha256sum --strict -c "checksums-alpine-$arch")
+            test -s "$alpine/edge-node-alpine-$arch.tar.gz"
+            cp "$alpine/edge-node-alpine-$arch.tar.gz" release/
             docker load --input "artifacts/image-$arch/image-$arch.tar.gz"
             test "$(docker image inspect --format '{{.Architecture}}' "edge-api:$arch")" = "$arch"
             test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "edge-api:$arch")" = "$GITHUB_SHA"
