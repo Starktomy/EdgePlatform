@@ -1,0 +1,32 @@
+#!/sbin/openrc-run
+# Rendered by upgrade.sh. Only the fixed role is passed to OpenRC's shell.
+description="EdgePlatform @UNIT@"
+supervisor=supervise-daemon
+command="@CURRENT@/openrc-launch.py"
+command_args="@UNIT@"
+respawn_delay=5
+respawn_max=0
+retry="TERM/25/KILL/5"
+umask=0077
+output_logger="logger -t @UNIT@"
+error_logger="logger -t @UNIT@ -p daemon.err"
+extra_started_commands="ready"
+
+depend() {
+    after net firewall
+    use logger
+    case "$RC_SVCNAME" in
+        edge-api) after mariadb ;;
+        edge-router) after edge-bird ;;
+    esac
+}
+
+# A supervisor waiting for a respawn must not satisfy release readiness.
+ready() {
+    local pid expected
+    pid=$(service_get_value child_pid)
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    expected="$RC_SVCNAME"
+    [ "$expected" != edge-bird ] || expected=bird
+    [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = "$expected" ]
+}
