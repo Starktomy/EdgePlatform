@@ -25,28 +25,67 @@ EdgeConsole 中的「安全中心」只对拥有全局 `superadmin` 授权的员
 
 ## 仅在本机授权主机防护
 
-Alpine OpenRC 节点支持站点 WAF、CDN 和代理拒绝名单。下列主机执行单元依赖 systemd 套接字、服务控制组和 journal。Alpine 包不含这些单元，SSH 监测、主机防火墙和 XDP 自动执行仍需 systemd 节点。
+主机防护由本机 root 授权。两个发行包均含 EdgeNode 二进制、预编译的 `edge_filter.bpf.o` 和配置样例。EdgeNode 控制进程使用普通用户和空能力集，BIRD、CDN 和代理各自独立运行。防火墙要求 nftables 支持原子批处理、带超时集合和 meter。XDP 还需要内核 BPF Link、已挂载的 bpffs 以及专属业务接口。
 
-安装包带有同一 EdgeNode 二进制、固定 BPF 对象、配置样例和 [systemd 套接字](edge-node-security.socket)。默认不改动主机规则。本地执行端读取套接字对端的内核凭据，只接受默认 `/system.slice/edge-node.service` 的普通用户进程。自定义 slice 和容器内控制进程不会得到主机执行权限。控制进程保持普通用户和空能力集，特权任务按需运行后退出，BIRD、CDN 和代理仍是独立服务。使用已验证的原生 Linux 安装包，要求 systemd、可读的本机 journal 和支持原子批处理、带超时集合与 meter 的 nftables。XDP 还需要内核 BPF Link、已挂载的 bpffs 以及专属业务接口。升级时核对执行单元是否变化。
-
-先在本机 root 会话中准备文件。已有配置应备份并逐项对照，避免覆盖。
+先在本机 root 会话中准备文件，已有配置应备份并逐项对照。
 
 ~~~bash
 cd /opt/edge-node/current
-install -m 0644 edge-node-security.socket edge-node-security@.service edge-node-security-restore.service /etc/systemd/system/
 test -e /etc/edge-node/security.json || install -m 0600 security.example.json /etc/edge-node/security.json
-systemctl daemon-reload
 ~~~
 
 在 [security.example.json](security.example.json) 的副本中填入本机注册 ID 和安全中心显示的 64 位十六进制公钥。通过可信管理渠道核对公钥。配置和二进制需由 root 持有，禁止普通用户改写。先仅开启 `journal`，保持 `firewall`、`automatic_ssh` 关闭，`xdp` 为 `off`。
 
+### Alpine OpenRC
+
+使用 Alpine 节点包和支持 `SO_PEERPIDFD` 的 Linux 内核。防护服务检查控制进程的 UID、内核对端 PID 与存活状态，以及 OpenRC 记录的子进程和监督进程 PID。服务单独运行 `edge-node security serve`，能力上限为 `NET_ADMIN`、`BPF` 和 `PERFMON`。控制进程断开时，服务每 10 秒按本机快照刷新，启动时自动恢复。
+
+~~~sh
+apk add --no-cache iproute2-ss nftables rsyslog
+cd /opt/edge-node/current
+install -m 0755 edge-node-security.openrc /etc/init.d/edge-node-security
+install -d -m 0755 /etc/rsyslog.d
+install -m 0644 edge-security.rsyslog.conf /etc/rsyslog.d/40-edge-security.conf
+~~~
+
+日志采集使用以 root 运行的 rsyslog。在 `/etc/rsyslog.conf` 中给现有的 `imuxsock` 模块加上两个参数，每个模块只加载一次。保留内核输入 `imkmsg` 和对 `/etc/rsyslog.d/*.conf` 的引用。转发规则应在丢弃相应日志的 `stop` 之前。已有其他日志服务时，先迁移原有输出，确保只有 rsyslog 接收 `/dev/log`。仅使用内核防火墙和 XDP 时可关闭 `journal` 和 `automatic_ssh` 并省略 rsyslog。
+
+~~~text
+module(load="imuxsock" SysSock.Annotate="on" SysSock.ParseTrusted="on")
+module(load="imkmsg")
+include(file="/etc/rsyslog.d/*.conf" mode="optional")
+~~~
+
+~~~sh
+rsyslogd -N1
+rc-update add rsyslog default
+rc-service rsyslog restart
+rc-update add edge-node-security default
+rc-service edge-node-security start
+rc-service edge-node-security status
+rc-service edge-node-security ready
+~~~
+
+核对安全中心的日志状态。防护服务每次采集向 `/dev/log` 发起一次往返验证。缺少可信元数据、转发中断或日志服务离线时，日志状态为 `error`。私有套接字只接收 root 发送的数据报，SSH 判定依据 rsyslog 从本机取得的 UID、进程名和 PID。核对 sshd 的日志级别能否记录所需的 `Failed` 事件。内核采样还需核对 rsyslog 能读取内核日志。原始数据报队列有上限，服务停机期间的原始日志不会补读。[rsyslog 可信属性](https://docs.rsyslog.com/doc/configuration/modules/imuxsock.html)
+
+启用 XDP 前，确认 `stat -f -c %T /sys/fs/bpf` 返回 `bpf_fs`。需要创建挂载时使用 `mount -t bpf bpf /sys/fs/bpf`，并通过本机持久挂载配置保证 `localmount` 在开机时建立挂载。首次收到可信快照前 XDP 显示 `pending`。防护服务加入默认运行级别后，控制进程等待它校验新策略。升级时，防护程序、服务定义或 BPF 对象有变化应走常规升级，核对日志转发配置和实际固定的 BPF 版本。
+
+### systemd
+
+本地执行端从 [systemd 套接字](edge-node-security.socket) 读取对端的内核凭据，只接受默认 `/system.slice/edge-node.service` 的普通用户进程。执行任务按需运行后退出。启用日志时需要可读的本机 journal。
+
 ~~~bash
+cd /opt/edge-node/current
+install -m 0644 edge-node-security.socket edge-node-security@.service edge-node-security-restore.service /etc/systemd/system/
+systemctl daemon-reload
 systemctl enable --now edge-node-security.socket
 systemctl enable edge-node-security-restore.service
 systemctl status edge-node-security.socket
 ~~~
 
-日志短任务只解析受信任的 sshd 服务认证失败和带有固定标识的内核采样。60 秒内至少 8 个不同 SSH 进程的失败会话生成一次事件。启用自动处置后仅限制该来源到本机 SSH 的新连接 10 分钟。30 秒内同一来源、目的地址和协议的 12 个不同端口产生探测告警。端口采样依赖防火墙规则，探测信号不会自动触发来源封禁。
+### 日志与事件
+
+执行端只解析受信任的 sshd 认证失败和带有固定标识的内核采样。60 秒内至少 8 个不同 SSH 进程的失败会话生成一次事件。启用自动处置后仅限制该来源到本机 SSH 的新连接 10 分钟。30 秒内同一来源、目的地址和协议的 12 个不同端口产生探测告警。端口采样依赖防火墙规则，探测信号不会自动触发来源封禁。
 
 主机队列最多保留 1024 个事件，每批至多 64 个。失联期间继续本地采集，恢复连接后确认已入库的事件。控制面只保存来源的 IPv4 /24 或 IPv6 /48 网段和带密钥的摘要。主机事件按 30 天滚动清理，业务证据沿用原有访问日志保留期。主机状态文件包含待处理单地址，仅 root 可读。遇到采样缺口应同时检查日志覆盖与服务健康。
 
@@ -59,9 +98,19 @@ systemctl status edge-node-security.socket
 - `firewall` 启用后只管理自有表 `inet edge_node_guard_v1`。该表和 `/sys/fs/bpf/edge_node_guard_v1` 专供 Edge 使用。XDP 将链接、程序和三张映射固定在该 root 私有目录中。旧版若在同名路径只固定了链接，先按下文停止激活并重置，再启用新版本。不要增加 `CAP_SYS_ADMIN`。规则先处理显式拒绝，再执行总量上限、自动豁免和单来源上限。每条自动 SSH 限制也有独立的内核超时。判断预算时使用连接跟踪状态为 new 的包数，可能包含重传。每秒总预算 `rate` 和单来源预算 `source_rate` 设为 0 表示关闭。单来源表每个入口最多 4096 个键，60 秒空闲回收。按正常业务基线设值，样例值没有生产容量保证。
 - `automatic_ssh` 仅在日志和防火墙都开启时可用。发生误报时先确认管理通道，添加有时限的 SSH 自动豁免，再检查仍有效的显式拒绝。需要同时保护两个地址族时，分别登记两个监听与对应救援网段。
 - `interface` 只选择独占入口。还须在具体监听上打开 `xdp`。全局模式先用 `observe`，核实计数和业务连通性后才考虑 `enforce`。通用 XDP 只对精确的 /32 和 /128 拒绝条目处理初始 TCP 80/443 SYN 和 UDP 443。UDP 会影响存量数据报，隧道、共享入口和路由过境接口不得启用。网段规则继续由后续层执行。观察模式只改变 XDP，nftables 和应用层仍执行自己的策略。
-- EdgeNode 重启时已加载内核规则继续有效。XDP 监听授权最多 60 秒，需要本机短任务刷新。离线时短任务仍可按本地有效期刷新，防火墙的限时条目由内核独立过期。主动撤销应核对两个执行层。没有上游清洗、自动撤路或自动改变 DNS。入口链路已经饱和时需要额外容量。
+- EdgeNode 重启时已加载内核规则继续有效。XDP 监听授权最多 60 秒，由本机执行端刷新。控制面离线时执行端仍可按本地有效期刷新，防火墙的限时条目由内核独立过期。主动撤销应核对两个执行层。没有上游清洗、自动撤路或自动改变 DNS。入口链路已经饱和时需要额外容量。
 
-配置保存后，使用安全中心核对每项回执，包括错误、未启用、部分覆盖和待确认。某项拒绝策略缺少同地址族的服务监听时，防火墙回报部分覆盖。开机恢复时日志、防火墙或 XDP 报错会让恢复单元返回失败，已成功的组件继续生效。通过新的救援连接、已授权业务请求和控制心跳验证。只在拥有本机恢复权限的情况下操作。紧急停用时先停止激活入口，再移除 Edge 专用规则，业务层拒绝名单仍须在控制台撤销。
+配置保存后，使用安全中心核对每项回执，包括错误、未启用、部分覆盖和待确认。某项拒绝策略缺少同地址族的服务监听时，防火墙回报部分覆盖。开机恢复时组件出错会让 systemd 恢复单元返回失败，OpenRC 服务会记录失败并继续重试。已成功的组件继续生效。通过新的救援连接、已授权业务请求和控制心跳验证。紧急停用时先停止激活入口，再移除 Edge 专用规则，业务层拒绝名单仍须在控制台撤销。
+
+Alpine 停用时退出默认运行级别并释放防护进程持有的状态锁。长期停用时一并移除专用的 rsyslog 转发配置并重启 rsyslog。
+
+~~~sh
+rc-update del edge-node-security default
+rc-service edge-node-security stop
+/opt/edge-node/current/edge-node security reset
+~~~
+
+systemd 停用时同时停止套接字和执行单元。
 
 ~~~bash
 systemctl disable --now edge-node-security.socket edge-node-security-restore.service

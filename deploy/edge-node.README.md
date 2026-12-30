@@ -53,10 +53,14 @@ control session with a probe in EdgeConsole. For a controller restart use
 The upgrade commands below work with the Alpine archive and preserve the
 existing enrollment. See [signed updates](updates.md) for scheduling.
 
-Application WAF and service deny lists work on Alpine. The optional host
-security helper requires a systemd service cgroup, socket activation and
-journald. Host SSH monitoring, nftables and XDP enforcement through that
-helper are unavailable on OpenRC.
+For host protection, follow the [OpenRC instructions](security.md#alpine-openrc).
+The optional `edge-node-security` service runs independently of the controller.
+It accepts signed policies, receives trusted local rsyslog records, updates
+nftables and refreshes XDP leases even during a controller outage. Configure
+the local rescue addresses and pin the cluster key before enabling it.
+Use a regular upgrade for changes to an active guard's shared EdgeNode
+executable, service or BPF object. An ordinary controller restart leaves
+the guard running.
 
 ## Automated systemd setup
 
@@ -279,9 +283,10 @@ release for arm64 or another target and verify its checksum before install.
 
 ## Optional host protection
 
-The node package includes `edge-node-security.socket`, its service template,
-a boot restoration unit, `security.example.json` and the precompiled
-`edge_filter.bpf.o`. The ordinary controller keeps an empty capability set.
+Both packages include `security.example.json` and the precompiled
+`edge_filter.bpf.o`. The systemd archive includes the socket, service
+template and restoration unit. The Alpine archive includes the OpenRC
+service and rsyslog output. The controller keeps an empty capability set.
 After migration 023, enable only the local mechanisms authorized for this host.
 See [security deployment and recovery](security.md) for the pinned key, rescue
 addresses, exclusive listener inventory, XDP modes and local rollback.
