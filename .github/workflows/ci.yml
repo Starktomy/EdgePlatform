@@ -149,6 +149,34 @@ jobs:
           compression-level: 0
           retention-days: 5
 
+  alpine:
+    name: Alpine Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the native Pingora worker for musl
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src \
+            rust:1.94.1-alpine3.23@sha256:77237dd363a0b127bb5ef532c2d64c0deb380b738e43a9c4bdac73398d6d0a08 \
+            sh tools/build-alpine-cdn.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cdn-musl-${{ matrix.arch }}
+          path: dist/edge-cdn-musl
+          if-no-files-found: error
+          retention-days: 5
+
   image:
     name: EdgeAPI image ${{ matrix.arch }}
     needs: packages
