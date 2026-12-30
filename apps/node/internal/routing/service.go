@@ -10,6 +10,7 @@ import (
 
 	control "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
+	"edge.local/platform/contracts/release"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 )
@@ -20,7 +21,7 @@ type workService struct {
 }
 
 func (s *workService) Describe(context.Context, *local.DescribeRequest) (*local.Capabilities, error) {
-	return &local.Capabilities{Module: control.Module_ROUTING, BuildId: "edge-router/0.1",
+	return &local.Capabilities{Module: control.Module_ROUTING, BuildId: "edge-router/" + release.Version,
 		Features:       []string{"bird", "wireguard_kernel", "routing_v1", "ecmp", "rpki", "kernel_fib"},
 		SchemaVersions: []uint32{1}}, nil
 }

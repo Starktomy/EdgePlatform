@@ -6,6 +6,7 @@ import (
 
 	"edge.local/platform/apps/node/internal/sysinfo"
 	pb "edge.local/platform/contracts/gen/control/v1"
+	"edge.local/platform/contracts/release"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -20,7 +21,7 @@ const (
 // configuration delivery. Samples never include paths, environment data,
 // process arguments, certificates, or private keys.
 func (s *store) reportTelemetry(ctx context.Context, client pb.MachineControlClient, boot []byte, session *pb.Session) {
-	collector := sysinfo.NewCollector("edge-node/0.1")
+	collector := sysinfo.NewCollector("edge-node/" + release.Version)
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	var nextFull time.Time

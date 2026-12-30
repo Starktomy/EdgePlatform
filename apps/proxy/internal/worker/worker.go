@@ -19,6 +19,7 @@ import (
 	access "edge.local/platform/contracts/gen/access/v1"
 	control "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
+	"edge.local/platform/contracts/release"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -153,7 +154,7 @@ func (w *Worker) Describe(context.Context, *local.DescribeRequest) (*local.Capab
 		features = append(features, "loopback_only")
 	}
 	features = append(features, singbox.SupportedProtocols()...)
-	return &local.Capabilities{Module: control.Module_PROXY, BuildId: buildID, SchemaVersions: []uint32{1}, Features: features}, nil
+	return &local.Capabilities{Module: control.Module_PROXY, BuildId: buildID + "/" + release.Version, SchemaVersions: []uint32{1}, Features: features}, nil
 }
 
 func (w *Worker) Status(_ context.Context, q *local.StatusRequest) (*local.StatusResponse, error) {

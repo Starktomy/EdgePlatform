@@ -13,6 +13,7 @@ import (
 
 	pb "edge.local/platform/contracts/gen/control/v1"
 	"edge.local/platform/contracts/policy"
+	"edge.local/platform/contracts/release"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -216,7 +217,7 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 	if err != nil {
 		return errDisconnected
 	}
-	hello := &pb.Hello{BootId: boot, AgentVersion: "edge-node/0.1", Capabilities: []string{"link_probe", "security_v1"}}
+	hello := &pb.Hello{BootId: boot, AgentVersion: "edge-node/" + release.Version, Capabilities: []string{"link_probe", "security_v1"}}
 	hello.Capabilities = append(hello.Capabilities, telemetryCapability)
 	var replay []*pb.Result
 	if s.proxyDir != "" {
