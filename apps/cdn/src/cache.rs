@@ -1,6 +1,7 @@
 //! Small, bounded public-object cache. A missing or ambiguous cache directive
 //! always opts out. Never publish partially transferred objects.
 pub mod flight;
+pub mod range;
 use crate::disk::{DiskCache, Stored};
 use bytes::Bytes;
 use http::{HeaderMap, Method};
@@ -143,6 +144,7 @@ pub struct Cache {
     entries: Arc<Mutex<Memory>>,
     generations: Arc<Mutex<Generations>>,
     fills: Arc<Semaphore>,
+    streams: Arc<Semaphore>,
     lookups: Arc<Semaphore>,
     disk: Arc<OnceLock<Arc<DiskCache>>>,
     disk_enabled: Arc<AtomicBool>,
@@ -213,6 +215,12 @@ fn cacheable_referrer(req: &RequestHeader) -> Option<()> {
 }
 
 pub fn key(req: &RequestHeader, namespace: Key, host: &str) -> Option<Key> {
+    if req.headers.contains_key("range") {
+        return None;
+    }
+    variant(req, namespace, host)
+}
+pub fn variant(req: &RequestHeader, namespace: Key, host: &str) -> Option<Key> {
     if req.method != Method::GET || req.raw_path().len() > 8192 {
         return None;
     }
@@ -220,7 +228,7 @@ pub fn key(req: &RequestHeader, namespace: Key, host: &str) -> Option<Key> {
     // bodies, range/upgrade, cache directives or undeclared variant headers.
     for name in req.headers.keys() {
         let name = name.as_str();
-        if !matches!(name, "host" | "connection") && !VARIANT_HEADERS.contains(&name) {
+        if !matches!(name, "host" | "connection" | "range") && !VARIANT_HEADERS.contains(&name) {
             return None;
         }
     }
@@ -242,7 +250,7 @@ pub fn key(req: &RequestHeader, namespace: Key, host: &str) -> Option<Key> {
     Some(h.finalize().into())
 }
 
-fn freshness(headers: &HeaderMap, site_limit: u32) -> Option<(u64, u64)> {
+pub(crate) fn freshness(headers: &HeaderMap, site_limit: u32) -> Option<(u64, u64)> {
     if [
         "set-cookie",
         "content-range",
@@ -299,6 +307,7 @@ impl Cache {
             })),
             generations: Arc::new(Mutex::new(HashMap::new())),
             fills: Arc::new(Semaphore::new(64)),
+            streams: Arc::new(Semaphore::new(16)),
             lookups: Arc::new(Semaphore::new(64)),
             disk: Arc::new(OnceLock::new()),
             disk_enabled: Arc::new(AtomicBool::new(false)),
@@ -426,7 +435,7 @@ impl Cache {
     pub fn enabled(&self) -> bool {
         self.memory_enabled() || self.disk_enabled()
     }
-    fn disk(&self) -> Option<Arc<DiskCache>> {
+    pub(crate) fn disk(&self) -> Option<Arc<DiskCache>> {
         self.disk.get().filter(|_| self.disk_enabled()).cloned()
     }
 
@@ -535,6 +544,24 @@ impl Cache {
         })
         .await
         .ok()?
+    }
+
+    pub async fn begin_media(
+        &self,
+        key: Key,
+        range: range::Slice,
+        h: &ResponseHeader,
+        ttl: u32,
+    ) -> Option<crate::disk::media::Writer> {
+        let disk = self.disk()?;
+        let plan = crate::disk::media::Plan::new(key, range, h, ttl)?;
+        let slot = self.streams.clone().try_acquire_owned().ok()?;
+        crate::disk::media::Writer::start(disk, plan, slot).await
+    }
+    pub async fn media(&self, key: Key, range: range::Slice) -> Option<crate::disk::media::Reader> {
+        let disk = self.disk()?;
+        let slot = self.lookups.clone().try_acquire_owned().ok()?;
+        crate::disk::media::Reader::open(disk, key, range, slot).await
     }
 
     pub fn begin(&self, key: Key, header: &ResponseHeader, ttl: u32) -> Option<Fill> {

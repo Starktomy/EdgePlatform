@@ -1,5 +1,6 @@
 #[path = "protected.rs"]
 mod protected;
+use crate::cache::range::Slice;
 use crate::waf::crs::{Exchange, MAX_RESPONSE};
 use crate::{
     access::{AccessContext, AccessLogger, AccessRecord, CacheStatus},
@@ -122,6 +123,8 @@ pub struct Request {
     origin_attempts: usize,
     meter: Option<crate::metering::MeterContext>,
     key: Option<Key>,
+    range: Slice,
+    media: Option<crate::disk::media::Writer>,
     fill: Option<Fill>,
     hit: bool,
     disk_hit: bool,
@@ -346,7 +349,16 @@ impl ProxyHttp for Cdn {
             && let Some(path) = policy_path.as_deref()
         {
             let cache_namespace = route.namespace_for_path(path);
-            c.key = cache::key(s.req_header(), cache_namespace, &name);
+            if let Some(range) = Slice::parse(&s.req_header().headers) {
+                c.range = range;
+                c.key = if range == Slice::Full {
+                    cache::key(s.req_header(), cache_namespace, &name)
+                } else if c.crs.is_none() {
+                    cache::variant(s.req_header(), cache_namespace, &name)
+                } else {
+                    None
+                };
+            }
         }
         c.meter = snap.meter_context();
         c.route = Some(route);
@@ -354,7 +366,7 @@ impl ProxyHttp for Cdn {
             Some(key) => {
                 c.cache_status = CacheStatus::Miss;
                 use cache::flight::Admission;
-                let admission = self.cache.flights.enter(key).await;
+                let admission = self.cache.flights.enter(c.range.flight(key)).await;
                 match admission {
                     Admission::Lead(leader) => c.leader = Some(leader),
                     Admission::Recheck => c.joined = true,
@@ -363,10 +375,52 @@ impl ProxyHttp for Cdn {
                 if !snap.live()
                     || self.state.draining.load(Ordering::Acquire)
                     || snap.route(&name).is_none()
+                    || (c.joined
+                        && self
+                            .state
+                            .current
+                            .load_full()
+                            .is_none_or(|current| !Arc::ptr_eq(&current, &snap)))
                 {
                     return reject(s, 503).await;
                 }
-                self.cache.lookup_async(&key).await
+                let mut hit = self.cache.lookup_async(&key).await;
+                if c.range != Slice::Full {
+                    hit = hit.and_then(|mut item| {
+                        if item.header.headers.contains_key("content-encoding") {
+                            return None;
+                        }
+                        let (from, to) =
+                            c.range.response(&mut item.header, item.body.len() as u64)?;
+                        item.body = item.body.slice(from as usize..to as usize);
+                        Some(item)
+                    });
+                }
+                if hit.is_none()
+                    && c.crs.is_none()
+                    && let Some(reader) = self.cache.media(key, c.range).await
+                    && let Ok((mut reader, mut chunk)) = reader.next().await
+                {
+                    c.leader = None;
+                    c.hit = true;
+                    c.disk_hit = true;
+                    c.cache_status = CacheStatus::Hit;
+                    reader.header.insert_header("X-Edge-Cache", "HIT")?;
+                    self.advertise(&mut reader.header)?;
+                    s.write_response_header(Box::new(reader.header.clone()), false)
+                        .await?;
+                    loop {
+                        let done = reader.done();
+                        s.write_response_body(Some(chunk), done).await?;
+                        if done {
+                            return Ok(true);
+                        }
+                        (reader, chunk) = reader.next().await.map_err(|_| {
+                            Error::explain(pingora::ErrorType::ReadError, "cache block unavailable")
+                        })?;
+                    }
+                }
+                hit
             }
             None => None,
         };
@@ -509,9 +563,14 @@ impl ProxyHttp for Cdn {
             c.observed_response = Some((h.clone(), Vec::new()));
         }
         if let (Some(key), Some(route)) = (c.key, c.route.as_ref()) {
-            c.fill = self.cache.begin(key, h, route.ttl);
+            if c.range == Slice::Full {
+                c.fill = self.cache.begin(key, h, route.ttl);
+            }
+            if c.fill.is_none() && !route.waf.as_ref().is_some_and(|w| w.requires_crs()) {
+                c.media = self.cache.begin_media(key, c.range, h, route.ttl).await;
+            }
             if !c.hit {
-                c.cache_status = if c.fill.is_some() {
+                c.cache_status = if c.fill.is_some() || c.media.is_some() {
                     CacheStatus::Miss
                 } else {
                     CacheStatus::Bypass
@@ -526,13 +585,17 @@ impl ProxyHttp for Cdn {
                 route.mark_origin_success(index);
             }
         }
-        if c.fill.is_none() {
+        if c.fill.is_none() && c.media.is_none() {
             c.leader = None;
         }
         self.advertise(h)?;
         h.insert_header(
             "X-Edge-Cache",
-            if c.fill.is_some() { "MISS" } else { "BYPASS" },
+            if c.fill.is_some() || c.media.is_some() {
+                "MISS"
+            } else {
+                "BYPASS"
+            },
         )?;
         Ok(())
     }
@@ -550,12 +613,18 @@ impl ProxyHttp for Cdn {
                 c.observed_response = None;
             }
         }
+        if let (Some(stream), Some(data)) = (&mut c.media, body.as_ref())
+            && !stream.push(data)
+        {
+            c.media = None;
+            c.leader = None;
+        }
         if let (Some(fill), Some(data)) = (&mut c.fill, body.as_ref())
             && !fill.push(data)
         {
             c.fill = None;
         }
-        Ok(None)
+        Ok(c.media.as_ref().and_then(|w| w.backpressure()))
     }
     async fn logging(&self, s: &mut Session, e: Option<&Error>, c: &mut Request) {
         if c.crs.is_some() {
@@ -620,6 +689,11 @@ impl ProxyHttp for Cdn {
             && let Some(fill) = c.fill.take()
         {
             self.cache.finish_async(fill).await;
+        }
+        if let Some(stream) = c.media.take()
+            && e.is_none()
+        {
+            stream.finish().await;
         }
         c.leader = None;
     }

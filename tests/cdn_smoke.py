@@ -59,9 +59,19 @@ class Origin(BaseHTTPRequestHandler):
         if self.path == "/concurrent":
             sleep(0.25)
         body = (self.server.label + self.path).encode()
-        self.send_response(200)
+        if self.path == "/video":
+            content = bytes(range(256)) * 2048
+            start, end = map(int, self.headers['Range'][6:].split('-'))
+            body = content[start:end+1]
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(content)}")
+            self.send_header("ETag", '"version-1"')
+        else:
+            self.send_response(200)
         if self.path == "/streaming":
             body = b"x" * (256 * 1024)
+        if self.path == "/download":
+            body = bytes(range(256)) * 16384
         if self.path == "/listing":
             self.send_header("Content-Type", "text/html")
             body = b"<title>Index of /</title><h1>Index of /</h1>"
@@ -133,7 +143,7 @@ class CDN:
         self.http3 = http3
         args = [os.environ['EDGE_CDN_BIN'], '--state', self.state, '--listen', self.listen,
                 '--machine', self.machine, '--cache-dir', self.cache,
-                '--cache-bytes', str(1024 * 1024)]
+                '--cache-bytes', str(8 * 1024 * 1024)]
         if http3:
             args.append('--http3')
         for i in range(len(self.origins)):
@@ -243,8 +253,15 @@ class CDN:
         assert self.get(path='/quic?lang=en', http2=True) == (b'alpha/quic?lang=en', b'hit')
         # Both objects must survive a real worker restart through the disk
         # layer; a memory-only fallback would return miss here.
+        expected = bytes(range(256)) * 16384
+        assert self.get(path='/download') == (expected, b'miss')
+        assert self.get(path='/download', http2=True) == (expected, b'hit')
         self.stop()
         self.start(http3=False)
+        assert self.get(path='/download', header='Range: bytes=-131073', status=206) == (expected[-131073:], b'hit')
+        assert self.get(path='/streaming', http2=True) == (b'x' * (256 * 1024), b'hit')
+        part = self.get(path='/video', http2=True, header='Range: bytes=119997-120003', status=206)
+        assert part == ((bytes(range(256)) * 2048)[119997:120004], b'hit'), part
         assert self.get() == (b'alpha/', b'hit')
         assert self.get(path='/disabled', http2=True)[1] == b'miss'
         self.stop()

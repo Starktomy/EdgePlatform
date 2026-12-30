@@ -1,5 +1,6 @@
 //! Optional persistent cache files. Every operation goes through an opened
 //! private directory and rejects symlinks, unsafe modes and unknown entries.
+pub mod media;
 use crate::cache::{Key, MAX_BODY, MAX_HEADER_BYTES};
 use bytes::Bytes;
 use http::{HeaderName, HeaderValue, StatusCode};
@@ -41,10 +42,12 @@ pub(crate) struct Stored {
 }
 
 struct Entry {
+    span: Option<Box<media::Span>>,
     size: u64,
 }
 
 struct State {
+    media: media::Media,
     evictions: u64,
     entries: LruCache<Key, Arc<Entry>>,
     bytes: u64,
@@ -192,7 +195,7 @@ fn requalify_dir(dir: &File) -> io::Result<()> {
     fsync(dir).map_err(rerr)
 }
 
-fn read_fd(dir: &File, name: &str) -> io::Result<File> {
+fn open_data(dir: &File, name: &str) -> io::Result<File> {
     let fd = openat(
         dir,
         name,
@@ -207,6 +210,12 @@ fn read_fd(dir: &File, name: &str) -> io::Result<File> {
             "cache entry must be an owned regular file with mode 0600",
         ));
     }
+    Ok(File::from(fd))
+}
+
+fn read_fd(dir: &File, name: &str) -> io::Result<File> {
+    let fd = open_data(dir, name)?;
+    let stat = fstat(&fd).map_err(rerr)?;
     let size = u64::try_from(stat.st_size)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "negative cache file size"))?;
     if size > MAX_FILE_BYTES as u64 {
@@ -215,7 +224,7 @@ fn read_fd(dir: &File, name: &str) -> io::Result<File> {
             "cache entry exceeds the object bound",
         ));
     }
-    Ok(File::from(fd))
+    Ok(fd)
 }
 
 fn u16_at(data: &[u8], pos: &mut usize) -> Result<u16, &'static str> {
@@ -504,7 +513,7 @@ impl DiskCache {
                     "cache directory contains an unexpected entry",
                 ));
             };
-            let file = match read_fd(&dir, name) {
+            let file = match open_data(&dir, name) {
                 Ok(file) => file,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
                 Err(err) if err.kind() == io::ErrorKind::InvalidData => {
@@ -515,6 +524,17 @@ impl DiskCache {
             };
             let stat = fstat(&file).map_err(rerr)?;
             let size = u64::try_from(stat.st_size).unwrap_or(u64::MAX);
+            match media::restore(&file, &key, size) {
+                Ok(Some(entry)) => {
+                    loaded.push((mtime(&stat), key, entry));
+                    continue;
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    unlink_name(&dir, name)?;
+                    continue;
+                }
+            }
             let mut bytes = Vec::new();
             if size > MAX_FILE_BYTES as u64
                 || file
@@ -527,12 +547,13 @@ impl DiskCache {
                 continue;
             }
             match decode(&bytes, Some(&key), now_ms()) {
-                Ok(Ok(_)) => loaded.push((mtime(&stat), key, Entry { size })),
+                Ok(Ok(_)) => loaded.push((mtime(&stat), key, Entry { size, span: None })),
                 Ok(Err(_)) | Err(_) => unlink_name(&dir, name)?,
             }
         }
         loaded.sort_by_key(|(at, _, _)| *at);
         let mut state = State {
+            media: Default::default(),
             evictions: 0,
             entries: LruCache::unbounded(),
             bytes: 0,
@@ -551,10 +572,10 @@ impl DiskCache {
                     break;
                 };
                 unlink_name(&dir, &name_for(&old_key))?;
+                state.media.forget(&old_key, &old);
                 state.bytes = state.bytes.saturating_sub(old.size);
             }
-            state.bytes = state.bytes.saturating_add(entry.size);
-            state.entries.put(key, Arc::new(entry));
+            state.install(&dir, key, entry)?;
         }
         Ok(Self {
             dir,
@@ -577,6 +598,7 @@ impl DiskCache {
                 break;
             };
             unlink_name(&self.dir, &name_for(key))?;
+            state.media.forget(key, entry);
             state.bytes -= entry.size;
             state.entries.pop_lru();
             state.evictions += 1;
@@ -594,6 +616,9 @@ impl DiskCache {
             .lock()
             .map_err(|_| io::Error::other("cache lock poisoned"))?;
         let count = Self::max_entries_for(bytes);
+        if bytes < state.max_bytes {
+            state.media.cancel(&self.dir)?;
+        }
         self.make_room(&mut state, bytes, count)?;
         state.max_bytes = bytes;
         state.max_entries = count;
@@ -603,6 +628,7 @@ impl DiskCache {
     pub(crate) fn stats(&self, stats: &mut crate::pb::CdnCacheStats) {
         if let Ok(s) = self.state.lock() {
             stats.disk_limit = s.max_bytes;
+            stats.disk_pending_bytes = s.media.reserved();
             stats.disk_bytes = s.bytes;
             stats.disk_evictions = s.evictions;
         }
@@ -659,11 +685,14 @@ impl DiskCache {
                 .state
                 .lock()
                 .map_err(|_| io::Error::other("cache lock poisoned"))?;
-            if new_size > state.max_bytes || state.max_entries == 0 {
+            if new_size + state.media.reserved() > state.max_bytes
+                || state.max_entries <= state.media.count()
+            {
                 return Ok(false);
             }
-            let available = state.max_bytes - new_size;
-            let count = state.max_entries - usize::from(!state.entries.contains(key));
+            let available = state.max_bytes - new_size - state.media.reserved();
+            let count =
+                state.max_entries - state.media.count() - usize::from(!state.entries.contains(key));
             self.make_room(&mut state, available, count)?;
         }
         let temp = write_temp(&self.dir, &self.seq, &data)?;
@@ -675,13 +704,23 @@ impl DiskCache {
             }
         };
         let state = &mut *guard;
+        if let Err(e) = state.retire(&self.dir, key, None) {
+            let _ = unlink_name(&self.dir, &temp);
+            return Err(e);
+        }
         if let Err(error) = renameat(&self.dir, &temp, &self.dir, name_for(key)) {
             let _ = unlink_name(&self.dir, &temp);
             return Err(rerr(error));
         }
         let retained = state
             .entries
-            .put(*key, Arc::new(Entry { size: new_size }))
+            .put(
+                *key,
+                Arc::new(Entry {
+                    size: new_size,
+                    span: None,
+                }),
+            )
             .map_or(0, |e| e.size);
         state.bytes = state
             .bytes
@@ -706,6 +745,9 @@ impl DiskCache {
 
     pub(crate) fn lookup(&self, key: &Key) -> Option<Stored> {
         let entry = self.state.lock().ok()?.entries.get(key)?.clone();
+        if entry.span.is_some() {
+            return None;
+        }
         let result = read_file(&self.dir, key, entry.size);
         self.finish_lookup(key, &entry, result)
     }

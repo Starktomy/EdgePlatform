@@ -100,8 +100,19 @@ async def exercise(cert, port):
             fields = asset[:-1] + [(b'referer', ref)]
             assert (await client.request('/asset.js', headers=fields))[2][b'x-edge-cache'] == state
         assert (await client.request('/echo', data=b'post body'))[:2] == (200, b'post body')
-        status, body, headers = await client.request('/streaming')
-        assert status == 200 and body == b'x' * (256 * 1024) and headers[b'x-edge-cache'] == b'BYPASS'
+        for state in (b'MISS', b'HIT'):
+            status, body, headers = await client.request('/streaming')
+            assert (status, len(body), headers[b'x-edge-cache']) == (200, 256 * 1024, state)
+            assert body == b"x" * (256 * 1024)
+        reply = await client.request('/streaming', headers=[(b'range', b'bytes=-25000')])
+        assert reply[:2] == (206, b'x' * 25000) and reply[2][b'x-edge-cache'] == b'HIT'
+        video = bytes(range(256)) * 2048
+        for a, b, state in [(0, 119999, b'MISS'), (120000, 250000, b'MISS'), (110000, 160123, b'HIT')]:
+            fields = [(b'range', f'bytes={a}-{b}'.encode())]
+            status, data, h = await client.request('/video', headers=fields)
+            assert (status, len(data), h[b'x-edge-cache']) == (206, b-a+1, state)
+            assert data == video[a:b+1] and h[b'content-range'] == f'bytes {a}-{b}/{len(video)}'.encode()
+        print('OK  HTTP/3 full disk objects, suffix seeks and two validated video ranges')
         same = await asyncio.gather(*(client.request('/concurrent') for _ in range(16)))
         assert all((s, b) == (200, b'alpha/concurrent') for s, b, _ in same)
         assert [h[b'x-edge-cache'] for _, _, h in same].count(b'HIT') == 15
