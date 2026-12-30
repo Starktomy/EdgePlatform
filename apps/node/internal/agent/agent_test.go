@@ -45,6 +45,14 @@ type testAPI struct {
 	stream                       func(pb.MachineControl_ConnectServer) error
 	fetch                        func(*pb.ArtifactRequest, pb.MachineControl_FetchServer) error
 	telemetry                    func(*pb.Telemetry)
+	security                     func(context.Context, *pb.SecurityReport) (*pb.SecuritySnapshot, error)
+}
+
+func (a *testAPI) SyncSecurity(ctx context.Context, in *pb.SecurityReport) (*pb.SecuritySnapshot, error) {
+	if a.security == nil {
+		return a.UnimplementedMachineControlServer.SyncSecurity(ctx, in)
+	}
+	return a.security(ctx, in)
 }
 
 func check(t *testing.T, err error) {

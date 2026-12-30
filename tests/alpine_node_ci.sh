@@ -11,12 +11,13 @@ CGO_ENABLED=0 go test -c -ldflags '-s -w' -o "$work/agent.test" ./apps/node/inte
 docker build --provenance=false -t "edge-openrc-test:$arch" - <<'DOCKER'
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN apk add --no-cache openrc bash ca-certificates coreutils curl diffutils findutils flock \
-    openssl python3 runuser setpriv shadow tar bird2 iproute2-ss libgcc
+    openssl python3 runuser setpriv shadow tar bird2 iproute2 libgcc nftables rsyslog
 DOCKER
 
 # The launcher creates private bind mounts and the test inspects the worker
 # mount views through /proc. Do not give the container a network or host state.
 docker run --rm --init --network none --cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add SYS_PTRACE \
+    --cap-add BPF --cap-add PERFMON \
     --security-opt apparmor=unconfined --env EDGE_OPENRC_SMOKE=1 \
     -v "$archive:/root/${archive##*/}:ro" \
     -v "$PWD/tests/openrc_smoke.py:/root/openrc_smoke.py:ro" \

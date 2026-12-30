@@ -6,6 +6,7 @@ from pathlib import Path
 import platform
 import pwd
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -53,7 +54,89 @@ def child(name):
     return pid
 
 
-def exercise(work, endpoint, ca, token):
+def wait_for(check):
+    for _ in range(200):
+        if check():
+            return
+        sleep(0.1)
+    raise RuntimeError('Timed out waiting for host protection')
+
+
+def guard_state():
+    state = Path('/var/lib/edge-security/state.json')
+    return json.loads(state.read_bytes()) if state.exists() else {}
+
+
+def guard_rules():
+    return run('nft', 'list', 'table', 'inet', 'edge_node_guard_v1', stdout=subprocess.PIPE, text=True).stdout
+
+
+def guard_pid():
+    path = Path('/run/openrc/options/edge-node-security/child_pid')
+    if not path.exists():
+        return 0
+    return int(path.read_text().strip() or '0')
+
+
+def start_guard(prefix, machine, public_key):
+    release = prefix / 'current'
+    run('mount', '-t', 'bpf', 'bpf', '/sys/fs/bpf')
+    run('ip', 'link', 'add', 'edge-test', 'type', 'veth', 'peer', 'name', 'edge-source')
+    run('ip', 'link', 'set', 'edge-test', 'up')
+    run('ip', 'link', 'set', 'edge-source', 'up')
+    run('ip', 'addr', 'add', '192.0.2.1/24', 'dev', 'edge-test')
+    run('nft', 'add', 'table', 'inet', 'fixture')
+    config = json.loads((release / 'security.example.json').read_bytes())
+    config.update(machine=machine, public_key=public_key, interface='edge-test',
+                  automatic_ssh=True, firewall=True, xdp='enforce')
+    Path('/etc/edge-node/security.json').write_text(json.dumps(config))
+    run('install', '-m', '0755', release / 'edge-node-security.openrc', '/etc/init.d/edge-node-security')
+    run('rc-update', 'add', 'edge-node-security', 'default')
+    run('rc-service', 'edge-node-security', 'start')
+    wait_for(lambda: Path('/run/edge-node-security-log.sock').is_socket())
+    run('rc-service', 'edge-node-security', 'ready')
+    pid = guard_pid()
+    assert pid > 1
+    status = Path(f'/proc/{pid}/status').read_text()
+    attrs = dict(line.split(':', 1) for line in status.splitlines())
+    assert int(attrs['NoNewPrivs']) == 1
+    for field in ('CapEff', 'CapBnd'):
+        assert int(attrs[field], 16) == (1 << 39 | 1 << 38 | 1 << 12), attrs[field]
+    # The service account alone carries no authority to submit plans or acknowledgements.
+    run('runuser', '-u', 'edge-node', '--', 'python3', '-c', """
+import socket
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(2)
+s.connect('/run/edge-node-security.sock')
+try:
+    s.sendall(b'{}')
+    s.shutdown(socket.SHUT_WR)
+    assert not s.recv(1)
+except (ConnectionResetError, BrokenPipeError):
+    pass
+""")
+    # Exercise imuxsock credential annotation with synthetic records. Both
+    # writers use the same process name and tag, but only root is trusted.
+    writer = """
+import ctypes, sys, syslog, time
+ctypes.CDLL(None).prctl(15, b'sshd-session', 0, 0, 0)
+syslog.openlog('sshd-session', syslog.LOG_PID, syslog.LOG_AUTH)
+syslog.syslog('Failed publickey for test from ' + sys.argv[1] + ' port 5678 ssh2')
+time.sleep(.08)
+"""
+    for _ in range(8):
+        run('runuser', '-u', 'edge-node', '--', 'python3', '-c', writer, '192.0.2.7')
+        run('python3', '-c', writer, '192.0.2.6')
+    wait_for(lambda: guard_state().get('Plan', {}).get('revision') == '2' and
+             '192.0.2.6' in (guard_state().get('Bans') or {}))
+    rules = guard_rules()
+    assert '192.0.2.5' in rules and '192.0.2.6' in rules and '192.0.2.7' not in rules
+    assert Path('/sys/fs/bpf/edge_node_guard_v1/link').exists()
+    print('OK  Signed host plan, authenticated OpenRC peer, SSH log filtering, nftables and pinned XDP')
+    return pid
+
+
+def exercise(work, endpoint, ca, token, machine, public_key):
     package, archive, env = release(work)
     src = work / 'enroll'
     src.mkdir(mode=0o700)
@@ -86,6 +169,7 @@ def exercise(work, endpoint, ca, token):
     print('OK  Enrollment, independent BIRD, proxy, router and IPv6 CDN with restricted state and capabilities')
     prefix = Path('/opt/edge-node')
     upgrade = prefix / 'current/upgrade.sh'
+    guard = start_guard(prefix, machine, public_key)
     run('rc-service', 'edge-node', 'restart')
     epoch = connected(epoch)
     assert child('edge-node') != controller
@@ -104,9 +188,33 @@ def exercise(work, endpoint, ca, token):
     child('edge-node')
     for name, pid in workers.items():
         assert child(name) == pid, name
+    assert guard_pid() == guard
+    assert not guard_state()['Pending']
     print('OK  Controller restart, upgrade and failed readiness rollback retain every worker PID')
     for name in ('edge-node', *workers):
         run('rc-service', name, 'stop')
+    # The service owns the state lock even when the controller is offline.
+    reset = [prefix / 'current/edge-node', 'security', 'reset']
+    assert subprocess.run(reset, capture_output=True, timeout=10).returncode != 0
+    sock = Path('/run/edge-node-security.sock')
+    created = sock.stat().st_ctime_ns
+    os.kill(guard, signal.SIGKILL)
+    wait_for(lambda: guard_pid() not in (0, guard))
+    wait_for(lambda: sock.is_socket() and sock.stat().st_ctime_ns != created)
+    run('rc-service', 'edge-node-security', 'ready')
+    assert '192.0.2.6' in guard_rules()
+    run('rc-service', 'edge-node-security', 'stop')
+    assert not Path('/run/edge-node-security.sock').exists()
+    run(*reset)
+    run('rc-service', 'edge-node-security', 'start')
+    wait_for(lambda: Path('/sys/fs/bpf/edge_node_guard_v1/link').exists())
+    assert '192.0.2.6' in guard_rules()
+    run('rc-service', 'edge-node-security', 'stop')
+    run(*reset)
+    tables = run('nft', 'list', 'tables', text=True, stdout=subprocess.PIPE).stdout
+    assert 'inet fixture' in tables and 'edge_node_guard' not in tables
+    assert not Path('/sys/fs/bpf/edge_node_guard_v1').exists()
+    print('OK  Guard respawn, offline restoration and targeted cleanup')
 
 
 if __name__ == '__main__':
@@ -117,7 +225,17 @@ if __name__ == '__main__':
         raise SystemExit('Requires a fresh, disposable, offline Alpine PID and network namespace')
     run('install', '-d', '-m', '0755', '/run/openrc', '/opt')
     Path('/run/openrc/softlevel').touch()
-    run('busybox', 'syslogd', '-O', '/var/log/edge-test')
+    with tarfile.open(next(Path('/root').glob('edge-node-alpine-*.tar.gz'))) as archive:
+        config = next(name for name in archive.getnames() if name.endswith('/edge-security.rsyslog.conf'))
+        relay = archive.extractfile(config).read()
+    Path('/etc/rsyslog.conf').write_bytes(b'''
+global(net.enableDNS="off" localHostName="localhost")
+module(load="imuxsock" SysSock.Annotate="on" SysSock.ParseTrusted="on")
+action(type="omfile" file="/var/log/edge-test")
+''' + relay)
+    run('rsyslogd', '-N1')
+    run('rsyslogd', '-i', '/run/rsyslog.pid')
+    wait_for(lambda: Path('/dev/log').is_socket())
     os.umask(0o077)
     try:
         with TemporaryDirectory(dir='/opt') as work:

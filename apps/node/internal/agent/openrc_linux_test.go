@@ -1,6 +1,10 @@
 package agent
 
 import (
+	"context"
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -8,9 +12,11 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	pb "edge.local/platform/contracts/gen/control/v1"
 	"edge.local/platform/contracts/policy"
+	sec "edge.local/platform/contracts/security"
 )
 
 // Run only under a reaping init in a disposable Alpine guest with loopback.
@@ -55,9 +61,39 @@ func TestAlpineOpenRC(t *testing.T) {
 			heartbeats.Store(w.Session.Epoch)
 		}
 	}
-	cmd := exec.CommandContext(t.Context(), "python3", "-u", "/root/openrc_smoke.py", a.addr, a.caPath, a.tokenPath)
+	key := ed25519.NewKeyFromSeed(random(32))
+	pub := key.Public().(ed25519.PublicKey)
+	machine := hex.EncodeToString(a.id)
+	var confirmed atomic.Bool
+	a.security = func(ctx context.Context, in *pb.SecurityReport) (*pb.SecuritySnapshot, error) {
+		cert := clientCert(ctx)
+		now := time.Now()
+		var r sec.Report
+		if cert == nil || cert.Subject.CommonName != machine || sec.Decode(in.ReportJson, &r) != nil || !r.Valid(now) {
+			return nil, errors.New("invalid security report")
+		}
+		if r.Revision == 2 && r.Firewall == "ready" && r.XDP == "ready" && r.Journal == "ready" {
+			for _, ev := range r.Events {
+				if ev.Kind == "ssh_failure" && ev.Action == "limit" && ev.Source == "192.0.2.6" {
+					confirmed.Store(true)
+				}
+			}
+		}
+		plan := sec.Plan{Version: 1, Machine: machine, Revision: 2, Issued: now.Unix(), Rules: []sec.Rule{
+			{ID: machine, Source: "192.0.2.5/32", Action: "deny", Services: []string{"cdn"}, Expires: now.Unix() + 300},
+		}}
+		raw, err := json.Marshal(plan)
+		if err != nil {
+			return nil, err
+		}
+		return &pb.SecuritySnapshot{PlanJson: raw, Signature: ed25519.Sign(key, raw), PublicKey: pub}, nil
+	}
+	cmd := exec.CommandContext(t.Context(), "python3", "-u", "/root/openrc_smoke.py", a.addr, a.caPath, a.tokenPath, machine, hex.EncodeToString(pub))
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	check(t, cmd.Run())
+	if !confirmed.Load() {
+		t.Fatal("missing authenticated host protection receipt and SSH event")
+	}
 	if epoch.Load() < 5 || heartbeats.Load() != epoch.Load() {
 		t.Fatalf("expected a fresh authenticated session after rollback, got epoch %d and heartbeat %d", epoch.Load(), heartbeats.Load())
 	}
