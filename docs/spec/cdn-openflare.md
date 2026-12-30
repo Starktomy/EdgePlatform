@@ -51,7 +51,7 @@
 | --- | --- | --- |
 | P0 请求与回源 | [请求处理](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/components/edge/src/proxy/request.rs) 与 [上游选择](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/components/edge/src/proxy/upstream.rs) 分开 | 补齐路径路由、源站组、主备和健康状态。按租户、TLS 与协议隔离连接池。为 WebSocket、SSE 和 gRPC 区分超时、缓存和计量。禁止自动重放有副作用的请求 |
 | P0 防护 | [有界安全执行器](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/components/edge/src/proxy/prebuffer.rs#L37-L65) 约束正文、时间、队列和并发。[规则编排](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/docs/design/waf-orchestration-design.md) 区分全局和站点策略 | 先做平台基线、受管规则包、站点例外和影子比较。明确超限、超时和检查不完整的处理。客户只可配置授权范围内的条件和动作 |
-| P0 本机缓存 | [缓存策略](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/docs/design/edge-cache-design.md) 分请求准入和响应准入，处理 Age、304 和 Vary。[磁盘实现](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/components/shared/ofc/src/disk.rs) 分段管理 | 已支持按机器设置内存和磁盘上限、定向清理与预热。仍需验证热点合并回源。默认带 Cookie 的请求绕过共享缓存。证书或采样率变化保留缓存，内容与访问边界变化才换代 |
+| P0 本机缓存 | [缓存策略](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/docs/design/edge-cache-design.md) 分请求准入和响应准入，处理 Age、304 和 Vary。[磁盘实现](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/components/shared/ofc/src/disk.rs) 分段管理 | 已支持按机器设置两层上限、流式写盘、定向清理与预热。本机同变体同区间可合并，已验证 16 个并发 HTTP/3 请求一次回源。仍需测长下载与多机同时过期。默认带 Cookie 的请求绕过共享缓存。证书或采样率变化保留缓存，内容与访问边界变化才换代 |
 | P0 清理和预热 | [邻居失效通知](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/components/edge/src/proxy/cache/ofc/invalidation.rs#L1-L48) 有队列上限，可尽力通知 | 另设持久清理序号、目标和逐节点回执。离线节点显示待确认。预热检查对象实际入库，另计源站流量。客户操作限定已认领域名和路径 |
 | P0 日志与计费 | [访问事实](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/components/edge/src/telemetry/access_log.rs#L25-L67) 带路由、发布序号和摘要。[观测设计](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/docs/design/observability-design.md) 区分业务、边缘和宿主机 | 单列不可采样的结算流水。访问记录按当时绑定授权查询，流量账单按历史权益归属。计费缺样、重复和冲突可追查，网卡总量只用于容量分析 |
 | P0 故障与升级 | [节点策略与站点覆盖](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/docs/guide/performance-policies.md) 区分热更新和排空。[升级恢复](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/components/edge/src/control/update/lifecycle.rs#L224-L253) 记录尝试与回退 | EdgeNode 管二进制升级，systemd 分开保活，Rust 进程只管配置切换。为同机 BIRD 全表、代理、控制和计量预留资源。验证旧 CPU、断电和不兼容快照 |
@@ -61,7 +61,7 @@
 
 | 优先级 | 可以学习的实现 | 采用条件 |
 | --- | --- | --- |
-| P1 HTTP/3 | [把 QUIC 请求转换成统一会话](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/components/edge/src/proxy/http3/session.rs) | 已接入可选 QUIC 监听、Pingora 自定义会话与证书探测，和 H1/H2 共享策略与缓存。公网 UDP 可达性、抖动、过载和排空仍需验收 |
+| P1 HTTP/3 | [把 QUIC 请求转换成统一会话](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/components/edge/src/proxy/http3/session.rs) | 已接入可选 QUIC 监听、Pingora 自定义会话与证书探测，和 H1/H2 共享策略与缓存。[回源协议](../../apps/cdn/README.md#http3-回源)独立选择，h3 使用受许可的固定地址与 TLS 身份。公网 UDP 可达性、抖动、过载和排空仍需验收 |
 | 预留 SmartDNS | [按链路质量选点](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/components/dns/src/engine.rs#L1154-L1235) 和 [样本回退](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/components/dns/src/quality.rs#L128-L191) | 先在控制面提供模拟解析，按地区、ASN、地址族记录质量与时效。自建权威 DNS 独立部署并预留容灾，不塞进每个 CDN 进程 |
 | P1 诊断、风控和自动化 | [离线复核](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/docs/design/risk-replay.md) 和 [CLI / MCP](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/docs/guide/automation.md) | 用同一套权限、幂等键、审计和版本预览。AI 可解释误拦、容量和账单，默认只读，不能自行发布。限时诊断限制站点、字段、样本量和保存时长 |
 | P2 区域缓存 | [一跳近邻读取](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/components/shared/ofc/src/peer/mod.rs#L130-L154) | 两台机器分属不同机房时先各自直连源站。等同区域有足够节点后，对比减少的回源字节、额外 RTT 和失效成本。按站点授权，避免隐式建立全网互信 |
@@ -69,13 +69,13 @@
 
 ## 3. 仓库里已有的基础和实际缺口
 
-[CDN 数据字典](../models/cdn.md) 包含 18 个基线模型。迁移 006 和 007 追加访问批次、访问记录和 DNS 调度策略。迁移 020 增加派发时的站点版本和 WAF 事件。路径含 `/cdn/` 的本地 HTTP 操作共 50 个，客户占 30 个，员工占 20 个。已接入客户发布、回滚、预热、日志、自动续期、证书、WAF、清理、区域放置、用量、健康地址调度和 DNSPod/Bunny GeoDNS 规则。外部 DNS 与 CA 联调、真实递归解析命中、日志保留和商业结算仍待完成。验证记录见[全流程审查](../review-2026-12-29.md)。
+[CDN 数据字典](../models/cdn.md) 包含 18 个基线模型。迁移 006 和 007 追加访问批次、访问记录和 DNS 调度策略。迁移 020 增加派发时的站点版本和 WAF 事件，024 和 025 分别持久化每机缓存采样和 HTTP/3 源站选项。路径含 `/cdn/` 的本地 HTTP 操作共 50 个，客户占 30 个，员工占 20 个。已接入客户发布、回滚、预热、日志、自动续期、证书、WAF、清理、区域放置、用量、健康地址调度和 DNSPod/Bunny GeoDNS 规则。外部 DNS 与 CA 联调、真实递归解析命中、日志保留和商业结算仍待完成。验证记录见[全流程审查](../review-2026-12-29.md)。
 
 | 现有位置 | 还不能表达或执行的内容 | 建议改动 |
 | --- | --- | --- |
 | `contracts/http/openapi.json` | 站点与源站控制面已实现，`OriginInput.port` 已收紧到 1 至 65535。`RuleInput` 有单项和组合条件、动作枚举及限流参数，尚无更细的缓存条件、探测路径和预览语义 | 用有版本的类型化条件、动作和组合限制。明确健康路径、期望状态和超时。预览返回命中顺序和拒绝原因 |
 | [制品协议](../../contracts/proto/artifact.proto) | 开发版支持单站 1 至 8 个加权源站、一张证书、独立授权期限、精确主机名、路径清理和结构化 WAF | 补资源目录、多证书绑定、策略版本、权益期限、必要能力、撤权及清理基线。引用有类型、长度、摘要和授权范围 |
-| [机器控制协议](../../contracts/proto/control.proto) | `Result` 能描述实例状态，无法直接展示各站点、各域名的验证结果。`Telemetry` 可上报设备、模块和 BIRD 状态。预热任务有独立结果，访问日志有专门的批量上报流 | 增加有界站点证据摘要与分批获取能力，保留现有会话、制品、日志、用量和健康通道 |
+| [机器控制协议](../../contracts/proto/control.proto) | `Result` 能描述实例状态，无法直接展示各站点、各域名的验证结果。`Telemetry` 可上报设备、模块、每机 CDN 缓存统计和 BIRD 状态。预热任务有独立结果，访问日志有专门的批量上报流 | 增加有界站点证据摘要与分批获取能力，保留现有会话、制品、日志、用量和健康通道 |
 | `apps/api/internal/machinestream` 与 `apps/node/internal/agent` | 已接入代理、路由和 CDN 工作进程，支持整机快照、区域发布、续期与机器回执 | 增加站点级证明、客户自助预览和可恢复的跨区域切流 |
 | [本机协议](../../contracts/proto/local.proto) 与 `apps/node/internal/agent/proxy_worker.go` | 已定义 Workload 和 AgentIngest。当前代理和 CDN 路径基于同 UID、私有目录和 4 MiB 清单限制 | 生产环境计划让 CDN 以独立 UID 运行，双向校验对端凭据，分开控制和上报 socket。控制消息保持小，资源按摘要分块交付。不能简单放大代理限额或放宽代理权限 |
 | `apps/node/internal/policy/plan.go` | 非路由模块禁止带 Engine、BGP 和 WG 字段 | 不改变此约束。Rust 构建版本、功能和 schema 通过 Describe 与 Hello 协商，只向兼容机器发布 |
@@ -127,7 +127,7 @@
 ### 容易被框架选型掩盖的细节
 
 - **正文防护。** 必须检查完整正文的路由，在通过前不能把未检查部分流给源站。对上传和长流显式定义检查范围、字节限制和超限响应。必选防护缺失时拒绝对应请求，影子检测超时只记缺口。节点和租户分别限制 CPU、排队、压缩前后字节与并发，避免一个站点耗尽共享线程。
-- **缓存和协议。** 先验证条件请求、304 修改 Vary、Age 传递、编码变体及冷热点合并。OpenFlare [可从缓存读取 Range](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/components/edge/src/proxy/cache.rs#L321-L348)，[写入判定](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/components/edge/src/proxy/cache.rs#L514-L530) 跳过 206 与带 Content-Range 的响应。首个版本可以提供完整对象的区间读取，向源站按需填充分片要另验强校验器、并发换版和截断恢复。
+- **缓存和协议。** 先验证条件请求、304 修改 Vary、Age 传递、编码变体及冷热点合并。OpenFlare [可从缓存读取 Range](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/components/edge/src/proxy/cache.rs#L321-L348)，[写入判定](https://github.com/Rain-kl/OpenFlare/blob/59640c4e25f45913d591938bdd1d9f37328ca916/components/edge/src/proxy/cache.rs#L514-L530) 跳过 206 与带 Content-Range 的响应。EdgePlatform 可从完整对象读取单段区间，也能存储严格验证的 206。分片拼接要求相同强 ETag、总长度与表示信息。覆盖不全时转发原区间，按缺口填充仍待评估。
 - **缓存失效。** 以客户可见 URL 匹配所有变体及分片。旧填充提交时再查失效序号。清理 41、43 先到时，只能确认连续到 41，直到 42 补齐或完成整站换代。预热禁止绕过访问策略。配置回退、缓存清理、授权撤销各用独立序号。
 - **入口健康。** 一站的源站返回 5xx 只改变该站源站池。共享 Anycast 前缀仍在宣告时，其他站点不能受牵连。新站点必须能被所有可能接流的入口服务或经受控路径转发，否则先使用区域专用入口。共享前缀的调整由运营授权的路由模块独立决定。
 - **预算。** 资源配置由机器可用额度、运营上限和站点策略共同约束。为索引、正文检测、慢连接缓冲、缓存读写、候选快照与旧版本并存、日志和计量保留空间。先限制预热和影子检查，再停止缓存写入。未确认用量和撤权记录不能被缓存回收覆盖。
