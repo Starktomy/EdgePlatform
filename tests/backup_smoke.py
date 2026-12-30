@@ -31,7 +31,12 @@ def exercise():
         admin, app, query = database(stack, work)
         migration = write(work / "migration.json", {"database": admin})
         command(api, ["migrate", "--config", migration, "--schema", ROOT / "db/schema.sql"], env)
-        assert query("SELECT COUNT(*) FROM edge_schema_migrations") == "19"
+        scripts = [ROOT / "db/schema.sql", *sorted((ROOT / "apps/api/internal/migrations/sql").glob("*.sql"))]
+        expected = "\n".join(f"{version}\t{hashlib.sha256(script.read_bytes()).hexdigest()}"
+                             for version, script in enumerate(scripts, 1))
+        ledger = ("SELECT version,source_sha256 FROM edge_schema_migrations "
+                  "WHERE applied_at IS NOT NULL ORDER BY version")
+        assert query(ledger) == expected
 
         # The client must ignore ambient options and quote literal punctuation.
         env.update(HOME=str(work), TMPDIR=str(work))
@@ -88,7 +93,7 @@ def exercise():
             attempts = list(pool.map(lambda _: run(api, valid, env), range(2)))
         assert sum(item.returncode == 0 for item in attempts) == 1, [r.stderr for r in attempts]
         assert sum("target is not empty" in item.stderr for item in attempts) == 1
-        assert second_query("SELECT COUNT(*) FROM edge_schema_migrations") == "19"
+        assert second_query(ledger) == expected
         assert second_query("SELECT COUNT(*) FROM backup_manifests") == "0"
         assert not list(work.glob(".edge-*"))
         print("OK  Serialized restore, schema validation and private temporary file cleanup")
