@@ -186,7 +186,7 @@ jobs:
           ARCH: ${{ matrix.arch }}
           EDGE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'ci' }}
         run: |
-          docker compose -f deploy/docker/edge-node/docker-compose.yml config --quiet
+          EDGE_ENDPOINTS=control.example.net:7443 docker compose -f deploy/docker/edge-node/docker-compose.yml config --quiet
           docker build --platform "linux/$ARCH" --provenance=false \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \

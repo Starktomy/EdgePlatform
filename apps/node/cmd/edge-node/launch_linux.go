@@ -374,7 +374,7 @@ func closeInheritedFDs() {
 	for _, entry := range entries {
 		fd, err := strconv.Atoi(entry.Name())
 		if err == nil && fd >= 3 {
-			_ = unix.Close(fd)
+			_, _ = unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC)
 		}
 	}
 }

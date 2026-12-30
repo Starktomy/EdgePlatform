@@ -69,7 +69,7 @@ for file in /etc/edge-node /opt/edge-node/current /etc/init.d/edge-node; do
     fi
 done
 
-pkgs="bash ca-certificates coreutils curl diffutils findutils flock runuser setpriv shadow tar unshare"
+pkgs="bash ca-certificates coreutils curl diffutils findutils flock runuser setpriv shadow tar util-linux-misc"
 case ",$MODULES," in
     *,cdn,*|*,proxy,*|*,router,*) pkgs="$pkgs iproute2-ss libgcc" ;;
 esac

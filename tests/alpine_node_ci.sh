@@ -25,7 +25,7 @@ CGO_ENABLED=0 go test -c -ldflags '-s -w' -o "$work/agent.test" ./apps/node/inte
 docker build --provenance=false -t "edge-openrc-test:$arch" - <<'DOCKER'
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN apk add --no-cache openrc bash ca-certificates coreutils curl diffutils findutils flock \
-    openssl python3 runuser setpriv shadow tar unshare bird2 iproute2 libgcc nftables rsyslog
+    openssl python3 runuser setpriv shadow tar util-linux-misc bird2 iproute2 libgcc nftables rsyslog
 DOCKER
 
 # Share the guest PID namespace for imuxsock's trusted process metadata and

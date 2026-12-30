@@ -99,7 +99,7 @@ done
 
 ensure_host_tools() {
     if [ "$OS_KIND" = alpine ]; then
-        pkgs="bash ca-certificates coreutils curl diffutils findutils flock runuser setpriv shadow tar unshare"
+        pkgs="bash ca-certificates coreutils curl diffutils findutils flock runuser setpriv shadow tar util-linux-misc"
         case ",$MODULES," in
             *,cdn,*|*,proxy,*|*,router,*) pkgs="$pkgs iproute2-ss libgcc" ;;
         esac
