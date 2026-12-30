@@ -20,6 +20,28 @@ class OpenRCTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             launcher.main('edge-../other')
 
+    def test_seccomp_filter(self):
+        self.assertIsNone(launcher.seccomp_filter('riscv64'))
+        for machine, (arch, blocked) in launcher.SECCOMP_ARCH.items():
+            insns = launcher.seccomp_filter(machine)
+            self.assertIsNotNone(insns)
+            self.assertGreater(len(insns), len(blocked) + 3)
+            deny_idx = len(insns) - 1
+            allow_idx = len(insns) - 2
+            self.assertEqual(insns[0], (launcher.BPF_LD_W_ABS, 0, 0, 4))
+            self.assertEqual(insns[1], (launcher.BPF_JMP_JEQ_K, 0, deny_idx - 2, arch))
+            self.assertEqual(insns[2], (launcher.BPF_LD_W_ABS, 0, 0, 0))
+            for i, nr in enumerate(blocked):
+                code, jt, jf, k = insns[3 + i]
+                self.assertEqual(code, launcher.BPF_JMP_JEQ_K)
+                self.assertEqual(k, nr)
+                self.assertEqual(3 + i + 1 + jt, deny_idx)
+                self.assertEqual(jf, 0)
+            self.assertEqual(allow_idx, 3 + len(blocked))
+            self.assertEqual(insns[allow_idx], (launcher.BPF_RET_K, 0, 0, launcher.SECCOMP_RET_ALLOW))
+            self.assertEqual(insns[deny_idx][0], launcher.BPF_RET_K)
+            self.assertEqual(insns[deny_idx][3] & 0xffff0000, launcher.SECCOMP_RET_ERRNO)
+
     def test_missing_settings(self):
         with TemporaryDirectory() as temp:
             path = Path(temp) / 'node.env'

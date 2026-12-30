@@ -1,12 +1,15 @@
 #!/usr/bin/python3 -I
 """Start one foreground service in a private mount namespace, then drop privileges."""
 import ctypes
+import errno
 import os
 from pathlib import Path
+import platform
 import pwd
 import resource
 import shlex
 import stat
+import struct
 import sys
 
 STATE = Path('/var/lib/edge-node')
@@ -19,6 +22,56 @@ CAPS = {
 MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_REMOUNT = 1, 2, 4, 8, 32
 MS_BIND, MS_REC, MS_PRIVATE = 4096, 16384, 1 << 18
 SAFE = MS_NOSUID | MS_NODEV | MS_NOEXEC
+PR_SET_NO_NEW_PRIVS, PR_SET_SECCOMP, SECCOMP_MODE_FILTER = 38, 22, 2
+BPF_LD_W_ABS, BPF_JMP_JEQ_K, BPF_RET_K = 0x20, 0x15, 0x06
+SECCOMP_RET_ALLOW, SECCOMP_RET_ERRNO = 0x7fff0000, 0x00050000
+SECCOMP_ARCH = {
+    'x86_64': (0xc000003e, (101, 310, 311)),
+    'aarch64': (0xc00000b7, (117, 270, 271)),
+}
+
+
+class SockFprog(ctypes.Structure):
+    _fields_ = [('len', ctypes.c_ushort), ('filter', ctypes.c_void_p)]
+
+
+def seccomp_filter(machine):
+    spec = SECCOMP_ARCH.get(machine)
+    if spec is None:
+        return None
+    audit_arch, blocked = spec
+    n = len(blocked)
+    # Index layout: [0]=ld arch, [1]=jeq arch, [2]=ld nr, [3..3+n-1]=jeq nr, [3+n]=allow, [4+n]=deny
+    deny = 4 + n
+    insns = [
+        (BPF_LD_W_ABS, 0, 0, 4),
+        (BPF_JMP_JEQ_K, 0, deny - 2, audit_arch),
+        (BPF_LD_W_ABS, 0, 0, 0),
+    ]
+    for i, nr in enumerate(blocked):
+        insns.append((BPF_JMP_JEQ_K, deny - (3 + i + 1), 0, nr))
+    insns.append((BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW))
+    insns.append((BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | errno.EPERM))
+    return insns
+
+
+def install_seccomp():
+    insns = seccomp_filter(platform.machine())
+    if not insns:
+        return
+    buf = ctypes.create_string_buffer(b''.join(struct.pack('HBBI', *op) for op in insns))
+    prog = SockFprog(len(insns), ctypes.addressof(buf))
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+        err = ctypes.get_errno()
+        if err in (errno.ENOSYS, errno.EINVAL):
+            return
+        raise OSError(err, os.strerror(err), 'prctl(PR_SET_NO_NEW_PRIVS)')
+    if libc.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.byref(prog), 0, 0) != 0:
+        err = ctypes.get_errno()
+        if err in (errno.ENOSYS, errno.EINVAL):
+            return
+        raise OSError(err, os.strerror(err), 'prctl(PR_SET_SECCOMP)')
 
 
 def mount(source, target, kind, flags, data=''):
@@ -84,20 +137,34 @@ def private_dir(path, user):
 
 
 def isolate(role, user):
-    os.unshare(os.CLONE_NEWNS)
+    os.unshare(os.CLONE_NEWNS | (0 if role in ('api', 'node') else os.CLONE_NEWIPC))
     mount('', '/', '', MS_REC | MS_PRIVATE)
-    mount('tmpfs', '/tmp', 'tmpfs', SAFE, 'mode=1777')
+    mount('tmpfs', '/tmp', 'tmpfs', SAFE, 'mode=1777,size=64m')
     if role in ('api', 'node'):
         return
+    for extra in (Path('/var/tmp'), Path('/dev/shm')):
+        if extra.is_dir() and not extra.is_symlink():
+            mount('tmpfs', extra, 'tmpfs', SAFE, 'mode=1777,size=16m')
+    security_dir = Path('/var/lib/edge-security')
+    if security_dir.is_dir() and not security_dir.is_symlink():
+        mount('tmpfs', security_dir, 'tmpfs', SAFE | MS_RDONLY, 'mode=000,size=1m')
     if STATE.is_symlink():
         raise ValueError('Unexpected state symlink')
-    if role == 'bird':
+    if role in ('bird', 'router'):
+        if BIRD.is_symlink():
+            raise ValueError('Unexpected bird runtime symlink')
         if not BIRD.exists():
             BIRD.mkdir(mode=0o700)
             os.chown(BIRD, user.pw_uid, user.pw_gid, follow_symlinks=False)
-        os.close(private_dir(BIRD, user))
-    elif role != 'router':
-        mount('tmpfs', '/run', 'tmpfs', SAFE | MS_RDONLY, 'mode=000')
+        bird_fd = private_dir(BIRD, user)
+        mount('tmpfs', '/run', 'tmpfs', SAFE, 'mode=0755,size=1m')
+        BIRD.mkdir(mode=0o700)
+        mount(f'/proc/self/fd/{bird_fd}', BIRD, '', MS_BIND)
+        os.close(bird_fd)
+        mount('', BIRD, '', SAFE | MS_REMOUNT | MS_BIND)
+        mount('', '/run', '', MS_REMOUNT | SAFE | MS_RDONLY)
+    else:
+        mount('tmpfs', '/run', 'tmpfs', SAFE | MS_RDONLY, 'mode=000,size=1m')
     mount('tmpfs', '/etc/edge-node', 'tmpfs', SAFE | MS_RDONLY, 'mode=000')
     names = ('router', 'bird') if role == 'router' else (role,)
     sources = {name: private_dir(STATE / name, user) for name in names}
@@ -130,8 +197,11 @@ def main(unit):
     resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit))
     argv = arguments(role, directory)
     isolate(role, user)
+    if role not in ('api', 'node'):
+        install_seccomp()
     caps = '-all' + ''.join(',+' + cap for cap in CAPS[role])
     env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/', 'LANG': 'C.UTF-8'}
+    os.closerange(3, limit)
     os.execve('/bin/setpriv', ['setpriv', '--no-new-privs', '--clear-groups',
                                f'--reuid={user.pw_uid}', f'--regid={user.pw_gid}',
                                '--bounding-set=' + caps, '--inh-caps=' + caps,

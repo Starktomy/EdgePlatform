@@ -14,7 +14,7 @@ floor=${EDGE_UPDATE_MIN_SERIAL:?missing minimum release serial}
 [[ $base =~ ^https://[a-zA-Z0-9_.:-]+(/[a-zA-Z0-9._-]+)*$ && $channel =~ ^[a-zA-Z0-9_-]{1,48}$ ]] || die 'invalid update origin or channel'
 [[ $floor =~ ^[1-9][0-9]{0,16}$ ]] || die 'invalid minimum serial'
 if [[ $component == api && ${EDGE_READY_URL:-} != https://* ]]; then die 'a direct API readiness URL is required'; fi
-if [[ -n ${EDGE_READY_URL:-} && ! ${EDGE_READY_URL} =~ ^https?:// ]]; then die 'invalid readiness URL'; fi
+if [[ -n ${EDGE_READY_URL:-} && ! ${EDGE_READY_URL} =~ ^https:// ]]; then die 'invalid readiness URL'; fi
 case $(uname -m) in
     x86_64) arch=amd64 ;;
     aarch64) arch=arm64 ;;

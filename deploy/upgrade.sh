@@ -51,8 +51,8 @@ manage() {
         reload) : ;;
         is-enabled) compgen -G "$root/etc/runlevels/*/$name" >/dev/null ;;
         is-active) rc-service "$name" status >/dev/null 2>&1 9>&- ;;
-        enable) rc-update add "$name" default ;;
-        disable) rc-update del "$name" default ;;
+        enable) rc-update add "$name" default 9>&- ;;
+        disable) rc-update del "$name" default 9>&- ;;
         *) rc-service "$name" "$action" 9>&- ;;
     esac
 }
@@ -221,8 +221,9 @@ for u in "${units[@]}"; do
             die "existing OpenRC service configuration for $u"
         fi
         if [[ $u == edge-node-security ]]; then
-            cmp -s "$previous/edge-node-security.openrc" "$unitdir/$u" || die 'locally modified host protection service'
-            cp "$stage/unpacked/edge-node-security.openrc" "$stage/$u.unit"
+            sed "s|/opt/edge-node/current|$prefix/current|g" "$previous/edge-node-security.openrc" > "$stage/$u.prev"
+            cmp -s "$stage/$u.prev" "$unitdir/$u" || die 'locally modified host protection service'
+            sed "s|/opt/edge-node/current|$prefix/current|g" "$stage/unpacked/edge-node-security.openrc" > "$stage/$u.unit"
         else
             sed "s|@CURRENT@|$prefix/current|g; s|@UNIT@|$u|g" "$stage/unpacked/edge.openrc" > "$stage/$u.unit"
         fi
@@ -267,9 +268,9 @@ if [[ -v active[edge-bird] ]]; then
             mkdir -p "$1/bird"
             set -C
             printf "router id %s;\nprotocol device {}\n" "$2" > "$1/bird/edge.conf"
-        ' bash "$state" "$id"
+        ' bash "$state" "$id" 9>&-
     fi
-    runuser -u edge-node -- "$root/usr/sbin/bird" -p -c "$state/bird/edge.conf"
+    runuser -u edge-node -- "$root/usr/sbin/bird" -p -c "$state/bird/edge.conf" 9>&-
 fi
 
 # Recheck under the same lock used by manual upgrades. Remember attempts
@@ -321,10 +322,10 @@ healthy() {
         esac
     done
     if [[ $component == api && -n ${EDGE_API_READY_CONFIG:-} ]]; then
-        runuser -u edge-api -- "$prefix/current/edge-api" ready --config "$EDGE_API_READY_CONFIG" || return 1
+        runuser -u edge-api -- "$prefix/current/edge-api" ready --config "$EDGE_API_READY_CONFIG" 9>&- || return 1
     fi
     if [[ -n $ready ]]; then
-        code=$(curl -q --silent --proto =https,http --proto-redir =https,http --max-redirs 0 --max-time 2 --output /dev/null --write-out '%{http_code}' -- "$ready") || return 1
+        code=$(curl -q --silent --proto =https --proto-redir =https --max-redirs 0 --max-time 2 --output /dev/null --write-out '%{http_code}' -- "$ready" 9>&-) || return 1
         [[ $code == 200 ]] || return 1
     fi
 }

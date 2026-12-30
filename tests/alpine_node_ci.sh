@@ -17,7 +17,7 @@ cleanup() {
             docker rm "$id" >/dev/null || true
         fi
     done
-    if [[ -n "$runtime" ]]; then docker volume rm "$runtime" >/dev/null; fi
+    if [[ -n "$runtime" ]]; then docker volume rm "$runtime" >/dev/null || true; fi
     rm -r -- "$work"
 }
 trap cleanup EXIT

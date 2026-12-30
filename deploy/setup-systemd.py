@@ -310,7 +310,7 @@ def setup(args, root=Path('/')):
     units = [service]
     if component == 'node':
         require(not args.admin_email and not args.control_host, 'Do not supply API options in node mode')
-        units += ['edge-router', 'edge-bird', 'edge-proxy', 'edge-cdn']
+        units += ['edge-router', 'edge-bird', 'edge-proxy', 'edge-cdn', 'edge-node-security']
     else:
         require(not (args.endpoints or args.modules or args.router_id), 'Do not supply node options in API mode')
     for unit in units:

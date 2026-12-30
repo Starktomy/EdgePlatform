@@ -26,8 +26,7 @@ for file in /etc/edge-node /opt/edge-node/current /etc/init.d/edge-node; do
         fail "Existing installation at $file. Use the upgrade or recovery procedure."
     fi
 done
-apk add --no-cache bash ca-certificates coreutils curl diffutils findutils flock \
-    openssl python3 runuser setpriv shadow tar
+apk add --no-cache python3
 umask 077
 exec python3 -I - "$@" <<'PYTHON'
 import argparse
@@ -69,10 +68,17 @@ def run(*args, **kwargs):
 
 
 def protected(path, public=False):
-    info = path.lstat()
-    require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and 0 < info.st_size <= 65536
-            and not info.st_mode & (0o022 if public else 0o077), f"Unsafe input file: {path}")
-    return path.read_bytes()
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and 0 < info.st_size <= 65536
+                and not info.st_mode & (0o022 if public else 0o077), f"Unsafe input file: {path}")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(65537)
+    finally:
+        os.close(fd)
+    require(0 < len(data) <= 65536, f"Unsafe input file: {path}")
+    return data
 
 
 def ensure_file(path, data, public=False):
@@ -119,11 +125,13 @@ def prepare_modules(args, modules):
         rid = ipaddress.IPv4Address(args.router_id)
         require(not rid.is_unspecified and not rid.is_multicast, "Set a unique unicast IPv4 router ID.")
         require(not any(Path("/etc/runlevels").glob("*/bird")), "Distribution bird service is enabled.")
-        for comm in Path("/proc").glob("[0-9]*/comm"):
+        for entry in Path("/proc").glob("[0-9]*"):
             try:
-                require(comm.read_text().strip() != "bird", "Running BIRD detected. Plan a controlled handover.")
-            except (FileNotFoundError, ProcessLookupError):
-                pass
+                exe = os.readlink(entry / "exe")
+            except (FileNotFoundError, PermissionError, ProcessLookupError):
+                continue
+            require(exe != "/usr/sbin/bird" and not exe.startswith("/usr/sbin/bird "),
+                    "Running BIRD detected. Plan a controlled handover.")
         packages += ["bird2", "iproute2", "wireguard-tools-wg"]
     if packages:
         run("apk", "add", "--no-cache", *packages)
@@ -154,6 +162,8 @@ def install():
     require(sys.version_info >= (3, 12) and hasattr(os, "unshare"), "Alpine with Python 3.12+ is required.")
     lock = open("/run/edge-node-bootstrap.lock", "a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    run("apk", "add", "--no-cache", "bash", "ca-certificates", "coreutils", "curl",
+        "diffutils", "findutils", "flock", "openssl", "runuser", "setpriv", "shadow", "tar")
     if not Path("/opt").exists():
         Path("/opt").mkdir()
         Path("/opt").chmod(0o755)
@@ -167,8 +177,8 @@ def install():
         require(ca.exists(), "Supply the public machine CA with --ca /root/machine-ca.pem.")
         data = protected(ca, public=True)
     require(b"PRIVATE KEY" not in data, "Never copy the CA private key to a node.")
+    run("openssl", "x509", "-noout", input=data, stdout=subprocess.DEVNULL)
     ensure_file(ca, data, public=True)
-    run("openssl", "x509", "-in", ca, "-noout")
     arch, digest = RELEASE[platform.machine()]
     name = f"edge-node-alpine-{arch}"
     with tempfile.TemporaryDirectory(prefix="edge-bootstrap-", dir="/opt") as tmp:
@@ -179,6 +189,7 @@ def install():
         else:
             url = f"https://github.com/Starktomy/EdgePlatform/releases/download/{VERSION}/{archive.name}"
             run("curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+                "--max-filesize", "268435456",
                 "--retry", "3", "--connect-timeout", "15", "--max-time", "300", "-o", archive, url)
         with archive.open("rb") as stream:
             require(hashlib.file_digest(stream, "sha256").hexdigest() == digest, "Archive SHA-256 mismatch.")

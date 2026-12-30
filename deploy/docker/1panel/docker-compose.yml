@@ -9,9 +9,20 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     read_only: true
+    pids_limit: 256
     volumes:
-      - /opt/edgeplatform/state/migrations:/etc/edge-migrations:ro
-      - /opt/edgeplatform/db-socket:/run/mysqld:ro
+      - type: bind
+        source: /opt/edgeplatform/state/migrations
+        target: /etc/edge-migrations
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /opt/edgeplatform/db-socket
+        target: /run/mysqld
+        read_only: true
+        bind:
+          create_host_path: false
 
   edge-api:
     image: ghcr.io/starktomy/edgeplatform/edge-api:v1.0.0
@@ -32,8 +43,18 @@ services:
       - "127.0.0.1:19443:8081"
       - "0.0.0.0:7443:7443"
     volumes:
-      - /opt/edgeplatform/state/api:/etc/edge-api:ro
-      - /opt/edgeplatform/db-socket:/run/mysqld:ro
+      - type: bind
+        source: /opt/edgeplatform/state/api
+        target: /etc/edge-api
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /opt/edgeplatform/db-socket
+        target: /run/mysqld
+        read_only: true
+        bind:
+          create_host_path: false
 
 networks:
   default:

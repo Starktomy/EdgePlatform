@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import subprocess
 import tempfile
 import warnings
@@ -52,6 +53,9 @@ def node_script(state, control):
 def prepare():
     if os.geteuid() != 0:
         raise SystemExit("请用 root 运行。")
+    root_info = ROOT.lstat()
+    if not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != 0 or root_info.st_mode & 0o077:
+        raise SystemExit("安装目录必须为 root 独占且权限 0700。")
     if STATE.exists() or STATE.is_symlink():
         raise SystemExit("state 已存在，已停止以保护已有数据和密钥。")
     if not os.isatty(0):
@@ -107,8 +111,15 @@ def prepare():
         save(state / "create-db.sql", sql)
         for folder in (api, migr):
             for path in [folder, *folder.rglob("*")]:
-                os.chown(path, API, API)
-                path.chmod(0o700 if path.is_dir() else 0o400)
+                if path.is_dir():
+                    os.chown(path, 0, API)
+                    path.chmod(0o750)
+                elif path.suffix == ".key" or path.name.endswith("-password"):
+                    os.chown(path, API, API)
+                    path.chmod(0o400)
+                else:
+                    os.chown(path, 0, API)
+                    path.chmod(0o640)
         for role, host, port in (("portal", portal, 18443), ("console", console, 19443)):
             save(state / (role + ".conf"), f"""location / {{
     proxy_pass http://127.0.0.1:{port};

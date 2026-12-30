@@ -4,7 +4,8 @@ supervisor=supervise-daemon
 required_files="/etc/edge-node/security.json"
 command="/bin/setpriv"
 command_args="--no-new-privs --clear-groups --regid=edge-node
-    --bounding-set=-all,+net_admin,+bpf,+perfmon --
+    --bounding-set=-all,+net_admin,+bpf,+perfmon
+    --inh-caps=-all --ambient-caps=-all --
     /opt/edge-node/current/edge-node security serve"
 respawn_delay=5
 respawn_max=0
