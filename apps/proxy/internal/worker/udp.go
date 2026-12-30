@@ -160,8 +160,10 @@ func writeUDPDatagram(c *connection, quota *limits.Quota, remote io.Writer, payl
 	if err := c.ctx.Err(); err != nil {
 		return err
 	}
+	// Account for packet overhead only in the rate limiter. The distributed
+	// grant and its usage report must both debit actual bytes.
 	charge := max(len(payload), 28)
-	transfer, ok := quota.Reserve(charge)
+	transfer, ok := quota.Reserve(len(payload))
 	if !ok {
 		return errQuotaExceeded
 	}
@@ -179,13 +181,6 @@ func writeUDPDatagram(c *connection, quota *limits.Quota, remote io.Writer, payl
 	if c.meter != nil {
 		c.meter.addUpload(n)
 	}
-	transfer.Finish(max(n, 28*(boolToInt(err == nil))))
+	transfer.Finish(n)
 	return err
-}
-
-func boolToInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }

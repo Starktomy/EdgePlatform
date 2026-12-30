@@ -10,6 +10,7 @@ import (
 
 	"edge.local/platform/apps/proxy/internal/limits"
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing/common/buf"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
@@ -158,5 +159,31 @@ func TestTrackedPacketPreservesFramingSpace(t *testing.T) {
 	packet := &trackedUDP{PacketConn: framedPacket{}}
 	if N.CalculateFrontHeadroom(packet) != 44 || N.CalculateRearHeadroom(packet) != 12 {
 		t.Fatal("UDP tracker hid the protocol framing size")
+	}
+}
+
+type singleBytePacket struct{ N.PacketConn }
+
+func (singleBytePacket) ReadPacket(b *buf.Buffer) (M.Socksaddr, error) {
+	_, err := b.Write([]byte("a"))
+	return M.Socksaddr{}, err
+}
+func (singleBytePacket) WritePacket(b *buf.Buffer, _ M.Socksaddr) error { b.Release(); return nil }
+
+func TestSmallPacketsDebitOnlyMeteredBytes(t *testing.T) {
+	tracker := NewTracker()
+	q := limits.NewQuota(2)
+	tracker.SetQuotaLimits(map[string]*limits.Quota{"u": q})
+	pkt := &trackedUDP{PacketConn: singleBytePacket{}, tra: tracker, owner: "u", stats: tracker.user("u"), ctx: t.Context()}
+	b := buf.NewPacket()
+	if _, err := pkt.ReadPacket(b); err != nil {
+		b.Release()
+		t.Fatal(err)
+	}
+	if err := pkt.WritePacket(b, M.Socksaddr{}); err != nil {
+		t.Fatal(err)
+	}
+	if usage := tracker.TakeUsage()["u"]; usage != [2]uint64{1, 1} || q.Remaining() != 0 {
+		t.Fatalf("usage %v, remaining %d", usage, q.Remaining())
 	}
 }

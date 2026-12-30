@@ -373,7 +373,7 @@ func (c *trackedUDP) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 	}
 	n := buffer.Len()
 	charge := max(n, 28)
-	transfer, ok := c.tra.limitFor(c.owner).Reserve(charge)
+	transfer, ok := c.tra.limitFor(c.owner).Reserve(n)
 	if !ok {
 		_ = c.Close()
 		return M.Socksaddr{}, ErrQuotaExceeded
@@ -389,14 +389,14 @@ func (c *trackedUDP) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 		c.stats.up.Add(uint64(n))
 		c.stats.deltaUp.Add(uint64(n))
 	}
-	transfer.Finish(charge)
+	transfer.Finish(n)
 	return destination, err
 }
 
 func (c *trackedUDP) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
 	n := buffer.Len()
 	charge := max(n, 28)
-	transfer, ok := c.tra.limitFor(c.owner).Reserve(charge)
+	transfer, ok := c.tra.limitFor(c.owner).Reserve(n)
 	if !ok {
 		buffer.Release()
 		_ = c.Close()
@@ -420,7 +420,7 @@ func (c *trackedUDP) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) er
 		c.stats.down.Add(uint64(n))
 		c.stats.deltaDown.Add(uint64(n))
 	}
-	transfer.Finish(charge)
+	transfer.Finish(n)
 	return nil
 }
 
