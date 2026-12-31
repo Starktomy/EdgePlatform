@@ -52,10 +52,11 @@ func splitUserPassword(raw []byte) (string, string, bool) {
 func onlyTransportTLS(in Inbound, allowAlterID, allowPadding bool) bool {
 	o := in.Options
 	return (allowAlterID || o.AlterID == 0) && o.Method == "" && o.ServerPassword == "" &&
-		o.RealityPrivateKey == "" && len(o.RealityShortID) == 0 && o.RealityHandshake == "" &&
-		o.RealityHandshakePort == 0 && o.RealityServerName == "" && o.Obfs == "" && o.ObfsPassword == "" &&
+		o.Obfs == "" && o.ObfsPassword == "" &&
 		o.UpMbps == 0 && o.DownMbps == 0 && o.CongestionControl == "" && (allowPadding || o.PaddingScheme == "") &&
-		o.MieruTransport == "" && o.TrafficPattern == ""
+		o.MieruTransport == "" && o.TrafficPattern == "" &&
+		o.MasqueradeStatus == 0 && o.MasqueradeContentType == "" && o.MasqueradeContent == "" &&
+		o.ShadowTLSHandshakeServer == "" && !o.ZeroRTTHandshake
 }
 
 func sortedUsers(users []User) []User {

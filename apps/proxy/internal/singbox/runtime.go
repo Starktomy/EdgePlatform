@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/netip"
+	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -68,8 +70,10 @@ type rawOptions struct {
 	Route     map[string]any   `json:"route"`
 }
 
+type publicSourcesKey struct{}
+
 func newContext(sources egress.Sources) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), publicSourcesKey{}, sources))
 	in := inbound.NewRegistry()
 	for _, handler := range protocolHandlers {
 		handler.RegisterInbound(in)
@@ -120,14 +124,36 @@ func usersForInbound(active map[string]activeUser, inbound Inbound) []User {
 
 const publicOutboundTag = "public-egress"
 
+// sing-box initializes both kernel extensions on the first connection.
+// Reject unsupported profiles before shutting down the current listeners.
+func accelerationAvailable(inbounds []Inbound) bool {
+	var tx, rx, brutal bool
+	for _, in := range inbounds {
+		tx = tx || in.Options.KernelTx
+		rx = rx || in.Options.KernelRx
+		brutal = brutal || in.Options.BrutalEnabled
+	}
+	if (tx || rx) && !kernelTLSAvailable(rx) {
+		return false
+	}
+	if brutal {
+		available, err := os.ReadFile("/proc/sys/net/ipv4/tcp_available_congestion_control")
+		return err == nil && slices.Contains(strings.Fields(string(available)), "brutal")
+	}
+	return true
+}
+
 func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]byte]*limits.Quota) (*Runtime, error) {
+	if !accelerationAvailable(cfg.Inbounds) {
+		return nil, ErrInvalid
+	}
 	active := activeUsers(cfg, now)
 	// Immutable authenticators cannot safely mutate their credential stores
 	// while handshakes run. Install the snapshot's overlapping windows once.
 	// Only active users get a forwarding policy, including at initial startup.
 	static := make(map[string]activeUser)
 	for _, u := range cfg.Users {
-		if u.Until.After(now) && u.From.Before(cfg.Until) {
+		if u.overlaps(cfg, now) {
 			static[u.Key] = activeUser{user: u}
 		}
 	}
@@ -162,7 +188,8 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]b
 	}
 	for _, entry := range cfg.Inbounds {
 		handler, ok := ProtocolHandlerFor(entry.Protocol)
-		if !ok || entry.Security == "reality" && !cfg.PublicEgress {
+		if !ok || entry.Security == "reality" && !RealitySupported ||
+			!cfg.PublicEgress && (entry.Security == "reality" || entry.Protocol == "shadowtls" || entry.Options.MasqueradeType == "proxy") {
 			cancel()
 			return nil, ErrInvalid
 		}
@@ -171,7 +198,7 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]b
 			members = static
 		}
 		inboundUsers := usersForInbound(members, entry)
-		if entry.Protocol == "naive" && len(inboundUsers) == 0 {
+		if entry.Protocol == "shadowtls" && len(inboundUsers) == 0 {
 			continue
 		}
 		in, err := handler.BuildInbound(entry, inboundUsers)
@@ -209,7 +236,7 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]b
 	}
 	r := &Runtime{
 		box: instance, ctx: ctx, cancel: cancel, tracker: tracker, grants: grants, userMeta: meta, cfg: cfg,
-		spec: SpecHash(cfg, target), target: target, active: active,
+		spec: specHashAt(cfg, target, now), target: target, active: active,
 	}
 	return r, nil
 }
@@ -476,7 +503,7 @@ func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Ch
 	if r.closed || !now.Before(cfg.Until) {
 		return nil, ErrInvalid
 	}
-	newSpec := SpecHash(cfg, target)
+	newSpec := specHashAt(cfg, target, now)
 	if r.box != nil && newSpec == r.spec && r.leaseOnly(cfg, now) {
 		r.tracker.SetQuotaLimits(quotaLimits(cfg, r.grants, true))
 		r.cfg = cfg
@@ -486,7 +513,7 @@ func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Ch
 		}
 		return nil, nil
 	}
-	if r.box != nil && newSpec == r.spec && allUpdatesSupported(cfg) {
+	if r.box != nil && newSpec == r.spec && now.Before(r.cfg.Until) {
 		desired := activeUsers(cfg, now)
 		changes := r.diffChanges(desired)
 		r.tracker.SetPolicies(nil, nil)

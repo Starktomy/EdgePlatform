@@ -56,13 +56,20 @@ func (shadowsocksHandler) ValidateInbound(in *artifact.Inbound) error {
 	if !ok {
 		return ErrInvalid
 	}
-	options := inboundOptionsFromProto(in.GetSingbox())
+	built, err := inboundFromProto(in)
+	if err != nil || validateMultiplexConfig(built, in.LinkTransport == "tcp") != nil {
+		return ErrInvalid
+	}
+	options := built.Options
 	if options.WSPath != "" || options.GRPCService != "" || options.HTTPPath != "" || len(options.HTTPHost) != 0 ||
 		options.AlterID != 0 || options.RealityPrivateKey != "" || len(options.RealityShortID) != 0 ||
 		options.RealityHandshake != "" || options.RealityHandshakePort != 0 || options.RealityServerName != "" ||
+		options.RealityMaxTimeDifference != "" || options.ECHKey != "" || options.KernelTx || options.KernelRx ||
 		options.Obfs != "" || options.ObfsPassword != "" || options.UpMbps != 0 || options.DownMbps != 0 ||
 		options.CongestionControl != "" || len(options.ALPN) != 0 || options.PaddingScheme != "" ||
-		options.MieruTransport != "" || options.TrafficPattern != "" {
+		options.MieruTransport != "" || options.TrafficPattern != "" ||
+		options.MasqueradeStatus != 0 || options.MasqueradeContentType != "" || options.MasqueradeContent != "" ||
+		options.ShadowTLSHandshakeServer != "" || options.ZeroRTTHandshake {
 		return ErrInvalid
 	}
 	if strings.HasPrefix(method, "2022-") {
@@ -111,6 +118,7 @@ func (shadowsocksHandler) BuildInbound(in Inbound, users []User) (map[string]any
 	if strings.HasPrefix(in.Options.Method, "2022-") {
 		base["password"] = in.Options.ServerPassword
 	}
+	applyMultiplex(base, in)
 	return base, nil
 }
 

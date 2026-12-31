@@ -38,7 +38,7 @@ func TestProtocolCapabilitiesAreExplicit(t *testing.T) {
 			t.Fatalf("Xray-only protocol in planned list: %v", planned)
 		}
 	}
-	for _, want := range []string{"shadowsocks", "vmess", "trojan", "hysteria", "hysteria2", "tuic", "naive", "anytls", "mieru"} {
+	for _, want := range []string{"shadowsocks", "shadowtls", "vmess", "trojan", "hysteria", "hysteria2", "tuic", "naive", "anytls", "mieru"} {
 		found := false
 		for _, name := range planned {
 			if name == want {

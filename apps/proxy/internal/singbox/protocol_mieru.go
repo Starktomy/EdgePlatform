@@ -41,7 +41,11 @@ func (mieruHandler) ValidateInbound(in *artifact.Inbound) error {
 		in.LinkTransport == "udp" && in.Listener.Transport != artifact.Listener_UDP {
 		return ErrInvalid
 	}
-	options := inboundOptionsFromProto(in.GetSingbox())
+	built, err := inboundFromProto(in)
+	if err != nil || validateMultiplexConfig(built, false) != nil {
+		return ErrInvalid
+	}
+	options := built.Options
 	if options.MieruTransport != "" && options.MieruTransport != strings.ToUpper(in.LinkTransport) {
 		return ErrInvalid
 	}
@@ -49,9 +53,12 @@ func (mieruHandler) ValidateInbound(in *artifact.Inbound) error {
 		options.Method != "" || options.ServerPassword != "" || options.AlterID != 0 ||
 		options.WSPath != "" || options.GRPCService != "" || options.HTTPPath != "" || len(options.HTTPHost) != 0 ||
 		options.RealityPrivateKey != "" || len(options.RealityShortID) != 0 || options.RealityHandshake != "" ||
-		options.RealityHandshakePort != 0 || options.RealityServerName != "" || options.Obfs != "" ||
-		options.ObfsPassword != "" || options.UpMbps != 0 || options.DownMbps != 0 ||
-		options.CongestionControl != "" || len(options.ALPN) != 0 || options.PaddingScheme != "" {
+		options.RealityHandshakePort != 0 || options.RealityServerName != "" || options.RealityMaxTimeDifference != "" ||
+		options.ECHKey != "" || options.KernelTx || options.KernelRx ||
+		options.Obfs != "" || options.ObfsPassword != "" || options.UpMbps != 0 || options.DownMbps != 0 ||
+		options.CongestionControl != "" || len(options.ALPN) != 0 || options.PaddingScheme != "" ||
+		options.MasqueradeStatus != 0 || options.MasqueradeContentType != "" || options.MasqueradeContent != "" ||
+		options.ShadowTLSHandshakeServer != "" || options.ZeroRTTHandshake {
 		return ErrInvalid
 	}
 	return nil

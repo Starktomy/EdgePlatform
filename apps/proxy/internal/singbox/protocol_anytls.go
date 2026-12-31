@@ -32,7 +32,7 @@ func (anyTLSHandler) ValidateInbound(in *artifact.Inbound) error {
 		return ErrInvalid
 	}
 	built, err := inboundFromProto(in)
-	if err != nil || validateTLSConfig(built) != nil {
+	if err != nil || validateTLSConfig(built) != nil || validateMultiplexConfig(built, false) != nil {
 		return ErrInvalid
 	}
 	if _, err := transportConfig(built); err != nil || !onlyTransportTLS(built, false, true) {

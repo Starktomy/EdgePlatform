@@ -30,7 +30,7 @@ var protocolHandlers = map[string]ProtocolHandler{
 }
 
 var plannedProtocols = []string{
-	"shadowsocks", "vmess", "trojan", "hysteria", "hysteria2", "tuic", "naive", "anytls", "mieru",
+	"shadowsocks", "shadowtls", "vmess", "trojan", "hysteria", "hysteria2", "tuic", "naive", "anytls", "mieru",
 }
 
 func ProtocolHandlerFor(name string) (ProtocolHandler, bool) {
@@ -56,6 +56,10 @@ func PlannedProtocols() []string {
 	return append([]string(nil), plannedProtocols...)
 }
 
+// ExtendedBuild matches the release tags. Kernel module availability
+// is verified separately for each snapshot requesting acceleration.
+const ExtendedBuild = RealitySupported && KernelTLSBuilt
+
 type rawUser struct {
 	Name string `json:"name"`
 	UUID string `json:"uuid"`
@@ -77,7 +81,7 @@ func (vlessHandler) RegisterInbound(registry *inbound.Registry) {
 }
 
 func (vlessHandler) ValidateInbound(in *artifact.Inbound) error {
-	if in.Protocol != "vless" || !in.RequireDisconnect || !in.RequireAccounting ||
+	if in == nil || in.Protocol != "vless" || !in.RequireDisconnect || !in.RequireAccounting ||
 		(in.SecurityMode != "none" && in.SecurityMode != "tls" && in.SecurityMode != "reality") {
 		return ErrInvalid
 	}
@@ -86,14 +90,14 @@ func (vlessHandler) ValidateInbound(in *artifact.Inbound) error {
 	default:
 		return ErrInvalid
 	}
-	if in.SecurityMode == "reality" && in.LinkTransport != "tcp" {
+	if in.SecurityMode == "reality" && in.LinkTransport != "tcp" && in.LinkTransport != "grpc" && in.LinkTransport != "http" {
 		return ErrInvalid
 	}
 	if in.FlowKey != "" && (in.LinkTransport != "tcp" || (in.SecurityMode != "tls" && in.SecurityMode != "reality") || in.FlowKey != "xtls-rprx-vision") {
 		return ErrInvalid
 	}
 	built, err := inboundFromProto(in)
-	if err != nil || validateTLSConfig(built) != nil {
+	if err != nil || validateTLSConfig(built) != nil || validateMultiplexConfig(built, true) != nil {
 		return ErrInvalid
 	}
 	if _, err := transportConfig(built); err != nil {
@@ -101,7 +105,9 @@ func (vlessHandler) ValidateInbound(in *artifact.Inbound) error {
 	}
 	if o := in.GetSingbox(); o != nil && (o.Method != "" || o.ServerPassword != "" || o.AlterId != 0 ||
 		o.Obfs != "" || o.ObfsPassword != "" || o.UpMbps != 0 || o.DownMbps != 0 ||
-		o.CongestionControl != "" || o.PaddingScheme != "" || o.MieruTransport != "" || o.TrafficPattern != "") {
+		o.CongestionControl != "" || o.PaddingScheme != "" || o.MieruTransport != "" || o.TrafficPattern != "" ||
+		o.MasqueradeStatus != 0 || o.MasqueradeContentType != "" || o.MasqueradeContent != "" ||
+		o.ShadowtlsHandshakeServer != "" || o.ZeroRttHandshake) {
 		return ErrInvalid
 	}
 	return nil
@@ -135,6 +141,7 @@ func (vlessHandler) BuildInbound(in Inbound, users []User) (map[string]any, erro
 	if err := applyTLS(base, in, nil); err != nil {
 		return nil, err
 	}
+	applyMultiplex(base, in)
 	return base, nil
 }
 

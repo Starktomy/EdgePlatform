@@ -24,6 +24,7 @@ import (
 	"edge.local/platform/apps/proxy/internal/limits"
 	access "edge.local/platform/contracts/gen/access/v1"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
+	"edge.local/platform/contracts/policy"
 )
 
 const (
@@ -69,27 +70,51 @@ type Inbound struct {
 }
 
 type InboundOptions struct {
-	Method               string
-	ServerPassword       string
-	AlterID              uint32
-	WSPath               string
-	GRPCService          string
-	HTTPPath             string
-	HTTPHost             []string
-	RealityPrivateKey    string
-	RealityShortID       []string
-	Obfs                 string
-	ObfsPassword         string
-	UpMbps               uint32
-	DownMbps             uint32
-	CongestionControl    string
-	ALPN                 []string
-	PaddingScheme        string
-	MieruTransport       string
-	TrafficPattern       string
-	RealityHandshake     string
-	RealityHandshakePort uint32
-	RealityServerName    string
+	Method                   string
+	ServerPassword           string
+	AlterID                  uint32
+	WSPath                   string
+	GRPCService              string
+	HTTPPath                 string
+	HTTPHost                 []string
+	RealityPrivateKey        string
+	RealityShortID           []string
+	Obfs                     string
+	ObfsPassword             string
+	UpMbps                   uint32
+	DownMbps                 uint32
+	CongestionControl        string
+	ALPN                     []string
+	PaddingScheme            string
+	MieruTransport           string
+	TrafficPattern           string
+	RealityHandshake         string
+	RealityHandshakePort     uint32
+	RealityServerName        string
+	ECHKey                   string
+	KernelTx                 bool
+	KernelRx                 bool
+	MasqueradeType           string
+	MasqueradeDirectory      string
+	MasqueradeURL            string
+	MasqueradeStatus         uint32
+	MasqueradeContentType    string
+	MasqueradeContent        string
+	MultiplexEnabled         bool
+	MultiplexPadding         bool
+	BrutalEnabled            bool
+	BrutalUpMbps             uint32
+	BrutalDownMbps           uint32
+	ShadowTLSHandshakeServer string
+	ZeroRTTHandshake         bool
+	RealityMaxTimeDifference string
+}
+
+func (o InboundOptions) masquerade() policy.Masquerade {
+	return policy.Masquerade{
+		Type: o.MasqueradeType, Directory: o.MasqueradeDirectory, URL: o.MasqueradeURL,
+		Status: o.MasqueradeStatus, ContentType: o.MasqueradeContentType, Content: o.MasqueradeContent,
+	}
 }
 
 func inboundOptionsFromProto(raw *artifact.SingBoxOptions) InboundOptions {
@@ -106,6 +131,14 @@ func inboundOptionsFromProto(raw *artifact.SingBoxOptions) InboundOptions {
 		PaddingScheme: raw.PaddingScheme, MieruTransport: raw.MieruTransport,
 		TrafficPattern: raw.TrafficPattern, RealityHandshake: raw.RealityHandshakeServer,
 		RealityHandshakePort: raw.RealityHandshakePort, RealityServerName: raw.RealityServerName,
+		ECHKey: raw.EchKey, KernelTx: raw.KernelTx, KernelRx: raw.KernelRx,
+		MasqueradeType: raw.MasqueradeType, MasqueradeDirectory: raw.MasqueradeDirectory, MasqueradeURL: raw.MasqueradeUrl,
+		MasqueradeStatus: raw.MasqueradeStatus, MasqueradeContentType: raw.MasqueradeContentType,
+		MasqueradeContent: raw.MasqueradeContent, MultiplexEnabled: raw.MultiplexEnabled,
+		MultiplexPadding: raw.MultiplexPadding, BrutalEnabled: raw.BrutalEnabled,
+		BrutalUpMbps: raw.BrutalUpMbps, BrutalDownMbps: raw.BrutalDownMbps,
+		ShadowTLSHandshakeServer: raw.ShadowtlsHandshakeServer, ZeroRTTHandshake: raw.ZeroRttHandshake,
+		RealityMaxTimeDifference: raw.RealityMaxTimeDifference,
 	}
 }
 
@@ -508,6 +541,12 @@ func readPrivateCertificate(root *os.Root, name string) ([]byte, error) {
 }
 
 func SpecHash(cfg *Config, target netip.AddrPort) [32]byte {
+	return specHashAt(cfg, target, time.Now())
+}
+
+// Only credentials installed in immutable listeners require a rebuild. Hash
+// exactly the same overlapping windows as compile, including future users.
+func specHashAt(cfg *Config, target netip.AddrPort, now time.Time) [32]byte {
 	h := sha256.New()
 	h.Write([]byte("edge-singbox-v1\n"))
 	h.Write(target.Addr().AsSlice())
@@ -538,22 +577,24 @@ func SpecHash(cfg *Config, target netip.AddrPort) [32]byte {
 		options, _ := json.Marshal(in.Options)
 		h.Write(options)
 	}
-	if !allUpdatesSupported(cfg) {
-		for _, user := range cfg.Users {
-			h.Write([]byte(user.Key))
-			h.Write(user.PolicyID[:])
-			h.Write([]byte{byte(user.Generation >> 56), byte(user.Generation >> 48), byte(user.Generation >> 40), byte(user.Generation >> 32), byte(user.Generation >> 24), byte(user.Generation >> 16), byte(user.Generation >> 8), byte(user.Generation)})
-			h.Write([]byte(user.Protocol))
-			h.Write(user.Material)
-			endpoints := make([]string, 0, len(user.Endpoints))
-			for endpoint := range user.Endpoints {
-				endpoints = append(endpoints, endpoint)
-			}
-			sort.Strings(endpoints)
-			for _, endpoint := range endpoints {
-				h.Write([]byte(endpoint))
-				h.Write([]byte{0})
-			}
+	for _, user := range cfg.Users {
+		handler, ok := ProtocolHandlerFor(user.Protocol)
+		if ok && handler.UpdatesSupported() || !user.overlaps(cfg, now) {
+			continue
+		}
+		h.Write([]byte(user.Key))
+		h.Write(user.PolicyID[:])
+		h.Write([]byte{byte(user.Generation >> 56), byte(user.Generation >> 48), byte(user.Generation >> 40), byte(user.Generation >> 32), byte(user.Generation >> 24), byte(user.Generation >> 16), byte(user.Generation >> 8), byte(user.Generation)})
+		h.Write([]byte(user.Protocol))
+		h.Write(user.Material)
+		endpoints := make([]string, 0, len(user.Endpoints))
+		for endpoint := range user.Endpoints {
+			endpoints = append(endpoints, endpoint)
+		}
+		sort.Strings(endpoints)
+		for _, endpoint := range endpoints {
+			h.Write([]byte(endpoint))
+			h.Write([]byte{0})
 		}
 	}
 	var out [32]byte
@@ -561,12 +602,6 @@ func SpecHash(cfg *Config, target netip.AddrPort) [32]byte {
 	return out
 }
 
-func allUpdatesSupported(cfg *Config) bool {
-	for _, in := range cfg.Inbounds {
-		handler, ok := ProtocolHandlerFor(in.Protocol)
-		if !ok || !handler.UpdatesSupported() {
-			return false
-		}
-	}
-	return true
+func (u User) overlaps(cfg *Config, now time.Time) bool {
+	return u.Until.After(now) && u.From.Before(cfg.Until)
 }

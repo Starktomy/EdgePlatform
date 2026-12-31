@@ -3,12 +3,15 @@ package singbox
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
 	"net"
 	"strings"
+	"time"
 	"unicode"
 
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	"edge.local/platform/contracts/netpolicy"
+	"edge.local/platform/contracts/policy"
 )
 
 type multiTransportHandler interface {
@@ -33,13 +36,17 @@ func inboundFromProto(in *artifact.Inbound) (Inbound, error) {
 		in.Listener.Port == 0 || in.Listener.Port > 65535 {
 		return Inbound{}, ErrInvalid
 	}
+	options := inboundOptionsFromProto(in.GetSingbox())
+	if m := options.masquerade(); m != (policy.Masquerade{}) && (in.Protocol != "hysteria2" || !m.Valid()) {
+		return Inbound{}, ErrInvalid
+	}
 	var endpoint, realm [16]byte
 	copy(endpoint[:], in.EndpointId)
 	copy(realm[:], in.RealmId)
 	return Inbound{
 		EndpointID: endpoint, Tag: "singbox-" + hex.EncodeToString(endpoint[:]), RealmID: realm,
 		Port: uint16(in.Listener.Port), Protocol: in.Protocol, Transport: in.LinkTransport,
-		Security: in.SecurityMode, Flow: in.FlowKey, Options: inboundOptionsFromProto(in.GetSingbox()),
+		Security: in.SecurityMode, Flow: in.FlowKey, Options: options,
 	}, nil
 }
 
@@ -161,9 +168,36 @@ func validALPN(values []string) bool {
 	return true
 }
 
+func (in Inbound) profile() policy.Profile {
+	return policy.Profile{Protocol: in.Protocol, Transport: in.Transport, Security: in.Security, Flow: in.Flow}
+}
+
 func validateTLSConfig(in Inbound) error {
 	if !validALPN(in.Options.ALPN) {
 		return ErrInvalid
+	}
+	if in.Options.ECHKey != "" {
+		if in.Security != "tls" || len(in.Options.ECHKey) > 4096 {
+			return ErrInvalid
+		}
+		block, rest := pem.Decode([]byte(in.Options.ECHKey))
+		if block == nil || len(strings.TrimSpace(string(rest))) != 0 || block.Type != "ECH KEYS" {
+			return ErrInvalid
+		}
+	}
+	if in.Options.KernelTx || in.Options.KernelRx {
+		if !policy.ValidKernelTLS(in.profile()) || in.Options.MultiplexEnabled {
+			return ErrInvalid
+		}
+	}
+	if in.Options.RealityMaxTimeDifference != "" {
+		if in.Security != "reality" {
+			return ErrInvalid
+		}
+		d, err := time.ParseDuration(in.Options.RealityMaxTimeDifference)
+		if err != nil || d < time.Second || d > 5*time.Minute {
+			return ErrInvalid
+		}
 	}
 	switch in.Security {
 	case "none", "native":
@@ -179,7 +213,8 @@ func validateTLSConfig(in Inbound) error {
 		}
 		return nil
 	case "reality":
-		if in.Protocol != "vless" || in.Transport != "tcp" {
+		if (in.Protocol != "vless" && in.Protocol != "trojan") ||
+			(in.Transport != "tcp" && in.Transport != "grpc" && in.Transport != "http") {
 			return ErrInvalid
 		}
 		key, err := base64.RawURLEncoding.DecodeString(in.Options.RealityPrivateKey)
@@ -202,6 +237,49 @@ func validateTLSConfig(in Inbound) error {
 	default:
 		return ErrInvalid
 	}
+}
+
+func validateMultiplexConfig(in Inbound, allowed bool) error {
+	o := in.Options
+	if !allowed {
+		if o.MultiplexEnabled || o.MultiplexPadding || o.BrutalEnabled || o.BrutalUpMbps != 0 || o.BrutalDownMbps != 0 {
+			return ErrInvalid
+		}
+		return nil
+	}
+	if !o.MultiplexEnabled {
+		if o.MultiplexPadding || o.BrutalEnabled || o.BrutalUpMbps != 0 || o.BrutalDownMbps != 0 {
+			return ErrInvalid
+		}
+		return nil
+	}
+	if !policy.ValidMultiplex(in.profile()) || o.KernelTx || o.KernelRx {
+		return ErrInvalid
+	}
+	if o.BrutalEnabled {
+		if o.BrutalUpMbps == 0 || o.BrutalUpMbps > 1_000_000 || o.BrutalDownMbps == 0 || o.BrutalDownMbps > 1_000_000 {
+			return ErrInvalid
+		}
+	} else if o.BrutalUpMbps != 0 || o.BrutalDownMbps != 0 {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func applyMultiplex(base map[string]any, in Inbound) {
+	if !in.Options.MultiplexEnabled {
+		return
+	}
+	mux := map[string]any{"enabled": true}
+	if in.Options.MultiplexPadding {
+		mux["padding"] = true
+	}
+	if in.Options.BrutalEnabled {
+		mux["brutal"] = map[string]any{
+			"enabled": true, "up_mbps": in.Options.BrutalUpMbps, "down_mbps": in.Options.BrutalDownMbps,
+		}
+	}
+	base["multiplex"] = mux
 }
 
 func applyTransport(base map[string]any, in Inbound) error {
@@ -236,12 +314,24 @@ func applyTLS(base map[string]any, in Inbound, defaultALPN []string) error {
 		if len(alpn) != 0 {
 			tlsOptions["alpn"] = alpn
 		}
+		if in.Options.ECHKey != "" {
+			tlsOptions["ech"] = map[string]any{"enabled": true, "key": []string{in.Options.ECHKey}}
+		}
+		if in.Options.KernelTx {
+			tlsOptions["kernel_tx"] = true
+		}
+		if in.Options.KernelRx {
+			tlsOptions["kernel_rx"] = true
+		}
 		base["tls"] = tlsOptions
 		return nil
 	case "reality":
 		reality := map[string]any{
 			"enabled": true, "private_key": in.Options.RealityPrivateKey,
 			"short_id": append([]string(nil), in.Options.RealityShortID...),
+		}
+		if in.Options.RealityMaxTimeDifference != "" {
+			reality["max_time_difference"] = in.Options.RealityMaxTimeDifference
 		}
 		tlsOptions := map[string]any{"enabled": true, "reality": reality}
 		// sing-box uses a separate dialer for the handshake. Force that

@@ -35,7 +35,7 @@ func (vmessHandler) ValidateInbound(in *artifact.Inbound) error {
 		return ErrInvalid
 	}
 	built, err := inboundFromProto(in)
-	if err != nil || validateTLSConfig(built) != nil || in.GetSingbox().GetAlterId() > 65535 {
+	if err != nil || validateTLSConfig(built) != nil || validateMultiplexConfig(built, true) != nil || in.GetSingbox().GetAlterId() > 65535 {
 		return ErrInvalid
 	}
 	if _, err := transportConfig(built); err != nil || !onlyTransportTLS(built, true, false) {
@@ -73,6 +73,7 @@ func (vmessHandler) BuildInbound(in Inbound, users []User) (map[string]any, erro
 	if err := applyTLS(base, in, nil); err != nil {
 		return nil, err
 	}
+	applyMultiplex(base, in)
 	return base, nil
 }
 

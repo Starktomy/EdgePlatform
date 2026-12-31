@@ -26,7 +26,7 @@ func (trojanHandler) RegisterInbound(registry *inbound.Registry) {
 
 func (trojanHandler) ValidateInbound(in *artifact.Inbound) error {
 	if in == nil || in.Protocol != "trojan" || !in.RequireDisconnect || !in.RequireAccounting ||
-		in.FlowKey != "" || in.SecurityMode != "tls" {
+		in.FlowKey != "" {
 		return ErrInvalid
 	}
 	switch in.LinkTransport {
@@ -34,8 +34,17 @@ func (trojanHandler) ValidateInbound(in *artifact.Inbound) error {
 	default:
 		return ErrInvalid
 	}
+	switch in.SecurityMode {
+	case "tls":
+	case "reality":
+		if in.LinkTransport != "tcp" && in.LinkTransport != "grpc" && in.LinkTransport != "http" {
+			return ErrInvalid
+		}
+	default:
+		return ErrInvalid
+	}
 	built, err := inboundFromProto(in)
-	if err != nil || validateTLSConfig(built) != nil {
+	if err != nil || validateTLSConfig(built) != nil || validateMultiplexConfig(built, true) != nil {
 		return ErrInvalid
 	}
 	if _, err := transportConfig(built); err != nil || !onlyTransportTLS(built, false, false) {
@@ -71,6 +80,7 @@ func (trojanHandler) BuildInbound(in Inbound, users []User) (map[string]any, err
 	if err := applyTLS(base, in, nil); err != nil {
 		return nil, err
 	}
+	applyMultiplex(base, in)
 	return base, nil
 }
 
