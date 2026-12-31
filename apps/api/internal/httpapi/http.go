@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"edge.local/platform/apps/api/internal/cdn"
@@ -81,7 +82,13 @@ type server struct {
 	webhookThrottle   limiter
 	subThrottle       limiter
 	installerThrottle limiter
+	subDeliveryMu     sync.RWMutex
+	subDelivery       platformsettings.SubscriptionDelivery
+	subDeliveryAt     time.Time
+	subRotateSeq      atomic.Uint64
 }
+
+type silentNotFoundResponse struct{}
 
 type operation func(*request) (any, error)
 
@@ -236,6 +243,8 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "PUT /api/v1/admin/settings/control", true, settingsStaff(s.saveControl))
 			s.route(routes, "GET /api/v1/admin/settings/smtp", true, settingsStaff(s.smtpSettings))
 			s.route(routes, "PUT /api/v1/admin/settings/smtp", true, settingsStaff(s.updateSMTPSettings))
+			s.route(routes, "GET /api/v1/admin/settings/subscription-delivery", true, settingsStaff(s.subscriptionDeliverySettings))
+			s.route(routes, "PUT /api/v1/admin/settings/subscription-delivery", true, settingsStaff(s.updateSubscriptionDeliverySettings))
 		}
 		if s.Routing != nil {
 			s.route(routes, "GET /api/v1/admin/bgp/approval-policy", true, networkStaff(s.bgpApprovalPolicy))
@@ -395,6 +404,19 @@ func New(cfg Config) (http.Handler, error) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; form-action 'self'; object-src 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
+		if s.Audience == Customer && s.Subscription != nil && s.isTrustedHTTPS(r) {
+			if cfg := s.loadSubscriptionDelivery(r.Context()); len(cfg.Domains) > 0 && cfg.MatchHost(r.Host) {
+				w.Header().Del("Content-Security-Policy")
+				if r.Method == http.MethodGet {
+					if token, ok := cfg.ExtractToken(r.URL.Path); ok {
+						s.serveSubscriptionToken(w, r, token, cfg)
+						return
+					}
+				}
+				writeSilentNotFound(w)
+				return
+			}
+		}
 		if RequestOrigin(r, s.Origin, s.tlsEnabled(), s.TrustedProxyIPs) == "" {
 			http.Error(w, "misdirected request", 421)
 			return
@@ -405,6 +427,14 @@ func New(cfg Config) (http.Handler, error) {
 		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/s/") {
 			routes.ServeHTTP(w, r)
 			return
+		}
+		if s.Audience == Customer && s.Subscription != nil && r.Method == http.MethodGet {
+			if cfg := s.loadSubscriptionDelivery(r.Context()); len(cfg.Domains) == 0 && !cfg.DisablePortalPath && cfg.NormalizedPathTemplate() != platformsettings.DefaultSubscriptionPathTemplate {
+				if token, ok := cfg.ExtractToken(r.URL.Path); ok {
+					s.serveSubscriptionToken(w, r, token, cfg)
+					return
+				}
+			}
 		}
 		if cfg.Static == nil || r.Method != "GET" && r.Method != "HEAD" {
 			http.NotFound(w, r)
@@ -447,6 +477,9 @@ func (s *server) route(mux *http.ServeMux, pattern string, auth bool, op operati
 			}
 			w.WriteHeader(p.status)
 			data = map[string]any{"code": p.code, "detail": p.detail, "request_id": req.requestID, "retryable": p.status == 429 || p.status == 503}
+		} else if _, ok := data.(silentNotFoundResponse); ok {
+			writeSilentNotFound(w)
+			return
 		} else if response, ok := data.(textResponse); ok {
 			w.Header().Set("Content-Type", response.contentType)
 			_, _ = w.Write([]byte(response.body))

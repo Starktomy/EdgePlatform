@@ -13,6 +13,8 @@ location / {
 }
 
 # 订阅凭据位于路径中。禁用该路径的访问日志及包含请求 URI 的错误日志。
+# 若已在管理端「平台设置 -> 订阅交付与防探测」启用独立订阅域名并勾选停用主站 /s/，
+# 可将下方整段替换为：location ^~ /s/ { return 404; }
 location ^~ /s/ {
     access_log off;
     error_log /dev/null;

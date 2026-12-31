@@ -1,0 +1,34 @@
+# 1Panel OpenResty 独立订阅交付站参考配置（域名与面板完全分离）
+# 1. 在 1Panel 新建独立 HTTPS 站点，将所有订阅炮灰域名/中转域名填入 server_name（如 sub1.example.com sub2.example.net）。
+# 2. 在管理端「平台设置 -> 订阅交付与防探测」填入相同的域名列表和路径模板（如 /assets/v2/{token}.json）。
+# 3. 仅放行自定义正则路径到 edge-api，其余路径返回普通 404 或指向无害静态站（伪装回落）。
+
+location ~ ^/assets/v2/[A-Za-z0-9_-]{43}\.json$ {
+    access_log off;
+    error_log /dev/null;
+    proxy_no_cache 1;
+    add_header Cache-Control "private, no-store" always;
+    add_header Referrer-Policy "no-referrer" always;
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Connection "";
+    proxy_cache off;
+    proxy_redirect off;
+}
+
+# 显式阻断默认 /s/ 与控制台/客户站 /api/ 路径，防止通过订阅域名探测面板
+location ^~ /s/ {
+    return 404;
+}
+
+location ^~ /api/ {
+    return 404;
+}
+
+# 伪装回落：可改为 root /var/www/decoy; try_files $uri $uri/ =404; 提供普通静态页面
+location / {
+    return 404;
+}

@@ -70,9 +70,11 @@ type CreateInput struct {
 }
 
 type Issued struct {
-	ID        string `json:"id"`
-	Value     string `json:"value"`
-	ExpiresAt string `json:"expires_at,omitempty"`
+	ID        string   `json:"id"`
+	Value     string   `json:"value"`
+	URL       string   `json:"url,omitempty"`
+	URLs      []string `json:"urls,omitempty"`
+	ExpiresAt string   `json:"expires_at,omitempty"`
 }
 
 type requestIDKey struct{}

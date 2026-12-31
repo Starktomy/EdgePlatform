@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import ControlSettings from './ControlSettings.vue'
+import SubscriptionDeliverySettings from './SubscriptionDeliverySettings.vue'
 import { message, request, RequestError } from '../../../packages/ui/http'
 
 type SMTP = { address?: string; from?: string; username?: string; revision: number; configured: boolean; updated_at?: string }
@@ -64,6 +65,7 @@ onMounted(load)
       <button type="button" class="quiet" @click="emit('security')">修改密码</button>
     </div>
     <ControlSettings :csrf="csrf" @expired="emit('expired')"/>
+    <SubscriptionDeliverySettings :csrf="csrf" @expired="emit('expired')"/>
     <header class="row between">
       <h1>邮件与通知</h1>
       <button class="quiet" :disabled="busy" @click="load">刷新</button>

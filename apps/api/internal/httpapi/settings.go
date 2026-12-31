@@ -172,3 +172,33 @@ func (s *server) saveControl(r *request) (any, error) {
 	}
 	return s.controlView(r, updated)
 }
+
+func (s *server) subscriptionDeliverySettings(r *request) (any, error) {
+	view, err := s.Settings.SubscriptionDelivery(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	r.w.Header().Set("ETag", revisionTag(view.Revision))
+	return view, nil
+}
+
+func (s *server) updateSubscriptionDeliverySettings(r *request) (any, error) {
+	expected, err := settingsRevision(r)
+	if err != nil {
+		return nil, err
+	}
+	var input platformsettings.SubscriptionDeliveryInput
+	if err = decode(r, &input); err != nil {
+		return nil, err
+	}
+	actor, err := hex.DecodeString(r.principal.ID)
+	if err != nil || len(actor) != 16 {
+		return nil, invalid
+	}
+	view, err := s.Settings.SetSubscriptionDelivery(r.Context(), actor, expected, input)
+	if err == nil {
+		s.invalidateSubscriptionDelivery()
+		r.w.Header().Set("ETag", revisionTag(view.Revision))
+	}
+	return view, err
+}

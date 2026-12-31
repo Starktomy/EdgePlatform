@@ -285,7 +285,7 @@ func RotateSettings(ctx context.Context, tx *sql.Tx, current, next []byte) error
 	if len(current) < 32 || len(next) < 32 {
 		return errors.New("invalid control key")
 	}
-	for _, name := range []string{smtpKey, controlDomainKey, eventKey} {
+	for _, name := range []string{smtpKey, controlDomainKey, subscriptionDeliveryKey, eventKey} {
 		var ciphertext []byte
 		err := tx.QueryRowContext(ctx, `SELECT ciphertext FROM platform_settings WHERE setting_key=? FOR UPDATE`, name).Scan(&ciphertext)
 		if errors.Is(err, sql.ErrNoRows) {

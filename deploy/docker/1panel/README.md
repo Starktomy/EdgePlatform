@@ -93,6 +93,9 @@ EdgeAPI 在容器模式下默认仅监听本机回环 HTTP（`127.0.0.1:8080` �
    bash staff.sh machine ops@example.net
    ```
 
+- **订阅交付域名分离与抗主动探测（可选，强烈推荐）**：
+  为避免订阅拉取流量与客户站主域名互相牵连，建议在 1Panel 单独新建一个仅用于订阅分发的 HTTPS 站点（可绑定多个炮灰域名或套 CDN），参考 [openresty-subscription.conf.example](openresty-subscription.conf.example) 配置自定义静态化路径正则与伪装回落，并在管理站「平台设置 -> 订阅交付与防探测」中配置相同的域名列表（支持多域名轮询与备用链接输出）、路径模板（例如 `/assets/v2/cfg-{token}-r1.json`）、主站 `/s/` 停用与「抗主动探测静音（404）」。
+
 ## 6. 接入边缘节点
 
 在管理站「边缘节点」选择单机或受限批量令牌。将令牌单独下载，安全传至节点 `/root/edge-enroll/enrollment.token`，目录权限 `0700`、文件权限 `0600`，均归 root 所有。命令中只包含文件路径。注册后删除下载副本，撤销未用完的批量令牌。

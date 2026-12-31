@@ -17,8 +17,8 @@ type Subscription = {
   follows_contract?: boolean
   access_policy: AccountAccessPolicy
 }
-type Issued = { id: string; value: string; expires_at?: string }
-type IssuedLink = { id: string; name: string; link: string; expiresAt?: string }
+type Issued = { id: string; value: string; url?: string; urls?: string[]; expires_at?: string }
+type IssuedLink = { id: string; name: string; link: string; backups: string[]; expiresAt?: string }
 type PendingAction =
   | { kind: 'rotate-token'; item: Subscription }
   | { kind: 'rotate-identity'; item: Subscription }
@@ -147,11 +147,21 @@ watch(availableRights, next => {
 
 async function showIssued(result: Issued, label: string) {
   clearIssued()
-  const link = window.location.origin + '/s/' + encodeURIComponent(result.value)
-  issued.value = { id: result.id, name: label, link, expiresAt: result.expires_at }
+  const link = result.url || (window.location.origin + '/s/' + encodeURIComponent(result.value))
+  const backups = (result.urls ?? []).filter(item => item && item !== link)
+  issued.value = { id: result.id, name: label, link, backups, expiresAt: result.expires_at }
   clearTimer = window.setTimeout(clearIssued, 120000)
   await nextTick()
   secretPanel.value?.focus()
+}
+
+async function copyBackup(link: string) {
+  try {
+    await navigator.clipboard.writeText(link)
+    notice.value = '已复制备用订阅链接。'
+  } catch {
+    error.value = '无法写入剪贴板，请手动复制备用链接。'
+  }
 }
 
 function expiryValue() {
@@ -317,6 +327,13 @@ onScopeDispose(() => {
         <code>{{ issued.link }}</code>
         <button class="quiet" type="button" @click="copyLink">{{ copied ? '已复制' : '复制链接' }}</button>
       </div>
+      <template v-if="issued.backups.length">
+        <p class="muted">备用订阅域名链接（可随时切换）：</p>
+        <div v-for="alt in issued.backups" :key="alt" class="link-row row">
+          <code>{{ alt }}</code>
+          <button class="quiet" type="button" @click="copyBackup(alt)">复制备用</button>
+        </div>
+      </template>
       <p v-if="issued.expiresAt" class="muted">链接有效至 {{ localTime(issued.expiresAt) }}</p>
       <p class="muted">当前没有可下载线路时，打开链接会返回 no_ready_endpoints；请等待节点完成发布。</p>
     </div>
