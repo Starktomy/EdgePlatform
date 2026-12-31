@@ -321,6 +321,26 @@ message Inventory {
   string cpu_model = 6;
   uint64 memory_total_bytes = 7;
   uint64 disk_total_bytes = 8;
+  NetworkInventory network = 9;
+}
+// Observations in the agent's own network namespace. No process names, peers or secrets.
+message NetworkInventory {
+  repeated NetworkInterface interfaces = 1;
+  repeated ListeningSocket sockets = 2;
+  bool incomplete = 3;
+}
+message NetworkInterface {
+  string name = 1;
+  uint32 mtu = 2;
+  bool up = 3;
+  repeated string addresses = 4;
+  uint64 rx_bytes = 5;
+  uint64 tx_bytes = 6;
+}
+message ListeningSocket {
+  string address = 1;
+  uint32 port = 2;
+  string transport = 3;
 }
 message ResourceUsage {
   uint64 cpu_millis = 1;
