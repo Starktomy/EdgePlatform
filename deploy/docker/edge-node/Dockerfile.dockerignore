@@ -1,0 +1,4 @@
+**
+!dist/edge-node-alpine-amd64.tar.gz
+!dist/edge-node-alpine-arm64.tar.gz
+!deploy/docker/edge-node/entrypoint.sh
