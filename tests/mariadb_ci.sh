@@ -39,6 +39,14 @@ if [[ $# == 1 && $1 == --api-package ]]; then
     EDGE_NODE_ARCHIVES="$PWD/dist" python3 tests/api_bundle_smoke.py
 elif [[ $# == 0 ]]; then
     make schema api-db-test backup-smoke
+    # Build first so a cold Go cache cannot expire the two-minute test grant.
+    go test -c -tags=with_utls,badlinkname -ldflags=-checklinkname=0 \
+        -o "$dir/singbox.test" ./apps/proxy/internal/singbox
+    export EDGE_SINGBOX_MATRIX_DIR="$dir/matrix"
+    mkdir "$EDGE_SINGBOX_MATRIX_DIR"
+    EDGE_FLEET_TEST_SOCKET="$TEST_DB_SOCKET" EDGE_SUBSCRIPTION_TEST_SOCKET="$TEST_DB_SOCKET" \
+        go test -count=1 -run '^TestCompilerCoversAllSubscriptionProtocols$' ./apps/api/internal/provision
+    "$dir/singbox.test" -test.v -test.run '^TestAPIProtocolMatrix$' -test.timeout=1m
 else
     echo "usage: bash tests/mariadb_ci.sh [--api-package]" >&2
     exit 2

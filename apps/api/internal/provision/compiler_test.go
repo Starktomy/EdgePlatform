@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -368,6 +370,16 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 	sort.Strings(want)
 	if strings.Join(types, ",") != strings.Join(want, ",") {
 		t.Fatalf("rendered protocol set %v want %v", types, want)
+	}
+
+	// The MariaDB CI job gives the worker these short-lived test credentials
+	// in a private directory. Keep the API build independent of sing-box.
+	if dir := os.Getenv("EDGE_SINGBOX_MATRIX_DIR"); dir != "" {
+		for name, data := range map[string][]byte{"manifest.pb": plain, "subscription.json": rendered} {
+			if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 
 	f.exec(`UPDATE machines SET capabilities=JSON_ARRAY('singbox_v1') WHERE id=UNHEX(?)`, f.machine)
