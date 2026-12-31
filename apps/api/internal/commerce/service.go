@@ -9,6 +9,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -107,15 +109,22 @@ func validID(id string) bool {
 	return e == nil
 }
 
-func (s *Service) Organizations(ctx context.Context, userID string) ([]Organization, error) {
-	if !validID(userID) {
+func validDirectoryPage(search, after string, limit int) bool {
+	return validPage(after, limit) && utf8.ValidString(search) && utf8.RuneCountInString(search) <= 128 && strings.IndexFunc(search, unicode.IsControl) < 0
+}
+
+func (s *Service) OrganizationsPage(ctx context.Context, userID, search, after string, limit int) ([]Organization, error) {
+	if !validID(userID) || !validDirectoryPage(search, after, limit) {
 		return nil, ErrInvalid
 	}
 	rows, e := s.db.QueryContext(ctx, `SELECT LOWER(HEX(o.id)), o.name, m.role_key
  FROM memberships m JOIN organizations o ON m.org_id=o.id
  JOIN identities i ON i.id=m.user_id AND i.audience=m.audience
  WHERE m.user_id=UNHEX(?) AND i.state='active' AND m.audience='customer'
- ORDER BY o.name,o.id`, userID)
+ AND (?='' OR LOCATE(LOWER(?),LOWER(o.name))>0)
+ AND (?='' OR (o.name,o.id)>(SELECT a.name,a.id FROM organizations a
+ JOIN memberships am ON am.org_id=a.id AND am.audience='customer' AND am.user_id=UNHEX(?) WHERE a.id=UNHEX(?)))
+ ORDER BY o.name,o.id LIMIT ?`, userID, search, search, after, userID, after, limit+1)
 	if e != nil {
 		return nil, e
 	}
@@ -165,7 +174,10 @@ func (s *Service) begin(ctx context.Context, userID, orgID string, write, financ
 
 func canBill(role string) bool { return role == "owner" || role == "admin" || role == "finance" }
 
-func (s *Service) Projects(ctx context.Context, userID, orgID string) ([]Project, error) {
+func (s *Service) ProjectsPage(ctx context.Context, userID, orgID, search, after string, limit int) ([]Project, error) {
+	if !validDirectoryPage(search, after, limit) {
+		return nil, ErrInvalid
+	}
 	tx, role, e := s.begin(ctx, userID, orgID, false, false)
 	if e != nil {
 		return nil, e
@@ -174,7 +186,9 @@ func (s *Service) Projects(ctx context.Context, userID, orgID string) ([]Project
 	rows, e := tx.QueryContext(ctx, `SELECT LOWER(HEX(p.id)),p.name FROM projects p
  WHERE p.org_id=UNHEX(?) AND (? OR EXISTS (
  SELECT 1 FROM project_roles r WHERE r.project_id=p.id AND r.org_id=p.org_id AND r.user_id=UNHEX(?)))
- ORDER BY p.name,p.id`, orgID, canBill(role), userID)
+ AND (?='' OR LOCATE(LOWER(?),LOWER(p.name))>0)
+ AND (?='' OR (p.name,p.id)>(SELECT a.name,a.id FROM projects a WHERE a.org_id=UNHEX(?) AND a.id=UNHEX(?)))
+ ORDER BY p.name,p.id LIMIT ?`, orgID, canBill(role), userID, search, search, after, orgID, after, limit+1)
 	if e != nil {
 		return nil, e
 	}

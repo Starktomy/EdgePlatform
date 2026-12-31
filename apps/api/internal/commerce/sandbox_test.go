@@ -18,7 +18,7 @@ func TestSandboxOrderRecovery(t *testing.T) {
 	if err != nil || len(methods) != 1 {
 		t.Fatalf("methods %v %v", methods, err)
 	}
-	plans, err := f.Catalog(ctx)
+	plans, err := f.CatalogPage(ctx, "", "", 100)
 	if err != nil || len(plans) != 3 {
 		t.Fatalf("catalog %v %v", plans, err)
 	}

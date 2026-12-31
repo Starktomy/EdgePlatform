@@ -215,27 +215,21 @@ func (s *server) logout(r *request) (any, error) {
 }
 
 func (s *server) catalog(r *request) (any, error) {
-	items, e := s.Commerce.Catalog(r.Context())
-	if e != nil {
-		return nil, e
-	}
-	return page(s, r, items)
+	return rowPage(s, r, func(after string, limit int) ([]commerce.Plan, error) {
+		return s.Commerce.CatalogPage(r.Context(), r.URL.Query().Get("search"), after, limit)
+	}, func(v commerce.Plan) string { return v.ID })
 }
 
 func (s *server) organizations(r *request) (any, error) {
-	items, e := s.Commerce.Organizations(r.Context(), r.principal.ID)
-	if e != nil {
-		return nil, e
-	}
-	return page(s, r, items)
+	return rowPage(s, r, func(after string, limit int) ([]commerce.Organization, error) {
+		return s.Commerce.OrganizationsPage(r.Context(), r.principal.ID, r.URL.Query().Get("search"), after, limit)
+	}, func(v commerce.Organization) string { return v.ID })
 }
 
 func (s *server) projects(r *request) (any, error) {
-	items, e := s.Commerce.Projects(r.Context(), r.principal.ID, r.PathValue("org"))
-	if e != nil {
-		return nil, e
-	}
-	return page(s, r, items)
+	return rowPage(s, r, func(after string, limit int) ([]commerce.Project, error) {
+		return s.Commerce.ProjectsPage(r.Context(), r.principal.ID, r.PathValue("org"), r.URL.Query().Get("search"), after, limit)
+	}, func(v commerce.Project) string { return v.ID })
 }
 
 func (s *server) quote(r *request) (any, error) {

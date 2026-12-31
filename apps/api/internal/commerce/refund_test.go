@@ -40,7 +40,7 @@ func TestRefundWorkflowBooksReversalAndRevokesOnFullRefund(t *testing.T) {
 	if err := svc.SeedCatalog(ctx); err != nil {
 		t.Fatal(err)
 	}
-	plans, err := svc.Catalog(ctx)
+	plans, err := svc.CatalogPage(ctx, "", "", 100)
 	if err != nil {
 		t.Fatal(err)
 	}

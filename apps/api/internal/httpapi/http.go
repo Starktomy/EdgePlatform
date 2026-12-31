@@ -707,12 +707,24 @@ func decode(r *request, out any) error {
 func (s *server) signCursor(r *request, pos string) string {
 	mac := hmac.New(sha256.New, s.Key)
 	fmt.Fprintf(mac, "cursor\n%s\n%s\n%s\n%s", s.Audience, r.principal.ID, r.URL.Path, pos)
+	// Preserve unfiltered cursors and allow a different page size on resume.
+	// Filtered cursors can only resume the same result set.
+	query := r.URL.Query()
+	filters := url.Values{}
+	for _, key := range []string{"search", "active"} {
+		if query.Has(key) {
+			filters.Set(key, query.Get(key))
+		}
+	}
+	if len(filters) > 0 {
+		fmt.Fprintf(mac, "\nfilters\n%s", filters.Encode())
+	}
 	return pos + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 func (s *server) pagination(r *request) (string, int, error) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(query["limit"]) > 1 || len(query["cursor"]) > 1 {
+	if err != nil || len(query["limit"]) > 1 || len(query["cursor"]) > 1 || len(query["search"]) > 1 || len(query["active"]) > 1 {
 		return "", 0, invalid
 	}
 	limit := 25
@@ -733,8 +745,8 @@ func (s *server) pagination(r *request) (string, int, error) {
 	return pos, limit, nil
 }
 
-// Small directories and the public catalog use offset cursors. Orders use
-// keyset pagination below, so listing orders never reads the entire ledger.
+// Only bounded, in-memory lists use offset cursors. Database-backed pages
+// pass a signed keyset position to rowPage.
 func page[T any](s *server, r *request, list []T) (any, error) {
 	pos, limit, err := s.pagination(r)
 	if err != nil {

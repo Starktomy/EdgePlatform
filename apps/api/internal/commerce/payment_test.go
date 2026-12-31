@@ -47,7 +47,7 @@ func TestPaymentSandbox(t *testing.T) {
 	}
 	s := New(db)
 	must(s.SeedCatalog(ctx))
-	plans, err := s.Catalog(ctx)
+	plans, err := s.CatalogPage(ctx, "", "", 100)
 	must(err)
 	org, project := newID(), newID()
 	run("INSERT INTO organizations(id,name) VALUES (UNHEX(?),'sandbox')", org)

@@ -71,7 +71,7 @@ func TestCommerceTransactions(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	plans, e := s.Catalog(ctx)
+	plans, e := s.CatalogPage(ctx, "", "", 100)
 	if e != nil || len(plans) != 3 {
 		t.Fatalf("plans %v %v", plans, e)
 	}
@@ -87,15 +87,15 @@ func TestCommerceTransactions(t *testing.T) {
 	other, org2, project2 := makeTenant()
 	requestID := newID()
 	ctx = WithRequestID(ctx, requestID)
-	orgs, e := s.Organizations(ctx, user)
+	orgs, e := s.OrganizationsPage(ctx, user, "", "", 100)
 	if e != nil || len(orgs) != 1 || orgs[0].ID != org {
 		t.Fatalf("organizations %+v %v", orgs, e)
 	}
-	ps, e := s.Projects(ctx, user, org)
+	ps, e := s.ProjectsPage(ctx, user, org, "", "", 100)
 	if e != nil || len(ps) != 1 || ps[0].ID != project {
 		t.Fatalf("projects %+v %v", ps, e)
 	}
-	if _, e := s.Projects(ctx, user, org2); !errors.Is(e, ErrDenied) {
+	if _, e := s.ProjectsPage(ctx, user, org2, "", "", 100); !errors.Is(e, ErrDenied) {
 		t.Errorf("cross org: %v", e)
 	}
 	in := QuoteInput{ProjectID: project, Currency: "CNY", Items: []QuoteItem{
@@ -254,5 +254,49 @@ func TestCommerceTransactions(t *testing.T) {
 	run("UPDATE memberships SET role_key='viewer' WHERE user_id=UNHEX(?)", user)
 	if _, e := s.Place(ctx, user, org, "order", qids[0]); !errors.Is(e, ErrDenied) {
 		t.Errorf("stale permission: %v", e)
+	}
+}
+
+func TestDirectoryKeysetsAndLiteralNameSearch(t *testing.T) {
+	f := newFulfillmentFixture(t)
+	for range 3 {
+		org := newID()
+		f.exec("INSERT INTO organizations(id,name) VALUES(UNHEX(?),'Team_%')", org)
+		f.exec("INSERT INTO memberships(org_id,user_id,role_key) VALUES(UNHEX(?),UNHEX(?),'viewer')", org, f.actor)
+	}
+	first, err := f.OrganizationsPage(f.ctx, f.actor, "team_%", "", 1)
+	if err != nil || len(first) != 2 {
+		t.Fatalf("org page %+v: %v", first, err)
+	}
+	second, err := f.OrganizationsPage(f.ctx, f.actor, "team_%", first[0].ID, 1)
+	if err != nil || len(second) != 2 || second[0].ID != first[1].ID || second[1].ID <= second[0].ID {
+		t.Fatalf("org tie break %+v: %v", second, err)
+	}
+	for _, name := range []string{"Queue_1", "Queue_2", "QueueX3"} {
+		f.exec("INSERT INTO projects(id,org_id,name) VALUES(UNHEX(?),UNHEX(?),?)", newID(), f.org, name)
+	}
+	projects, err := f.ProjectsPage(f.ctx, f.actor, f.org, "queue_", "", 1)
+	if err != nil || len(projects) != 2 || projects[0].Name != "Queue_1" {
+		t.Fatalf("projects %+v: %v", projects, err)
+	}
+	f.exec("INSERT INTO projects(id,org_id,name) VALUES(UNHEX(?),UNHEX(?),'Queue_0')", newID(), f.org)
+	next, err := f.ProjectsPage(f.ctx, f.actor, f.org, "queue_", projects[0].ID, 1)
+	if err != nil || len(next) != 1 || next[0] != projects[1] {
+		t.Fatalf("shifted projects %+v: %v", next, err)
+	}
+	plans, err := f.CatalogPage(f.ctx, "", "", 1)
+	if err != nil || len(plans) != 2 || len(plans[0].Products) != 2 || len(plans[0].Prices) == 0 {
+		t.Fatalf("incomplete catalog %+v: %v", plans, err)
+	}
+	more, err := f.CatalogPage(f.ctx, "", plans[0].ID, 1)
+	if err != nil || len(more) != 2 || more[0].ID != plans[1].ID {
+		t.Fatalf("catalog keyset %+v: %v", more, err)
+	}
+	filtered, err := f.CatalogPage(f.ctx, plans[1].Name, "", 2)
+	if err != nil || len(filtered) != 1 || filtered[0].ID != plans[1].ID {
+		t.Fatalf("catalog search %+v: %v", filtered, err)
+	}
+	if _, err := f.CatalogPage(f.ctx, "bad\nsearch", "", 1); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid search: %v", err)
 	}
 }

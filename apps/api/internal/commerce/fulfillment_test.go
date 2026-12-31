@@ -25,7 +25,7 @@ func newFulfillmentFixture(t *testing.T) *fulfillmentFixture {
 	if err := f.SeedCatalog(ctx); err != nil {
 		t.Fatal(err)
 	}
-	plans, err := f.Catalog(ctx)
+	plans, err := f.CatalogPage(ctx, "", "", 100)
 	if err != nil || len(plans) != 3 {
 		t.Fatalf("plans: %v %v", plans, err)
 	}

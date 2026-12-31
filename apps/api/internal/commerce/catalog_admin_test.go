@@ -94,7 +94,7 @@ func TestCatalogAdministration(t *testing.T) {
 		!slices.Equal(versions[0].Products, plan.Products) {
 		t.Fatal("draft changed while reading version details")
 	}
-	plans, err := f.Catalog(ctx)
+	plans, err := f.CatalogPage(ctx, "", "", 100)
 	check(err)
 	if len(plans) != 3 {
 		t.Fatal("draft visible to customers")
@@ -112,7 +112,7 @@ func TestCatalogAdministration(t *testing.T) {
 	expect(publish(plans[0].ID, 2, "foreign", "publish"), ErrNotFound)
 	check(publish(version, 2, "publish-1", "publish"))
 	check(publish(version, 2, "publish-1", "publish"))
-	plans, err = f.Catalog(ctx)
+	plans, err = f.CatalogPage(ctx, "", "", 100)
 	check(err)
 	if len(plans) != 4 || plans[3].ID != version || plans[3].Prices[0].AmountMinor != "1999" || plans[3].Summary != "三项服务" {
 		t.Fatal("publication not reflected in catalog")
@@ -157,7 +157,7 @@ func TestCatalogAdministration(t *testing.T) {
 	}
 	f.count(3, "SELECT COUNT(*) FROM entitlements WHERE state='active' AND plan_version=UNHEX(?)", version)
 	check(publish(latest, 5, "hide", "hide"))
-	plans, err = f.Catalog(ctx)
+	plans, err = f.CatalogPage(ctx, "", "", 100)
 	check(err)
 	if len(plans) != 3 {
 		t.Fatal("hidden product still for sale")

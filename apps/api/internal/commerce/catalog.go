@@ -23,11 +23,22 @@ const published = pricedPlans + `JOIN catalog_publications pub ON pub.plan_versi
  WHERE p.state='published' AND ` + monthlyPrice + `
  AND pub.starts_at<=UTC_TIMESTAMP(6) AND (pub.ends_at IS NULL OR pub.ends_at>UTC_TIMESTAMP(6))`
 
-func (s *Service) Catalog(ctx context.Context) ([]Plan, error) {
-	rows, e := s.db.QueryContext(ctx, `SELECT LOWER(HEX(v.id)),p.name,v.revision,
+// Page plan versions before expanding their prices and products. Overlapping
+// publication windows and multi-line bundles cannot split a plan across pages.
+func (s *Service) CatalogPage(ctx context.Context, search, after string, limit int) ([]Plan, error) {
+	if !validDirectoryPage(search, after, limit) {
+		return nil, ErrInvalid
+	}
+	rows, e := s.db.QueryContext(ctx, `WITH visible AS (
+ SELECT DISTINCT p.sort_order,v.id`+published+`
+ AND (?='' OR LOCATE(LOWER(?),LOWER(p.name))>0)
+ AND (?='' OR (p.sort_order,v.id)>(SELECT a.sort_order,x.id FROM plan_versions x JOIN products a ON a.id=x.product_id WHERE x.id=UNHEX(?)))
+ ORDER BY p.sort_order,v.id LIMIT ?)
+ SELECT LOWER(HEX(v.id)),p.name,v.revision,
  COALESCE(MAX(JSON_VALUE(v.terms,'$.summary')),''),GROUP_CONCAT(DISTINCT item.kind ORDER BY item.kind), LOWER(HEX(pr.id)),pr.period_key,pr.currency,pr.amount_minor`+
-		published+` GROUP BY p.sort_order,v.id,p.name,v.revision,pr.id,pr.period_key,pr.currency,pr.amount_minor
- ORDER BY p.sort_order,v.id,pr.amount_minor,pr.id`)
+		pricedPlans+`JOIN visible page ON page.id=v.id WHERE `+monthlyPrice+`
+ GROUP BY p.sort_order,v.id,p.name,v.revision,pr.id,pr.period_key,pr.currency,pr.amount_minor
+ ORDER BY p.sort_order,v.id,pr.amount_minor,pr.id`, search, search, after, after, limit+1)
 	if e != nil {
 		return nil, e
 	}
