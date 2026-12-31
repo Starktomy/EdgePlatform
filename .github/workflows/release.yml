@@ -58,6 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir release
+          registry="ghcr.io/${GITHUB_REPOSITORY,,}"
           for arch in amd64 arm64; do
             source_dir="artifacts/packages-$arch"
             (cd "$source_dir" && sha256sum --strict -c "checksums-$arch")
@@ -69,11 +70,17 @@ jobs:
             test -s "$alpine/edge-node-alpine-$arch.tar.gz"
             cp "$alpine/edge-node-alpine-$arch.tar.gz" release/
             docker load --input "artifacts/image-$arch/image-$arch.tar.gz"
-            test "$(docker image inspect --format '{{.Architecture}}' "edge-api:$arch")" = "$arch"
-            test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "edge-api:$arch")" = "$GITHUB_SHA"
             docker load --input "$alpine/node-image-$arch.tar.gz"
-            test "$(docker image inspect --format '{{.Architecture}}' "edge-node:$arch")" = "$arch"
-            test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "edge-node:$arch")" = "$GITHUB_SHA"
+            for component in edge-api edge-node; do
+              source="$component:$arch"
+              test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$source")" = "linux/$arch"
+              test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$source")" = "$GITHUB_SHA"
+              test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$source")" = "$TAG"
+              # Preserve the exact Compose reference on offline docker load.
+              ref="$registry/$component:$TAG"
+              docker tag "$source" "$ref"
+              docker save "$ref" | gzip -1 > "release/$component-docker-$arch.tar.gz"
+            done
           done
           python3 tools/release_installers.py "$TAG" release "$GITHUB_REPOSITORY"
           for arch in amd64 arm64; do
@@ -89,10 +96,10 @@ jobs:
             docker compose --env-file panel-test/edgeplatform/.env.example -f "panel-test/edgeplatform/$file" config --quiet
           done
           EDGE_ENDPOINTS=control.example.net:7443 docker compose -f deploy/docker/edge-node/docker-compose.yml config --quiet
-          docker compose --env-file panel-test/edgeplatform/.env.example -f deploy/docker/1panel/appstore/edgeplatform/v1.0.4/docker-compose.yml config --quiet
+          docker compose --env-file panel-test/edgeplatform/.env.example -f "deploy/docker/1panel/appstore/edgeplatform/$TAG/docker-compose.yml" config --quiet
           (cd release && sha256sum *.tar.gz *.zip *.sh > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
-          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/edge-api" >> "$GITHUB_ENV"
-          echo "NODE_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/edge-node" >> "$GITHUB_ENV"
+          echo "IMAGE=$registry/edge-api" >> "$GITHUB_ENV"
+          echo "NODE_IMAGE=$registry/edge-node" >> "$GITHUB_ENV"
       - name: Stage archives and checksums on a draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -102,8 +109,17 @@ jobs:
           if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
             test "$draft" = true || { echo 'This version is already published'; exit 1; }
           else
+            cat > release-notes.md <<EOF
+          支持 Linux amd64 和 arm64。升级前请备份数据库、密钥和配置，并阅读[升级说明](https://github.com/$GH_REPO/blob/$TAG/docs/spec/proxy.md)。
+
+          - EdgeAPI 镜像 \`$IMAGE:$TAG\`
+          - EdgeNode 镜像 \`$NODE_IMAGE:$TAG\`
+          - [1Panel 部署指南](https://github.com/$GH_REPO/blob/$TAG/deploy/docker/1panel/README.md) · [节点安装指南](https://github.com/$GH_REPO/blob/$TAG/deploy/edge-node.README.md)
+
+          无法拉取镜像时，下载对应架构的 \`edge-api-docker-<arch>.tar.gz\` 或 \`edge-node-docker-<arch>.tar.gz\` 和 \`SHA256SUMS\`。在下载目录执行 \`sha256sum --ignore-missing -c SHA256SUMS\`，核对目标文件通过后用 \`docker load -i 文件名\` 导入。镜像名称和版本与部署模板一致。
+          EOF
             gh release create "$TAG" --verify-tag --draft --prerelease="$PRERELEASE" \
-              --title "$TAG" --generate-notes --notes "EdgeAPI container: \`$IMAGE:$TAG\` (linux/amd64, linux/arm64)."
+              --title "EdgePlatform $TAG" --generate-notes --notes-file release-notes.md
           fi
           gh release upload "$TAG" release/* --clobber
       - name: Publish and inspect the multi-platform EdgeAPI and EdgeNode images
@@ -118,12 +134,25 @@ jobs:
             docker tag "edge-node:$arch" "$NODE_IMAGE:$arch-$TAG"
             docker push "$NODE_IMAGE:$arch-$TAG"
           done
-          docker buildx imagetools create -t "$IMAGE:$TAG" "$IMAGE:amd64-$TAG" "$IMAGE:arm64-$TAG"
-          docker buildx imagetools inspect --raw "$IMAGE:$TAG" | jq -e \
-            '[.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64","linux/arm64"]'
-          docker buildx imagetools create -t "$NODE_IMAGE:$TAG" "$NODE_IMAGE:amd64-$TAG" "$NODE_IMAGE:arm64-$TAG"
-          docker buildx imagetools inspect --raw "$NODE_IMAGE:$TAG" | jq -e \
-            '[.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64","linux/arm64"]'
+          anonymous=$(mktemp -d)
+          for repo in "$IMAGE" "$NODE_IMAGE"; do
+            ref="$repo:$TAG"
+            docker buildx imagetools create -t "$ref" "$repo:amd64-$TAG" "$repo:arm64-$TAG"
+            docker buildx imagetools inspect --raw "$ref" > index.json
+            jq -e '[.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64","linux/arm64"]' index.json
+            # GHCR may restrict anonymous pulls of newly created packages.
+            # The signed-in manifest check above remains mandatory.
+            for delay in 0 5 15; do
+              sleep "$delay"
+              if DOCKER_CONFIG="$anonymous" docker buildx imagetools inspect --raw "$ref" > public.json && cmp -s index.json public.json; then
+                echo "Verified anonymous access to $ref"
+                break
+              fi
+              if [[ $delay == 15 ]]; then
+                echo "::warning::Cannot verify anonymous access to $ref. Check GHCR visibility or load the verified Docker archives from this release."
+              fi
+            done
+          done
       - name: Publish release and advance the stable image alias
         env:
           GH_TOKEN: ${{ github.token }}
