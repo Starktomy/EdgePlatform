@@ -12,6 +12,7 @@ import (
 
 	pb "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
+	"edge.local/platform/contracts/policy"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -20,14 +21,14 @@ import (
 
 const (
 	workerProbeTimeout = 2 * time.Second
-	maxWorkerFeatures  = 16
+	maxWorkerFeatures  = policy.MaxWorkerFeatures
 )
 
 var workerFeatureAllowlist = map[pb.Module]map[string]bool{
 	pb.Module_PROXY: {
 		"http": true, "socks5": true, "tcp": true, "udp": true,
 		"loopback_only": true, "public_egress": true, "ipv6": true, "disconnect": true, "accounting": true,
-		"singbox_v1": true, "vless": true,
+		"singbox_v1": true,
 	},
 	pb.Module_CDN: {
 		"cdn_https_v1": true, "http2": true, "http3": true, "tls": true,
@@ -37,6 +38,12 @@ var workerFeatureAllowlist = map[pb.Module]map[string]bool{
 		"bird": true, "wireguard_kernel": true, "routing_v1": true,
 		"ecmp": true, "rpki": true, "kernel_fib": true,
 	},
+}
+
+func init() {
+	for _, name := range policy.ProxyProtocolsV1() {
+		workerFeatureAllowlist[pb.Module_PROXY][name] = true
+	}
 }
 
 func cloneTarget(target *pb.Target) *pb.Target {
@@ -200,9 +207,12 @@ func (s *store) probeWorkerHealth(ctx context.Context, module pb.Module, dir str
 		health.BirdFibCount = workerHealth.BirdFibCount
 		health.KernelFibCount = workerHealth.KernelFibCount
 		health.MultipathRouteCount = workerHealth.MultipathRouteCount
-		if len(workerHealth.RoutingPeers) <= 64 {
-			health.RoutingPeers = workerHealth.RoutingPeers
+		if !validRoutingSample(workerHealth) {
+			health.BirdFibCount, health.KernelFibCount, health.MultipathRouteCount = 0, 0, 0
+			health.ReasonCode = "invalid_routing_sample"
+			return health
 		}
+		health.RoutingPeers = workerHealth.RoutingPeers
 	}
 	health.Ready = workerHealth.Ready
 	health.ReasonCode = probeReason(workerHealth.ReasonCode)
@@ -213,8 +223,42 @@ func (s *store) probeWorkerHealth(ctx context.Context, module pb.Module, dir str
 	if !health.Ready && health.ReasonCode == "" {
 		health.ReasonCode = "not_ready"
 	}
-	health.LastProbeUnixMs = time.Now().UnixMilli()
+	now := time.Now()
+	health.LastProbeUnixMs = now.UnixMilli()
+	if module == pb.Module_ROUTING && workerHealth.LastProbeUnixMs != 0 {
+		sampled := time.UnixMilli(workerHealth.LastProbeUnixMs)
+		if sampled.After(now) || now.Sub(sampled) > 30*time.Second+workerProbeTimeout {
+			return &pb.Health{Module: module, LastProbeUnixMs: now.UnixMilli(), Reachable: true, BuildId: buildID, ReasonCode: "stale_routing_sample"}
+		}
+		health.LastProbeUnixMs = workerHealth.LastProbeUnixMs
+	}
 	return health
+}
+
+// Reject only the invalid module's diagnostic fields, keeping the machine
+// sample and any valid degraded BIRD/FIB observations.
+func validRoutingSample(h *pb.Health) bool {
+	if h.BirdFibCount > 1_000_000_000 || h.KernelFibCount > 1_000_000_000 || h.MultipathRouteCount > 1_000_000_000 ||
+		len(h.RoutingPeers) > 64 || len(h.RoutingPeers) > 0 && h.Active == nil ||
+		h.Ready && h.BirdFibCount != 0 && h.KernelFibCount != h.BirdFibCount {
+		return false
+	}
+	seen := make(map[string]bool, len(h.RoutingPeers))
+	for i, p := range h.RoutingPeers {
+		if p == nil || len(p.PeerId) != 16 || seen[string(p.PeerId)] || len(p.ProtoReflect().GetUnknown()) > 0 ||
+			p.AcceptedCount > 10_000_000 || p.ExportedCount > 10_000_000 || p.KernelExportedCount > 1_000_000_000 ||
+			i > 0 && h.RoutingPeers[0].KernelExportedCount != p.KernelExportedCount ||
+			h.BirdFibCount != 0 && p.KernelExportedCount != h.BirdFibCount || h.Ready && h.KernelFibCount != p.KernelExportedCount {
+			return false
+		}
+		switch p.State {
+		case "unknown", "idle", "connect", "active", "opensent", "openconfirm", "established", "close":
+		default:
+			return false
+		}
+		seen[string(p.PeerId)] = true
+	}
+	return true
 }
 
 func validCDNCache(stats *pb.CDNCacheStats) bool {

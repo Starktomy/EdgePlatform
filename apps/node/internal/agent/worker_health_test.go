@@ -206,3 +206,24 @@ func sameVersion(a, b *pb.Version) bool {
 		string(a.Target.AssignmentId) == string(b.Target.AssignmentId) &&
 		string(a.ContentSha256) == string(b.ContentSha256)
 }
+
+func TestRouterProbePreservesCachedObservationAge(t *testing.T) {
+	for _, age := range []time.Duration{5 * time.Second, time.Minute} {
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		sampled := time.Now().Add(-age).UnixMilli()
+		stop := startHealthWorker(t, dir, &healthWorkload{module: pb.Module_ROUTING, buildID: "edge-router-test",
+			status: &pb.Health{Active: activeVersion(pb.Module_ROUTING), Ready: true, LastProbeUnixMs: sampled}})
+		h := (&store{}).probeWorkerHealth(t.Context(), pb.Module_ROUTING, dir)
+		stop()
+		if age == time.Minute {
+			if h.Ready || h.ReasonCode != "stale_routing_sample" {
+				t.Fatalf("stale observation was published: %v", h)
+			}
+		} else if !h.Ready || h.LastProbeUnixMs != sampled {
+			t.Fatalf("lost time of observation: %v", h)
+		}
+	}
+}

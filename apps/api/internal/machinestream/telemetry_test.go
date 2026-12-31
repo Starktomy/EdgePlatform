@@ -309,3 +309,19 @@ func TestCacheUpdateRequiresSessionAndInventoryAndPreservesOtherWorkers(t *testi
 		t.Fatal("cache sample with stale boot accepted")
 	}
 }
+
+func TestDegradedRoutingCanReportPeers(t *testing.T) {
+	h := telemetrySample(nil, nil, 1).Health[0]
+	h.Module = pb.Module_ROUTING
+	h.Active.Target.Module = h.Module
+	h.BirdFibCount, h.KernelFibCount = 51, 49
+	h.RoutingPeers = []*pb.RoutingPeerSample{{PeerId: random(16), State: "established", KernelExportedCount: 51}}
+	h.Ready = false
+	if err := validateHealth(h, time.Now(), map[pb.Module]bool{}); err != nil {
+		t.Fatal(err)
+	}
+	h.Ready = true
+	if validateHealth(h, time.Now(), map[pb.Module]bool{}) == nil {
+		t.Fatal("accepted ready with mismatched FIB")
+	}
+}

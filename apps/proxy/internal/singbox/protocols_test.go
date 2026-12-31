@@ -10,6 +10,7 @@ import (
 
 	"edge.local/platform/apps/proxy/internal/limits"
 	access "edge.local/platform/contracts/gen/access/v1"
+	"edge.local/platform/contracts/policy"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/certificate"
@@ -28,7 +29,7 @@ func testBoxContext(ctx context.Context, in *inbound.Registry, out *outbound.Reg
 }
 
 func TestProtocolCapabilitiesAreExplicit(t *testing.T) {
-	if got := SupportedProtocols(); !reflect.DeepEqual(got, []string{"anytls", "hysteria", "hysteria2", "mieru", "naive", "shadowsocks", "trojan", "tuic", "vless", "vmess"}) {
+	if got := SupportedProtocols(); !reflect.DeepEqual(got, policy.ProxyProtocolsV1()) {
 		t.Fatalf("supported protocols = %v", got)
 	}
 	planned := PlannedProtocols()

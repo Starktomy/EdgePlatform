@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"log"
 	"time"
 
 	"edge.local/platform/apps/node/internal/sysinfo"
@@ -38,7 +39,13 @@ func (s *store) reportTelemetry(ctx context.Context, client pb.MachineControlCli
 		var resources *pb.ResourceUsage
 		var cache *pb.CDNCacheStats
 		if !now.Before(nextFull) {
-			nextFull = now.Add(telemetryInterval)
+			// On reconnect the router can return its cached pre-convergence
+			// sample while it refreshes BIRD and the FIB in the background.
+			if nextFull.IsZero() && s.routingDir != "" {
+				nextFull = now.Add(5 * time.Second)
+			} else {
+				nextFull = now.Add(telemetryInterval)
+			}
 			snapshot := collector.Sample(now)
 			inventory, resources = inventoryMessage(snapshot.Inventory), resourceMessage(snapshot.Resources)
 			health = s.workerHealth(ctx)
@@ -76,6 +83,8 @@ func (s *store) reportTelemetry(ctx context.Context, client pb.MachineControlCli
 		}
 		if err == nil {
 			previous = cache
+		} else {
+			log.Print("telemetry report failed, retrying on next sample")
 		}
 		delay := time.Until(nextFull)
 		if s.cdnDir != "" && previous != nil {

@@ -23,7 +23,7 @@ const (
 	telemetryMaxBytes   = uint64(1) << 50
 	telemetryMaxSample  = 512
 	telemetryMaxHealth  = 16
-	maxHealthFeatures   = 16
+	maxHealthFeatures   = policy.MaxWorkerFeatures
 	telemetryCapability = "telemetry_v1"
 )
 
@@ -284,7 +284,7 @@ func validateHealth(h *pb.Health, now time.Time, seen map[pb.Module]bool) error 
 		}
 	}
 	if len(h.RoutingPeers) > 0 {
-		if h.Module != pb.Module_ROUTING || h.Active == nil || !h.Ready || len(h.RoutingPeers) > 64 {
+		if h.Module != pb.Module_ROUTING || h.Active == nil || !h.Reachable || len(h.RoutingPeers) > 64 {
 			return errInvalidTelemetry
 		}
 		ids := map[string]bool{}
