@@ -92,7 +92,7 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 	}
 	digest := sha256.Sum256(raw)
 	m := new(artifact.Manifest)
-	if !bytes.Equal(digest[:], r.LocalHandle) || proto.Unmarshal(raw, m) != nil || m.SchemaVersion != 1 ||
+	if !bytes.Equal(digest[:], r.LocalHandle) || proto.Unmarshal(raw, m) != nil || (m.SchemaVersion != 1 && !(m.SchemaVersion == policy.SingBox114Schema && singbox.ExtendedBuild && singbox.Handles(m.GetProxy()))) ||
 		!bytes.Equal(m.MachineId, t.ResourceId) || !proto.Equal(m.Desired, v) {
 		return nil, errInvalid
 	}

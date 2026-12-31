@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
+	"edge.local/platform/apps/proxy/internal/singbox"
 	access "edge.local/platform/contracts/gen/access/v1"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	control "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
+	"edge.local/platform/contracts/policy"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter/certificate"
 	"github.com/sagernet/sing-box/adapter/endpoint"
@@ -407,5 +410,26 @@ func TestSingboxPolicyRevisionClosesExistingConnection(t *testing.T) {
 	if result.State != control.ResultState_VERIFIED || result.Access == nil || len(result.Access.Changed) != 1 ||
 		result.Access.Changed[0].ClosedConnections != 1 {
 		t.Fatalf("policy update result = %v", result)
+	}
+}
+
+func TestWorkerSingboxExtendedManifest(t *testing.T) {
+	target, stop := sbEcho(t)
+	defer stop()
+	f := newFixture(t, target)
+	w := f.open()
+	capabilities, err := w.Describe(t.Context(), &local.DescribeRequest{})
+	must(t, err)
+	if slices.Contains(capabilities.Features, policy.SingBox114Capability) != singbox.ExtendedBuild ||
+		slices.Contains(capabilities.SchemaVersions, policy.SingBox114Schema) != singbox.ExtendedBuild {
+		t.Fatal("advertised capabilities do not match this build")
+	}
+	plan := sbPlan(f, 1, 1, sbFreePort(t), "11111111-1111-4111-8111-111111111111")
+	plan.Inbounds[0].Singbox = &artifact.SingBoxOptions{MultiplexEnabled: true, MultiplexPadding: true}
+	req := f.requestSchema(plan, policy.SingBox114Schema)
+	result, err := w.Execute(t.Context(), req)
+	must(t, err)
+	if (result.State == control.ResultState_VERIFIED) != singbox.ExtendedBuild {
+		t.Fatalf("unexpected schema 2 execution state %v", result.State)
 	}
 }

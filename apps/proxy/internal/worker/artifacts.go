@@ -14,6 +14,7 @@ import (
 
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	control "edge.local/platform/contracts/gen/control/v1"
+	"edge.local/platform/contracts/policy"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -115,7 +116,7 @@ func (w *Worker) collectArtifacts(ctx context.Context, now time.Time) error {
 func expiredArtifact(raw, sum, machine []byte, now time.Time) bool {
 	digest := sha256.Sum256(raw)
 	m := new(artifact.Manifest)
-	if !bytes.Equal(digest[:], sum) || proto.Unmarshal(raw, m) != nil || m.SchemaVersion != 1 || !bytes.Equal(m.MachineId, machine) {
+	if !bytes.Equal(digest[:], sum) || proto.Unmarshal(raw, m) != nil || (m.SchemaVersion != 1 && m.SchemaVersion != policy.SingBox114Schema) || !bytes.Equal(m.MachineId, machine) {
 		return false
 	}
 	t := m.GetDesired().GetTarget()

@@ -20,6 +20,7 @@ import (
 	access "edge.local/platform/contracts/gen/access/v1"
 	control "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
+	"edge.local/platform/contracts/policy"
 	"edge.local/platform/contracts/release"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -167,6 +168,11 @@ func (w *Worker) activate(cfg *configuration, listeners map[string]net.Listener)
 
 func (w *Worker) Describe(context.Context, *local.DescribeRequest) (*local.Capabilities, error) {
 	features := []string{"http", "socks5", "tcp", "disconnect", "singbox_v1"}
+	schemas := []uint32{1}
+	if singbox.ExtendedBuild {
+		features = append(features, policy.SingBox114Capability)
+		schemas = append(schemas, policy.SingBox114Schema)
+	}
 	buildID := build.ID
 	if w.public {
 		features = append(features, "public_egress", "ipv6")
@@ -175,7 +181,7 @@ func (w *Worker) Describe(context.Context, *local.DescribeRequest) (*local.Capab
 		features = append(features, "loopback_only")
 	}
 	features = append(features, singbox.SupportedProtocols()...)
-	return &local.Capabilities{Module: control.Module_PROXY, BuildId: buildID + "/" + release.Version, SchemaVersions: []uint32{1}, Features: features}, nil
+	return &local.Capabilities{Module: control.Module_PROXY, BuildId: buildID + "/" + release.Version, SchemaVersions: schemas, Features: features}, nil
 }
 
 func (w *Worker) Status(_ context.Context, q *local.StatusRequest) (*local.StatusResponse, error) {

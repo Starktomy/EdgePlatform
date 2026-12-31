@@ -88,12 +88,17 @@ func (f *fixture) plan(revision, generation uint64, hash []byte) *artifact.Proxy
 
 func (f *fixture) request(p *artifact.ProxyPlan) *local.ExecuteRequest {
 	f.t.Helper()
+	return f.requestSchema(p, 1)
+}
+
+func (f *fixture) requestSchema(p *artifact.ProxyPlan, schema uint32) *local.ExecuteRequest {
+	f.t.Helper()
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(p)
 	must(f.t, err)
 	digest := sha256.Sum256(raw)
 	v := &control.Version{Target: &control.Target{Module: control.Module_PROXY, ResourceId: f.machine, AssignmentId: f.machine},
 		Revision: p.Access.Revision, ContentSha256: digest[:]}
-	m := &artifact.Manifest{MachineId: f.machine, Desired: v, SchemaVersion: 1, ExpiresAtMs: p.Access.ExpiresAtMs, Payload: &artifact.Manifest_Proxy{Proxy: p}}
+	m := &artifact.Manifest{MachineId: f.machine, Desired: v, SchemaVersion: schema, ExpiresAtMs: p.Access.ExpiresAtMs, Payload: &artifact.Manifest_Proxy{Proxy: p}}
 	data, err := proto.Marshal(m)
 	must(f.t, err)
 	key := sha256.Sum256(data)
