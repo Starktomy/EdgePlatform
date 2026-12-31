@@ -1,14 +1,20 @@
 # 1Panel OpenResty 独立订阅交付站参考配置（域名与面板完全分离）
-# 1. 在 1Panel 新建独立 HTTPS 站点，将所有订阅炮灰域名/中转域名填入 server_name（如 sub1.example.com sub2.example.net）。
-# 2. 在管理端「平台设置 -> 订阅交付与防探测」填入相同的域名列表和路径模板（如 /assets/v2/{token}.json）。
-# 3. 仅放行自定义正则路径到 edge-api，其余路径返回普通 404 或指向无害静态站（伪装回落）。
+# 1. 在 1Panel 为每个订阅域名新建独立 HTTPS 站点并签发单域名证书（勿共用 SAN，避免 CT 日志关联）。
+# 2. 在管理端「平台设置 -> 订阅交付与防探测」填入域名列表与默认/按域名路径模板：
+#    - 多段拆分示例：/pkg/2026/{t1}/{t2}/manifest.json
+#    - 查询参数示例：/assets/v2/app.json?v={token}
+# 3. 仅放行自定义路径到 edge-api，开启 proxy_intercept_errors 统一回落到伪装站 404，消除差分特征。
+# 4. 完整抗风控架构与 Cloudflare Worker 边缘中继方案见 docs/spec/subscription-anti-detection.md。
 
-location ~ ^/assets/v2/[A-Za-z0-9_-]{43}\.json$ {
+# 示例 A：多段拆分路径 /pkg/2026/{t1}/{t2}/manifest.json
+location ~ ^/pkg/2026/[A-Za-z0-9_-]{21}/[A-Za-z0-9_-]{22}/manifest\.json$ {
     access_log off;
     error_log /dev/null;
     proxy_no_cache 1;
     add_header Cache-Control "private, no-store" always;
     add_header Referrer-Policy "no-referrer" always;
+    proxy_intercept_errors on;
+    error_page 404 = @decoy_404;
     proxy_pass http://127.0.0.1:8080;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
@@ -17,6 +23,17 @@ location ~ ^/assets/v2/[A-Za-z0-9_-]{43}\.json$ {
     proxy_set_header Connection "";
     proxy_cache off;
     proxy_redirect off;
+}
+
+# 示例 B：查询参数路径 /assets/v2/app.json?v={token}（可按需启用并替换上方 location）
+# location = /assets/v2/app.json {
+#     ...同上 proxy_pass 与 @decoy_404 配置...
+# }
+
+# 统一 404 回落：将后端静音 404 与普通不存在路径收敛为完全一致的伪装站响应
+location @decoy_404 {
+    root /var/www/decoy;
+    try_files /404.html =404;
 }
 
 # 显式阻断默认 /s/ 与控制台/客户站 /api/ 路径，防止通过订阅域名探测面板
@@ -28,7 +45,9 @@ location ^~ /api/ {
     return 404;
 }
 
-# 伪装回落：可改为 root /var/www/decoy; try_files $uri $uri/ =404; 提供普通静态页面
+# 伪装回落：建议挂载真实轻量静态站点，避免根目录长期返回 404
 location / {
-    return 404;
+    root /var/www/decoy;
+    index index.html;
+    try_files $uri $uri/ =404;
 }

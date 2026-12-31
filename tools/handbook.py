@@ -28,6 +28,7 @@ add('home', '架构总览', '''# EdgePlatform 技术手册
 - [部署 EdgeAPI 对等副本](#deployment)，了解证书、迁移、入口切换、备份和恢复。
 - [查看 2026-12-29 全流程审查](#review-20261229)，了解已修复的问题、验收范围和下一步。
 - [查看代理调用与性能对照](#proxy)。订阅只使用 sing-box，HTTP 与 SOCKS5 使用 Go 正向代理处理器。
+- [阅读订阅交付抗风控与抗封锁设计](#sub-anti-detection)，了解按域名独立路径、多段/参数模板、差分 404 消除与边缘中继方案。
 - [看 OpenFlare 全链路对照](#cdn-openflare)，核对现有差距、站点发布、计量和故障恢复。
 - [构建和验证 CDN 开发版](#cdn-dev)，查看证书目录、命令和完整快照示例。
 - [阅读 CDN 引擎设计](#cdn)，查看 Rust / Pingora 请求处理、缓存清理和对照测试。
@@ -50,6 +51,7 @@ for key,title,path in [
         ('updates','签名自动更新','deploy/updates.md'),
         ('live-routing','BuyVM 与 DartNode 联合验收','docs/live-routing-2026-12-29.md'),
         ('proxy','代理调用与性能','docs/spec/proxy.md'),
+        ('sub-anti-detection','订阅交付抗风控与抗封锁设计','docs/spec/subscription-anti-detection.md'),
         ('cdn-dev','CDN 开发版运行手册','apps/cdn/README.md'),
         ('cdn-openflare','CDN 全链路与缺口','docs/spec/cdn-openflare.md'),
         ('cdn','Rust CDN 引擎设计','docs/spec/cdn.md'),

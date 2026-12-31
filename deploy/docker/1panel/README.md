@@ -94,7 +94,7 @@ EdgeAPI 在容器模式下默认仅监听本机回环 HTTP（`127.0.0.1:8080` �
    ```
 
 - **订阅交付域名分离与抗主动探测（可选，强烈推荐）**：
-  为避免订阅拉取流量与客户站主域名互相牵连，建议在 1Panel 单独新建一个仅用于订阅分发的 HTTPS 站点（可绑定多个炮灰域名或套 CDN），参考 [openresty-subscription.conf.example](openresty-subscription.conf.example) 配置自定义静态化路径正则与伪装回落，并在管理站「平台设置 -> 订阅交付与防探测」中配置相同的域名列表（支持多域名轮询与备用链接输出）、路径模板（例如 `/assets/v2/cfg-{token}-r1.json`）、主站 `/s/` 停用与「抗主动探测静音（404）」。
+  为避免订阅拉取流量与客户站主域名互相牵连，建议在 1Panel 为每个订阅域名单独新建 HTTPS 站点并签发单域名证书，参考 [openresty-subscription.conf.example](openresty-subscription.conf.example) 配置多段/参数路径与伪装站统一 404 回落，并在管理站「平台设置 -> 订阅交付与防探测」中配置相同的域名列表、**按域名独立路径模板（`domain_templates`）**、多段拆分占位符（如 `/pkg/2026/{t1}/{t2}/manifest.json`）或查询参数模板（如 `/assets/v2/app.json?v={token}`）、主站 `/s/` 停用与「抗主动探测静音（404）」。完整抗风控与边缘中继设计见[订阅交付抗风控与抗封锁设计规范](../../../docs/spec/subscription-anti-detection.md)。
 
 ## 6. 接入边缘节点
 
