@@ -336,6 +336,11 @@ func TestQUICProtocolsRealConnections(t *testing.T) {
 			serverPort := quicFreeUDPPort(t)
 			material := quicMaterial(protocol)
 			plan := quicPlan(protocol, serverPort, fingerprint, material)
+			if protocol == "hysteria2" {
+				// The fallback and authenticated requests share a single service.
+				plan.Inbounds[0].Singbox.MasqueradeType = "string"
+				plan.Inbounds[0].Singbox.MasqueradeContent = "public"
+			}
 			target := netip.MustParseAddrPort(fmt.Sprintf("127.0.0.1:%d", targetPort))
 			cfg := quicParse(t, plan, dir, target)
 			runtime, err := New(cfg, target, time.Now())

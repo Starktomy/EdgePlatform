@@ -8,11 +8,11 @@ import (
 	"strings"
 
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
+	"edge.local/platform/contracts/policy"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/inbound"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/protocol/hysteria"
-	"github.com/sagernet/sing-box/protocol/hysteria2"
 	"github.com/sagernet/sing-box/protocol/tuic"
 )
 
@@ -44,7 +44,11 @@ func quicTransportFieldsEmpty(options InboundOptions) bool {
 		len(options.HTTPHost) == 0 && options.RealityPrivateKey == "" &&
 		len(options.RealityShortID) == 0 && options.RealityHandshake == "" &&
 		options.RealityHandshakePort == 0 && options.RealityServerName == "" &&
-		options.PaddingScheme == "" && options.MieruTransport == "" && options.TrafficPattern == ""
+		options.RealityMaxTimeDifference == "" && options.PaddingScheme == "" &&
+		options.MieruTransport == "" && options.TrafficPattern == "" &&
+		options.ShadowTLSHandshakeServer == "" &&
+		!options.MultiplexEnabled && !options.MultiplexPadding &&
+		!options.BrutalEnabled && options.BrutalUpMbps == 0 && options.BrutalDownMbps == 0
 }
 
 func validQuicToken(value string) bool {
@@ -119,7 +123,9 @@ func (hysteriaHandler) ValidateInbound(in *artifact.Inbound) error {
 	_, options, err := validateQuicCommon(in, "hysteria")
 	if err != nil || options.UpMbps == 0 || options.DownMbps == 0 ||
 		options.UpMbps > 1_000_000 || options.DownMbps > 1_000_000 ||
-		options.ObfsPassword != "" || options.CongestionControl != "" {
+		options.ObfsPassword != "" || options.CongestionControl != "" ||
+		options.MasqueradeStatus != 0 || options.MasqueradeContentType != "" ||
+		options.MasqueradeContent != "" || options.ZeroRTTHandshake {
 		return ErrInvalid
 	}
 	if options.Obfs != "" && !validQuicToken(options.Obfs) {
@@ -165,7 +171,7 @@ func (hysteriaHandler) UpdateUsers(adapter.InboundManager, Inbound, []User) erro
 func (hysteria2Handler) Name() string { return "hysteria2" }
 
 func (hysteria2Handler) RegisterInbound(registry *inbound.Registry) {
-	hysteria2.RegisterInbound(registry)
+	inbound.Register(registry, "hysteria2", newHysteria2Inbound)
 }
 
 func (hysteria2Handler) ListenerTransport() artifact.Listener_Transport {
@@ -176,7 +182,7 @@ func (hysteria2Handler) UpdatesSupported() bool { return false }
 
 func (hysteria2Handler) ValidateInbound(in *artifact.Inbound) error {
 	_, options, err := validateQuicCommon(in, "hysteria2")
-	if err != nil || options.CongestionControl != "" || options.UpMbps > 1_000_000 || options.DownMbps > 1_000_000 {
+	if err != nil || options.CongestionControl != "" || options.UpMbps > 1_000_000 || options.DownMbps > 1_000_000 || options.ZeroRTTHandshake {
 		return ErrInvalid
 	}
 	if options.Obfs == "" {
@@ -217,6 +223,31 @@ func (hysteria2Handler) BuildInbound(in Inbound, users []User) (map[string]any, 
 	}
 	if in.Options.Obfs != "" {
 		base["obfs"] = map[string]any{"type": "salamander", "password": in.Options.ObfsPassword}
+	}
+	m := in.Options.masquerade()
+	if !m.Valid() {
+		return nil, ErrInvalid
+	}
+	switch {
+	case m.Type == "file":
+		base["masquerade"] = map[string]any{"type": m.Type, "directory": m.Directory}
+	case m.Type == "proxy":
+		base["masquerade"] = map[string]any{"type": m.Type, "url": m.URL, "rewrite_host": true}
+	case m != (policy.Masquerade{}):
+		status := in.Options.MasqueradeStatus
+		if status == 0 {
+			status = 200
+		}
+		ct := in.Options.MasqueradeContentType
+		if ct == "" {
+			ct = "text/html; charset=utf-8"
+		}
+		base["masquerade"] = map[string]any{
+			"type":        "string",
+			"status_code": status,
+			"headers":     map[string][]string{"Content-Type": {ct}},
+			"content":     in.Options.MasqueradeContent,
+		}
 	}
 	if err := applyTLS(base, in, []string{"h3"}); err != nil {
 		return nil, err
@@ -262,7 +293,8 @@ func (tuicHandler) UpdatesSupported() bool { return false }
 func (tuicHandler) ValidateInbound(in *artifact.Inbound) error {
 	_, options, err := validateQuicCommon(in, "tuic")
 	if err != nil || options.Obfs != "" || options.ObfsPassword != "" ||
-		options.UpMbps != 0 || options.DownMbps != 0 {
+		options.UpMbps != 0 || options.DownMbps != 0 ||
+		options.MasqueradeStatus != 0 || options.MasqueradeContentType != "" || options.MasqueradeContent != "" {
 		return ErrInvalid
 	}
 	switch options.CongestionControl {
@@ -305,6 +337,9 @@ func (tuicHandler) BuildInbound(in Inbound, users []User) (map[string]any, error
 	}
 	if in.Options.CongestionControl != "" {
 		base["congestion_control"] = in.Options.CongestionControl
+	}
+	if in.Options.ZeroRTTHandshake {
+		base["zero_rtt_handshake"] = true
 	}
 	if err := applyTLS(base, in, []string{"h3"}); err != nil {
 		return nil, err
