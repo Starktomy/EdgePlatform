@@ -905,15 +905,25 @@ mod tests {
             }
             keys.insert(key(&req, [1; 32], "a.test").unwrap());
         }
-        assert!(keys.len() <= 4, "unbounded encoding variants: {}", keys.len());
+        assert!(
+            keys.len() <= 4,
+            "unbounded encoding variants: {}",
+            keys.len()
+        );
         let mut zstd_req = RequestHeader::build("GET", b"/asset", None).unwrap();
-        zstd_req.insert_header("Accept-Encoding", "zstd, br;q=0.8").unwrap();
+        zstd_req
+            .insert_header("Accept-Encoding", "zstd, br;q=0.8")
+            .unwrap();
         assert_eq!(key::canonical_accept_encoding(&zstd_req), "zstd");
         let mut excluded_req = RequestHeader::build("GET", b"/asset", None).unwrap();
-        excluded_req.insert_header("Accept-Encoding", "br;q=0, gzip;q=0.5").unwrap();
+        excluded_req
+            .insert_header("Accept-Encoding", "br;q=0, gzip;q=0.5")
+            .unwrap();
         assert_eq!(key::canonical_accept_encoding(&excluded_req), "gzip");
         let mut star_req = RequestHeader::build("GET", b"/asset", None).unwrap();
-        star_req.insert_header("Accept-Encoding", "zstd;q=0, *;q=0.5").unwrap();
+        star_req
+            .insert_header("Accept-Encoding", "zstd;q=0, *;q=0.5")
+            .unwrap();
         assert_eq!(key::canonical_accept_encoding(&star_req), "br");
         for name in ["if-none-match", "if-modified-since"] {
             let mut req = RequestHeader::build("GET", b"/asset", None).unwrap();
