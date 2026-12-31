@@ -18,12 +18,12 @@ CREATE TABLE usage_totals (
 INSERT INTO usage_totals(scope_type,scope_id,end_ms,batch_id,metric,unit_key,raw_quantity,billed_units)
 SELECT s.kind,CASE s.kind WHEN 'admin' THEN UNHEX(REPEAT('00',16))
  WHEN 'project' THEN ul.project_id ELSE ul.resource_id END AS target,
- b.end_ms,ul.batch_id,ul.metric,p.unit_key,SUM(ul.raw_quantity),SUM(ul.billed_units)
+ b.end_ms,ul.batch_id,ul.metric,MIN(p.unit_key),SUM(ul.raw_quantity),SUM(ul.billed_units)
 FROM usage_lines ul JOIN usage_batches b ON b.id=ul.batch_id
 JOIN quota_periods qp ON qp.id=ul.period_id JOIN quota_pools p ON p.id=qp.pool_id
 CROSS JOIN (SELECT 'admin' AS kind UNION ALL SELECT 'project' UNION ALL SELECT 'site') s
 WHERE s.kind<>'site' OR LEFT(ul.metric,4)='cdn_'
-GROUP BY s.kind,target,b.end_ms,ul.batch_id,ul.metric,p.unit_key;
+GROUP BY s.kind,target,b.end_ms,ul.batch_id,ul.metric;
 
 -- Keep a record of exactly which credentials and endpoints a machine could
 -- have obtained until the signed authorization can no longer be accepted.

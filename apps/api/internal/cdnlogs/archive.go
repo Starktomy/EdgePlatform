@@ -36,6 +36,7 @@ type archiveLine struct {
 }
 
 func archiveDir(dir string) error {
+	dir = filepath.Clean(dir)
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return err

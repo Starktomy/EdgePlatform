@@ -122,9 +122,8 @@ func (s *Service) OrganizationsPage(ctx context.Context, userID, search, after s
  JOIN identities i ON i.id=m.user_id AND i.audience=m.audience
  WHERE m.user_id=UNHEX(?) AND i.state='active' AND m.audience='customer'
  AND (?='' OR LOCATE(LOWER(?),LOWER(o.name))>0)
- AND (?='' OR (o.name,o.id)>(SELECT a.name,a.id FROM organizations a
- JOIN memberships am ON am.org_id=a.id AND am.audience='customer' AND am.user_id=UNHEX(?) WHERE a.id=UNHEX(?)))
- ORDER BY o.name,o.id LIMIT ?`, userID, search, search, after, userID, after, limit+1)
+ AND (?='' OR (o.name,o.id)>(SELECT a.name,a.id FROM organizations a WHERE a.id=UNHEX(?)))
+ ORDER BY o.name,o.id LIMIT ?`, userID, search, search, after, after, limit+1)
 	if e != nil {
 		return nil, e
 	}

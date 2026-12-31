@@ -22,4 +22,11 @@ func TestCursorBindsSearchAndActiveButNotLimit(t *testing.T) {
 			t.Fatalf("accepted different filter %q", query)
 		}
 	}
+	machineCursor := s.signCursor(makeRequest("machine=node-1&limit=10"), pos)
+	if got, _, err := s.pagination(makeRequest("machine=node-1&cursor=" + machineCursor)); err != nil || got != pos {
+		t.Fatalf("machine cursor resume %q %v", got, err)
+	}
+	if _, _, err := s.pagination(makeRequest("machine=node-2&cursor=" + machineCursor)); err == nil {
+		t.Fatal("accepted mismatched machine filter")
+	}
 }

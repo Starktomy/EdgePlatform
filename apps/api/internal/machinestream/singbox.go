@@ -46,7 +46,7 @@ func (s *Service) nextSingboxRelease(ctx context.Context, c *session) (*pb.Instr
 		var refresh, retry bool
 		var verified sql.NullBool
 		err = tx.QueryRowContext(ctx, `SELECT instruction,cert_digest,first_epoch,last_dispatch_epoch,
- verified,expires_at<=UTC_TIMESTAMP(6)+INTERVAL ? SECOND,
+ verified,(expires_at<=UTC_TIMESTAMP(6)+INTERVAL ? SECOND OR bindings_indexed=FALSE),
  COALESCE(received_at<=UTC_TIMESTAMP(6)-INTERVAL 5 SECOND,FALSE)
  FROM singbox_releases WHERE machine_id=? AND revision=? FOR UPDATE`, min(ttl/3, 30), c.machine, revision).
 			Scan(&encoded, &recipient, &first, &last, &verified, &refresh, &retry)

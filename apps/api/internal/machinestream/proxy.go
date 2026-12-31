@@ -68,9 +68,10 @@ func selectProxyRelease(ctx context.Context, tx *sql.Tx, c *session, revision ui
 	var encoded, recipient []byte
 	var refresh, retry bool
 	var verified sql.NullBool
-	err := tx.QueryRowContext(ctx, `SELECT instruction,cert_digest,expires_at<=UTC_TIMESTAMP(6)+INTERVAL 30 SECOND,
+	err := tx.QueryRowContext(ctx, `SELECT instruction,cert_digest,
+ (expires_at<=UTC_TIMESTAMP(6)+INTERVAL 30 SECOND OR NOT EXISTS(SELECT 1 FROM proxy_release_bindings WHERE assignment_id=? AND revision=?)),
  verified,COALESCE(received_at<=UTC_TIMESTAMP(6)-INTERVAL 5 SECOND,FALSE)
- FROM forward_releases WHERE machine_id=? AND revision=? FOR UPDATE`, c.machine, revision).
+ FROM forward_releases WHERE machine_id=? AND revision=? FOR UPDATE`, c.machine, revision, c.machine, revision).
 		Scan(&encoded, &recipient, &refresh, &verified, &retry)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):

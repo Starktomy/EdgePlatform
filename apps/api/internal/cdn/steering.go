@@ -21,8 +21,9 @@ import (
 )
 
 const (
-	maxSteeringBatch    = 64
-	steeringConcurrency = 2
+	maxSteeringBatch            = 64
+	steeringConcurrency         = 2
+	steeringProviderConcurrency = 8
 )
 
 type SteeringConfig struct {
@@ -349,13 +350,13 @@ func (s *Service) steeringBatchesDue(ctx context.Context, limit int) (map[string
 	if limit < 1 || limit > maxSteeringBatch {
 		return nil, ErrInvalid
 	}
-	// Interleave providers before LIMIT. A single backlog can use spare
-	// capacity but cannot crowd other providers out of the result.
-	rows, err := s.db.QueryContext(ctx, `SELECT LOWER(HEX(p.claim_id)),c.provider
+	// Interleave providers and connections before LIMIT. One slow tenant
+	// connection can use spare capacity without starving other tenants.
+	rows, err := s.db.QueryContext(ctx, `SELECT LOWER(HEX(p.claim_id)),CONCAT(c.provider,':',LOWER(HEX(c.id)))
  FROM cdn_steering_policies p JOIN dns_connections c ON c.id=p.connection_id
  WHERE (p.lease_until IS NULL OR p.lease_until<=UTC_TIMESTAMP(6))
- AND (p.deleting=TRUE OR p.checked_at IS NULL OR p.state IN ('pending','failed','degraded') OR p.checked_at<=UTC_TIMESTAMP(6)-INTERVAL 15 SECOND)
- ORDER BY ROW_NUMBER() OVER (PARTITION BY c.provider ORDER BY p.checked_at,p.claim_id),
+ AND (p.deleting=TRUE OR p.checked_at IS NULL OR p.checked_at<=UTC_TIMESTAMP(6)-INTERVAL 15 SECOND)
+ ORDER BY ROW_NUMBER() OVER (PARTITION BY c.provider,c.id ORDER BY p.checked_at,p.claim_id),
           p.checked_at,p.claim_id LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -412,11 +413,19 @@ func (s *Service) reconcileSteering(ctx context.Context, claim string) (string, 
 	if err != nil {
 		return "", err
 	}
-	gate, _ := s.dnsSlots.LoadOrStore(policy.provider, make(chan struct{}, steeringConcurrency))
-	slots := gate.(chan struct{})
+	connGate, _ := s.dnsSlots.LoadOrStore(policy.provider+":"+policy.connection, make(chan struct{}, steeringConcurrency))
+	connSlots := connGate.(chan struct{})
 	select {
-	case slots <- struct{}{}:
-		defer func() { <-slots }()
+	case connSlots <- struct{}{}:
+		defer func() { <-connSlots }()
+	default:
+		return "", ErrConflict
+	}
+	provGate, _ := s.dnsSlots.LoadOrStore("provider:"+policy.provider, make(chan struct{}, steeringProviderConcurrency))
+	provSlots := provGate.(chan struct{})
+	select {
+	case provSlots <- struct{}{}:
+		defer func() { <-provSlots }()
 	default:
 		return "", ErrConflict
 	}

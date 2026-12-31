@@ -422,8 +422,11 @@ func (s *Service) SubmitRefund(ctx context.Context, actor, refundID, key string)
 }
 
 func lockRefundContracts(ctx context.Context, tx *sql.Tx, order []byte) error {
-	rows, err := tx.QueryContext(ctx, `SELECT c.id FROM order_items i JOIN contracts c ON c.original_item=i.id
- WHERE i.order_id=? ORDER BY c.id FOR UPDATE`, order)
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM (
+ SELECT c.id FROM order_items i JOIN contracts c ON c.original_item=i.id WHERE i.order_id=?
+ UNION
+ SELECT cc.contract_id AS id FROM order_items i JOIN contract_changes cc ON cc.item_id=i.id WHERE i.order_id=?
+) touched ORDER BY id FOR UPDATE`, order, order)
 	if err != nil {
 		return err
 	}
@@ -438,9 +441,13 @@ func lockRefundContracts(ctx context.Context, tx *sql.Tx, order []byte) error {
 		return err
 	}
 	var open bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM order_items i JOIN contracts c ON c.original_item=i.id
- JOIN contract_changes cc ON cc.contract_id=c.id JOIN order_items ri ON ri.id=cc.item_id
- JOIN orders o ON o.id=ri.order_id WHERE i.order_id=? AND o.state IN ('pending','paid','fulfilling'))`, order).Scan(&open); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM (
+ SELECT c.id FROM order_items i JOIN contracts c ON c.original_item=i.id WHERE i.order_id=?
+ UNION
+ SELECT cc.contract_id AS id FROM order_items i JOIN contract_changes cc ON cc.item_id=i.id WHERE i.order_id=?
+) touched
+ JOIN contract_changes cc ON cc.contract_id=touched.id JOIN order_items ri ON ri.id=cc.item_id
+ JOIN orders o ON o.id=ri.order_id WHERE o.state IN ('pending','paid','fulfilling'))`, order, order).Scan(&open); err != nil {
 		return err
 	}
 	if open {

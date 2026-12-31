@@ -121,7 +121,10 @@ func (s *Service) place(ctx context.Context, userID, orgID, key, quoteID string,
 			var refundInFlight bool
 			e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM contracts c JOIN order_items i ON i.id=c.original_item
  JOIN payments p ON p.order_id=i.order_id JOIN refunds r ON r.payment_id=p.id
- WHERE c.id=UNHEX(?) AND r.state IN ('submitted','review'))`, l.ContractID).Scan(&refundInFlight)
+ WHERE c.id=UNHEX(?) AND r.state IN ('submitted','review'))
+ OR EXISTS(SELECT 1 FROM contract_changes cc JOIN order_items i ON i.id=cc.item_id
+ JOIN payments p ON p.order_id=i.order_id JOIN refunds r ON r.payment_id=p.id
+ WHERE cc.contract_id=UNHEX(?) AND r.state IN ('submitted','review'))`, l.ContractID, l.ContractID).Scan(&refundInFlight)
 			if e != nil {
 				return "", e
 			}

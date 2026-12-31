@@ -711,10 +711,11 @@ func (s *server) signCursor(r *request, pos string) string {
 	// Filtered cursors can only resume the same result set.
 	query := r.URL.Query()
 	filters := url.Values{}
-	for _, key := range []string{"search", "active"} {
-		if query.Has(key) {
-			filters.Set(key, query.Get(key))
+	for key, values := range query {
+		if key == "limit" || key == "cursor" || len(values) == 0 {
+			continue
 		}
+		filters.Set(key, values[0])
 	}
 	if len(filters) > 0 {
 		fmt.Fprintf(mac, "\nfilters\n%s", filters.Encode())
@@ -724,8 +725,13 @@ func (s *server) signCursor(r *request, pos string) string {
 
 func (s *server) pagination(r *request) (string, int, error) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(query["limit"]) > 1 || len(query["cursor"]) > 1 || len(query["search"]) > 1 || len(query["active"]) > 1 {
+	if err != nil {
 		return "", 0, invalid
+	}
+	for _, values := range query {
+		if len(values) > 1 {
+			return "", 0, invalid
+		}
 	}
 	limit := 25
 	if query.Has("limit") {
