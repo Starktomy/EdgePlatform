@@ -13427,7 +13427,37 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 25
+            }
+          },
+          {
+            "name": "active",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ]
       },
       "post": {
         "operationId": "post_api_v1_admin_machines_discovery_tokens",
@@ -13526,22 +13556,22 @@
           }
         },
         "responses": {
-          "202": {
-            "description": "已受理",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Receipt"
-                }
-              }
-            }
-          },
           "default": {
             "description": "错误信息",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
                 }
               }
             }
@@ -20904,7 +20934,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/Receipt"
                 }
               }
             }
@@ -20963,7 +20993,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/Receipt"
                 }
               }
             }
@@ -31246,7 +31276,8 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "items"
+          "items",
+          "control_version"
         ],
         "properties": {
           "items": {
@@ -31254,6 +31285,12 @@
             "items": {
               "$ref": "#/components/schemas/DiscoveryToken"
             }
+          },
+          "next_cursor": {
+            "type": "string"
+          },
+          "control_version": {
+            "type": "string"
           }
         }
       },

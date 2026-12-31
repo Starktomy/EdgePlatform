@@ -41,6 +41,17 @@ def test_fleet(directory, console, browser, staff, code):
     issue = resource + '/enrollments'
     expiry = datetime.now(timezone.utc) + timedelta(minutes=5)
     data = {'expires_at': expiry.isoformat()}
+    discovery = base + '/discovery-tokens'
+    issued = [operator.request(discovery, dict(**data, name_prefix='qa', fault_domain='local-a', max_uses=2))
+              for _ in range(2)]
+    page = operator.request(discovery + '?active=true&limit=1')
+    assert page['control_version'] and page['items'][0]['id'] == issued[1]['id']
+    assert 'value' not in page['items'][0]
+    after = operator.request(discovery + '?active=true&limit=1&cursor=' + page['next_cursor'])
+    assert after['items'][0]['id'] == issued[0]['id']
+    for entry in issued:
+        assert operator.request(discovery + '/' + entry['id'] + '/revocations', {})['status'] == 'revoked'
+    assert operator.request(discovery + '?active=true')['items'] == []
     first = operator.request(issue, data, key='issue')
     operator.request(issue, data, key='issue', want=409)
     current = operator.request(issue, data)
@@ -110,6 +121,9 @@ def test_fleet(directory, console, browser, staff, code):
                 required.add('cdn_https_v1')
             reported = wait_for(read, lambda m: bool(m.get('inventory')) and bool(m.get('capacity'))
                                 and required <= set(m.get('capabilities', [])), timeout=15)
+            assert operator.request(resource + '/history?limit=1')['items']
+            assert operator.request(resource + '/drain', {})['status'] == 'draining'
+            assert operator.request(resource + '/undrain', {})['status'] == 'online'
             inventory = reported['inventory']
             capacity = reported['capacity']
             assert inventory['hostname'] and inventory['os'] and inventory['arch'] and inventory['agent_version']

@@ -261,3 +261,43 @@ func TestFirstForwardMachineInitializesAndRetainsListenerPorts(t *testing.T) {
 	create.Name, create.HTTPPort, create.SOCKS5Port = "third", 0, 0
 	testPorts(run(create).ID, 8081, 1080)
 }
+
+func TestUndrainOfflineReceiptAndReplay(t *testing.T) {
+	db, ctx := fleetTestDB(t), t.Context()
+	svc := New(db)
+	if err := svc.EnsureDefaultPool(ctx); err != nil {
+		t.Fatal(err)
+	}
+	actor := id()
+	if _, err := db.ExecContext(ctx, "INSERT INTO identities(id,audience,email_key,auth_epoch) VALUES(UNHEX(?),'staff','operator@example.test',1)", actor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO staff_roles(id,identity_id,audience,role_key,scope_id) VALUES(UNHEX(?),UNHEX(?),'staff','machine',UNHEX(REPEAT('00',16)))", id(), actor); err != nil {
+		t.Fatal(err)
+	}
+	create := Command{Action: Create, Name: "forward", FaultDomain: "dc", ForwardProxy: true}
+	run := func(cmd Command) Result {
+		t.Helper()
+		out, err := svc.Execute(ctx, actor, id(), id(), cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	machine := run(create).ID
+	if _, err := db.Exec("UPDATE machines SET lifecycle='unknown' WHERE id=UNHEX(?)", machine); err != nil {
+		t.Fatal(err)
+	}
+	run(Command{Action: Drain, MachineID: machine})
+	key := id()
+	for i := 0; i < 2; i++ {
+		result, err := svc.Execute(ctx, actor, key, id(), Command{Action: Undrain, MachineID: machine})
+		if err != nil || result.ID != machine || result.State != "unknown" {
+			t.Fatalf("undrain: %+v %v", result, err)
+		}
+		if i == 0 {
+			run(Command{Action: Drain, MachineID: machine})
+		}
+	}
+}

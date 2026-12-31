@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"edge.local/platform/apps/api/internal/fleet"
+	"edge.local/platform/contracts/release"
 )
 
 func machineOnly(fn operation) operation {
@@ -99,7 +100,7 @@ func (s *server) undrainMachine(r *request) (any, error) {
 		return nil, err
 	}
 	result, err := s.command(r, fleet.Command{Action: fleet.Undrain, MachineID: r.PathValue("id")})
-	return receipt(r, result.ID, "online"), err
+	return receipt(r, result.ID, result.State), err
 }
 
 func (s *server) machineHistory(r *request) (any, error) {
@@ -127,11 +128,24 @@ func (s *server) startProbe(r *request) (any, error) {
 }
 
 func (s *server) discoveryTokens(r *request) (any, error) {
-	items, err := s.Fleet.DiscoveryTokens(r.Context())
+	query := r.URL.Query()
+	active := query.Get("active")
+	if len(query["active"]) > 1 || query.Has("active") && active != "true" && active != "false" {
+		return nil, invalid
+	}
+	cursor, limit, err := s.pagination(r)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"items": items}, nil
+	items, err := s.Fleet.DiscoveryTokens(r.Context(), cursor, limit, active == "true")
+	if err != nil {
+		return nil, err
+	}
+	result := map[string]any{"items": items[:min(limit, len(items))], "control_version": release.Version}
+	if len(items) > limit {
+		result["next_cursor"] = s.signCursor(r, items[limit-1].ID)
+	}
+	return result, nil
 }
 
 func (s *server) createDiscoveryToken(r *request) (any, error) {

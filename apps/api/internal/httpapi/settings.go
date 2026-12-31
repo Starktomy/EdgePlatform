@@ -77,11 +77,11 @@ type ControlSettings interface {
 
 type controlView struct {
 	platformsettings.ControlDomain
-	Managed        bool     `json:"managed"`
-	Endpoints      []string `json:"endpoints"`
-	Version        string   `json:"control_version,omitempty"`
-	NodeInstaller  string   `json:"node_installer,omitempty"`
-	AlpineInstaller string  `json:"alpine_installer,omitempty"`
+	Managed         bool     `json:"managed"`
+	Endpoints       []string `json:"endpoints"`
+	Version         string   `json:"control_version,omitempty"`
+	NodeInstaller   string   `json:"node_installer,omitempty"`
+	AlpineInstaller string   `json:"alpine_installer,omitempty"`
 }
 
 func (s *server) controlView(r *request, c platformsettings.ControlDomain) (any, error) {

@@ -50,9 +50,21 @@ func validDiscoveryPrefix(v string) bool {
 	return discoveryPrefixPattern.MatchString(v)
 }
 
-func (s *Service) DiscoveryTokens(ctx context.Context) ([]DiscoveryToken, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT LOWER(HEX(id)),name_prefix,fault_domain,max_uses,used_count,expires_at,revoked_at,created_at
- FROM discovery_tokens WHERE org_id=UNHEX(?) ORDER BY created_at DESC LIMIT 100`, scope)
+func (s *Service) DiscoveryTokens(ctx context.Context, cursor string, limit int, active bool) ([]DiscoveryToken, error) {
+	if limit < 1 || limit > 100 || cursor != "" && !validID(cursor) {
+		return nil, ErrInvalid
+	}
+	query := `SELECT LOWER(HEX(id)),name_prefix,fault_domain,max_uses,used_count,expires_at,revoked_at,created_at
+ FROM discovery_tokens WHERE org_id=UNHEX(?)`
+	args := []any{scope}
+	if active {
+		query += " AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(6) AND used_count<max_uses"
+	}
+	if cursor != "" {
+		query += ` AND (created_at,id)<((SELECT created_at FROM discovery_tokens WHERE id=UNHEX(?) AND org_id=UNHEX(?)),UNHEX(?))`
+		args = append(args, cursor, scope, cursor)
+	}
+	rows, err := s.db.QueryContext(ctx, query+" ORDER BY created_at DESC,id DESC LIMIT ?", append(args, limit+1)...)
 	if err != nil {
 		return nil, err
 	}

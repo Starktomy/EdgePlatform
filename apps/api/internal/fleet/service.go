@@ -79,6 +79,7 @@ type Command struct {
 }
 
 type Result struct {
+	State string
 	ID    string
 	Token string
 }
@@ -130,6 +131,13 @@ func (s *Service) Execute(ctx context.Context, actor, key, requestID string, cmd
 		if cmd.Action == Issue || !bytes.Equal(stored, digest[:]) {
 			return Result{}, ErrConflict
 		}
+		if cmd.Action == Undrain {
+			var storedState bool
+			res.ID, res.State, storedState = strings.Cut(res.ID, ":")
+			if !storedState {
+				res.State = "online"
+			} // Pre-upgrade receipts could only succeed online.
+		}
 		return res, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -143,8 +151,12 @@ func (s *Service) Execute(ctx context.Context, actor, key, requestID string, cmd
 		}
 		return Result{}, err
 	}
+	ref := res.ID
+	if cmd.Action == Undrain {
+		ref += ":" + res.State
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO idempotency_keys(id,actor_id,scope_id,action_key,client_key,request_digest,result_ref,expires_at)
- VALUES(UNHEX(?),UNHEX(?),UNHEX(?),?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 DAY)`, id(), actor, scope, cmd.Action, key, digest[:], res.ID)
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 1 DAY)`, id(), actor, scope, cmd.Action, key, digest[:], ref)
 	if err != nil {
 		return Result{}, err
 	}
@@ -270,7 +282,7 @@ func (c Command) apply(ctx context.Context, tx *sql.Tx, actor, key string, diges
 		if _, err = tx.ExecContext(ctx, "UPDATE pool_members SET drain=0 WHERE machine_id=UNHEX(?)", c.MachineID); err != nil {
 			return Result{}, err
 		}
-		return Result{ID: c.MachineID}, nil
+		return Result{ID: c.MachineID, State: nextState}, nil
 	case Revoke:
 		if !validText(c.Reason, 256) {
 			return Result{}, ErrInvalid
