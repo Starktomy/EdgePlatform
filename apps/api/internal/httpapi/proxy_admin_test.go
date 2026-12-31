@@ -176,6 +176,9 @@ func TestProxyProvisioningAdminHTTP(t *testing.T) {
 		req.Header.Set("Origin", srv.URL)
 		req.Header.Set("Cookie", "__Host-console="+session.Token)
 		if method != "GET" {
+			if method == "PUT" {
+				req.Header.Set("If-Match", `"1"`)
+			}
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Idempotency-Key", key)
 			req.Header.Set("X-CSRF-Token", session.CSRFToken)
@@ -241,6 +244,24 @@ func TestProxyProvisioningAdminHTTP(t *testing.T) {
 	status, endpoints := request("GET", "/api/v1/admin/proxy/endpoints", nil, "")
 	if status != 200 || len(endpoints["items"].([]any)) != 1 {
 		t.Fatalf("endpoints list %d %v", status, endpoints)
+	}
+	status, nodes := request("GET", "/api/v1/admin/proxy/nodes?machine_id="+machine, nil, "")
+	if status != 200 || len(nodes["items"].([]any)) != 1 {
+		t.Fatalf("nodes %d %v", status, nodes)
+	}
+	nodeID := nodes["items"].([]any)[0].(map[string]any)["id"].(string)
+	edit := map[string]any{"name": "new-name", "listen_port": 18443, "weight": 2, "enabled": true, "endpoint_revision": "1", "aliases": []any{}}
+	status, updated := request("PUT", "/api/v1/admin/proxy/nodes/"+nodeID, edit, "node-edit")
+	if status != 200 || updated["resource_id"] != nodeID {
+		t.Fatalf("edit %d %v", status, updated)
+	}
+	status, _ = request("PUT", "/api/v1/admin/proxy/nodes/"+nodeID, edit, "node-stale")
+	if status != 412 {
+		t.Fatalf("stale %d", status)
+	}
+	status, _ = request("POST", "/api/v1/admin/proxy/nodes/"+nodeID+"/migrations", map[string]any{"action": "switch", "revision": "2", "endpoint_revision": "1"}, "unconfirmed")
+	if status != 400 {
+		t.Fatalf("unconfirmed %d", status)
 	}
 	status, group := request("POST", "/api/v1/admin/proxy/groups", map[string]any{
 		"name": "global", "region": "local", "endpoint_ids": []string{endpointID},

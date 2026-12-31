@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"edge.local/platform/apps/api/internal/proxycontrol"
+	"edge.local/platform/apps/api/internal/subscription"
 	"edge.local/platform/contracts/policy"
 )
 
@@ -55,10 +56,11 @@ func (s *Service) UpdateEndpointAddress(ctx context.Context, actor, key, id stri
 		var current uint64
 		var profile policy.Profile
 		var options []byte
-		err := tx.QueryRowContext(ctx, `SELECT e.catalog_revision,s.protocol,s.link_transport,s.security_mode,s.flow_key,s.client_options
+		var serviceID string
+		err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(e.service_id)),e.catalog_revision,s.protocol,s.link_transport,s.security_mode,s.flow_key,s.client_options
  FROM proxy_endpoints e JOIN proxy_services s ON s.id=e.service_id
  WHERE e.id=UNHEX(?) AND s.org_id=UNHEX(?) FOR UPDATE`, id, PlatformScopeID).
-			Scan(&current, &profile.Protocol, &profile.Transport, &profile.Security, &profile.Flow, &options)
+			Scan(&serviceID, &current, &profile.Protocol, &profile.Transport, &profile.Security, &profile.Flow, &options)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrNotFound
 		}
@@ -73,6 +75,24 @@ func (s *Service) UpdateEndpointAddress(ctx context.Context, actor, key, id stri
 		}
 		if !validEndpointAddress(profile, options, host) {
 			return "", ErrInvalid
+		}
+		if err = checkAddressAlias(ctx, tx, serviceID, host, port); err != nil {
+			return "", err
+		}
+		var migrating, changedTLS bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM proxy_node_migrations WHERE endpoint_id=UNHEX(?)),
+ EXISTS(SELECT 1 FROM proxy_node_aliases a JOIN proxy_nodes n ON n.id=a.node_id
+ WHERE n.endpoint_id=UNHEX(?) AND LOWER(a.host)<>LOWER(?))`, id, id, host).Scan(&migrating, &changedTLS); err != nil {
+			return "", err
+		}
+		if migrating {
+			return "", ruleError("node_migrating", "请先完成节点迁移", ErrConflict)
+		}
+		if profile.Security == "tls" && changedTLS {
+			o, err := subscription.ParseServiceOptions(profile, options)
+			if err != nil || o.ServerName == "" {
+				return "", ruleError("node_alias_tls_name", "请先核对 TLS 别名与服务器名称", ErrConflict)
+			}
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE proxy_endpoints SET host=?,port=?,catalog_revision=catalog_revision+1
  WHERE id=UNHEX(?)`, host, port, id)

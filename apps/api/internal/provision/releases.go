@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"edge.local/platform/apps/api/internal/machineresources"
 	"edge.local/platform/apps/api/internal/proxycontrol"
 	"edge.local/platform/contracts/device"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
@@ -236,6 +237,12 @@ func StageReleaseTx(ctx context.Context, tx *sql.Tx, input StageInput) (StagedRe
 	if err != nil {
 		return StagedRelease{}, err
 	}
+	if err = machineresources.ReserveProxy(ctx, tx, input.Machine, input.Revision, plan); err != nil {
+		if errors.Is(err, machineresources.ErrConflict) {
+			return StagedRelease{}, ruleError("listener_conflict", "机器未允许代理角色或监听端口已被占用", ErrConflict)
+		}
+		return StagedRelease{}, err
+	}
 	if err = proxycontrol.StageLeaseBindingsTx(ctx, tx, plan.Access); err != nil {
 		return StagedRelease{}, err
 	}
@@ -380,64 +387,8 @@ func (s *Service) PublishRelease(ctx context.Context, actor, machineID, key stri
 		}
 		return loadReleaseStatusTx(ctx, tx, machine, revision)
 	}
-	var org []byte
-	var lifecycle string
-	var capable bool
-	err = tx.QueryRowContext(ctx, `SELECT org_id,lifecycle,JSON_CONTAINS(capabilities,'"singbox_v1"')
- FROM machines WHERE id=? FOR UPDATE`, machine).Scan(&org, &lifecycle, &capable)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ReleaseStatus{}, ruleError("machine_unavailable", "节点未注册，不能发布订阅代理", ErrConflict)
-	}
+	revision, err := s.publishMachineTx(ctx, tx, machine, ttl)
 	if err != nil {
-		return ReleaseStatus{}, err
-	}
-	if lifecycle != "enrolled" && lifecycle != "online" && lifecycle != "unknown" {
-		return ReleaseStatus{}, ruleError("machine_unavailable", "节点未注册或已撤销，不能发布订阅代理", ErrConflict)
-	}
-	if !capable {
-		return ReleaseStatus{}, ruleError("singbox_capability_missing", "节点尚未上报 singbox_v1 能力", ErrConflict)
-	}
-	var forwardBound int
-	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM forward_control WHERE machine_id=? FOR UPDATE`, machine).Scan(&forwardBound)
-	if err != nil {
-		return ReleaseStatus{}, err
-	}
-	if forwardBound != 0 {
-		return ReleaseStatus{}, ruleError("machine_forward_bound", "节点已绑定正向代理，不能同时发布订阅数据面", ErrConflict)
-	}
-	var revision, activeRevision uint64
-	err = tx.QueryRowContext(ctx, `SELECT revision,active_revision FROM singbox_controls
- WHERE machine_id=? FOR UPDATE`, machine).Scan(&revision, &activeRevision)
-	now := time.Now().UTC().Truncate(time.Second)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		revision, activeRevision = 1, 0
-		_, err = tx.ExecContext(ctx, `INSERT INTO singbox_controls
- (machine_id,revision,active_revision,ttl_seconds,ready_until,created_at,updated_at)
- VALUES(?,1,0,?,NULL,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`, machine, ttl)
-	case err != nil:
-		return ReleaseStatus{}, err
-	default:
-		if revision == maxUint64() {
-			return ReleaseStatus{}, ruleError("revision_exhausted", "发布版本已耗尽", ErrConflict)
-		}
-		revision++
-		_, err = tx.ExecContext(ctx, `UPDATE singbox_controls SET revision=?,ttl_seconds=?,updated_at=UTC_TIMESTAMP(6)
- WHERE machine_id=?`, revision, ttl, machine)
-	}
-	if err != nil {
-		return ReleaseStatus{}, err
-	}
-	if err := PrepareAssignmentTx(ctx, tx, machine, org, revision); err != nil {
-		return ReleaseStatus{}, err
-	}
-	expires := now.Add(time.Duration(ttl) * time.Second)
-	if _, err := StageReleaseTx(ctx, tx, StageInput{
-		Machine: machine, Revision: revision, Now: now, Expires: expires, Secret: s.secret,
-	}); err != nil {
-		if errors.Is(err, ErrCredential) {
-			return ReleaseStatus{}, ruleError("machine_credential_missing", "节点缺少可用的设备证书", ErrConflict)
-		}
 		return ReleaseStatus{}, err
 	}
 	raw, err := encodeRevision(machineID, revision)
@@ -458,6 +409,80 @@ func (s *Service) PublishRelease(ctx context.Context, actor, machineID, key stri
 		return ReleaseStatus{}, err
 	}
 	return status, nil
+}
+
+// publishMachineTx shares all validation and sealed snapshot generation
+// between manual releases and preparation of a migration destination.
+func (s *Service) publishMachineTx(ctx context.Context, tx *sql.Tx, machine []byte, ttl uint32) (uint64, error) {
+	var org []byte
+	var lifecycle string
+	var capable bool
+	err := tx.QueryRowContext(ctx, `SELECT org_id,lifecycle,JSON_CONTAINS(capabilities,'"singbox_v1"')
+ FROM machines WHERE id=? AND org_id=UNHEX(?) FOR UPDATE`, machine, PlatformScopeID).Scan(&org, &lifecycle, &capable)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ruleError("machine_unavailable", "节点未注册，不能发布订阅代理", ErrConflict)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if lifecycle != "enrolled" && lifecycle != "online" && lifecycle != "unknown" {
+		return 0, ruleError("machine_unavailable", "节点未注册或已撤销，不能发布订阅代理", ErrConflict)
+	}
+	if !capable {
+		return 0, ruleError("singbox_capability_missing", "节点尚未上报 singbox_v1 能力", ErrConflict)
+	}
+	var forwardBound int
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM forward_control WHERE machine_id=? FOR UPDATE`, machine).Scan(&forwardBound)
+	if err != nil {
+		return 0, err
+	}
+	if forwardBound != 0 {
+		return 0, ruleError("machine_forward_bound", "节点已绑定正向代理，不能同时发布订阅数据面", ErrConflict)
+	}
+	var revision, activeRevision uint64
+	err = tx.QueryRowContext(ctx, `SELECT revision,active_revision FROM singbox_controls
+ WHERE machine_id=? FOR UPDATE`, machine).Scan(&revision, &activeRevision)
+	now := time.Now().UTC().Truncate(time.Second)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// Reactivating a machine after stopping its final listener must
+		// continue the old sequence so no recorded snapshot can be replayed.
+		if err = tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(revision),0) FROM singbox_releases WHERE machine_id=?", machine).Scan(&revision); err != nil {
+			return 0, err
+		}
+		if revision == maxUint64() {
+			return 0, ErrConflict
+		}
+		revision++
+		_, err = tx.ExecContext(ctx, `INSERT INTO singbox_controls
+ (machine_id,revision,active_revision,ttl_seconds,ready_until,created_at,updated_at)
+ VALUES(?,?,0,?,NULL,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`, machine, revision, ttl)
+	case err != nil:
+		return 0, err
+	default:
+		if revision == maxUint64() {
+			return 0, ruleError("revision_exhausted", "发布版本已耗尽", ErrConflict)
+		}
+		revision++
+		_, err = tx.ExecContext(ctx, `UPDATE singbox_controls SET revision=?,ttl_seconds=?,updated_at=UTC_TIMESTAMP(6)
+ WHERE machine_id=?`, revision, ttl, machine)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if err := PrepareAssignmentTx(ctx, tx, machine, org, revision); err != nil {
+		return 0, err
+	}
+	expires := now.Add(time.Duration(ttl) * time.Second)
+	if _, err := StageReleaseTx(ctx, tx, StageInput{
+		Machine: machine, Revision: revision, Now: now, Expires: expires, Secret: s.secret,
+	}); err != nil {
+		if errors.Is(err, ErrCredential) {
+			return 0, ruleError("machine_credential_missing", "节点缺少可用的设备证书", ErrConflict)
+		}
+		return 0, err
+	}
+	return revision, nil
 }
 
 func (s *Service) LatestRelease(ctx context.Context, actor, machineID string) (ReleaseStatus, error) {

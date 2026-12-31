@@ -31,7 +31,7 @@ func TestCatalogEditsAndMembershipRefresh(t *testing.T) {
 	}
 	second := testOpaqueHex(t)
 	f.exec(`INSERT INTO machines(id,org_id,name,fault_domain,lifecycle,session_epoch,auth_epoch,capabilities)
- VALUES(UNHEX(?),UNHEX(?),'second','local','enrolled',0,1,'["singbox_v1"]')`, second, testOpaqueHex(t))
+ VALUES(UNHEX(?),UNHEX(?),'second','local','enrolled',0,1,'["singbox_v1"]')`, second, PlatformScopeID)
 	var eps []string
 	for i, machine := range []string{f.machine, second} {
 		ep, err := s.CreateEndpoint(ctx, f.staff, machine, CreateEndpointInput{ServiceID: svc.ID, Host: "127.0.0.1", Port: uint16(443 + i), MachineID: machine, ListenPort: 18443})

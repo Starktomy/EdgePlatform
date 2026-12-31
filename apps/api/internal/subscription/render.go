@@ -45,7 +45,7 @@ func readyByPrincipal(ctx context.Context, tx *sql.Tx, principals []string) (map
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT LOWER(HEX(p.id)),m.id,s.min_ready,
  LOWER(HEX(e.id)),e.host,e.port,e.transport,LOWER(HEX(s.id)),s.name,s.protocol,s.link_transport,s.security_mode,s.flow_key,
- COALESCE(CAST(s.client_options AS CHAR),'{}')
+ COALESCE(CAST(s.client_options AS CHAR),'{}'),COALESCE(ax.host,''),COALESCE(ax.port,0)
  FROM proxy_principals p
  JOIN credential_versions v ON v.credential_id=p.id AND v.principal_id=p.id AND v.revoked_at IS NULL AND v.valid_until>UTC_TIMESTAMP(6)
  AND v.generation=(SELECT MAX(x.generation) FROM credential_versions x WHERE x.credential_id=p.id)
@@ -67,12 +67,16 @@ func readyByPrincipal(ctx context.Context, tx *sql.Tx, principals []string) (map
  JOIN machine_sessions ms ON ms.machine_id=m.id AND ms.epoch=m.session_epoch AND ms.lease_until>UTC_TIMESTAMP(6)
  JOIN machine_credentials mc ON mc.machine_id=m.id AND mc.cert_digest=ms.cert_digest
  AND mc.auth_epoch=m.auth_epoch AND mc.revoked_at IS NULL AND mc.expires_at>UTC_TIMESTAMP(6)
- WHERE p.kind='subscription' AND p.realm_id=UNHEX(?) AND p.id IN (`+strings.TrimSuffix(strings.Repeat("UNHEX(?),", len(principals)), ",")+`)
+ LEFT JOIN proxy_nodes nd ON nd.endpoint_id=e.id AND nd.machine_id=m.id
+ LEFT JOIN proxy_node_aliases ax ON ax.node_id=nd.id
+ WHERE NOT EXISTS (SELECT 1 FROM proxy_node_migrations x WHERE x.endpoint_id=e.id
+ AND IF(x.switched_at IS NULL,x.target_machine_id,x.source_machine_id)=m.id)
+ AND p.kind='subscription' AND p.realm_id=UNHEX(?) AND p.id IN (`+strings.TrimSuffix(strings.Repeat("UNHEX(?),", len(principals)), ",")+`)
  AND e.published_revision IS NOT NULL
  AND NOT EXISTS(SELECT 1 FROM access_revocations ar WHERE ar.credential_id=v.credential_id AND ar.through_generation>=v.generation)
  AND (s.security_mode<>'none' OR (LENGTH(INET6_ATON(e.host))=4 AND LEFT(INET6_ATON(e.host),1)=X'7F')
  OR INET6_ATON(e.host)=INET6_ATON('::1'))
- ORDER BY p.id,s.name,s.id,e.host,e.port,e.transport,e.id`, args...)
+ ORDER BY p.id,s.name,s.id,e.host,e.port,e.transport,e.id,ax.host,ax.port`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -90,11 +94,12 @@ func readyByPrincipal(ctx context.Context, tx *sql.Tx, principals []string) (map
 		previous = ""
 	}
 	for rows.Next() {
-		var principal, machine string
+		var principal, machine, aliasHost string
+		var aliasPort uint16
 		var item readyEndpoint
 		var required int
 		if err := rows.Scan(&principal, &machine, &required, &item.ID, &item.Host, &item.Port, &item.Transport,
-			&item.ServiceID, &item.ServiceName, &item.Protocol, &item.LinkTransport, &item.SecurityMode, &item.FlowKey, &item.ClientOptions); err != nil {
+			&item.ServiceID, &item.ServiceName, &item.Protocol, &item.LinkTransport, &item.SecurityMode, &item.FlowKey, &item.ClientOptions, &aliasHost, &aliasPort); err != nil {
 			return nil, err
 		}
 		if principal != current || item.ServiceID != service {
@@ -108,6 +113,17 @@ func readyByPrincipal(ctx context.Context, tx *sql.Tx, principals []string) (map
 		if previous != item.ID {
 			endpoints = append(endpoints, item)
 			previous = item.ID
+		}
+		// Aliases are emitted only for a specific eligible machine. They
+		// cannot add independent capacity or bypass the primary endpoint's
+		// credential, group, grant or minimum-ready checks.
+		if aliasHost != "" && aliasPort > 0 && ValidEndpointHost(aliasHost, item.SecurityMode) {
+			opts, err := ParseServiceOptions(policy.Profile{Protocol: item.Protocol, Transport: item.LinkTransport, Security: item.SecurityMode, Flow: item.FlowKey}, []byte(item.ClientOptions.String))
+			if err != nil || !opts.ValidForHost(aliasHost) || item.SecurityMode == "tls" && opts.ServerName == "" && !strings.EqualFold(item.Host, aliasHost) {
+				continue
+			}
+			item.Host, item.Port = aliasHost, aliasPort
+			endpoints = append(endpoints, item)
 		}
 	}
 	flush()

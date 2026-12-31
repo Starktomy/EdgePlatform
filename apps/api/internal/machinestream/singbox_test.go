@@ -68,7 +68,7 @@ func installMachineCert(t *testing.T, f *fixture) ed25519.PrivateKey {
 	publicDigest := sha256.Sum256(public)
 	f.exec(`UPDATE machine_credentials SET leaf_der=?,public_key_digest=? WHERE cert_digest=? AND machine_id=?`,
 		der, publicDigest[:], f.cert, f.machine)
-	f.exec(`UPDATE machines SET capabilities='["singbox_v1"]' WHERE id=?`, f.machine)
+	f.exec(`UPDATE machines SET org_id=UNHEX(?),capabilities='["singbox_v1"]' WHERE id=?`, provision.PlatformScopeID, f.machine)
 	return private
 }
 

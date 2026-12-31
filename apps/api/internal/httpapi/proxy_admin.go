@@ -54,11 +54,14 @@ func (s *server) proxyCreateService(r *request) (any, error) {
 func (s *server) proxyEndpoints(r *request) (any, error) {
 	return rowPage(s, r, func(after string, limit int) ([]provision.EndpointRecord, error) {
 		return s.Provision.EndpointsPage(r.Context(), r.principal.ID, after, limit)
-	}, func(endpoint provision.EndpointRecord) string { return endpoint.ID })
+	}, func(endpoint provision.EndpointRecord) string { return endpoint.NodeID })
 }
 
 func (s *server) proxyCreateEndpoint(r *request) (any, error) {
 	var body struct {
+		NodeName             string `json:"node_name"`
+		GroupID              string `json:"group_id"`
+		GroupRevision        uint64 `json:"group_revision,string"`
 		ServiceID            string `json:"service_id"`
 		Host                 string `json:"host"`
 		Port                 uint16 `json:"port"`
@@ -74,7 +77,7 @@ func (s *server) proxyCreateEndpoint(r *request) (any, error) {
 	}
 	endpoint, err := s.Provision.CreateEndpoint(provision.WithRequestID(r.Context(), r.requestID), r.principal.ID,
 		r.Header.Get("Idempotency-Key"), provision.CreateEndpointInput{
-			ServiceID: body.ServiceID, Host: body.Host, Port: body.Port, Transport: body.Transport,
+			NodeName: body.NodeName, GroupID: body.GroupID, GroupRevision: body.GroupRevision, ServiceID: body.ServiceID, Host: body.Host, Port: body.Port, Transport: body.Transport,
 			MachineID: body.MachineID, ListenAddress: body.ListenAddress, ListenPort: body.ListenPort,
 			TLSCertificateSHA256: body.TLSCertificateSHA256, Weight: body.Weight,
 		})

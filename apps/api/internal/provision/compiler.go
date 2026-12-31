@@ -460,6 +460,10 @@ func buildPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 			CloseExisting: item.forceClose, DeadlineMs: item.deadline,
 		})
 	}
+	bindings, err = applyQuotaHandoff(ctx, tx, machine, bindings)
+	if err != nil {
+		return nil, false, err
+	}
 	grants := make([]*access.Grant, 0)
 	allowed := make(map[string]bool)
 	seenEntitlement := make(map[string]bool)

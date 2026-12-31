@@ -40,6 +40,7 @@ func TestEgressSelectionAndIsolation(t *testing.T) {
 	_, err = s.CreateEgressPool(ctx, f.staff, "create", "test2", "west", false)
 	want(err, ErrConflict)
 	m := EgressInput{MachineID: f.machine, IPv4: "192.0.2.42", IPv6: "2001:db8::42"}
+	f.exec("UPDATE machines SET org_id=UNHEX(?) WHERE id=UNHEX(?)", testOpaqueHex(t), f.machine)
 	_, err = s.AddEgressMember(ctx, f.staff, "foreign", pool, m)
 	want(err, ErrNotFound)
 	f.exec("UPDATE machines SET org_id=UNHEX(?) WHERE id=UNHEX(?)", PlatformScopeID, f.machine)

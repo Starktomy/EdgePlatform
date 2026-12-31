@@ -166,7 +166,7 @@ func newProvisionFixture(t *testing.T) *provisionFixture {
  VALUES(UNHEX(?),1,UNHEX(?),'singbox-derived-v1',UTC_TIMESTAMP(6)+INTERVAL 1 DAY)`, f.principal, f.principal)
 
 	f.machine = testOpaqueHex(t)
-	machineOrg := testOpaqueHex(t)
+	machineOrg := PlatformScopeID
 	f.exec(`INSERT INTO machines(id,org_id,name,fault_domain,lifecycle,session_epoch,auth_epoch,capabilities)
  VALUES(UNHEX(?),UNHEX(?),'proxy-node','local','enrolled',0,1,'["singbox_v1"]')`, f.machine, machineOrg)
 	public, private, err := ed25519.GenerateKey(rand.Reader)
