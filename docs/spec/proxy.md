@@ -57,9 +57,33 @@ EdgeAPI → MachineControl.Connect / Fetch → edge-node
 
 ### 当前开发实现
 
-`apps/proxy/internal/singbox` 使用 `Starktomy/sing-box` 的最小协议注册表；该 fork 基于官方稳定版并保留 Cedar2025 的 Mieru 与多用户更新扩展。当前注册并覆盖 Xboard 可用的十个订阅协议：VLESS、VMess、Trojan、Shadowsocks、Hysteria、Hysteria2、TUIC、Naive、AnyTLS、Mieru。VLESS/VMess/Trojan 支持 TCP、WebSocket、gRPC、HTTP 与 HTTPUpgrade 传输组合；Shadowsocks、Mieru 支持 TCP/UDP 入口；Hysteria、Hysteria2、TUIC 使用 QUIC/UDP 入口和 TLS；Naive、AnyTLS 使用 TCP/TLS。仅另一核心支持的传输继续由共享准入策略排除，不进入配置、订阅输出或 worker 能力。
+`apps/proxy/internal/singbox` 按需注册 11 个订阅协议。VLESS、VMess 和 Trojan 支持 TCP、WebSocket、gRPC、HTTP 和 HTTPUpgrade。Shadowsocks、Mieru 支持 TCP 或 UDP 入口。Hysteria、Hysteria2 和 TUIC 走 QUIC。Naive 支持 TCP 上的 HTTP/2 和 QUIC 上的 HTTP/3。AnyTLS 使用 TCP/TLS。ShadowTLS v3 与内层 Shadowsocks 共用一个 TCP 监听端口。
 
-协议材料由 `contracts/proxyidentity` 生成，worker 只接受契约允许的 UUID、密码、Shadowsocks key 和用户名/密码编码。每个入站使用本机私有证书目录或由设备加密制品携带的服务端参数；用户流量由自定义连接跟踪器统计，用户键包含主体与凭据代次。仅续签快照时，若有效入站、用户、凭据、策略、额度和证书材料保持一致，运行时保留长连接。用户列表发生变化时，全部入站均支持热更新才原地更新，当前支持 VLESS、Shadowsocks 和 AnyTLS。混有 Trojan、Naive、VMess、Hysteria v1、Hysteria2、TUIC 或 Mieru 等入站时，实质变更会重建实例。移除用户、凭据换代、授权到期或来源被拒时关闭受影响的存量连接。上游 AnyTLS 客户端存在已知的会话关闭竞态，因此真实 AnyTLS 客户端连通性用例不在 `-race` 模式执行，服务端与全部协议的非竞态真实连接用例必须通过。Reality 的参数构建和拒绝校验已实现，但尚未完成真实 Reality 客户端握手验收，暂不宣称生产就绪。
+VLESS、Shadowsocks、AnyTLS 和 Naive 支持用户热更新。在混合节点上更新这些用户时，只要静态协议的认证集合和监听配置保持不变，实例就能保留其他用户的连接。移除用户、轮换凭据、授权到期或来源被拒时关闭受影响的连接。Naive 在认证时固定该次请求对应的主体与凭据代次，避免复用用户名时记错流量。静态协议的用户发生变化时会重建实例。AnyTLS 客户端的会话关闭存在已知竞态，真实客户端用例在常规测试中运行。
+
+### sing-box 1.14 升级和选项
+
+升级控制面前请备份数据库，按标准流程执行 `edge-api migrate`。迁移 030 扩展线路组合和订阅协议列表，迁移 031 标记正向代理已建立授权索引的快照。升级 EdgeNode 与 EdgeProxy 后，在节点详情确认 `singbox_v114`。新选项使用版本 2 的加密清单。节点降级后，控制面停止重发相关快照并从就绪线路中排除该节点。普通线路保留版本 1。
+
+节点包已为 EdgeProxy 启用 `-tags=with_utls,badlinkname -ldflags=-checklinkname=0`。手工构建请使用相同参数。后两个设置是当前 sing-box 调用 Go 内部 TLS 接口的要求，升级 Go 或切换依赖版本时需重新验证。内核加速默认关闭。启用前在目标主机检查模块，并对照实际负载测量 CPU 和吞吐量。备有构建支持的节点仍可能缺少内核模块。
+
+| 功能 | 配置与边界 |
+| --- | --- |
+| ECH | 在 TLS 线路设置 `ech_public_name`。外层名称和用于校验证书的内层名称均使用域名。入口为 IP 时另填 `server_name`。服务端密钥只随加密清单下发，订阅只含 ECH 公共配置。 |
+| Naive | `link_transport=quic` 使用 UDP 入口。拥塞控制支持 `bbr`、`cubic`、`reno`。选择 `bbr2` 时，客户端使用 BBR2，当前服务端使用 BBR。 |
+| kTLS | VLESS、VMess、Trojan、AnyTLS 的普通 TCP/TLS 可独立开启 `kernel_tx`、`kernel_rx`。请预先加载 Linux TLS 模块。与 Vision 和多路复用互斥。 |
+| smux | VLESS、VMess、Trojan、Shadowsocks 和 ShadowTLS 可启用 `multiplex_enabled` 及 `multiplex_padding`。不支持 UDP 入口和 Vision。开启 `brutal_enabled` 还需节点具备 tcp-brutal，并填写客户端方向的 `brutal_up_mbps`、`brutal_down_mbps`。 |
+| ShadowTLS v3 | 选择 `shadowtls`、`tcp`、`native`，填写 `shadowtls_handshake_server` 和 Shadowsocks 的 `method`。外层和内层必须认证为同一用户。订阅包含两个相互引用的出站，需一起导入。 |
+| TUIC | `zero_rtt_handshake` 默认关闭。启用前确认业务能处理早期数据重放。`udp_over_stream` 仅写入客户端配置，与 `udp_relay_mode` 互斥。 |
+| Reality | 支持 VLESS、Trojan 配合 TCP、gRPC 或 HTTP。可设 `reality_max_time_difference`，范围 1 秒至 5 分钟。Vision 仅限 VLESS 的 TCP 入口。Reality 和 ShadowTLS 的握手目标使用受控公网出口及域名的 443 端口。 |
+
+### Hysteria2 的 HTTP/3 回落
+
+省略 `masquerade_type` 和回落字段即可关闭。回落站点面向未认证访问者，内容必须可公开。配置 `obfs=salamander` 后报文需先通过相同的混淆处理，普通 HTTP/3 浏览器不能直接访问该端口。
+
+- `string` 使用 `masquerade_content`、`masquerade_content_type` 和 `masquerade_status`。正文上限为 4096 字节。
+- `file` 使用 `masquerade_directory` 指定站点名。先在每台代理的 `--state` 目录下准备 `masquerade/<站点名>/index.html`。站点名只接受 1 至 64 个英文字母、数字、下划线或连字符。仅提供普通文件，禁止隐藏路径、符号链接、硬链接和目录列表。
+- `proxy` 使用 `masquerade_url` 指定公开 HTTPS 站点，可带基础路径。节点必须启用 `--public-egress`。回源限域名和 443 端口，按节点出口策略验证解析结果。仅转发 GET 和 HEAD 的路径，丢弃查询参数、原始请求头和请求体，不跟随重定向。
 
 默认测试模式只允许启动参数 `--allow-target` 指定的本机 TCP 目标。公网模式需显式开启 `--public-egress`，支持双栈 TCP 和 UDP 转发。节点可以使用管理员登记的共享出口池。两种代理均支持来源网段、连接数、设备和速率限制，按项目在 MariaDB 预留额度，通过 EdgeNode 申请跨节点设备和连接租约。GPL 依赖和发行义务见 `apps/proxy/THIRD_PARTY_NOTICES.md`。
 
