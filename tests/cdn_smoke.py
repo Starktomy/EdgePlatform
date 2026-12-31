@@ -79,7 +79,7 @@ class Origin(BaseHTTPRequestHandler):
             self.send_response(200)
         if self.path == "/variant":
             self.send_header("Vary", "Accept-Encoding")
-            if self.headers.get("Accept-Encoding") == "br,gzip":
+            if self.headers.get("Accept-Encoding") == "gzip":
                 self.send_header("Content-Encoding", "gzip")
                 body = gzip.compress(body)
         if self.path == "/streaming":
@@ -105,11 +105,12 @@ class Origin(BaseHTTPRequestHandler):
         pass
 
 
-def provision(directory, host):
+def provision(directory, host, *, ca=False):
     key = directory / 'incoming.key'
     chain = directory / 'incoming.crt'
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
                     '-subj', '/CN=' + host, '-addext', 'subjectAltName=DNS:' + host,
+                    '-addext', 'basicConstraints=critical,CA:' + ('TRUE' if ca else 'FALSE'),
                     '-keyout', key, '-out', chain], check=True, stderr=subprocess.DEVNULL)
     fingerprint = sha256(ssl.PEM_cert_to_DER_cert(chain.read_text())).hexdigest()
     for path in (key, chain):
@@ -150,7 +151,7 @@ class CDN:
         self.process = None
         self.revision = 0
         self.keys = {name: provision(self.certs, name) for name in ('a.test', 'b.test')}
-        upstream_key = provision(self.state, 'origin.test')
+        upstream_key = provision(self.state, 'origin.test', ca=True)
         self.upstream_ca = self.state / (upstream_key + '.crt')
         upstream_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         upstream_tls.load_cert_chain(self.upstream_ca, self.state / (upstream_key + '.key'))
@@ -290,12 +291,15 @@ class CDN:
         assert self.get('b.test') == (b'beta/', b'miss')
         assert self.get('b.test', http2=True)[0] == b'beta/'
         self.wait_for_cache(2)
-        encoded, cache = self.get(path='/variant', header='Accept-Encoding: br,gzip')
+        # The cache and the origin share the negotiated encoding, not the raw
+        # list. Equivalent preferences must hit the same representation.
+        encoded, cache = self.get(path='/variant', header='Accept-Encoding: br;q=0.5,gzip')
         assert gzip.decompress(encoded) == b'alpha/variant' and cache == b'miss'
-        for encoding in ('br', 'br,gzip;q=0', '*;q=0,identity'):
-            for state in (b'miss', b'hit'):
-                assert self.get(path='/variant', header='Accept-Encoding: ' + encoding,
-                                http2=True) == (b'alpha/variant', state)
+        assert self.get(path='/variant', header='Accept-Encoding: gzip', http2=True) == (encoded, b'hit')
+        for encoding, state in (('br,gzip', b'miss'), ('br', b'hit'), ('br,gzip;q=0', b'hit'),
+                                ('*;q=0,identity', b'miss'), ('identity', b'hit')):
+            assert self.get(path='/variant', header='Accept-Encoding: ' + encoding,
+                            http2=True) == (b'alpha/variant', state)
         for http2 in (False, True):
             path = f'/revalidate/{int(http2)}'
             expected = ('alpha' + path).encode()
