@@ -59,7 +59,7 @@ func loadRollout(ctx context.Context, tx *sql.Tx, site string, lock bool) (rollo
 	if errors.Is(err, sql.ErrNoRows) {
 		r.Phase = "unconfigured"
 		r.Revision = "0"
-		r.Input = DistributionInput{MinReady: 1, MinDomains: 1, Pools: []string{}, DeniedPaths: []string{}}
+		r.Input = DistributionInput{MinReady: 1, MinDomains: 1, Pools: []string{}, Adopt: []string{}, DeniedPaths: []string{}}
 		return r, nil
 	}
 	if err != nil {

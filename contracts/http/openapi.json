@@ -21238,7 +21238,13 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "confirmation": {
+                    "type": "string"
+                  }
+                }
               }
             }
           }
@@ -22645,6 +22651,779 @@
           },
           {
             "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-implementation": "local"
+      }
+    },
+    "/api/v1/admin/machines/{id}/resources": {
+      "get": {
+        "operationId": "get_api_v1_admin_machines_id_resources",
+        "tags": [
+          "平台"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.machine",
+        "x-reserved": false,
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineResources"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-implementation": "local"
+      },
+      "put": {
+        "operationId": "put_api_v1_admin_machines_id_resources",
+        "tags": [
+          "平台"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.machine",
+        "x-reserved": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MachineBudget"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-implementation": "local"
+      }
+    },
+    "/api/v1/admin/cdn/clusters": {
+      "get": {
+        "operationId": "get_api_v1_admin_cdn_clusters",
+        "tags": [
+          "CDN"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.cdn",
+        "x-reserved": false,
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CDNClusterPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 25
+            }
+          }
+        ],
+        "x-implementation": "local"
+      }
+    },
+    "/api/v1/admin/cdn/pools/{pool}/cluster": {
+      "put": {
+        "operationId": "put_api_v1_admin_cdn_pools_pool_cluster",
+        "tags": [
+          "CDN"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.cdn",
+        "x-reserved": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CDNClusterEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CDNCluster"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "pool",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-implementation": "local"
+      }
+    },
+    "/api/v1/admin/cdn/sites/{site}/clusters": {
+      "get": {
+        "operationId": "get_api_v1_admin_cdn_sites_site_clusters",
+        "tags": [
+          "CDN"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.cdn",
+        "x-reserved": false,
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Distribution"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-implementation": "local"
+      }
+    },
+    "/api/v1/admin/cdn/sites/{site}/clusters/preview": {
+      "post": {
+        "operationId": "post_api_v1_admin_cdn_sites_site_clusters_preview",
+        "tags": [
+          "CDN"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.cdn",
+        "x-reserved": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DistributionInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DistributionPlan"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-implementation": "local"
+      }
+    },
+    "/api/v1/admin/cdn/sites/{site}/clusters/apply": {
+      "post": {
+        "operationId": "post_api_v1_admin_cdn_sites_site_clusters_apply",
+        "tags": [
+          "CDN"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.cdn",
+        "x-reserved": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DistributionApply"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Distribution"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-implementation": "local"
+      }
+    },
+    "/api/v1/admin/cdn/sites/{site}/clusters/drain": {
+      "post": {
+        "operationId": "post_api_v1_admin_cdn_sites_site_clusters_drain",
+        "tags": [
+          "CDN"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.cdn",
+        "x-reserved": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DistributionDrain"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Distribution"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-implementation": "local"
+      }
+    },
+    "/api/v1/admin/proxy/nodes": {
+      "get": {
+        "operationId": "get_api_v1_admin_proxy_nodes",
+        "tags": [
+          "站点和代理"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.proxy",
+        "x-reserved": false,
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyNodePage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 25
+            }
+          },
+          {
+            "name": "machine_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          }
+        ],
+        "x-implementation": "local"
+      }
+    },
+    "/api/v1/admin/proxy/nodes/{id}": {
+      "put": {
+        "operationId": "put_api_v1_admin_proxy_nodes_id",
+        "tags": [
+          "站点和代理"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.proxy",
+        "x-reserved": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProxyNodeEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-implementation": "local"
+      }
+    },
+    "/api/v1/admin/proxy/nodes/{id}/migrations": {
+      "post": {
+        "operationId": "post_api_v1_admin_proxy_nodes_id_migrations",
+        "tags": [
+          "站点和代理"
+        ],
+        "security": [
+          {
+            "staff": []
+          }
+        ],
+        "x-audience": "员工",
+        "x-permission": "staff.proxy",
+        "x-reserved": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProxyNodeMove"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "错误信息",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
             "in": "header",
             "required": true,
             "schema": {
@@ -24838,6 +25617,45 @@
           "revision": {
             "type": "string",
             "pattern": "^[1-9][0-9]{0,19}$"
+          },
+          "footprint": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "region": {
+                "type": "string"
+              },
+              "facility": {
+                "type": "string"
+              },
+              "budgeted": {
+                "type": "boolean"
+              },
+              "clusters": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "proxy_nodes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "free_mbps": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "peers": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "tunnels": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "addresses": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
           }
         },
         "required": [
@@ -28132,6 +28950,9 @@
           },
           "routing_enabled": {
             "type": "boolean"
+          },
+          "host_only": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -28139,7 +28960,8 @@
           "name",
           "lifecycle",
           "fault_domain",
-          "routing_enabled"
+          "routing_enabled",
+          "host_only"
         ]
       },
       "RouterMachinePage": {
@@ -28374,6 +29196,16 @@
                     }
                   }
                 }
+              },
+              "host_network": {
+                "type": "boolean"
+              },
+              "host_addresses": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/HostAddress"
+                },
+                "maxItems": 64
               }
             }
           },
@@ -29806,6 +30638,13 @@
           "revision": {
             "type": "string",
             "pattern": "^[1-9][0-9]{0,19}$"
+          },
+          "node_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "enabled": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -29891,6 +30730,16 @@
             "minimum": 1,
             "maximum": 1000,
             "default": 1
+          },
+          "node_name": {
+            "type": "string"
+          },
+          "group_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "group_revision": {
+            "type": "string"
           }
         },
         "required": [
@@ -30178,6 +31027,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "service": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -30214,6 +31066,9 @@
           },
           "right": {
             "$ref": "#/components/schemas/RoutingLinkLeg"
+          },
+          "service": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -30541,6 +31396,16 @@
             "items": {
               "$ref": "#/components/schemas/RoutingPeerSummary"
             }
+          },
+          "host_network": {
+            "type": "boolean"
+          },
+          "host_addresses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostAddress"
+            },
+            "maxItems": 64
           }
         },
         "required": [
@@ -33891,6 +34756,877 @@
           "fault_domain",
           "revision",
           "state"
+        ]
+      },
+      "MachineBudget": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "region": {
+            "type": "string"
+          },
+          "facility": {
+            "type": "string"
+          },
+          "routing": {
+            "type": "boolean"
+          },
+          "cdn": {
+            "type": "boolean"
+          },
+          "proxy": {
+            "type": "boolean"
+          },
+          "capacity_mbps": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cdn_mbps": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "proxy_mbps": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "region",
+          "facility",
+          "routing",
+          "cdn",
+          "proxy",
+          "capacity_mbps",
+          "cdn_mbps",
+          "proxy_mbps"
+        ]
+      },
+      "MaintenanceImpact": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "addresses": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sites": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "at_risk_sites": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "proxy_nodes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "proxy_entries": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "at_risk_nodes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "leased_slots": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "peers": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "prefixes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tunnels": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pending": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "forward_active": {
+            "type": "boolean"
+          },
+          "confirmation": {
+            "type": "string"
+          }
+        }
+      },
+      "MachineResources": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "string"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/MachineBudget"
+          },
+          "observed_at": {
+            "type": "string"
+          },
+          "fresh": {
+            "type": "boolean"
+          },
+          "network_revision": {
+            "type": "string"
+          },
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "address": {
+                  "type": "string"
+                },
+                "mode": {
+                  "type": "string"
+                },
+                "device": {
+                  "type": "string"
+                },
+                "mask_bits": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "network": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "incomplete": {
+                "type": "boolean"
+              },
+              "interfaces": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "mtu": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "up": {
+                      "type": "boolean"
+                    },
+                    "addresses": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "rx_bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "tx_bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              },
+              "sockets": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "address": {
+                      "type": "string"
+                    },
+                    "transport": {
+                      "type": "string"
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "listeners": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "ip": {
+                  "type": "string"
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "transport": {
+                  "type": "string"
+                },
+                "module": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "v6_only": {
+                  "type": "boolean"
+                },
+                "revision": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "clusters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "region": {
+                  "type": "string"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "draining": {
+                  "type": "boolean"
+                },
+                "weight": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "sites": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "impact": {
+            "$ref": "#/components/schemas/MaintenanceImpact"
+          }
+        },
+        "required": [
+          "revision",
+          "policy",
+          "configured",
+          "fresh",
+          "listeners",
+          "clusters",
+          "impact"
+        ]
+      },
+      "ProxyNodeAlias": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        },
+        "required": [
+          "host",
+          "port"
+        ]
+      },
+      "ProxyNodeEdit": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "endpoint_revision": {
+            "type": "string"
+          },
+          "weight": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "listen_port": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxyNodeAlias"
+            },
+            "maxItems": 8
+          }
+        },
+        "required": [
+          "name",
+          "endpoint_revision",
+          "weight",
+          "listen_port",
+          "enabled",
+          "aliases"
+        ]
+      },
+      "ProxyNode": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "endpoint_revision": {
+            "type": "string"
+          },
+          "weight": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "listen_port": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxyNodeAlias"
+            },
+            "maxItems": 8
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "machine_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "endpoint_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "service_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "transport": {
+            "type": "string"
+          },
+          "tls_certificate_sha256": {
+            "type": "string"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "migration": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "source_machine_id": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              "target_machine_id": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              "listen_port": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "prepared_revision": {
+                "type": "string"
+              },
+              "target_ready": {
+                "type": "boolean"
+              },
+              "switched": {
+                "type": "boolean"
+              },
+              "quota_handoff": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "ProxyNodePage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxyNode"
+            }
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "ProxyNodeMove": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "prepare",
+              "switch",
+              "rollback",
+              "finish",
+              "cancel",
+              "handoff",
+              "retry"
+            ]
+          },
+          "revision": {
+            "type": "string"
+          },
+          "endpoint_revision": {
+            "type": "string"
+          },
+          "target_machine_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "listen_port": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "external_verified": {
+            "type": "boolean"
+          },
+          "drained": {
+            "type": "boolean"
+          },
+          "accept_interruption": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action",
+          "revision",
+          "endpoint_revision"
+        ]
+      },
+      "CDNClusterMember": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "machine_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "listeners": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 8
+          },
+          "weight": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "priority": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "site_limit": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "drain": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "machine_id",
+          "listeners",
+          "weight",
+          "priority",
+          "site_limit",
+          "enabled",
+          "drain"
+        ]
+      },
+      "CDNClusterEdit": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CDNClusterMember"
+            },
+            "maxItems": 64
+          }
+        },
+        "required": [
+          "members"
+        ]
+      },
+      "CDNCluster": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "region": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "revision": {
+            "type": "string"
+          },
+          "site_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CDNClusterMember"
+            },
+            "maxItems": 64
+          }
+        }
+      },
+      "CDNClusterPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CDNCluster"
+            }
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "DistributionInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "pools": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "maxItems": 16
+          },
+          "certificate_sha256": {
+            "type": "string"
+          },
+          "public_cache_ttl_seconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "denied_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "min_ready": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "min_domains": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "auto_fill": {
+            "type": "boolean"
+          },
+          "adopt": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          }
+        },
+        "required": [
+          "pools",
+          "certificate_sha256",
+          "min_ready",
+          "min_domains"
+        ]
+      },
+      "DistributionTarget": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "machine_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "fault_domain": {
+            "type": "string"
+          },
+          "placement_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "placement_revision": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true
+          },
+          "listeners": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true
+          },
+          "manual": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "action": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      },
+      "DistributionPlan": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "site_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "site_revision": {
+            "type": "string"
+          },
+          "policy_revision": {
+            "type": "string"
+          },
+          "cluster_revisions": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "hosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DistributionTarget"
+            }
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true
+          },
+          "replicas": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "fault_domains": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "Distribution": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "input": {
+            "$ref": "#/components/schemas/DistributionInput"
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DistributionTarget"
+            }
+          },
+          "await_machine": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "await_revision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "DistributionApply": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "input": {
+            "$ref": "#/components/schemas/DistributionInput"
+          }
+        },
+        "required": [
+          "digest",
+          "input"
+        ]
+      },
+      "DistributionDrain": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision"
+        ]
+      },
+      "HostAddress": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "dummy",
+              "existing",
+              "interface",
+              "forward"
+            ]
+          },
+          "device": {
+            "type": "string"
+          },
+          "mask_bits": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "next_hop": {
+            "type": "string"
+          },
+          "backend_machine_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "probe_port": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "anycast_group": {
+            "type": "string"
+          },
+          "authorization_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "address",
+          "prefix",
+          "mode",
+          "authorization_id"
         ]
       }
     },
