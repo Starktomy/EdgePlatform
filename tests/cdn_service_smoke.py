@@ -114,6 +114,20 @@ def exercise_cdn(customer, other, grants, staff, finance, machine_operator):
     first_candidate = staff.request("/admin/cdn/machines?limit=1")["items"][0]
     assert set(first_candidate) <= {"id", "name", "fault_domain", "lifecycle", "inventory", "capacity"}
 
+    admin = "/admin/cdn/sites/" + site
+    staff.request("/admin/cdn/entitlements?search=" + customer.project)
+    for suffix_path in ("", "/versions", "/deployment", "/cache-jobs"):
+        staff.request(admin + suffix_path)
+    clusters = "/admin/cdn/clusters"
+    assert pool["id"] in {item["id"] for item in staff.request(clusters)["items"]}
+    member = dict(machine_id=machine, listeners=["127.0.0.1:18443"], weight=1,
+                  priority=1, site_limit=10, enabled=True, drain=False)
+    cluster = staff.request("/admin/cdn/pools/" + pool["id"] + "/cluster", dict(members=[member]),
+                            method="PUT", headers={"If-Match": "0"})
+    assert cluster["members"] == [member] and cluster["revision"] == "1"
+    target = admin + "/clusters"
+    empty = staff.request(target)
+    assert empty["phase"] == "unconfigured" and empty["targets"] == []
     fingerprint = secrets.token_hex(32)
     now = datetime.now(timezone.utc)
     certificate = staff.request("/admin/cdn/certificates", {
@@ -124,6 +138,14 @@ def exercise_cdn(customer, other, grants, staff, finance, machine_operator):
     assert certificate["sha256"] == fingerprint and certificate["hosts"] == []
     assert fingerprint in {item["sha256"] for item in staff.request("/admin/cdn/certificates")["items"]}
 
+    # This simulated machine has no session or verified worker. A preview
+    # can explain the blocker but must never schedule it or allow a drain.
+    selection = dict(empty["input"], pools=[pool["id"]], certificate_sha256=fingerprint)
+    plan = staff.request(target + "/preview", selection)
+    assert plan["blockers"] and plan["replicas"] == 0
+    staff.request(target + "/apply", dict(input=selection, digest=plan["digest"]), want=409)
+    staff.request(target + "/drain", dict(revision=empty["revision"]), want=409)
+    assert staff.request(target)["phase"] == "unconfigured"
     placement_body = {"machine_id": machine, "certificate_sha256": fingerprint,
                       "public_cache_ttl_seconds": 60, "denied_paths": ["/denied"]}
     placement = staff.request("/admin/cdn/sites/" + site + "/placement", placement_body,

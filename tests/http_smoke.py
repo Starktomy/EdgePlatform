@@ -45,6 +45,7 @@ def verify_contract(method, path, reply, status):
         route = route.replace('/projects/{id}', '/projects/{project}')
         route = route.replace('/probes/{id}', '/probes/{job}')
         route = route.replace('/cdn/sites/{id}', '/cdn/sites/{site}')
+        route = route.replace('/cdn/pools/{id}/cluster', '/cdn/pools/{pool}/cluster')
         route = route.replace('/cdn/machines/{id}/releases', '/cdn/machines/{machine}/releases')
         route = route.replace('/admin/bgp/changes/{id}', '/admin/bgp/changes/{change}')
         route = route.replace('/proxy/machines/{id}/', '/proxy/machines/{machine}/')
@@ -421,7 +422,19 @@ network_paths = [
     ("POST", "/admin/bgp/changes/" + "0" * 32 + "/releases"),
     ("POST", "/admin/bgp/changes/" + "0" * 32 + "/rollbacks"),
 ]
-for method, path in network_paths:
+# A finance session must not gain access through the extra staff entry points.
+site_path = "/admin/cdn/sites/" + site_without_waf
+business_paths = [
+    ("PUT", "/admin/proxy/groups/" + "0" * 32),
+    ("PATCH", "/admin/proxy/services/" + "0" * 32),
+    ("PUT", "/admin/proxy/endpoints/" + "0" * 32 + "/address"),
+    ("POST", "/admin/cdn/sites"),
+    ("PATCH", site_path), ("PUT", site_path + "/origins"), ("PUT", site_path + "/waf"),
+    *(("POST", site_path + "/" + action) for action in
+      ("domains", "verifications", "purges", "prefetches", "releases", "rollbacks")),
+    ("PUT", "/admin/settings/subscription-delivery"),
+]
+for method, path in network_paths + business_paths:
     staff.request(path, {} if method == "POST" else None, method=method, want=403)
 staff.request("/admin/cdn/waf-templates", {"name": "x", "rules": []}, want=403)
 staff.request("/admin/cdn/sites/" + "0" * 32 + "/replicas", want=403)
@@ -450,6 +463,7 @@ for browser in (a, b, staff, machine, cdn_staff, proxy_staff):
 # managed control updates run against the paired production replicas.
 admin = security_admin()
 assert not admin.request('/admin/settings/control')['managed']
+admin.request('/admin/settings/subscription-delivery')
 admin.request('/admin/settings/control', {'domain':'offline.example.test'}, method='PUT',
               headers={'If-Match':'"0"'}, want=409)
 assert admin.request('/admin/settings/smtp') == {'configured': False, 'revision': 0}

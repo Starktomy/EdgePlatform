@@ -38,6 +38,20 @@ def test_fleet(directory, console, browser, staff, code):
     resource = base + '/' + machine
     assert operator.request(base)['items'][0]['lifecycle'] == 'created'
     staff.request(resource, want=403)
+    assert operator.request(base + '/summary')['pending'] >= 1
+    assert operator.request(resource + '/deployments')['items'] == []
+    staff.request(resource + '/resources', want=403)
+    initial = operator.request(resource + '/resources')
+    assert not initial['configured'] and not initial['fresh']
+    version = {'If-Match': '"' + initial['revision'] + '"'}
+    operator.request(resource + '/resources', {}, method='PUT', headers=version, want=400)
+    policy = dict(initial['policy'], region='hk', facility='hk-a', capacity_mbps=1000, cdn_mbps=600, proxy_mbps=400)
+    operator.request(resource + '/resources', policy, method='PUT', headers=version)
+    operator.request(resource + '/resources', policy, method='PUT', headers=version, want=412)
+    changed = operator.request(resource + '/resources')
+    assert changed['policy'] == policy and changed['configured']
+    operator.request(resource, body, method='PATCH', headers={'If-Match': '"' + changed['revision'] + '"'})
+    assert operator.request(resource)['footprint']['free_mbps'] == 0
     issue = resource + '/enrollments'
     expiry = datetime.now(timezone.utc) + timedelta(minutes=5)
     data = {'expires_at': expiry.isoformat()}

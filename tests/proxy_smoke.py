@@ -162,6 +162,16 @@ def exercise_proxy(directory, customer, grants, proxy_staff, machine_operator, p
         endpoints = proxy_staff.request("/admin/proxy/endpoints")["items"]
         assert any(item["id"] == endpoint and item["listen_port"] == listen_port for item in endpoints)
 
+        nodes = "/admin/proxy/nodes"
+        proxy_node, = proxy_staff.request(nodes + "?machine_id=" + machine)["items"]
+        assert proxy_node["endpoint_id"] == endpoint and proxy_node["listen_port"] == listen_port
+        node_path = nodes + "/" + proxy_node["id"]
+        edit = {k: proxy_node[k] for k in ("endpoint_revision", "listen_port", "weight", "enabled", "aliases")}
+        edit["name"] = "updated-" + suffix
+        # Never allow an unversioned edit or a move without an explicit target.
+        proxy_staff.request(node_path, edit, method="PUT", want=428)
+        proxy_staff.request(node_path + "/migrations", dict(action="prepare", revision=proxy_node["revision"],
+                            endpoint_revision=proxy_node["endpoint_revision"]), want=400)
         group_response = proxy_staff.request("/admin/proxy/groups", {
             "name": f"smoke-group-{suffix}", "region": "local", "endpoint_ids": [endpoint],
         }, key=f"proxy-group-{suffix}")
