@@ -1,6 +1,6 @@
 //! A strict CRS response must be complete before Pingora commits the
 //! downstream header. Reuse the normal peer selection, TLS, request
-//! sanitization and cache admission policy. Never replay a sent request.
+//! sanitization and cache admission policy for internal conditional GETs.
 use crate::{
     proxy::{Cdn, Request, inspect_response, reject},
     waf::crs::MAX_RESPONSE,
@@ -11,7 +11,9 @@ use pingora::{
     Result,
     connectors::http::Connector,
     http::{RequestHeader, ResponseHeader},
+    protocols::http::client::HttpSession,
     proxy::{ProxyHttp, Session},
+    upstreams::peer::HttpPeer,
 };
 use std::{sync::LazyLock, time::Duration};
 
@@ -35,7 +37,68 @@ fn nominated(headers: &http::HeaderMap, key: &str) -> bool {
     })
 }
 
+struct OriginResponse {
+    upstream: HttpSession,
+    peer: Box<HttpPeer>,
+    head: ResponseHeader,
+    length: Option<usize>,
+    no_body: bool,
+    reusable: bool,
+}
+
 impl Cdn {
+    pub(super) async fn revalidate_tcp(&self, s: &mut Session, c: &mut Request) -> Result<bool> {
+        // Covers only an unconditional, bodyless GET upgraded to a conditional
+        // upstream request. A changed object can be larger than the old one.
+        let Ok(Ok(OriginResponse {
+            mut upstream,
+            peer,
+            mut head,
+            length,
+            no_body,
+            reusable,
+        })) = tokio::time::timeout(Duration::from_secs(30), self.open_response(s, c)).await
+        else {
+            if let (Some(route), Some(index)) = (c.route.as_ref(), c.origin_index) {
+                route.mark_origin_failure(index, crate::snapshot::now_ms().max(0) as u64);
+            }
+            return reject(s, 502).await;
+        };
+        if head.status == 304 {
+            return self.serve_revalidated(s, c, &head).await;
+        }
+        if length.is_none() && !no_body && s.req_header().version == http::Version::HTTP_11 {
+            head.insert_header("Transfer-Encoding", "chunked")?;
+        }
+        self.response_filter(s, &mut head, c).await?;
+        s.write_response_header(Box::new(head), no_body).await?;
+        if !no_body {
+            let mut total = 0usize;
+            while let Some(data) = upstream.read_response_body().await? {
+                total = total.saturating_add(data.len());
+                if length.is_some_and(|n| total > n) {
+                    return pingora::Error::err_up(pingora::ErrorType::ReadError);
+                }
+                let mut chunk = Some(data);
+                if let Some(delay) = self.response_body_filter(s, &mut chunk, false, c)? {
+                    tokio::time::sleep(delay).await;
+                }
+                s.write_response_body(chunk, false).await?;
+                self.record_delivery(s, c, false);
+            }
+            if length.is_some_and(|n| total != n) {
+                return pingora::Error::err_up(pingora::ErrorType::ReadError);
+            }
+            s.write_response_body(None, true).await?;
+            if reusable && upstream.response_done() {
+                UPSTREAM
+                    .release_http_session(upstream, peer.as_ref(), Some(Duration::from_secs(15)))
+                    .await;
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) async fn protected_response(
         &self,
         s: &mut Session,
@@ -75,11 +138,11 @@ impl Cdn {
         Ok(true)
     }
 
-    async fn fetch_protected(
+    async fn open_response(
         &self,
         s: &mut Session,
         c: &mut Request,
-    ) -> std::result::Result<(ResponseHeader, Bytes), u16> {
+    ) -> std::result::Result<OriginResponse, u16> {
         let err = |_| 502u16;
         let (mut upstream, peer) = loop {
             let peer = self.upstream_peer(s, c).await.map_err(err)?;
@@ -96,7 +159,18 @@ impl Cdn {
                 }
             }
         };
-        let raw = c.crs.as_ref().ok_or(502u16)?.body.clone();
+        upstream.set_read_timeout(Some(Duration::from_secs(30)));
+        upstream.set_write_timeout(Some(Duration::from_secs(30)));
+        let raw = match &c.crs {
+            Some(tx) => tx.body.clone(),
+            None if c.revalidate.is_some()
+                && s.req_header().method == Method::GET
+                && s.is_body_empty() =>
+            {
+                Bytes::new()
+            }
+            _ => return Err(502),
+        };
         let req = s.req_header();
         let origin_target = req
             .uri
@@ -109,7 +183,7 @@ impl Cdn {
         for (k, v) in &req.headers {
             if !HOP.contains(&k.as_str())
                 && !nominated(&req.headers, k.as_str())
-                && !matches!(k.as_str(), "expect" | "content-length" | "accept-encoding")
+                && !matches!(k.as_str(), "expect" | "content-length")
             {
                 request.append_header(k.clone(), v.clone()).map_err(err)?;
             }
@@ -119,9 +193,6 @@ impl Cdn {
                 .insert_header("Content-Length", raw.len().to_string())
                 .map_err(err)?;
         }
-        request
-            .insert_header("Accept-Encoding", "identity")
-            .map_err(err)?;
         self.upstream_request_filter(s, &mut request, c)
             .await
             .map_err(err)?;
@@ -168,6 +239,50 @@ impl Cdn {
                     .ok_or(502u16)
             })
             .transpose()?;
+        let close = head
+            .headers
+            .get_all("connection")
+            .iter()
+            .any(|v| !v.as_bytes().eq_ignore_ascii_case(b"keep-alive"));
+        let explicit_framing = length.is_some() || head.headers.contains_key("transfer-encoding");
+        let reusable =
+            head.version == http::Version::HTTP_11 && !close && !no_body && explicit_framing;
+        let remove: Vec<_> = head
+            .headers
+            .keys()
+            .filter(|k| nominated(&head.headers, k.as_str()))
+            .cloned()
+            .collect();
+        for k in remove {
+            head.remove_header(&k);
+        }
+        for h in HOP {
+            head.remove_header(h);
+        }
+        Ok(OriginResponse {
+            upstream,
+            peer,
+            head,
+            length,
+            no_body,
+            reusable,
+        })
+    }
+
+    async fn fetch_protected(
+        &self,
+        s: &mut Session,
+        c: &mut Request,
+    ) -> std::result::Result<(ResponseHeader, Bytes), u16> {
+        let err = |_| 502u16;
+        let OriginResponse {
+            mut upstream,
+            peer,
+            mut head,
+            length,
+            no_body,
+            reusable,
+        } = self.open_response(s, c).await?;
         let mut data = Vec::new();
         if !no_body {
             if length.is_some_and(|n| n > MAX_RESPONSE) {
@@ -183,33 +298,10 @@ impl Cdn {
                 return Err(502);
             }
         }
-        let close = head
-            .headers
-            .get_all("connection")
-            .iter()
-            .any(|v| !v.as_bytes().eq_ignore_ascii_case(b"keep-alive"));
-        let explicit_framing = length.is_some() || head.headers.contains_key("transfer-encoding");
-        if head.version == http::Version::HTTP_11
-            && !close
-            && !no_body
-            && explicit_framing
-            && upstream.response_done()
-        {
+        if reusable && upstream.response_done() {
             UPSTREAM
                 .release_http_session(upstream, peer.as_ref(), Some(Duration::from_secs(15)))
                 .await;
-        }
-        let remove: Vec<_> = head
-            .headers
-            .keys()
-            .filter(|k| nominated(&head.headers, k.as_str()))
-            .cloned()
-            .collect();
-        for k in remove {
-            head.remove_header(&k);
-        }
-        for h in HOP {
-            head.remove_header(h);
         }
         if !no_body {
             head.insert_header("Content-Length", data.len().to_string())

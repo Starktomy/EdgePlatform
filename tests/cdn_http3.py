@@ -68,8 +68,22 @@ async def session(cert, host, port):
             yield client
 
 
+async def revalidate(client, prefix):
+    expected = prefix + b'/revalidate/h3'
+    code, body, headers = await client.request('/revalidate/h3')
+    assert (code, body, headers[b'x-edge-cache']) == (200, expected, b'MISS')
+    await asyncio.sleep(1.1)
+    code, body, headers = await client.request('/revalidate/h3')
+    assert (code, body, headers[b'x-edge-cache']) == (200, expected, b'REVALIDATED')
+    assert int(headers[b'content-length']) == len(expected)
+    assert (await client.request('/revalidate/h3', headers=[(b'if-none-match', b'"v1"')]))[:2] == (304, b'')
+    code, body, headers = await client.request('/revalidate/h3')
+    assert (code, body, headers[b'x-edge-cache']) == (200, expected, b'HIT')
+
+
 async def exercise(cert, port):
     async with session(cert, 'a.test', port) as client:
+        await revalidate(client, b'alpha')
         status, body, headers = await client.request('/')
         assert (status, body, headers.get(b'x-edge-cache')) == (200, b'alpha/', b'HIT'), (status, body, headers)
         assert headers[b'alt-svc'] == f'h3=":{port}"; ma=300'.encode()
@@ -107,10 +121,16 @@ async def exercise(cert, port):
         reply = await client.request('/streaming', headers=[(b'range', b'bytes=-25000')])
         assert reply[:2] == (206, b'x' * 25000) and reply[2][b'x-edge-cache'] == b'HIT'
         video = bytes(range(256)) * 2048
-        for a, b, state in [(0, 119999, b'MISS'), (120000, 250000, b'MISS'), (110000, 160123, b'HIT')]:
+        # Each range has its own flight. A matching request waits for that
+        # range's disk commit, which can finish after the last QUIC frame.
+        # Verify both fills before asking for a slice spanning the two.
+        for a, b, state in [(0, 119999, b'MISS'), (120000, 250000, b'MISS'),
+                            (0, 119999, b'HIT'), (120000, 250000, b'HIT'),
+                            (110000, 160123, b'HIT')]:
             fields = [(b'range', f'bytes={a}-{b}'.encode())]
             status, data, h = await client.request('/video', headers=fields)
-            assert (status, len(data), h[b'x-edge-cache']) == (206, b-a+1, state)
+            actual = status, len(data), h.get(b'x-edge-cache')
+            assert actual == (206, b-a+1, state), (a, b, state, actual)
             assert data == video[a:b+1] and h[b'content-range'] == f'bytes {a}-{b}/{len(video)}'.encode()
         print('OK  HTTP/3 full disk objects, suffix seeks and two validated video ranges')
         same = await asyncio.gather(*(client.request('/concurrent') for _ in range(16)))
@@ -142,6 +162,7 @@ async def waf(cert, host, port):
 
 async def upstream(cert, port):
     async with session(cert, 'a.test', port) as client:
+        await revalidate(client, b'quic')
         for state in (b'MISS', b'HIT'):
             code, body, headers = await client.request('/large')
             assert code == 200 and body == bytes(range(256)) * 2048 and headers[b'x-edge-cache'] == state

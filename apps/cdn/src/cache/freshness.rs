@@ -33,7 +33,9 @@ pub fn freshness_checked(headers: &HeaderMap, site_limit: u32) -> Result<(u64, u
     let mut s_maxage: Option<u64> = None;
     let mut max_age: Option<u64> = None;
     for header in headers.get_all("cache-control") {
-        let raw = header.to_str().map_err(|_| BypassReason::ResponseDirective)?;
+        let raw = header
+            .to_str()
+            .map_err(|_| BypassReason::ResponseDirective)?;
         for item in raw.split(',') {
             let item = item.trim();
             if item.is_empty() {
@@ -117,7 +119,12 @@ pub fn freshness_checked(headers: &HeaderMap, site_limit: u32) -> Result<(u64, u
     };
 
     let date_age = date_time
-        .map(|d| SystemTime::now().duration_since(d).unwrap_or_default().as_secs())
+        .map(|d| {
+            SystemTime::now()
+                .duration_since(d)
+                .unwrap_or_default()
+                .as_secs()
+        })
         .unwrap_or(0);
     let initial_age = age_hdr.max(date_age);
     if initial_age >= limit {

@@ -47,15 +47,8 @@ impl Volume {
             .map_err(|_| io::Error::other("volume reservation lock poisoned"))?;
         let fs = fstatvfs(dir).map_err(|e| io::Error::from_raw_os_error(e.raw_os_error()))?;
         let unit = fs.f_frsize.max(1);
-        let total = fs.f_blocks.saturating_mul(unit);
-        let reserve = (total / 50).clamp(1 << 20, 256 << 20);
         let needed = bytes.div_ceil(unit).saturating_mul(unit);
-        let available = fs.f_bavail.saturating_mul(unit);
-        let minimum = reserve.saturating_add(needed);
-        if available < minimum
-            || available - minimum < *pending
-            || (fs.f_files != 0 && fs.f_favail <= 32)
-        {
+        if !room_for_fill(&fs, *pending, needed) {
             return Err(io::Error::new(
                 io::ErrorKind::StorageFull,
                 "cache filesystem reserve",
@@ -67,6 +60,16 @@ impl Volume {
             remaining: needed,
         })
     }
+}
+
+pub(super) fn room_for_fill(fs: &rustix::fs::StatVfs, pending: u64, bytes: u64) -> bool {
+    let unit = fs.f_frsize.max(1);
+    let total = fs.f_blocks.saturating_mul(unit);
+    let reserve = (total / 50).clamp(1 << 20, 256 << 20);
+    let needed = bytes.div_ceil(unit).saturating_mul(unit);
+    let available = fs.f_bavail.saturating_mul(unit);
+    available >= reserve.saturating_add(needed).saturating_add(pending)
+        && (fs.f_files == 0 || fs.f_favail > 32)
 }
 
 impl Drop for Reservation {

@@ -351,7 +351,9 @@ impl Reservation {
                 return Ok(None);
             };
             disk.make_room(&mut state, bytes, count)?;
-            let _reservation = disk.volume.reserve(&disk.dir, plan.size + state.media.reserved())?;
+            let _reservation = disk
+                .volume
+                .reserve(&disk.dir, plan.size + state.media.reserved())?;
             let fd = openat(
                 &disk.dir,
                 &name,

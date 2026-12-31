@@ -168,18 +168,6 @@ fn open_private_dir(path: &Path) -> io::Result<File> {
     Ok(dir)
 }
 
-// Check the actual cache mount, including on Alpine diskless installations.
-// Pending files may already occupy some of their reservation. Counting the
-// entire reservation again is deliberately conservative on a shared volume.
-fn room_for_fill(fs: &rfs::StatVfs, bytes: u64) -> bool {
-    let unit = fs.f_frsize.max(1);
-    let total = fs.f_blocks.saturating_mul(unit);
-    let reserve = (total / 50).clamp(1 << 20, 256 << 20);
-    let needed = bytes.div_ceil(unit).saturating_mul(unit);
-    fs.f_bavail.saturating_mul(unit) >= needed.saturating_add(reserve)
-        && (fs.f_files == 0 || fs.f_favail > 32)
-}
-
 fn valid_name(name: &str) -> Option<Key> {
     let stem = name.strip_suffix(SUFFIX)?;
     if stem.len() != 64
@@ -728,7 +716,8 @@ impl DiskCache {
             let count =
                 state.max_entries - state.media.count() - usize::from(!state.entries.contains(key));
             self.make_room(&mut state, available, count)?;
-            self.volume.reserve(&self.dir, new_size + state.media.reserved())?
+            self.volume
+                .reserve(&self.dir, new_size + state.media.reserved())?
         };
         let temp = write_temp(&self.dir, &self.seq, &data)?;
         let mut guard = match self.state.lock() {
@@ -866,14 +855,14 @@ mod tests {
         stats.f_bavail = 768;
         stats.f_files = 10000;
         stats.f_favail = 33;
-        assert!(room_for_fill(&stats, 1 << 20));
-        assert!(!room_for_fill(&stats, (1 << 20) + 1));
+        assert!(volume::room_for_fill(&stats, 0, 1 << 20));
+        assert!(!volume::room_for_fill(&stats, 0, (1 << 20) + 1));
         stats.f_favail = 32;
-        assert!(!room_for_fill(&stats, 1));
+        assert!(!volume::room_for_fill(&stats, 0, 1));
         stats.f_files = 0;
-        assert!(room_for_fill(&stats, 1));
+        assert!(volume::room_for_fill(&stats, 0, 1));
         stats.f_bavail = 0;
-        assert!(!room_for_fill(&stats, 1));
+        assert!(!volume::room_for_fill(&stats, 0, 1));
     }
 
     #[test]

@@ -325,6 +325,12 @@ impl Cdn {
             if head.status.as_u16() == 204 {
                 head.remove_header("content-length");
             }
+            if head.status == 304 && c.revalidate.is_some() {
+                if self.serve_revalidated(s, c, &head).await? {
+                    return Ok(true);
+                }
+                continue;
+            }
             let no_body =
                 s.req_header().method == Method::HEAD || matches!(head.status.as_u16(), 204 | 304);
             let strict = c.crs.as_ref().is_some_and(|tx| tx.profile.strict());

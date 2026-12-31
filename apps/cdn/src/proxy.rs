@@ -140,7 +140,6 @@ pub struct Request {
     cache_status: CacheStatus,
     bypass_reason: Option<cache::key::BypassReason>,
     revalidate: Option<cache::Object>,
-    revalidated_body: Option<Bytes>,
     metered_bytes: u64,
     waf_hits: Vec<crate::pb::WafHit>,
     crs: Option<Exchange>,
@@ -216,6 +215,51 @@ impl Cdn {
                 c.metered_bytes = sent;
             }
         }
+    }
+
+    // A 304 ends at its headers. Resolve our own conditional GET before
+    // forwarding that end marker to any downstream HTTP implementation.
+    async fn serve_revalidated(
+        &self,
+        s: &mut Session,
+        c: &mut Request,
+        validation: &ResponseHeader,
+    ) -> Result<bool> {
+        let Some(stale) = c.revalidate.take() else {
+            return Ok(false);
+        };
+        let ttl = c.route.as_ref().map_or(0, |r| r.ttl);
+        let mut hit = match self
+            .cache
+            .refresh_revalidated(&stale, validation, ttl)
+            .await
+        {
+            Some(hit) => hit,
+            None => {
+                // A competing publication wins. With no current fresh object,
+                // retry once without the cache's validators.
+                let Some(key) = c.key else { return Ok(false) };
+                let Some(hit) = self.cache.lookup_async(&key).await else {
+                    return Ok(false);
+                };
+                hit
+            }
+        };
+        if let (Some(route), Some(index)) = (c.route.as_ref(), c.origin_index) {
+            route.mark_origin_success(index);
+        }
+        c.hit = true;
+        c.disk_hit = hit.from_disk;
+        c.cache_status = CacheStatus::Hit;
+        c.leader = None;
+        hit.header.insert_header("Age", hit.age().to_string())?;
+        hit.header
+            .insert_header("Content-Length", hit.body.len().to_string())?;
+        hit.header.insert_header("X-Edge-Cache", "REVALIDATED")?;
+        self.advertise(&mut hit.header)?;
+        s.write_response_header(Box::new(hit.header), false).await?;
+        s.write_response_body(Some(hit.body), true).await?;
+        Ok(true)
     }
 
     fn record_origin_failure(&self, request: &mut Request, retry_safe: bool, error: &mut Error) {
@@ -424,6 +468,7 @@ impl ProxyHttp for Cdn {
                     {
                         return reject(s, 503).await;
                     }
+                    c.revalidate = None;
                     let mut hit = match self.cache.lookup_with_stale(&key).await {
                         cache::LookupResult::Fresh(obj) => Some(obj),
                         cache::LookupResult::Stale(stale)
@@ -518,6 +563,9 @@ impl ProxyHttp for Cdn {
             && self.dispatch_h3(s, c).await?
         {
             return Ok(true);
+        }
+        if c.revalidate.is_some() {
+            return self.revalidate_tcp(s, c).await;
         }
         if c.crs.as_ref().is_some_and(|tx| tx.profile.strict()) {
             return self.protected_response(s, c).await;
@@ -655,26 +703,6 @@ impl ProxyHttp for Cdn {
         c: &mut Request,
     ) -> Result<()> {
         h.remove_header("alt-svc");
-        if h.status == 304
-            && let Some(stale) = c.revalidate.take()
-        {
-            let ttl = c.route.as_ref().map_or(0, |r| r.ttl);
-            let updated = self
-                .cache
-                .refresh_revalidated(&stale, h, ttl)
-                .await
-                .unwrap_or_else(|| stale.clone());
-            *h = updated.header.clone();
-            h.set_status(200)?;
-            h.insert_header("Content-Length", stale.body.len().to_string())?;
-            c.revalidated_body = Some(stale.body);
-            c.hit = true;
-            c.cache_status = CacheStatus::Hit;
-            c.leader = None;
-            self.advertise(h)?;
-            h.insert_header("X-Edge-Cache", "REVALIDATED")?;
-            return Ok(());
-        }
         c.revalidate = None;
         if c.crs.is_some() {
             c.observed_response = Some((h.clone(), Vec::new()));
@@ -729,13 +757,10 @@ impl ProxyHttp for Cdn {
         &self,
         s: &mut Session,
         body: &mut Option<Bytes>,
-        end_of_stream: bool,
+        _end_of_stream: bool,
         c: &mut Request,
     ) -> Result<Option<Duration>> {
         self.record_delivery(s, c, false);
-        if end_of_stream && let Some(bytes) = c.revalidated_body.take() {
-            *body = Some(bytes);
-        }
         if let (Some((_, observed)), Some(data)) = (&mut c.observed_response, body.as_ref()) {
             if data.len() <= MAX_RESPONSE - observed.len() {
                 observed.extend_from_slice(data)

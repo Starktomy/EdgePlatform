@@ -132,48 +132,39 @@ pub fn canonical_path(raw: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Collapse Accept-Encoding into a canonical negotiated variant token so
-/// equivalent browser header orderings share one cache entry.
-pub fn canonical_encoding(req: &RequestHeader) -> &'static str {
-    let mut has_br = false;
-    let mut has_zstd = false;
-    let mut has_gzip = false;
-    for value in req.headers.get_all("accept-encoding") {
-        let Ok(raw) = value.to_str() else {
-            continue;
-        };
-        for item in raw.split(',') {
-            let mut parts = item.split(';');
-            let enc = parts.next().unwrap_or("").trim().to_ascii_lowercase();
-            let mut allowed = true;
-            for param in parts {
-                let param = param.trim().to_ascii_lowercase();
-                if let Some(q) = param.strip_prefix("q=")
-                    && q.trim().parse::<f32>().ok().is_some_and(|v| v <= 0.0)
-                {
-                    allowed = false;
-                }
-            }
-            if !allowed {
-                continue;
-            }
-            match enc.as_str() {
-                "br" => has_br = true,
-                "zstd" => has_zstd = true,
-                "gzip" | "x-gzip" => has_gzip = true,
-                _ => {}
-            }
-        }
+// Referer is forwarded unchanged. Only a single same-origin HTTPS URL
+// without credentials, query or fragment may partition shared objects.
+fn valid_referer(req: &RequestHeader, host: &str) -> bool {
+    let mut headers = req.headers.get_all("referer").iter();
+    let Some(value) = headers.next() else {
+        return true;
+    };
+    let Ok(raw) = value.to_str() else {
+        return false;
+    };
+    if headers.next().is_some() || raw.contains(['?', '#', '\\']) {
+        return false;
     }
-    if has_br {
-        "br"
-    } else if has_zstd {
-        "zstd"
-    } else if has_gzip {
-        "gzip"
-    } else {
-        "identity"
-    }
+    let Ok(uri) = raw.parse::<http::Uri>() else {
+        return false;
+    };
+    let Some(authority) = uri.authority() else {
+        return false;
+    };
+    let port = req
+        .uri
+        .authority()
+        .cloned()
+        .or_else(|| req.headers.get("host")?.to_str().ok()?.parse().ok())
+        .and_then(|a| a.port_u16())
+        .unwrap_or(443);
+    uri.scheme_str() == Some("https")
+        && !authority.as_str().contains('@')
+        && authority.host().eq_ignore_ascii_case(host)
+        && (authority.as_str().eq_ignore_ascii_case(host) && port == 443
+            || authority
+                .as_str()
+                .eq_ignore_ascii_case(&format!("{host}:{port}")))
 }
 
 pub fn admit_request(
@@ -196,6 +187,8 @@ pub fn admit_request(
     }
     if req.headers.contains_key("upgrade")
         || req.headers.contains_key("if-match")
+        || req.headers.contains_key("if-none-match")
+        || req.headers.contains_key("if-modified-since")
         || req.headers.contains_key("if-unmodified-since")
         || req.headers.contains_key("if-range")
     {
@@ -234,12 +227,25 @@ pub fn admit_request(
             }
         }
     }
-    let encoding = canonical_encoding(req);
+    if !valid_referer(req, host) {
+        return Err(BypassReason::RequestDirective);
+    }
     let mut h = Sha256::new();
+    h.update(b"cdn-request-variant-v2");
     h.update(namespace);
-    for raw in [host.as_bytes(), path.as_slice(), encoding.as_bytes()] {
+    for raw in [host.as_bytes(), path.as_slice()] {
         h.update((raw.len() as u64).to_be_bytes());
         h.update(raw);
+    }
+    // Include all wire values in order, preserving missing vs empty,
+    // wildcard, q=0, unknown codings, preferences and multiple field lines.
+    for name in ["accept-encoding", "referer"] {
+        let fields = req.headers.get_all(name);
+        h.update((fields.iter().count() as u64).to_be_bytes());
+        for value in fields {
+            h.update((value.len() as u64).to_be_bytes());
+            h.update(value.as_bytes());
+        }
     }
     Ok(h.finalize().into())
 }

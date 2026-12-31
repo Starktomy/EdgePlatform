@@ -44,6 +44,15 @@ class Origin(QuicConnectionProtocol):
                        (b'content-type', b'text/html' if path == b'/listing' else b'text/plain'),
                        (b'date', email.utils.formatdate(usegmt=True).encode()),
                        (b'alt-svc', b'h3="bad.test:443"'), (b'cache-control', b'public,max-age=120')]
+            if path.startswith(b'/revalidate'):
+                headers.append((b'etag', b'"v1"'))
+                if h.get(b'if-none-match') == b'"v1"':
+                    headers[0] = (b':status', b'304')
+                    self.h3.send_headers(frame.stream_id, headers, end_stream=True)
+                    self.transmit()
+                    continue
+                headers = [(name, b'public,max-age=1' if name == b'cache-control' else value)
+                           for name, value in headers]
             if path != b'/unknown-length':
                 headers.append((b'content-length', str(len(data)).encode()))
             empty = h[b':method'] == b'HEAD' or not data

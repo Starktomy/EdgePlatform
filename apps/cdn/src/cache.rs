@@ -7,7 +7,9 @@ pub mod range;
 use crate::disk::{DiskCache, Stored};
 use bytes::Bytes;
 use lru::LruCache;
-use pingora::http::{RequestHeader, ResponseHeader};
+#[cfg(test)]
+use pingora::http::RequestHeader;
+use pingora::http::ResponseHeader;
 use std::{
     collections::HashMap,
     io,
@@ -224,10 +226,12 @@ impl Fill {
     }
 }
 
+#[cfg(test)]
 pub fn key(req: &RequestHeader, namespace: Key, host: &str) -> Option<Key> {
     key::admit_request(req, namespace, host, false).ok()
 }
 
+#[cfg(test)]
 pub fn variant(req: &RequestHeader, namespace: Key, host: &str) -> Option<Key> {
     key::admit_request(req, namespace, host, true).ok()
 }
@@ -549,6 +553,7 @@ impl Cache {
         crate::disk::media::Reader::open(disk, key, range, self.lookups.clone()).await
     }
 
+    #[cfg(test)]
     pub fn begin(&self, key: Key, header: &ResponseHeader, ttl: u32) -> Option<Fill> {
         self.begin_checked(key, header, ttl).ok()
     }
@@ -688,7 +693,28 @@ impl Cache {
         validation: &ResponseHeader,
         site_limit: u32,
     ) -> Option<Object> {
+        if validation.status != 304
+            || validation.headers.contains_key("set-cookie")
+            || validation.headers.get_all("etag").iter().count() > 1
+            || validation
+                .headers
+                .get("etag")
+                .is_some_and(|tag| stale.header.headers.get("etag") != Some(tag))
+        {
+            return None;
+        }
         let mut merged = stale.header.clone();
+        // Age and Date in the old response describe the original fill.
+        // Without a new Date the time of successful validation is used.
+        merged.remove_header("age");
+        if !validation.headers.contains_key("date") {
+            merged
+                .insert_header(
+                    "Date",
+                    httpdate::fmt_http_date(std::time::SystemTime::now()),
+                )
+                .ok()?;
+        }
         for name in [
             "cache-control",
             "etag",
@@ -710,6 +736,9 @@ impl Cache {
             .ok()?;
         let (age, limit) = freshness::freshness_checked(&merged.headers, site_limit).ok()?;
         let mut current = stale.version.current.clone().lock_owned().await;
+        if current.published != stale.version.number || header_cost(&merged) > MAX_HEADER_BYTES {
+            return None;
+        }
         let number = current.next();
         current.published = number;
         current.media = None;
@@ -812,13 +841,38 @@ mod tests {
         let base = key(&req, [1; 32], "a.test").unwrap();
         let mut normal = RequestHeader::build("GET", b"/asset.js?v=1", None).unwrap();
         normal.insert_header("user-agent", "Mozilla/5.0").unwrap();
-        normal
-            .insert_header("referer", "https://other.test/page?q=1")
-            .unwrap();
         normal.insert_header("sec-fetch-mode", "cors").unwrap();
         normal.insert_header("x-requested-with", "fetch").unwrap();
         assert_eq!(Some(base), key(&normal, [1; 32], "a.test"));
 
+        normal.insert_header("host", "a.test:18443").unwrap();
+        normal
+            .insert_header("referer", "https://a.test:18443/page")
+            .unwrap();
+        let first = key(&normal, [1; 32], "a.test").unwrap();
+        assert_ne!(first, base);
+        normal
+            .insert_header("referer", "https://a.test:18443/page2")
+            .unwrap();
+        assert_ne!(first, key(&normal, [1; 32], "a.test").unwrap());
+        for referer in [
+            "https://a.test:18443/page?q=1",
+            "https://a.test:18443/#part",
+            "https://a.test/",
+            "http://a.test:18443/",
+            "https://x@a.test:18443/",
+            "https://other.test:18443/",
+        ] {
+            normal.insert_header("referer", referer).unwrap();
+            assert!(key(&normal, [1; 32], "a.test").is_none(), "{referer}");
+        }
+        normal
+            .insert_header("referer", "https://a.test:18443/page")
+            .unwrap();
+        normal
+            .append_header("referer", "https://a.test:18443/page")
+            .unwrap();
+        assert!(key(&normal, [1; 32], "a.test").is_none());
         // %2F must stay distinct from `/` and dot/empty segments must be rejected.
         let slash = RequestHeader::build("GET", b"/a/b", None).unwrap();
         let encoded_slash = RequestHeader::build("GET", b"/a%2fb", None).unwrap();
@@ -826,7 +880,11 @@ mod tests {
             key(&slash, [1; 32], "a.test"),
             key(&encoded_slash, [1; 32], "a.test")
         );
-        for bad in [b"/a/../b".as_slice(), b"/a//b".as_slice(), b"/a/./b".as_slice()] {
+        for bad in [
+            b"/a/../b".as_slice(),
+            b"/a//b".as_slice(),
+            b"/a/./b".as_slice(),
+        ] {
             let bad_req = RequestHeader::build("GET", bad, None).unwrap();
             assert_eq!(
                 key::admit_request(&bad_req, [1; 32], "a.test", false),
@@ -834,6 +892,37 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn negotiation_preserves_all_wire_values_and_conditionals_bypass() {
+        let mut keys = std::collections::HashSet::new();
+        for values in [
+            &[][..],
+            &[""],
+            &["br"],
+            &["br,gzip"],
+            &["br,gzip;q=0"],
+            &["br;q=0.5,gzip"],
+            &["*"],
+            &["*;q=0"],
+            &["br", "gzip"],
+            &["gzip", "br"],
+        ] {
+            let mut req = RequestHeader::build("GET", b"/asset", None).unwrap();
+            for coding in values {
+                req.append_header("Accept-Encoding", *coding).unwrap();
+            }
+            assert!(
+                keys.insert(key(&req, [1; 32], "a.test").unwrap()),
+                "{values:?}"
+            );
+        }
+        for name in ["if-none-match", "if-modified-since"] {
+            let mut req = RequestHeader::build("GET", b"/asset", None).unwrap();
+            req.insert_header(name, "condition").unwrap();
+            assert!(key(&req, [1; 32], "a.test").is_none());
+        }
+    }
+
     #[tokio::test]
     async fn rfc9111_freshness_chunked_and_revalidation() {
         let cache = Cache::new();
@@ -871,7 +960,12 @@ mod tests {
         let hit = cache.lookup_async(&k).await.unwrap();
         assert_eq!(hit.body, b"abcd"[..]);
         assert_eq!(
-            hit.header.headers.get("content-length").unwrap().to_str().unwrap(),
+            hit.header
+                .headers
+                .get("content-length")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "4"
         );
 
@@ -887,11 +981,27 @@ mod tests {
         let mut val = ResponseHeader::build(304, None).unwrap();
         val.insert_header("Cache-Control", "max-age=120").unwrap();
         val.insert_header("ETag", "\"v2\"").unwrap();
-        let refreshed = cache.refresh_revalidated(&stale_obj, &val, 120).await.unwrap();
+        assert!(
+            cache
+                .refresh_revalidated(&stale_obj, &val, 120)
+                .await
+                .is_none()
+        );
+        val.insert_header("ETag", "\"v1\"").unwrap();
+        let refreshed = cache
+            .refresh_revalidated(&stale_obj, &val, 120)
+            .await
+            .unwrap();
         assert_eq!(refreshed.body, b"abcd"[..]);
         assert_eq!(
-            refreshed.header.headers.get("etag").unwrap().to_str().unwrap(),
-            "\"v2\""
+            refreshed
+                .header
+                .headers
+                .get("etag")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "\"v1\""
         );
     }
 
@@ -1039,11 +1149,24 @@ mod tests {
             other[..8].copy_from_slice(&id.to_be_bytes());
             cache.counter(other).unwrap();
         }
+        let validation = ResponseHeader::build(304, None).unwrap();
+        assert!(
+            cache
+                .refresh_revalidated(&stale, &validation, 60)
+                .await
+                .is_none()
+        );
         cache.finish_async(pending).await;
         assert!(cache.lookup_async(&key).await.is_none());
         let delayed = fill(b"lost");
         cache.finish_async(fill(b"new!")).await;
         cache.finish_async(delayed).await;
+        assert!(
+            cache
+                .refresh_revalidated(&stale, &validation, 60)
+                .await
+                .is_none()
+        );
         cache.evict(&stale).await;
         assert_eq!(cache.lookup_async(&key).await.unwrap().body, b"new!"[..]);
         drop(cache);

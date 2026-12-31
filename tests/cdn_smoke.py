@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import asyncio
+import gzip
 import json
 import os
 import socket
@@ -61,6 +62,12 @@ class Origin(BaseHTTPRequestHandler):
         if self.path == "/concurrent":
             sleep(0.25)
         body = (self.server.label + self.path).encode()
+        if self.path.startswith('/revalidate') and self.headers.get("If-None-Match") == '"v1"':
+            self.send_response(304)
+            self.send_header("ETag", '"v1"')
+            self.send_header("Cache-Control", "public,max-age=120")
+            self.end_headers()
+            return
         if self.path == "/video":
             content = bytes(range(256)) * 2048
             start, end = map(int, self.headers['Range'][6:].split('-'))
@@ -70,6 +77,11 @@ class Origin(BaseHTTPRequestHandler):
             self.send_header("ETag", '"version-1"')
         else:
             self.send_response(200)
+        if self.path == "/variant":
+            self.send_header("Vary", "Accept-Encoding")
+            if self.headers.get("Accept-Encoding") == "br,gzip":
+                self.send_header("Content-Encoding", "gzip")
+                body = gzip.compress(body)
         if self.path == "/streaming":
             body = b"x" * (256 * 1024)
         if self.path == "/download":
@@ -78,7 +90,11 @@ class Origin(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/html")
             body = b"<title>Index of /</title><h1>Index of /</h1>"
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "public,max-age=120")
+        if self.path.startswith('/revalidate'):
+            self.send_header("ETag", '"v1"')
+            self.send_header("Cache-Control", "public,max-age=1")
+        else:
+            self.send_header("Cache-Control", "public,max-age=120")
         self.send_header("Alt-Svc", 'h3="origin.test:9443"')
         if self.path == '/personal':
             self.send_header("Set-Cookie", "private=1")
@@ -274,6 +290,21 @@ class CDN:
         assert self.get('b.test') == (b'beta/', b'miss')
         assert self.get('b.test', http2=True)[0] == b'beta/'
         self.wait_for_cache(2)
+        encoded, cache = self.get(path='/variant', header='Accept-Encoding: br,gzip')
+        assert gzip.decompress(encoded) == b'alpha/variant' and cache == b'miss'
+        for encoding in ('br', 'br,gzip;q=0', '*;q=0,identity'):
+            for state in (b'miss', b'hit'):
+                assert self.get(path='/variant', header='Accept-Encoding: ' + encoding,
+                                http2=True) == (b'alpha/variant', state)
+        for http2 in (False, True):
+            path = f'/revalidate/{int(http2)}'
+            expected = ('alpha' + path).encode()
+            assert self.get(path=path, http2=http2) == (expected, b'miss')
+            sleep(1.1)
+            assert self.get(path=path, http2=http2) == (expected, b'revalidated')
+            assert self.get(path=path, header='If-None-Match: "v1"', http2=http2, status=304)[0] == b''
+            assert self.get(path=path, http2=http2) == (expected, b'hit')
+        print('OK  HTTP/1.1 and HTTP/2 supply complete cache bodies after origin 304')
         import cdn_http3
         asyncio.run(cdn_http3.exercise(self.certs / (self.keys['a.test'] + '.crt'), self.port))
         assert self.get(path='/quic?lang=en', http2=True) == (b'alpha/quic?lang=en', b'hit')
@@ -281,7 +312,8 @@ class CDN:
         # layer; a memory-only fallback would return miss here.
         expected = bytes(range(256)) * 16384
         assert self.get(path='/download') == (expected, b'miss')
-        assert self.get(path='/download', http2=True) == (expected, b'hit')
+        received, state = self.get(path='/download', http2=True)
+        assert (received, state) == (expected, b'hit'), (len(received), state)
         self.stop()
         self.start(http3=False)
         assert self.get(path='/download', header='Range: bytes=-131073', status=206) == (expected[-131073:], b'hit')
@@ -305,7 +337,9 @@ class CDN:
         self.publish(self.sites)
         assert self.get(path='/h3?q=1', http2=True) == (b'quic/h3?q=1', b'miss')
         assert self.get(path='/h3?q=1') == (b'quic/h3?q=1', b'hit')
-        assert self.get(path='/unknown-length') == (b'quic/unknown-length', b'bypass')
+        # A small unknown-length body may publish only after clean stream end.
+        assert self.get(path='/unknown-length') == (b'quic/unknown-length', b'miss')
+        assert self.get(path='/unknown-length', http2=True) == (b'quic/unknown-length', b'hit')
         asyncio.run(cdn_http3.upstream(self.certs / (self.keys['a.test'] + '.crt'), self.port))
         self.publish([dict(self.sites[0], tls_name='wrong.test'), self.sites[1]])
         self.get(status=502)
