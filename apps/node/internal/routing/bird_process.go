@@ -16,6 +16,7 @@ import (
 type CommandRunner func(context.Context, string, ...string) ([]byte, error)
 
 type BIRDSpeaker struct {
+	HostOnly   bool
 	Binary     string
 	Client     string
 	ConfigPath string

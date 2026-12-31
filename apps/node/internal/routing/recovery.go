@@ -51,7 +51,7 @@ func (w *Worker) restoreJournal() error {
 	if err != nil || !bytes.Equal(digest[:], m.Desired.ContentSha256) {
 		return errors.New("invalid routing journal digest")
 	}
-	if _, _, err = Compile(m.GetRouting()); err != nil {
+	if _, _, err = w.compile(m.GetRouting(), m.MachineId); err != nil {
 		return err
 	}
 	w.pending = m.GetRouting()
@@ -78,7 +78,7 @@ func (w *Worker) reconcileLocked(ctx context.Context) error {
 	}
 	var fallback []byte
 	if w.pending != nil {
-		cfg, links, err := Compile(w.pending)
+		cfg, links, err := w.compile(w.pending, w.result.GetActive().GetTarget().GetResourceId())
 		if err != nil {
 			return err
 		}
@@ -106,41 +106,53 @@ func (w *Worker) reconcileLocked(ctx context.Context) error {
 	if w.result == nil && w.pending == nil {
 		return nil
 	}
-	rendered := fallback
-	if w.result != nil {
-		raw, err := os.ReadFile(filepath.Join(w.dir, "active.bin"))
-		if err != nil {
-			return err
-		}
-		m := new(artifact.Manifest)
-		if proto.Unmarshal(raw, m) != nil || !proto.Equal(m.Desired, w.result.Active) {
-			return errors.New("committed routing state changed")
-		}
-		cfg, _, err := Compile(m.GetRouting())
-		if err != nil {
-			return err
-		}
-		rendered, err = w.speaker.Prepare(ctx, cfg)
-		if err != nil {
-			return err
-		}
-		if sha256.Sum256(rendered) != w.expectedConfig {
-			return errors.New("routing configuration changed during recovery")
-		}
-	}
-	if !matchesConfiguration(w.speaker.ConfigPath, sha256.Sum256(rendered)) || w.speaker.Status(ctx) != nil {
-		if err := w.speaker.Activate(ctx, rendered); err != nil {
-			return err
-		}
-		if err := w.speaker.Status(ctx); err != nil {
-			return err
-		}
-	}
-	_, expected, err := w.speaker.observeWithKernel(ctx, w.peers)
-	if err != nil {
+	hosts := transition(w.kernel, w.pending, w.plan)
+	if err := hosts.stage(ctx, true); err != nil {
 		return err
 	}
-	if _, err = w.verifyFIB(ctx, expected, w.peers); err != nil {
+	useBird := w.plan != nil && !kernelOnly(w.plan) || w.pending != nil && !kernelOnly(w.pending)
+	if useBird {
+		rendered := fallback
+		if w.result != nil {
+			raw, err := os.ReadFile(filepath.Join(w.dir, "active.bin"))
+			if err != nil {
+				return err
+			}
+			m := new(artifact.Manifest)
+			if proto.Unmarshal(raw, m) != nil || !proto.Equal(m.Desired, w.result.Active) {
+				return errors.New("committed routing state changed")
+			}
+			cfg, _, err := w.compile(m.GetRouting(), m.MachineId)
+			if err != nil {
+				return err
+			}
+			rendered, err = w.speaker.Prepare(ctx, restrictExports(cfg, w.plan, hosts.unavailable))
+			if err != nil {
+				return err
+			}
+			if !kernelOnly(w.plan) && !expiredHosts(w.plan) && len(w.unavailable)+len(hosts.unavailable) == 0 && sha256.Sum256(rendered) != w.expectedConfig {
+				return errors.New("routing configuration changed during recovery")
+			}
+		}
+		if !matchesConfiguration(w.speaker.ConfigPath, sha256.Sum256(rendered)) || w.speaker.Status(ctx) != nil {
+			if err := w.speaker.Activate(ctx, rendered); err != nil {
+				return err
+			}
+			if err := w.speaker.Status(ctx); err != nil {
+				return err
+			}
+		}
+		_, expected, err := w.speaker.observeWithKernel(ctx, w.peers)
+		if err != nil {
+			return err
+		}
+		if _, err = w.verifyFIB(ctx, expected, w.peers); err != nil {
+			return err
+		}
+		w.expectedConfig = sha256.Sum256(rendered)
+		w.unavailable = hosts.unavailable
+	}
+	if err := hosts.retire(); err != nil {
 		return err
 	}
 	if w.pending != nil {
@@ -186,6 +198,9 @@ func (w *Worker) startSampling(parent context.Context) func() {
 		for ctx.Err() == nil {
 			sample, stop := context.WithTimeout(ctx, 10*time.Second)
 			if w.mu.TryLock() {
+				if !w.draining && !w.degraded && w.revokeExpired(sample) != nil {
+					w.degraded = true
+				}
 				if w.degraded && !w.draining {
 					_ = w.reconcileLocked(sample)
 				}
@@ -253,7 +268,7 @@ func (w *Worker) sampleHealth(ctx context.Context) *control.Health {
 	if !w.mu.TryLock() {
 		return &control.Health{ReasonCode: "routing_transition"}
 	}
-	result, peers, expected := w.result, w.peers, w.expectedConfig
+	result, peers, expected, plan := w.result, w.peers, w.expectedConfig, w.plan
 	ready := result != nil && result.State == control.ResultState_VERIFIED && !w.draining && !w.degraded
 	w.mu.Unlock()
 	h := &control.Health{Active: result.GetActive(), Ready: ready}
@@ -261,7 +276,11 @@ func (w *Worker) sampleHealth(ctx context.Context) *control.Health {
 		h.ReasonCode = "routing_unavailable"
 		return h
 	}
-	if !matchesConfiguration(w.speaker.ConfigPath, expected) {
+	if err := checkHosts(ctx, w.kernel, plan); err != nil {
+		h.ReasonCode = "host_network_unavailable"
+	} else if kernelOnly(plan) {
+		// An attachment-only machine does not require a BIRD installation.
+	} else if !matchesConfiguration(w.speaker.ConfigPath, expected) {
 		h.ReasonCode = "bird_config_mismatch"
 	} else if w.speaker.Status(ctx) != nil {
 		h.ReasonCode = "bird_unavailable"
@@ -282,6 +301,9 @@ func (w *Worker) sampleHealth(ctx context.Context) *control.Health {
 				}
 			}
 		}
+	}
+	if h.ReasonCode == "" && w.speaker.checkExports(ctx, plan, h.RoutingPeers) != nil {
+		h.ReasonCode = "host_export_pending"
 	}
 	h.Ready = h.ReasonCode == ""
 	if !w.mu.TryLock() {

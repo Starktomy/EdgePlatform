@@ -18,6 +18,7 @@ import (
 	control "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
 	"golang.org/x/sys/unix"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -36,6 +37,8 @@ type FIBObserver interface {
 }
 
 type Worker struct {
+	accessKey      wgtypes.Key
+	plan           *artifact.RouterPlan
 	mu             sync.Mutex
 	dir            string
 	speaker        BIRDSpeaker
@@ -48,6 +51,7 @@ type Worker struct {
 	accepting      bool
 	expectedConfig [32]byte
 	pending        *artifact.RouterPlan
+	unavailable    map[string]bool
 	sampling       bool
 	sampled        time.Time
 	health         *control.Health
@@ -67,7 +71,11 @@ func Open(dir string, speaker BIRDSpeaker, kernel Kernel) (*Worker, error) {
 			return nil, errors.New("router worker directory must be private")
 		}
 	}
-	worker := &Worker{dir: dir, speaker: speaker, kernel: kernel, accepting: true, refresh: make(chan struct{}, 1)}
+	key, err := accessKey(dir)
+	if err != nil {
+		return nil, err
+	}
+	worker := &Worker{dir: dir, accessKey: key, speaker: speaker, kernel: kernel, accepting: true, refresh: make(chan struct{}, 1)}
 	if err := worker.restore(); err != nil {
 		return nil, err
 	}
@@ -111,16 +119,17 @@ func (w *Worker) restore() error {
 	if !bytes.Equal(digest[:], manifest.Desired.ContentSha256) {
 		return errors.New("invalid router active state")
 	}
-	cfg, links, err := Compile(manifest.GetRouting())
+	cfg, links, err := w.compile(manifest.GetRouting(), manifest.MachineId)
 	if err != nil {
 		return err
 	}
-	expected, err := w.speaker.render(cfg)
+	w.plan = manifest.GetRouting()
+	expected, err := w.speaker.render(restrictExpired(cfg, w.plan))
 	if err != nil {
 		return err
 	}
 	w.expectedConfig = sha256.Sum256(expected)
-	w.degraded = len(links) > 0 || !matchesConfiguration(w.speaker.ConfigPath, w.expectedConfig)
+	w.degraded = len(links) > 0 || len(w.plan.HostAddresses) > 0 || !kernelOnly(w.plan) && !matchesConfiguration(w.speaker.ConfigPath, w.expectedConfig)
 	transition, err := os.ReadFile(filepath.Join(w.dir, "result.bin"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -303,12 +312,20 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 		result.ErrorCode = "stale_revision"
 		return result, nil
 	}
-	cfg, links, err := Compile(plan)
+	cfg, links, err := w.compile(plan, manifest.MachineId)
 	if err != nil {
 		result.ErrorCode = "invalid_plan"
 		return result, nil
 	}
-	render, err := w.speaker.Prepare(ctx, cfg)
+	if hostManaged(w.plan) && !hostManaged(plan) {
+		result.ErrorCode = "explicit_host_plan_required"
+		return result, nil
+	}
+	useBird := !kernelOnly(plan) || w.plan != nil && !kernelOnly(w.plan)
+	var render []byte
+	if useBird {
+		render, err = w.speaker.Prepare(ctx, cfg)
+	}
 	if err != nil {
 		result.ErrorCode = "bird_validation_failed"
 		return result, nil
@@ -323,7 +340,11 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 			return result, nil
 		}
 	}
-	previous, readErr := os.ReadFile(w.speaker.ConfigPath)
+	var previous []byte
+	var readErr error
+	if useBird {
+		previous, readErr = os.ReadFile(w.speaker.ConfigPath)
+	}
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		result.ErrorCode = "bird_read_failed"
 		return result, nil
@@ -340,16 +361,21 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	w.health = nil
 	sampleAfter = true
 	rollbackLinks, linkFailure := stageLinks(w.kernel, w.active, applied)
+	hosts := transition(w.kernel, w.plan, plan)
 	fail := func(code string, restoreBird bool) (*control.Result, error) {
 		result.ErrorCode = code
-		rollbackErr := rollbackLinks()
-		if restoreBird {
+		rollbackErr := errors.Join(rollbackLinks(), hosts.restoreBindings())
+		if restoreBird && useBird {
 			recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
 			if len(previous) == 0 {
 				previous, _ = Render(Config{RouterID: cfg.RouterID, LocalASN: cfg.LocalASN, FibMode: "none"})
 			}
 			rollbackErr = errors.Join(rollbackErr, w.speaker.Activate(recovery, previous))
+		}
+		// Never drop an address still covered by a failed BIRD rollback.
+		if rollbackErr == nil {
+			rollbackErr = hosts.discardAdded()
 		}
 		if rollbackErr == nil {
 			rollbackErr = w.finishJournal()
@@ -363,18 +389,29 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	if linkFailure != "" {
 		return fail(linkFailure, false)
 	}
-	if err = w.speaker.Activate(ctx, render); err != nil {
-		return fail("bird_reload_failed", true)
+	if err = hosts.stage(ctx, false); err != nil {
+		return fail("host_preflight_failed", false)
 	}
-	if w.speaker.Status(ctx) != nil {
-		return fail("bird_status_failed", true)
+	if useBird {
+		if err = w.speaker.Activate(ctx, render); err != nil {
+			return fail("bird_reload_failed", true)
+		}
+		if w.speaker.Status(ctx) != nil {
+			return fail("bird_status_failed", true)
+		}
+		_, expectedFIB, observeErr := w.speaker.observeWithKernel(ctx, plan.Peers)
+		if observeErr != nil {
+			return fail("bird_protocols_failed", true)
+		}
+		if _, err = w.verifyFIB(ctx, expectedFIB, plan.Peers); err != nil {
+			return fail("kernel_fib_mismatch", true)
+		}
 	}
-	_, expectedFIB, observeErr := w.speaker.observeWithKernel(ctx, plan.Peers)
-	if observeErr != nil {
-		return fail("bird_protocols_failed", true)
+	if ctx.Err() != nil || i.ExecuteBeforeUnix <= time.Now().Unix() || expiredHosts(plan) {
+		return fail("expired", true)
 	}
-	if _, err = w.verifyFIB(ctx, expectedFIB, plan.Peers); err != nil {
-		return fail("kernel_fib_mismatch", true)
+	if err = hosts.retire(); err != nil {
+		return fail("host_release_failed", true)
 	}
 	committed := proto.Clone(result).(*control.Result)
 	committed.State = control.ResultState_VERIFIED
@@ -386,8 +423,9 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 		// Never offer a successful receipt before that point.
 		if installed, readErr := os.ReadFile(filepath.Join(w.dir, "active.bin")); readErr == nil && bytes.Equal(installed, raw) {
 			w.degraded = true
+			w.unavailable = nil
 			w.expectedConfig = sha256.Sum256(render)
-			w.active, w.peers = applied, plan.Peers
+			w.active, w.peers, w.plan = applied, plan.Peers, plan
 			w.result = &control.Result{Requested: i.Desired, Active: i.Desired, State: control.ResultState_VERIFIED, EvidenceSha256: i.Desired.ContentSha256}
 			return nil, err
 		}
@@ -399,10 +437,12 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 		// cannot invalidate it; restore will reconstruct an equivalent state.
 		_ = writePrivate(filepath.Join(w.dir, "result.bin"), encodedResult)
 	}
+	w.unavailable = nil
 	w.expectedConfig = sha256.Sum256(render)
 	w.degraded = w.finishJournal() != nil
 	w.active = applied
 	w.peers = manifest.GetRouting().Peers
+	w.plan = plan
 	w.result = committed
 	return w.result, nil
 }

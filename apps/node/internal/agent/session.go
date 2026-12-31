@@ -12,6 +12,7 @@ import (
 	"time"
 
 	pb "edge.local/platform/contracts/gen/control/v1"
+	"edge.local/platform/contracts/netpolicy"
 	"edge.local/platform/contracts/policy"
 	"edge.local/platform/contracts/release"
 	"google.golang.org/protobuf/proto"
@@ -42,6 +43,15 @@ func RunWithWorkers(ctx context.Context, dir, proxyDir, cdnDir string) error {
 }
 
 func RunWithModules(ctx context.Context, dir, proxyDir, cdnDir, routingDir string) error {
+	return runModules(ctx, dir, proxyDir, cdnDir, routingDir, false)
+}
+
+// RunWithAccess advertises a restricted router worker with no BGP support.
+func RunWithAccess(ctx context.Context, dir, proxyDir, cdnDir, accessDir string) error {
+	return runModules(ctx, dir, proxyDir, cdnDir, accessDir, true)
+}
+
+func runModules(ctx context.Context, dir, proxyDir, cdnDir, routingDir string, hostOnly bool) error {
 	s, err := openStore(dir, false)
 	if err != nil {
 		return err
@@ -73,6 +83,7 @@ func RunWithModules(ctx context.Context, dir, proxyDir, cdnDir, routingDir strin
 			return err
 		}
 		s.routingDir = routingDir
+		s.hostOnly = hostOnly
 	}
 	// Pairwise-check that all configured state directories are distinct.
 	configuredDirs := make([]string, 0, 4)
@@ -234,7 +245,11 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 		hello.Capabilities = append(hello.Capabilities, policy.CDNCapability)
 	}
 	if s.routingDir != "" {
-		hello.Capabilities = append(hello.Capabilities, "routing_bird_v1")
+		// Worker features and keys are checked separately on the live probe.
+		hello.Capabilities = append(hello.Capabilities, netpolicy.HostCapability)
+		if !s.hostOnly {
+			hello.Capabilities = append(hello.Capabilities, "routing_bird_v1")
+		}
 	}
 	for _, worker := range []*workerState{s.Proxy, s.CDN, s.Routing} {
 		if worker == nil {

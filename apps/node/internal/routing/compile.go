@@ -25,7 +25,7 @@ type WireGuardLink struct {
 }
 
 func Compile(plan *artifact.RouterPlan) (Config, []WireGuardLink, error) {
-	if plan == nil || plan.Intent == nil || plan.Intent.Engine != control.RoutingIntent_BIRD || plan.LocalAsn == 0 ||
+	if plan == nil || plan.Intent == nil || plan.Intent.Engine != control.RoutingIntent_BIRD && !hostManaged(plan) || plan.LocalAsn == 0 ||
 		(!plan.Intent.Enabled && (plan.Intent.BgpEnabled || len(plan.OriginPrefixes) != 0)) ||
 		(!plan.Intent.BgpEnabled && (len(plan.Peers) != 0 || len(plan.Links) != 0 || plan.Ecmp || plan.EcmpMaxPaths != 0 || len(plan.RpkiServers) != 0)) ||
 		len(plan.Links) != len(plan.Intent.EnabledWireguardLinks) ||
@@ -97,7 +97,7 @@ func Compile(plan *artifact.RouterPlan) (Config, []WireGuardLink, error) {
 	if err != nil {
 		return Config{}, nil, err
 	}
-	return cfg, links, nil
+	return cfg, links, validateNetwork(plan, links)
 }
 
 func CompileWireGuard(plan *artifact.RouterPlan) ([]WireGuardLink, error) {

@@ -154,6 +154,19 @@ func TestIsolatedDualStackPeering(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+	hostPlan := &artifact.RouterPlan{Peers: peers}
+	for i, prefix := range origins[0] {
+		hostPlan.OriginPrefixes = append(hostPlan.OriginPrefixes, prefix.String())
+		hostPlan.HostAddresses = append(hostPlan.HostAddresses, &artifact.HostAddress{Prefix: prefix.String()})
+		peers[i].ExportPrefixes = []string{prefix.String()}
+	}
+	samples, err := speakers[0].observe(ctx, peers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = speakers[0].checkExports(ctx, hostPlan, samples); err != nil {
+		t.Fatalf("exact IPv4/IPv6 export proof: %v", err)
+	}
 	for i, family := range []string{"-4", "-6"} {
 		if routes := run("ip", family, "route", "show", "exact", origins[1][i].String()); !strings.Contains(routes, origins[1][i].String()) {
 			t.Fatalf("missing kernel route %q", routes)

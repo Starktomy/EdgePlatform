@@ -4,8 +4,11 @@ package routing
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/vishvananda/netlink"
@@ -16,6 +19,8 @@ import (
 
 type KernelWireGuard struct{}
 
+const serviceOwner = "EdgePlatform/host-network/service"
+
 const wireGuardOwner = "EdgePlatform/edge-router"
 
 const attachmentOwner = "EdgePlatform/edge-node/attachment"
@@ -24,8 +29,59 @@ func ownedLink(link netlink.Link, owner string) bool {
 	return link.Type() == "wireguard" && link.Attrs().Alias == owner
 }
 
+func tunnelOwner(name string) string {
+	if strings.HasPrefix(name, "egs") {
+		return serviceOwner
+	}
+	return wireGuardOwner
+}
+
+// Reject a service tunnel that would divert a connected management network,
+// another local address or an existing private host route.
+func checkServicePath(link WireGuardLink) error {
+	index := -1
+	if dev, err := netlink.LinkByName(link.Name); err == nil {
+		if !ownedLink(dev, serviceOwner) {
+			return errUnowned
+		}
+		index = dev.Attrs().Index
+	} else if _, missing := err.(netlink.LinkNotFoundError); !missing {
+		return err
+	}
+	for _, ip := range []netip.Addr{link.LocalAddress.Addr(), link.PeerTunnel} {
+		addr, err := lookupLocal(ip)
+		if err != nil {
+			return err
+		}
+		if addr != nil {
+			if ip == link.PeerTunnel || addr.LinkIndex != index {
+				return errUnowned
+			}
+			continue
+		}
+		routes, err := netlink.RouteGetWithOptions(ip.AsSlice(), &netlink.RouteGetOptions{FIBMatch: true})
+		if err != nil && !errors.Is(err, unix.ENETUNREACH) {
+			return err
+		}
+		for _, route := range routes {
+			if route.LinkIndex != index && route.Dst != nil {
+				if bits, _ := route.Dst.Mask.Size(); bits != 0 {
+					return errUnowned
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (KernelWireGuard) Apply(link WireGuardLink) error {
-	return applyTunnel(link, wireGuardOwner)
+	owner := tunnelOwner(link.Name)
+	if owner == serviceOwner {
+		if err := checkServicePath(link); err != nil {
+			return err
+		}
+	}
+	return applyTunnel(link, owner)
 }
 
 func applyTunnel(link WireGuardLink, owner string) error {
@@ -129,7 +185,7 @@ func applyTunnel(link WireGuardLink, owner string) error {
 }
 
 func (KernelWireGuard) Remove(name string) error {
-	return removeTunnel(name, wireGuardOwner)
+	return removeTunnel(name, tunnelOwner(name))
 }
 
 func removeTunnel(name, owner string) error {

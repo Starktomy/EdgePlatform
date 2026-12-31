@@ -53,6 +53,7 @@ type store struct {
 	proxyDir          string
 	cdnDir            string
 	routingDir        string
+	hostOnly          bool
 	telemetrySequence atomic.Uint64
 	healthMu          sync.RWMutex
 	ingestReady       sync.Map // worker directory -> bool, only for configured ingestion sockets
