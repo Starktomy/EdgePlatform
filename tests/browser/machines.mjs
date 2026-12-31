@@ -47,6 +47,8 @@ export async function exerciseMachines({ open, consoleURL, credentials, click, r
     assert.equal((await guide.locator('pre').innerText()).includes(batch.value), false)
     await click(guide, 'Linux 一键脚本 (Debian/Ubuntu/Alpine)')
     await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+    assert.ok(await guide.getByRole('button', { name: '下载批量令牌' }).isVisible())
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')))
     await guide.waitFor({ state: 'detached' })
     const batchRow = bulk.locator('tbody tr').filter({ hasText: 'bulk-browser' })
     await click(batchRow, '撤销')

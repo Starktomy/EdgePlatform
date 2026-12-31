@@ -76,7 +76,8 @@ const states: Record<string, string> = {
   queued: '等待连接', running: '等待回执', completed: '探测成功', failed: '探测失败', cancelled: '已取消'
 }
 const capabilityLabels: Record<string, string> = {
-  cdn_https_v1: 'CDN', proxy_forward_v1: '代理', routing_bird_v1: '路由', singbox_v1: '订阅', telemetry_v1: '遥测', link_probe: '探测'
+  cdn_https_v1: 'CDN', proxy_forward_v1: '代理', routing_bird_v1: '路由', singbox_v1: '订阅', singbox_v114: 'sing-box 1.14',
+  telemetry_v1: '遥测', link_probe: '探测'
 }
 function capabilityLabel(value: string) { return capabilityLabels[value] ?? value.slice(0, 16) }
 function bytes(value?: number) {
@@ -585,7 +586,7 @@ function confirmRevoke() {
         <label v-if="wizMode === 'linux' && wizCdn">源站白名单 (可选)<input v-model.trim="wizAllowOrigin" placeholder="留空表示放行控制台下发的公网源站"/></label>
       </div>
     </div>
-    <p>将下载的令牌单独传至节点 <code>/root/edge-enroll/enrollment.token</code>，目录权限设为 0700，文件设为 0600。窗口失焦、切换页面或十分钟后清除下载入口。</p>
+    <p>将下载的令牌单独传至节点 <code>/root/edge-enroll/enrollment.token</code>，目录权限设为 0700，文件设为 0600。页面隐藏、离开页面或十分钟后清除下载入口。</p>
     <pre v-if="onboardingCommand" class="cmd-box"><code>{{ onboardingCommand }}</code></pre>
     <p v-else role="alert">请检查节点地址、端口、模块选择与控制版本。Docker 需要至少一个模块，路由需要有效的 Router ID。</p>
     <p class="muted">命令不包含令牌。请在接入完成后删除各处副本，并撤销未用完的批量令牌。</p>
