@@ -163,6 +163,9 @@ func (s *Service) retainAuthorizedTx(ctx context.Context, tx *sql.Tx, machine []
 }
 
 func storeLeasedTx(ctx context.Context, tx *sql.Tx, machine []byte, base uint64, plan *artifact.CDNPlan, expires time.Time, seconds uint32) (machinestream.PublishedCDN, error) {
+	if err := verifyClusterListeners(ctx, tx, machine, plan); err != nil {
+		return machinestream.PublishedCDN{}, err
+	}
 	// Old snapshots can outlive their cache jobs. Rebuild only the
 	// outstanding work for this machine, including on automatic renewal.
 	for _, site := range plan.Sites {
@@ -180,6 +183,9 @@ func storeLeasedTx(ctx context.Context, tx *sql.Tx, machine []byte, base uint64,
 }
 
 func (s *Service) RunLeaseRenewals(ctx context.Context) {
+	done := make(chan struct{})
+	go func() { defer close(done); s.runDistributions(ctx) }()
+	defer func() { <-done }()
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {

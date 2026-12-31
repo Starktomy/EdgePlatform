@@ -76,7 +76,9 @@ func checkGeoRegions(ctx context.Context, tx *sql.Tx, site string, rules []GeoRu
 	if len(rules) == 0 {
 		return nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT m.fault_domain FROM cdn_placements p JOIN machines m ON m.id=p.machine_id WHERE p.site_id=UNHEX(?)`, site)
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT COALESCE(pc.region,m.fault_domain) FROM cdn_placements p
+ JOIN machines m ON m.id=p.machine_id LEFT JOIN cdn_placement_clusters pc ON pc.placement_id=p.id
+ WHERE p.site_id=UNHEX(?) AND p.drain_since IS NULL`, site)
 	if err != nil {
 		return err
 	}
@@ -175,6 +177,10 @@ func applySteering(ctx context.Context, provider dnsProvider, p steeringPolicy, 
 	if err != nil {
 		return err
 	}
+	families := map[string]bool{}
+	for _, record := range records {
+		families[record.Type] = true
+	}
 	known := map[dnsScope]bool{{}: true}
 	for _, rule := range p.rules {
 		known[rule.scope()] = true
@@ -185,6 +191,9 @@ func applySteering(ctx context.Context, provider dnsProvider, p steeringPolicy, 
 		}
 		known[rule.scope()] = true
 		for _, kind := range []string{"A", "AAAA"} {
+			if !families[kind] {
+				continue
+			}
 			records = append(records, SteeringRecord{Rule: &rule, Type: kind})
 		}
 	}

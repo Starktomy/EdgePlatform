@@ -203,16 +203,11 @@ func sameMachines(left, right []string) bool {
 }
 
 func listenerFromPlan(plan *artifact.CDNPlan) (netip.AddrPort, error) {
-	if plan == nil || len(plan.Listeners) != 1 || plan.Listeners[0] == nil {
-		return netip.AddrPort{}, ruleError("release_unavailable", "当前节点发布缺少唯一 CDN 监听", ErrConflict)
+	values, err := planListeners(plan)
+	if err != nil {
+		return netip.AddrPort{}, err
 	}
-	listener := plan.Listeners[0]
-	address, ok := netip.AddrFromSlice(listener.Address)
-	if !ok || listener.Port == 0 || listener.Port > 65535 || listener.Transport != artifact.Listener_TCP ||
-		address.IsUnspecified() || address.IsMulticast() || address.Zone() != "" {
-		return netip.AddrPort{}, ruleError("release_unavailable", "当前节点发布监听无效", ErrConflict)
-	}
-	return netip.AddrPortFrom(address.Unmap(), uint16(listener.Port)), nil
+	return parseListener(values[0]), nil
 }
 
 // loadMachinePublishStateTx starts from the current desired machine snapshot.

@@ -225,6 +225,21 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, machine string, l
 		return nil, err
 	}
 	plan.CacheLimits = limits.wire()
+	// Existing multi-VIP groups can only be reused as a whole. A single-IP
+	// form must not withdraw extra listeners or expose new sites implicitly.
+	if len(prior) > 0 {
+		var manifest artifact.Manifest
+		if proto.Unmarshal(prior, &manifest) != nil {
+			return nil, ErrConflict
+		}
+		if len(manifest.GetCdn().GetListeners()) > 1 {
+			published, err := listenerFromPlan(manifest.GetCdn())
+			if err != nil || published != listen {
+				return nil, ErrConflict
+			}
+			plan.Listeners = manifest.GetCdn().Listeners
+		}
+	}
 	seenHosts := make(map[string]bool)
 	for _, siteID := range siteIDs {
 		site, err := loadSiteTx(ctx, tx, siteID)

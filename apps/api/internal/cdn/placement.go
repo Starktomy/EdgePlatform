@@ -264,6 +264,17 @@ func (s *Service) PutPlacement(ctx context.Context, actor, siteID, key, ifMatch 
 	}
 	oldRevision := uint64(0)
 	if err == nil {
+		var managed bool
+		if queryErr := tx.QueryRowContext(ctx, `SELECT NOT p.manual_source OR EXISTS(
+ SELECT 1 FROM cdn_placement_clusters pc WHERE pc.placement_id=p.id) OR p.drain_since IS NOT NULL
+ FROM cdn_placements p WHERE p.id=UNHEX(?) FOR UPDATE`, existing.ID).Scan(&managed); queryErr != nil {
+			return Placement{}, queryErr
+		}
+		if managed && existing.MachineID != input.MachineID {
+			return Placement{}, ruleError("cluster_managed_placement", "集群部署不能直接迁移，请先从集群部署调整机器", ErrConflict)
+		}
+	}
+	if err == nil {
 		oldRevision, err = strconv.ParseUint(existing.Revision, 10, 64)
 		if err != nil {
 			return Placement{}, ErrInvalid

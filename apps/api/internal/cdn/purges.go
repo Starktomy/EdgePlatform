@@ -294,16 +294,7 @@ func previousListenTx(ctx context.Context, tx *sql.Tx, machine []byte) (netip.Ad
 	if proto.Unmarshal(raw, &manifest) != nil {
 		return netip.AddrPort{}, fmt.Errorf("invalid prior CDN manifest: %w", ErrConflict)
 	}
-	plan := manifest.GetCdn()
-	if plan == nil || len(plan.Listeners) != 1 || plan.Listeners[0] == nil {
-		return netip.AddrPort{}, fmt.Errorf("invalid prior CDN listener plan: %w", ErrConflict)
-	}
-	listener := plan.Listeners[0]
-	addr, ok := netip.AddrFromSlice(listener.Address)
-	if !ok || listener.Port == 0 || listener.Transport != artifact.Listener_TCP {
-		return netip.AddrPort{}, fmt.Errorf("unsupported prior CDN listener: %w", ErrConflict)
-	}
-	return netip.AddrPortFrom(addr.Unmap(), uint16(listener.Port)), nil
+	return listenerFromPlan(manifest.GetCdn())
 }
 
 func loadPurgeJobTx(ctx context.Context, tx *sql.Tx, jobID []byte) (PurgeJob, error) {

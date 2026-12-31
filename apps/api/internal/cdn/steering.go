@@ -10,14 +10,8 @@ import (
 	"errors"
 	"log"
 	"net/netip"
-	"sort"
-	"strings"
 	"sync"
 	"time"
-
-	artifact "edge.local/platform/contracts/gen/artifact/v1"
-	"edge.local/platform/contracts/policy"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -59,6 +53,10 @@ type SteeringView struct {
 }
 
 type steeringEndpoints struct {
+	// Fingerprints come only from verified, active worker manifests.
+	managed map[string]map[string][][32]byte
+	hold    map[string]bool
+
 	byRegion map[string]map[string][]string
 	regions  []string
 	byHost   map[string][]string
@@ -471,13 +469,22 @@ func (s *Service) reconcileSteering(ctx context.Context, claim string) (string, 
 	if err != nil {
 		return "", s.failSteering(ctx, conn, policy, "health_unavailable")
 	}
+	if err = verifyPublishedIngress(ctx, policy.domain, endpoints); err != nil {
+		return "", s.failSteering(ctx, conn, policy, "ingress_probe_failed")
+	}
 	records := geographicRecords(policy.domain, policy.rules, endpoints)
+	held := heldFamilies(policy.domain, endpoints)
+	records = withoutHeld(records, held)
+	if len(records) == 0 {
+		return "", s.failSteering(ctx, conn, policy, "ingress_unavailable")
+	}
+
 	digest, err := steeringDigest(policy, records)
 	if err != nil {
 		return "", s.failSteering(ctx, conn, policy, "invalid_plan")
 	}
 	state := "active"
-	if len(endpoints.byHost[policy.domain]) == 0 {
+	if len(endpoints.byHost[policy.domain]) == 0 || len(held) > 0 {
 		state = "degraded"
 	}
 	for _, rule := range policy.rules {
@@ -485,7 +492,7 @@ func (s *Service) reconcileSteering(ctx context.Context, claim string) (string, 
 			state = "degraded"
 		}
 	}
-	if bytes.Equal(policy.digest, digest[:]) {
+	if len(held) == 0 && bytes.Equal(policy.digest, digest[:]) {
 		_, err = conn.ExecContext(ctx, `UPDATE cdn_steering_policies SET state=?,error_code=NULL,
  checked_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?) AND config_version=? AND lease_id=UNHEX(?) AND lease_until>UTC_TIMESTAMP(6)`, state, claim, policy.version, policy.lease)
 		return state, err
@@ -518,6 +525,9 @@ func (s *Service) reconcileSteering(ctx context.Context, claim string) (string, 
 	cancel()
 	if err != nil {
 		return "", s.failSteering(ctx, conn, policy, "dns_update_failed")
+	}
+	if len(held) > 0 {
+		return "", s.failSteering(ctx, conn, policy, "ingress_family_held")
 	}
 	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -639,86 +649,6 @@ func loadSteeringPolicy(ctx context.Context, db steeringQueryer, claim string) (
 		}
 	}
 	return policy, err
-}
-
-func readySteeringEndpoints(ctx context.Context, db steeringQueryer, site string) (steeringEndpoints, error) {
-	rows, err := db.QueryContext(ctx, `SELECT m.fault_domain,r.cdn_manifest,a.active_digest
- FROM cdn_placements p JOIN machines m ON m.id=p.machine_id
- JOIN assignments a ON a.machine_id=p.machine_id AND a.module=3 AND a.retired_at IS NULL AND a.state='active' AND a.active_rev>0
- JOIN cdn_releases r ON r.assignment_id=a.id AND r.revision=a.active_rev AND r.verified=1 AND r.expires_at>UTC_TIMESTAMP(6)
- JOIN cdn_release_sites rs ON rs.operation_id=r.operation_id AND rs.site_id=p.site_id
- JOIN cdn_sites site ON site.id=rs.site_id AND site.project_id=rs.project_id AND site.entitlement_id=rs.entitlement_id
- JOIN entitlements e ON e.id=rs.entitlement_id AND e.project_id=rs.project_id AND e.state='active'
- JOIN contracts ct ON ct.id=e.contract_id AND ct.state='active' AND (ct.valid_until IS NULL OR ct.valid_until>UTC_TIMESTAMP(6))
- JOIN machine_worker_health w ON w.machine_id=m.id AND w.module=3 AND w.active_digest=a.active_digest
- JOIN machine_sessions ms ON ms.machine_id=m.id AND ms.epoch=m.session_epoch AND ms.lease_until>UTC_TIMESTAMP(6)
- JOIN machine_credentials mc ON mc.machine_id=m.id AND mc.cert_digest=ms.cert_digest AND mc.auth_epoch=m.auth_epoch
- WHERE p.site_id=UNHEX(?) AND m.lifecycle='online' AND mc.revoked_at IS NULL AND mc.expires_at>UTC_TIMESTAMP(6)
- AND w.reachable=1 AND w.ready=1 AND w.active_assignment_id=a.id AND w.active_resource_id=a.resource_id
- AND w.active_revision=r.revision AND w.updated_at>UTC_TIMESTAMP(6)-INTERVAL 2 MINUTE
- AND w.last_probe_unix_ms>UNIX_TIMESTAMP(NOW(3)-INTERVAL 2 MINUTE)*1000
- AND w.last_probe_unix_ms<=UNIX_TIMESTAMP(NOW(3)+INTERVAL 2 MINUTE)*1000
- AND (rs.serve_until IS NULL OR rs.serve_until>UTC_TIMESTAMP(6))
- AND JSON_CONTAINS(m.capabilities,'"cdn_https_v1"') AND r.cdn_manifest IS NOT NULL ORDER BY m.fault_domain,p.machine_id`, site)
-	if err != nil {
-		return steeringEndpoints{}, err
-	}
-	defer rows.Close()
-	byHost := make(map[string][]string)
-	byRegion := make(map[string]map[string][]string)
-	regions := make(map[string]bool)
-	for rows.Next() {
-		var region string
-		var raw, activeDigest []byte
-		if err = rows.Scan(&region, &raw, &activeDigest); err != nil {
-			return steeringEndpoints{}, err
-		}
-		var manifest artifact.Manifest
-		if proto.Unmarshal(raw, &manifest) != nil || !policy.ValidCDNOrigins(manifest.GetCdn()) || !bytes.Equal(manifest.GetDesired().GetContentSha256(), activeDigest) {
-			continue
-		}
-		for _, configured := range manifest.GetCdn().Sites {
-			if !bytes.Equal(configured.Id, mustBytes16(site)) {
-				continue
-			}
-			for _, listener := range manifest.GetCdn().Listeners {
-				if len(listener.Address) != 4 && len(listener.Address) != 16 {
-					continue
-				}
-				address, ok := addressFromBytes(listener.Address)
-				if ok && publicDNSAddress(address) {
-					for _, host := range configured.VerifiedHosts {
-						byHost[host] = append(byHost[host], address.String())
-						if byRegion[host] == nil {
-							byRegion[host] = map[string][]string{}
-						}
-						region = strings.TrimSpace(region)
-						byRegion[host][region] = append(byRegion[host][region], address.String())
-					}
-					if strings.TrimSpace(region) != "" {
-						regions[strings.TrimSpace(region)] = true
-					}
-				}
-			}
-		}
-	}
-	if err = rows.Err(); err != nil {
-		return steeringEndpoints{}, err
-	}
-	for host, addresses := range byHost {
-		sort.Strings(addresses)
-		byHost[host] = uniqueSorted(addresses)
-		for region, values := range byRegion[host] {
-			sort.Strings(values)
-			byRegion[host][region] = uniqueSorted(values)
-		}
-	}
-	ready := make([]string, 0, len(regions))
-	for region := range regions {
-		ready = append(ready, region)
-	}
-	sort.Strings(ready)
-	return steeringEndpoints{byHost: byHost, byRegion: byRegion, regions: ready}, nil
 }
 
 func addressFromBytes(raw []byte) (netip.Addr, bool) {
