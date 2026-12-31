@@ -32102,15 +32102,22 @@
           },
           "traffic_pattern": {
             "type": "string",
-            "minLength": 1,
+            "format": "byte",
+            "minLength": 4,
             "maxLength": 256,
-            "description": "Mieru 流量模式。"
+            "example": "CAE=",
+            "description": "Mieru TrafficPattern 的 protobuf 二进制消息，使用标准 Base64 编码。省略时使用默认配置。"
           },
           "multiplexing": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 256,
-            "description": "Mieru 复用模式。"
+            "enum": [
+              "MULTIPLEXING_DEFAULT",
+              "MULTIPLEXING_OFF",
+              "MULTIPLEXING_LOW",
+              "MULTIPLEXING_MIDDLE",
+              "MULTIPLEXING_HIGH"
+            ],
+            "description": "Mieru 客户端的复用级别。"
           }
         },
         "not": {
