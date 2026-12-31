@@ -387,6 +387,7 @@ impl Cdn {
                     tokio::time::sleep(delay).await;
                 }
                 s.write_response_body(chunk, false).await?;
+                self.record_delivery(s, c, false);
             }
             if len.is_some_and(|v| v != received)
                 || !matches!(

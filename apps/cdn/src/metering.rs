@@ -6,10 +6,10 @@ use pingora::{server::ShutdownWatch, services::background::BackgroundService};
 use prost::Message;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap},
-    fs::{self, OpenOptions},
+    collections::{BTreeMap, BTreeSet, HashMap},
+    fs,
     io::{ErrorKind, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -19,7 +19,12 @@ use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
 const FLUSH_INTERVAL: Duration = Duration::from_secs(5);
+// Watermarks limit new writes, never prevent draining an existing spool.
 const MAX_PENDING: usize = 16_384;
+const MAX_SPOOL_BYTES: u64 = 1 << 30;
+const PAGE_BATCHES: usize = 64;
+const PAGE_BYTES: u64 = 8 << 20;
+const SUBMIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Ord, PartialOrd)]
 pub struct MeterContext {
@@ -66,7 +71,82 @@ impl Counts {
     }
 }
 
+// Keep the open second across periodic flushes. Compaction happens after
+// a whole second, so concurrent downloads share one bandwidth sample.
+#[derive(Default)]
+struct Buffer {
+    current: HashMap<Key, Counts>,
+    closed: HashMap<Key, Counts>,
+}
+impl Buffer {
+    fn seal(&mut self, key: Key, complete: Counts) {
+        let dst = self.closed.entry(key).or_default();
+        if dst.first_ms == 0 {
+            dst.first_ms = complete.first_ms;
+        }
+        dst.first_ms = dst.first_ms.min(complete.first_ms);
+        dst.last_ms = dst.last_ms.max(complete.last_ms);
+        dst.requests = dst.requests.saturating_add(complete.requests);
+        dst.delivered = dst.delivered.saturating_add(complete.delivered);
+        dst.peak_bytes = dst.peak_bytes.max(complete.peak_bytes);
+    }
+    fn record(&mut self, key: Key, now: i64, request: bool, bytes: u64) {
+        let entry = self.current.entry(key).or_default();
+        if entry.first_ms != 0 && entry.second != now.div_euclid(1000) {
+            let old = std::mem::take(entry);
+            entry.record(now, request, bytes);
+            self.seal(key, old);
+        } else {
+            entry.record(now, request, bytes);
+        }
+    }
+    fn take(&mut self, before_second: i64) -> HashMap<Key, Counts> {
+        let mut retained = HashMap::new();
+        for (key, value) in std::mem::take(&mut self.current) {
+            if value.second < before_second {
+                self.seal(key, value);
+            } else {
+                retained.insert(key, value);
+            }
+        }
+        self.current = retained;
+        std::mem::take(&mut self.closed)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Ord, PartialOrd)]
+struct Pending {
+    sequence: u64,
+    from_ms: i64,
+    epoch: [u8; 16],
+    id: [u8; 16],
+    size: u64,
+}
+
+impl Pending {
+    fn of(batch: &pb::UsageBatch) -> Self {
+        Self {
+            from_ms: batch.from_unix_ms,
+            sequence: batch.sequence,
+            epoch: batch
+                .meter_epoch
+                .as_slice()
+                .try_into()
+                .expect("validated epoch"),
+            id: batch
+                .batch_id
+                .as_slice()
+                .try_into()
+                .expect("validated batch ID"),
+            size: batch.encoded_len() as u64,
+        }
+    }
+}
+
+#[derive(Default)]
 struct State {
+    pending: BTreeSet<Pending>,
+    spool_bytes: u64,
     counters: HashMap<Key, Counts>,
     next_sequence: HashMap<[u8; 16], u64>,
     dirty: bool,
@@ -74,6 +154,7 @@ struct State {
 
 pub struct Metering {
     dir: PathBuf,
+    buffer: Mutex<Buffer>,
     state: Mutex<State>,
 }
 
@@ -106,20 +187,30 @@ impl Metering {
         }
         fs::create_dir_all(&quarantine)?;
         fs::set_permissions(&quarantine, fs::Permissions::from_mode(0o700))?;
-        let mut next_sequence = load_sequences(&dir)?;
-        for batch in pending_batches_recover(&dir) {
-            if let Ok(token) = <[u8; 16]>::try_from(batch.meter_epoch.as_slice()) {
-                let slot = next_sequence.entry(token).or_insert(0);
-                *slot = (*slot).max(batch.sequence);
+        let mut state = State {
+            next_sequence: load_sequences(&dir)?,
+            dirty: true,
+            ..State::default()
+        };
+        // Stream recovery one file at a time. The sorted index holds only
+        // fixed-size metadata, never the payloads for a whole outage.
+        for entry in fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.extension().is_none_or(|ext| ext != "batch") {
+                continue;
+            }
+            match read_batch(&path) {
+                Ok(batch) => {
+                    let pending = Pending::of(&batch);
+                    state.remember(pending);
+                }
+                Err(error) => quarantine_path(&dir, &path, &error)?,
             }
         }
         Ok(Arc::new(Self {
             dir,
-            state: Mutex::new(State {
-                counters: HashMap::new(),
-                next_sequence,
-                dirty: true,
-            }),
+            buffer: Mutex::default(),
+            state: Mutex::new(state),
         }))
     }
 
@@ -137,35 +228,42 @@ impl Metering {
         {
             return;
         }
-        let now = now_ms();
-        let Ok(mut state) = self.state.lock() else {
-            return;
-        };
-        state
-            .counters
-            .entry(Key {
-                context,
-                entitlement,
-                resource,
-            })
-            .or_default()
-            .record(now, request, delivered_bytes);
+        if let Ok(mut buffer) = self.buffer.lock() {
+            buffer.record(
+                Key {
+                    context,
+                    entitlement,
+                    resource,
+                },
+                now_ms(),
+                request,
+                delivered_bytes,
+            );
+        }
     }
 
-    pub fn flush(&self) -> Result<usize> {
+    fn flush_before(&self, before_second: i64) -> Result<usize> {
         let mut state = self
             .state
             .lock()
             .map_err(|_| anyhow!("metering state poisoned"))?;
-        // Acknowledged files may be removed only after their high-water mark
-        // survives a restart, including files recovered by open().
         if state.dirty {
             save_sequences(&self.dir, &state.next_sequence)?;
             state.dirty = false;
         }
-        if state.counters.is_empty() {
-            return Ok(0);
-        }
+        // Retry unrenamed counters first, then swap out a new closed window.
+        let previous = self.flush_buffer(&mut state)?;
+        state.counters = self
+            .buffer
+            .lock()
+            .map_err(|_| anyhow!("meter buffer poisoned"))?
+            .take(before_second);
+        Ok(previous + self.flush_buffer(&mut state)?)
+    }
+    fn flush(&self) -> Result<usize> {
+        self.flush_before(i64::MAX)
+    }
+    fn flush_buffer(&self, state: &mut State) -> Result<usize> {
         let mut grouped = BTreeMap::<MeterContext, Vec<(Key, Counts)>>::new();
         for (key, counts) in &state.counters {
             grouped
@@ -177,20 +275,11 @@ impl Metering {
         for (context, entries) in grouped {
             // Each site contributes at most three usage lines.
             for chunk in entries.chunks(4096 / 3) {
-                if !state.next_sequence.contains_key(&context.meter_epoch)
-                    && state.next_sequence.len() >= MAX_SEQUENCES
-                {
-                    let evict_keys: Vec<[u8; 16]> = state
-                        .next_sequence
-                        .keys()
-                        .copied()
-                        .filter(|k| *k != context.meter_epoch)
-                        .take(state.next_sequence.len() - MAX_SEQUENCES + 1)
-                        .collect();
-                    for k in evict_keys {
-                        state.next_sequence.remove(&k);
-                    }
-                }
+                ensure!(
+                    state.next_sequence.contains_key(&context.meter_epoch)
+                        || state.next_sequence.len() < MAX_SEQUENCES,
+                    "usage epoch checkpoint full"
+                );
                 let sequence = state
                     .next_sequence
                     .get(&context.meter_epoch)
@@ -200,10 +289,24 @@ impl Metering {
                     .ok_or_else(|| anyhow!("usage sequence exhausted"))?;
                 let batch = build_batch(context, sequence, chunk.to_vec())
                     .context("build immutable CDN usage batch")?;
+                let pending = Pending::of(&batch);
+                ensure!(
+                    state.pending.len() < MAX_PENDING
+                        && state.spool_bytes.saturating_add(pending.size) <= MAX_SPOOL_BYTES,
+                    "CDN usage spool high water mark: {} batches / {} bytes",
+                    state.pending.len(),
+                    state.spool_bytes
+                );
+                let fs = rustix::fs::statvfs(&self.dir)?;
+                ensure!(
+                    fs.f_bavail.saturating_mul(fs.f_frsize.max(1)) >= pending.size + (64 << 20)
+                        && (fs.f_files == 0 || fs.f_favail > 32),
+                    "CDN usage filesystem reserve reached"
+                );
                 persist_batch(&self.dir, &batch)?;
                 // A renamed batch is the source of truth even if checkpointing
                 // fails. Never turn the same counters into another batch.
-                state.next_sequence.insert(context.meter_epoch, sequence);
+                state.remember(pending);
                 state.dirty = true;
                 for (key, _) in chunk {
                     state.counters.remove(key);
@@ -216,50 +319,135 @@ impl Metering {
         Ok(written)
     }
 
-    async fn upload_pending(&self) {
-        let batches = match pending_batches(&self.dir) {
-            Ok(batches) => batches,
-            Err(error) => {
-                eprintln!("CDN usage scan unavailable: {error}");
-                return;
+    fn page(&self) -> Result<Vec<pb::UsageBatch>> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow!("metering state poisoned"))?;
+        if state.dirty {
+            return Ok(Vec::new());
+        }
+        let mut page = Vec::new();
+        let mut bytes = 0;
+        let candidates: Vec<_> = state.pending.iter().take(PAGE_BATCHES).copied().collect();
+        if let Some(oldest) = candidates.first()
+            && (state.pending.len() >= MAX_PENDING * 3 / 4
+                || now_ms().saturating_sub(oldest.from_ms) > 300_000)
+        {
+            eprintln!(
+                "CDN usage backlog: {} batches, {} bytes, oldest {}s",
+                state.pending.len(),
+                state.spool_bytes,
+                now_ms().saturating_sub(oldest.from_ms) / 1000
+            );
+        }
+        for item in candidates {
+            if bytes + item.size > PAGE_BYTES {
+                break;
             }
-        };
-        for batch in batches {
-            let socket = self.dir.parent().unwrap_or(&self.dir).join("ingest.sock");
-            let result = submit(&socket, batch.clone()).await;
+            let path = batch_path(&self.dir, &item.id);
+            let result = read_batch(&path).and_then(|batch| {
+                ensure!(
+                    Pending::of(&batch) == item,
+                    "usage batch changed after sealing"
+                );
+                Ok(batch)
+            });
             match result {
-                Ok(pb::Disposition::Stored | pb::Disposition::Duplicate) => {
-                    let path = batch_path(&self.dir, &batch.batch_id);
-                    if let Err(error) = fs::remove_file(path)
-                        && error.kind() != ErrorKind::NotFound
-                    {
-                        eprintln!("CDN usage acknowledgement failed: {error}");
-                    }
+                Ok(batch) => {
+                    bytes += item.size;
+                    page.push(batch);
                 }
-                Ok(pb::Disposition::Quarantine) => {
-                    let source = batch_path(&self.dir, &batch.batch_id);
-                    let target = self.dir.join("quarantine").join(file_name(&batch.batch_id));
-                    if let Err(error) = fs::create_dir_all(target.parent().unwrap()) {
-                        eprintln!("CDN usage quarantine failed: {error}");
-                    } else if let Err(error) = fs::rename(source, target) {
-                        eprintln!("CDN usage quarantine failed: {error}");
-                    }
+                Err(error) => {
+                    eprintln!(
+                        "CDN usage sequence gap: epoch={} sequence={}",
+                        hex::encode(item.epoch),
+                        item.sequence
+                    );
+                    quarantine_path(&self.dir, &path, &error)?;
+                    state.forget(item);
                 }
-                Ok(pb::Disposition::Retry) | Ok(pb::Disposition::Unspecified) => {}
-                Ok(pb::Disposition::Superseded) => {
-                    let source = batch_path(&self.dir, &batch.batch_id);
-                    let target = self.dir.join("quarantine").join(file_name(&batch.batch_id));
-                    if let Err(error) = fs::create_dir_all(target.parent().unwrap()) {
-                        eprintln!("CDN usage quarantine failed: {error}");
-                    } else if let Err(error) = fs::rename(source, target) {
-                        eprintln!("CDN usage quarantine failed: {error}");
+            }
+        }
+        Ok(page)
+    }
+
+    fn acknowledge(&self, item: Pending, rejected: bool) -> Result<()> {
+        let path = batch_path(&self.dir, &item.id);
+        if rejected {
+            eprintln!(
+                "CDN usage rejected: epoch={} sequence={}",
+                hex::encode(item.epoch),
+                item.sequence
+            );
+            quarantine_path(&self.dir, &path, &anyhow!("node disposition"))?;
+        } else if let Err(error) = fs::remove_file(path)
+            && error.kind() != ErrorKind::NotFound
+        {
+            return Err(error.into());
+        }
+        self.state
+            .lock()
+            .map_err(|_| anyhow!("metering state poisoned"))?
+            .forget(item);
+        Ok(())
+    }
+
+    async fn upload_pending(self: &Arc<Self>) -> Result<usize> {
+        let meter = self.clone();
+        let batches = tokio::task::spawn_blocking(move || meter.page()).await??;
+        let socket = self.dir.parent().unwrap_or(&self.dir).join("ingest.sock");
+        let count = batches.len();
+        for batch in batches {
+            let item = Pending::of(&batch);
+            let rejected =
+                match tokio::time::timeout(SUBMIT_TIMEOUT, submit(&socket, batch)).await?? {
+                    pb::Disposition::Stored | pb::Disposition::Duplicate => false,
+                    pb::Disposition::Quarantine | pb::Disposition::Superseded => true,
+                    pb::Disposition::Retry | pb::Disposition::Unspecified => {
+                        return Err(anyhow!("node ingest deferred"));
+                    }
+                };
+            let meter = self.clone();
+            tokio::task::spawn_blocking(move || meter.acknowledge(item, rejected)).await??;
+        }
+        Ok(count)
+    }
+
+    async fn upload_loop(self: Arc<Self>) {
+        let mut delay = Duration::from_secs(1);
+        loop {
+            match self.upload_pending().await {
+                Ok(n) => {
+                    delay = Duration::from_secs(1);
+                    if n == 0 {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
                     }
                 }
                 Err(error) => {
-                    let _ = error;
-                    break;
+                    eprintln!(
+                        "CDN usage upload deferred for {}s: {error}",
+                        delay.as_secs()
+                    );
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(Duration::from_secs(60));
                 }
             }
+        }
+    }
+}
+
+impl State {
+    fn remember(&mut self, pending: Pending) {
+        let slot = self.next_sequence.entry(pending.epoch).or_default();
+        *slot = (*slot).max(pending.sequence);
+        if self.pending.insert(pending) {
+            self.spool_bytes += pending.size;
+        }
+    }
+    fn forget(&mut self, pending: Pending) {
+        if self.pending.remove(&pending) {
+            self.spool_bytes = self.spool_bytes.saturating_sub(pending.size);
         }
     }
 }
@@ -269,31 +457,31 @@ impl BackgroundService for MeteringService {
     async fn start(&self, mut stop: ShutdownWatch) {
         let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // A slow Unix socket must not delay the durable flush timer.
+        let uploader = self.meter.clone().upload_loop();
+        tokio::pin!(uploader);
         loop {
             tokio::select! {
                 _ = stop.changed() => break,
+                _ = &mut uploader => break,
                 _ = ticker.tick() => {}
             }
             let meter = self.meter.clone();
-            match tokio::task::spawn_blocking(move || meter.flush()).await {
-                Ok(Err(error)) => {
-                    eprintln!("CDN usage batch failed: {error}");
-                    continue;
-                }
-                Err(error) => {
-                    eprintln!("CDN usage flush join failed: {error}");
-                    continue;
-                }
+            match tokio::task::spawn_blocking(move || meter.flush_before(now_ms().div_euclid(1000)))
+                .await
+            {
+                Ok(Err(error)) => eprintln!("CDN usage batch failed: {error}"),
+                Err(error) => eprintln!("CDN usage flush join failed: {error}"),
                 Ok(Ok(_)) => {}
             }
-            self.meter.upload_pending().await;
         }
         let meter = self.meter.clone();
-        if matches!(
-            tokio::task::spawn_blocking(move || meter.flush()).await,
-            Ok(Ok(_))
-        ) {
-            self.meter.upload_pending().await;
+        match tokio::task::spawn_blocking(move || meter.flush()).await {
+            Ok(Ok(_)) => {
+                let _ = tokio::time::timeout(SUBMIT_TIMEOUT, self.meter.upload_pending()).await;
+            }
+            Ok(Err(error)) => eprintln!("CDN usage final flush failed: {error}"),
+            Err(error) => eprintln!("CDN usage flush join failed: {error}"),
         }
     }
 }
@@ -384,7 +572,9 @@ fn file_name(id: &[u8]) -> String {
 }
 
 const SEQUENCE_MAGIC: &[u8; 8] = b"EDGEUSE1";
-const MAX_SEQUENCES: usize = 256;
+// The on-disk count is u16. Never evict an arbitrary live epoch and
+// silently reuse its sequence, even if a long outage spans many releases.
+const MAX_SEQUENCES: usize = u16::MAX as usize;
 
 fn sequence_path(dir: &Path) -> PathBuf {
     dir.join("sequences.bin")
@@ -444,79 +634,73 @@ fn save_sequences(dir: &Path, sequences: &HashMap<[u8; 16], u64>) -> Result<()> 
     Ok(())
 }
 
-fn pending_batches_recover(dir: &Path) -> Vec<pb::UsageBatch> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|ext| ext == "batch"))
-        .collect();
-    paths.sort();
-    let mut out = Vec::new();
+fn quarantine_path(dir: &Path, path: &Path, error: &anyhow::Error) -> Result<()> {
+    eprintln!("CDN usage batch {:?} isolated: {error}", path.file_name());
     let quarantine = dir.join("quarantine");
-    for path in paths {
-        if let Ok(raw) = fs::read(&path)
-            && let Ok(batch) = pb::UsageBatch::decode(raw.as_slice())
-        {
-            out.push(batch);
-        } else if let Some(name) = path.file_name() {
-            let _ = fs::rename(&path, quarantine.join(name));
-        }
+    let mut target = quarantine.join(
+        path.file_name()
+            .ok_or_else(|| anyhow!("missing usage filename"))?,
+    );
+    if target.try_exists()? {
+        let mut nonce = [0; 16];
+        openssl::rand::rand_bytes(&mut nonce)?;
+        target = quarantine.join(format!("{}.batch", hex::encode(nonce)));
     }
-    out
+    if let Err(error) = fs::rename(path, target)
+        && error.kind() != ErrorKind::NotFound
+    {
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+fn read_batch(path: &Path) -> Result<pb::UsageBatch> {
+    let metadata = path.symlink_metadata()?;
+    ensure!(
+        metadata.is_file()
+            && metadata.permissions().mode() & 0o777 == 0o600
+            && metadata.uid() == rustix::process::geteuid().as_raw()
+            && metadata.len() > 0
+            && metadata.len() <= 4 << 20,
+        "unsafe usage batch"
+    );
+    let batch =
+        pb::UsageBatch::decode(crate::snapshot::read_private_exact(path, 4 << 20)?.as_slice())?;
+    ensure!(
+        batch.batch_id.len() == 16
+            && batch.meter_epoch.len() == 16
+            && batch.sequence > 0
+            && batch.payload_sha256 == Sha256::digest(&batch.payload).as_slice()
+            && path.file_name().and_then(|v| v.to_str())
+                == Some(file_name(&batch.batch_id).as_str()),
+        "invalid usage batch"
+    );
+    Ok(batch)
 }
 
 fn persist_batch(dir: &Path, batch: &pb::UsageBatch) -> Result<()> {
     let raw = batch.encode_to_vec();
     ensure!(raw.len() <= 4 << 20, "usage batch too large");
-    let temporary = dir.join(format!(".{}.tmp", hex::encode(&batch.batch_id)));
-    let target = batch_path(dir, &batch.batch_id);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temporary)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o600))?;
     file.write_all(&raw)?;
-    file.sync_all()?;
-    drop(file);
+    file.as_file().sync_all()?;
     // save_sequences syncs the directory for both renames before upload.
-    fs::rename(&temporary, &target)?;
+    file.persist_noclobber(batch_path(dir, &batch.batch_id))?;
     Ok(())
 }
 
+#[cfg(test)]
 fn pending_batches(dir: &Path) -> Result<Vec<pb::UsageBatch>> {
     let mut batches = Vec::new();
     for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() || !entry.file_name().to_string_lossy().ends_with(".batch")
-        {
-            continue;
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "batch") {
+            batches.push(read_batch(&path)?);
         }
-        let metadata = entry.metadata()?;
-        ensure!(
-            metadata.permissions().mode() & 0o777 == 0o600
-                && metadata.len() > 0
-                && metadata.len() <= 4 << 20,
-            "unsafe usage batch"
-        );
-        let batch = pb::UsageBatch::decode(fs::read(entry.path())?.as_slice())?;
-        ensure!(
-            batch.batch_id.len() == 16
-                && batch.meter_epoch.len() == 16
-                && batch.sequence > 0
-                && batch.payload_sha256 == Sha256::digest(&batch.payload).as_slice()
-                && entry.file_name().to_string_lossy() == file_name(&batch.batch_id),
-            "invalid usage batch name"
-        );
-        batches.push(batch);
-        ensure!(
-            batches.len() <= MAX_PENDING,
-            "too many pending usage batches"
-        );
     }
-    batches.sort_by_key(|batch| batch.sequence);
+    batches.sort_by_key(|b| b.sequence);
     Ok(batches)
 }
 
@@ -562,6 +746,87 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_key() -> Key {
+        Key {
+            context: MeterContext {
+                assignment: [1; 16],
+                meter_epoch: [2; 16],
+                policy_revision: 1,
+            },
+            entitlement: [3; 16],
+            resource: [4; 16],
+        }
+    }
+
+    #[test]
+    fn delivery_samples_span_flush_boundaries_and_count_only_sent_bytes() {
+        let mut buffer = Buffer::default();
+        let key = sample_key();
+        for i in 1..=60 {
+            buffer.record(key, i * 1000, false, 512 * 1024);
+            if i == 1 {
+                assert!(buffer.take(1).is_empty());
+            }
+            buffer.record(key, i * 1000 + 600, false, 512 * 1024);
+        }
+        buffer.record(key, 60_900, true, 0);
+        let closed = buffer.take(61);
+        let counts = closed[&key];
+        assert_eq!(
+            (counts.requests, counts.delivered, counts.peak_bytes),
+            (1, 60 * 1024 * 1024, 1024 * 1024)
+        );
+        // Two simultaneous transfers, one interrupted.
+        buffer.record(key, 61_000, false, 80);
+        buffer.record(key, 61_050, true, 40);
+        buffer.record(key, 62_000, true, 2);
+        let counts = buffer.take(63)[&key];
+        assert_eq!(
+            (counts.requests, counts.delivered, counts.peak_bytes),
+            (2, 122, 120)
+        );
+    }
+
+    #[test]
+    fn spool_watermark_drains_and_isolates_corruption_without_blocking_recording() {
+        let root = tempfile::tempdir().unwrap();
+        let key = sample_key();
+        let initial = Metering::open(root.path()).unwrap();
+        for i in 1..=MAX_PENDING + 1 {
+            let mut counts = Counts::default();
+            counts.record(1_700_000_000_000 + 5000 * i as i64, true, 1024);
+            let batch = build_batch(key.context, i as u64, vec![(key, counts)]).unwrap();
+            persist_batch(&initial.dir, &batch).unwrap();
+        }
+        drop(initial);
+        let meter = Metering::open(root.path()).unwrap();
+        let io = meter.state.lock().unwrap();
+        // Holding the slow writer lock cannot stop a request from recording.
+        meter.record(key.context, key.entitlement, key.resource, true, 10);
+        drop(io);
+        assert!(meter.flush().is_err());
+        let first = meter.page().unwrap();
+        assert_eq!(first.len(), PAGE_BATCHES);
+        assert_eq!(first[0].sequence, 1);
+        fs::write(batch_path(&meter.dir, &first[1].batch_id), b"damaged").unwrap();
+        let page = meter.page().unwrap();
+        assert_eq!(page.len(), PAGE_BATCHES - 1);
+        assert_eq!(page[1].sequence, 3);
+        assert_eq!(
+            fs::read_dir(meter.dir.join("quarantine")).unwrap().count(),
+            1
+        );
+        for batch in page {
+            meter.acknowledge(Pending::of(&batch), false).unwrap();
+        }
+        assert_eq!(meter.flush().unwrap(), 1);
+        assert_eq!(meter.page().unwrap()[0].sequence, PAGE_BATCHES as u64 + 1);
+        assert_eq!(
+            load_sequences(&meter.dir).unwrap()[&key.context.meter_epoch],
+            MAX_PENDING as u64 + 2
+        );
+    }
 
     #[test]
     fn records_bounded_metrics_and_persists_immutable_batch() {

@@ -141,6 +141,7 @@ pub struct Request {
     bypass_reason: Option<cache::key::BypassReason>,
     revalidate: Option<cache::Object>,
     revalidated_body: Option<Bytes>,
+    metered_bytes: u64,
     waf_hits: Vec<crate::pb::WafHit>,
     crs: Option<Exchange>,
     observed_response: Option<(ResponseHeader, Vec<u8>)>,
@@ -193,6 +194,28 @@ impl Cdn {
             h.insert_header("Alt-Svc", "clear")?;
         }
         Ok(())
+    }
+
+    // Account only bytes Pingora reports as delivered. Body filters run
+    // before each write, and logging collects the final delta on all exits.
+    fn record_delivery(&self, s: &Session, c: &mut Request, finished: bool) {
+        if c.internal_prefetch {
+            return;
+        }
+        if let (Some(route), Some(context)) = (c.route.as_ref(), c.meter) {
+            let sent = s.body_bytes_sent() as u64;
+            let delta = sent.saturating_sub(c.metered_bytes);
+            if delta != 0 || finished {
+                self.metering.record(
+                    context,
+                    route.binding.entitlement,
+                    route.binding.site,
+                    finished,
+                    delta,
+                );
+                c.metered_bytes = sent;
+            }
+        }
     }
 
     fn record_origin_failure(&self, request: &mut Request, retry_safe: bool, error: &mut Error) {
@@ -374,7 +397,9 @@ impl ProxyHttp for Cdn {
             } else {
                 c.bypass_reason = Some(cache::key::BypassReason::PartialResponse);
             }
-        } else if !checked || (route.waf.as_ref().is_some_and(|p| p.requires_crs()) && c.crs.is_some()) {
+        } else if !checked
+            || (route.waf.as_ref().is_some_and(|p| p.requires_crs()) && c.crs.is_some())
+        {
             c.bypass_reason = Some(cache::key::BypassReason::CrsMedia);
         }
         c.meter = snap.meter_context();
@@ -439,6 +464,7 @@ impl ProxyHttp for Cdn {
                         loop {
                             let done = reader.done();
                             s.write_response_body(Some(chunk), done).await?;
+                            self.record_delivery(s, c, false);
                             if done {
                                 return Ok(true);
                             }
@@ -701,11 +727,12 @@ impl ProxyHttp for Cdn {
     }
     fn response_body_filter(
         &self,
-        _: &mut Session,
+        s: &mut Session,
         body: &mut Option<Bytes>,
         end_of_stream: bool,
         c: &mut Request,
     ) -> Result<Option<Duration>> {
+        self.record_delivery(s, c, false);
         if end_of_stream && let Some(bytes) = c.revalidated_body.take() {
             *body = Some(bytes);
         }
@@ -749,17 +776,7 @@ impl ProxyHttp for Cdn {
         if !c.internal_prefetch && c.route.is_some() {
             self.cache.record(c.cache_status, c.disk_hit, c.joined);
         }
-        if !c.internal_prefetch
-            && let (Some(route), Some(context)) = (c.route.as_ref(), c.meter)
-        {
-            self.metering.record(
-                context,
-                route.binding.entitlement,
-                route.binding.site,
-                true,
-                s.body_bytes_sent() as u64,
-            );
-        }
+        self.record_delivery(s, c, true);
         if self.state.cfg.access_log
             && let Some(r) = &c.route
         {
