@@ -1,11 +1,21 @@
-#!/bin/sh
-set -eu
+#!/bin/bash
+set -euo pipefail
+umask 077
 
 STATE=${EDGE_STATE_DIR:-/var/lib/edge-node}
 BIN_DIR=/opt/edge-node/current
 CA_TARGET="$STATE/machine-ca.pem"
 TOKEN_FILE=${EDGE_TOKEN_FILE:-$STATE/enrollment.token}
 MODULES=${EDGE_MODULES:-cdn}
+
+case "$MODULES" in
+    cdn|proxy|cdn,proxy|proxy,cdn) ;;
+    *) echo "Expected cdn, proxy or cdn,proxy" >&2; exit 1 ;;
+esac
+IFS=, read -r -a modules <<< "$MODULES"
+# Worker flags are whitespace-separated argv. Never evaluate shell expressions.
+read -r -a cdn_args <<< "${EDGE_CDN_ARGS:-}"
+read -r -a proxy_args <<< "${EDGE_PROXY_ARGS:---allow-target 127.0.0.1:18082}"
 
 if [ ! -f "$STATE/state.json" ]; then
     if [ -n "${EDGE_CA_FILE:-}" ] && [ -f "$EDGE_CA_FILE" ]; then
@@ -23,11 +33,25 @@ if [ ! -f "$STATE/state.json" ]; then
     [ -n "${EDGE_ENDPOINTS:-}" ] || { echo "Missing EDGE_ENDPOINTS for first-time enrollment" >&2; exit 1; }
     [ -s "$TOKEN_FILE" ] || { echo "Missing enrollment token file ($TOKEN_FILE)" >&2; exit 1; }
 
+    enroll_flags=()
+    if [[ ,$MODULES, == *,cdn,* ]]; then
+        listen=
+        for i in "${!cdn_args[@]}"; do
+            case "${cdn_args[i]}" in
+                --listen)
+                    [[ -z $listen ]] || { echo 'Duplicate CDN listener' >&2; exit 1; }
+                    listen=${cdn_args[i+1]:?Missing CDN listener}
+                    ;;
+                --http3) enroll_flags+=(--http3) ;;
+            esac
+        done
+        enroll_flags+=(--cdn-listen "${listen:-127.0.0.1:18443}")
+    fi
     "$BIN_DIR/edge-node" enroll \
         --endpoints "$EDGE_ENDPOINTS" \
         --ca "$CA_TARGET" \
         --token-file "$TOKEN_FILE" \
-        --state "$STATE"
+        --state "$STATE" "${enroll_flags[@]}"
 
     if [ -w "$TOKEN_FILE" ]; then
         rm -f -- "$TOKEN_FILE"
@@ -36,51 +60,43 @@ fi
 
 MACHINE_ID=$("$BIN_DIR/edge-node" machine-id --state "$STATE")
 
-pids=""
+pids=()
 cleanup() {
-    for p in $pids; do
-        kill -TERM "$p" 2>/dev/null || true
+    trap - EXIT INT TERM
+    for pid in "${pids[@]}"; do
+        kill -TERM "$pid" 2>/dev/null || true
     done
     wait || true
 }
-trap cleanup TERM INT
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
-node_flags=""
-IFS=','
-for mod in $MODULES; do
+node_flags=()
+for mod in "${modules[@]}"; do
+    mkdir -p "$STATE/$mod"
     case "$mod" in
         cdn)
-            mkdir -p "$STATE/cdn"
-            case " ${EDGE_CDN_ARGS:-} " in
-                *" --machine "*)
-                    # shellcheck disable=SC2086
-                    "$BIN_DIR/edge-cdn" --state "$STATE/cdn" ${EDGE_CDN_ARGS:-} &
-                    ;;
-                *)
-                    # shellcheck disable=SC2086
-                    "$BIN_DIR/edge-cdn" --state "$STATE/cdn" --machine "$MACHINE_ID" ${EDGE_CDN_ARGS:-} &
-                    ;;
-            esac
-            pids="$pids $!"
-            node_flags="$node_flags --cdn-state $STATE/cdn"
+            machine=(--machine "$MACHINE_ID")
+            for arg in "${cdn_args[@]}"; do
+                case "$arg" in --machine|--machine=*) machine=() ;; esac
+            done
+            "$BIN_DIR/edge-cdn" --state "$STATE/cdn" "${machine[@]}" "${cdn_args[@]}" &
             ;;
         proxy)
-            mkdir -p "$STATE/proxy"
-            # shellcheck disable=SC2086
-            "$BIN_DIR/edge-proxy" --state "$STATE/proxy" ${EDGE_PROXY_ARGS:-} &
-            pids="$pids $!"
-            node_flags="$node_flags --proxy-state $STATE/proxy"
-            ;;
-        "") ;;
-        *)
-            echo "Docker EdgeNode supports only cdn and proxy modules (got: $mod)" >&2
-            exit 1
+            "$BIN_DIR/edge-proxy" --state "$STATE/proxy" "${proxy_args[@]}" &
             ;;
     esac
+    pids+=("$!")
+    node_flags+=("--$mod-state" "$STATE/$mod")
 done
-unset IFS
 
-# shellcheck disable=SC2086
-"$BIN_DIR/edge-node" run --state "$STATE" $node_flags &
-pids="$pids $!"
-wait
+"$BIN_DIR/edge-node" run --state "$STATE" "${node_flags[@]}" &
+pids+=("$!")
+# These services should all run for the lifetime of the container.
+if wait -n; then
+    echo 'A required service unexpectedly stopped' >&2
+    exit 1
+else
+    exit "$?"
+fi

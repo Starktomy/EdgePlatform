@@ -9,7 +9,7 @@ RUN sha256sum --strict --quiet -c SHA256SUMS
 
 FROM base
 ARG TARGETARCH
-RUN apk add --no-cache ca-certificates curl libgcc openssl \
+RUN apk add --no-cache bash ca-certificates curl libgcc openssl \
     && addgroup -S -g 10002 edge-node \
     && adduser -S -D -H -u 10002 -G edge-node -s /sbin/nologin edge-node \
     && install -d -o edge-node -g edge-node -m 0700 /var/lib/edge-node /var/lib/edge-node/cdn /var/lib/edge-node/proxy
