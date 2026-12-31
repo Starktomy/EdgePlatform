@@ -482,3 +482,123 @@ func TestSteeringIgnoresUnsafeReleaseBeforeAgentReconnect(t *testing.T) {
 		t.Fatalf("blocked site deployment = %+v, %v", view, err)
 	}
 }
+
+type heldDNS struct {
+	*steeringProvider
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (p *heldDNS) Replace(ctx context.Context, domain, kind string, values []string, ttl uint32) error {
+	if domain == "steer.example" {
+		p.once.Do(func() { close(p.started) })
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-p.release:
+		}
+	}
+	return p.steeringProvider.Replace(ctx, domain, kind, values, ttl)
+}
+
+func TestSteeringDoesNotPinConnectionOrBlockAnotherDomain(t *testing.T) {
+	f, base, site, connection := steeringFixture(t)
+	other := f.verifiedSite("second-site", "other.steer.example", origin(18093))
+	for i, s := range []SiteCreated{site, other} {
+		if _, err := f.svc.ConfigureSteering(f.ctx, f.actor, f.project, s.Site.ID, s.Challenge.ClaimID, []string{"first-dns", "second-dns"}[i], SteeringConfig{ConnectionID: connection.ID, TTLSeconds: 60}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &heldDNS{steeringProvider: base, started: make(chan struct{}), release: make(chan struct{})}
+	f.svc.providers = func(string, string, dnsCredentials) (dnsProvider, error) { return p, nil }
+	f.db.SetMaxOpenConns(1)
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.svc.ReconcileSteering(f.ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID)
+		done <- err
+	}()
+	select {
+	case <-p.started:
+	case <-time.After(3 * time.Second):
+		close(p.release)
+		t.Fatal("provider did not start")
+	}
+	ctx, cancel := context.WithTimeout(f.ctx, 2*time.Second)
+	defer cancel()
+	_, err := f.svc.ReconcileSteering(ctx, f.actor, f.project, other.Site.ID, other.Challenge.ClaimID)
+	_, conflict := f.svc.ReconcileSteering(ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID)
+	_, updated := f.svc.ConfigureSteering(ctx, f.actor, f.project, site.Site.ID, site.Challenge.ClaimID, "first-edited", SteeringConfig{ConnectionID: connection.ID, TTLSeconds: 90})
+	close(p.release)
+	if late := <-done; err != nil || !errors.Is(conflict, ErrConflict) || updated != nil || !errors.Is(late, ErrConflict) {
+		t.Fatalf("other %v busy %v update %v late %v", err, conflict, updated, late)
+	}
+	f.count(1, "SELECT COUNT(*) FROM cdn_steering_policies WHERE state='pending' AND ttl_seconds=90 AND lease_id IS NULL")
+}
+
+// Single-pass driver for tests that inspect the result of each database job.
+func (s *Service) reconcileSteeringDue(ctx context.Context, limit int) error {
+	batches, err := s.steeringBatchesDue(ctx, limit)
+	for _, claims := range batches {
+		err = errors.Join(err, s.reconcileSteeringBatch(ctx, claims, time.Minute))
+	}
+	return err
+}
+
+func TestSteeringBacklogAndBlockedProviderDoNotDelayOtherProviders(t *testing.T) {
+	f, base, site, connection := steeringFixture(t)
+	other, err := f.svc.CreateDNSConnection(f.ctx, f.actor, f.project, "other-provider", DNSConnectionInput{
+		Zone: "steer.example", Provider: "bunny", Credentials: json.RawMessage(`{"token":"test-key"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	configure := func(s SiteCreated, key, id string) {
+		t.Helper()
+		if _, err := f.svc.ConfigureSteering(f.ctx, f.actor, f.project, s.Site.ID, s.Challenge.ClaimID, key,
+			SteeringConfig{ConnectionID: id, TTLSeconds: 60}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configure(site, "steering-held", connection.ID)
+	configure(f.verifiedSite("second-site", "second.steer.example", origin(18093)), "steering-second", connection.ID)
+	configure(f.verifiedSite("third-site", "third.steer.example", origin(18094)), "steering-third", connection.ID)
+	fast := f.verifiedSite("fast-site", "fast.steer.example", origin(18095))
+	configure(fast, "steering-fast", other.ID)
+	f.exec("UPDATE cdn_steering_policies SET checked_at=UTC_TIMESTAMP(6) WHERE connection_id=UNHEX(?)", other.ID)
+	batches, err := f.svc.steeringBatchesDue(f.ctx, 2)
+	if err != nil || len(batches["rfc2136"]) != 1 || len(batches["bunny"]) != 1 {
+		t.Fatalf("unbalanced provider selection: %v, %v", batches, err)
+	}
+
+	// Make the second provider eligible only after the first tick.
+	f.exec("UPDATE cdn_steering_policies SET lease_until=UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE WHERE connection_id=UNHEX(?)", other.ID)
+	held := &heldDNS{steeringProvider: base, started: make(chan struct{}), release: make(chan struct{})}
+	f.svc.providers = func(string, string, dnsCredentials) (dnsProvider, error) { return held, nil }
+	ctx, cancel := context.WithCancel(f.ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.svc.RunSteering(ctx, time.Second)
+	}()
+	defer func() { cancel(); close(held.release); <-done }()
+	select {
+	case <-held.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first provider did not start")
+	}
+	f.exec("UPDATE cdn_steering_policies SET lease_until=NULL WHERE connection_id=UNHEX(?)", other.ID)
+	until := time.Now().Add(4 * time.Second)
+	for time.Now().Before(until) {
+		var n int
+		if err := f.db.QueryRowContext(f.ctx, "SELECT COUNT(*) FROM cdn_steering_policies WHERE applied_at IS NOT NULL").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n == 3 {
+			f.count(1, "SELECT COUNT(*) FROM cdn_steering_policies WHERE connection_id=UNHEX(?) AND applied_at IS NOT NULL", other.ID)
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("provider backlog or an earlier tick blocked DNS reconciliation")
+}

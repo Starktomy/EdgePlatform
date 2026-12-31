@@ -19,7 +19,7 @@ import (
 // its own numbered, embedded migration and preserves the complete ledger.
 const (
 	baselineVersion   = 1
-	latestVersion     = 27
+	latestVersion     = 28
 	baselineSHA256    = "c7c90e805c7b6c811a9309f3b87c054e5494faf054e2ee9df5ec53de8c1fc17a"
 	baselineTables    = 170
 	migration2SHA256  = "4ca3fa3a3ff48115050459be7e6933fe324af7dac8eb5121514b1a7ce1de236d"
@@ -48,6 +48,7 @@ const (
 	migration25SHA256 = "ba0c58297d663b3615e4fea6fae593036926a80513f8f4b89c0d7d43d0a06786"
 	migration26SHA256 = "7ddc340edf1e0ede5690b8d917d7b964c93a8dc52b1d581590236c1884ed28af"
 	migration27SHA256 = "dbcdeb10bd2415f2237afd3e822965623af8f1a44f3dbad797fbcef0cd40ac4e"
+	migration28SHA256 = "3ba5a739a7b3805908df0648b071233bb6122225867ba220bb337c097de3ef94"
 )
 
 //go:embed sql/002_operational_controls.sql
@@ -128,6 +129,9 @@ var migration26 []byte
 //go:embed sql/027_discovery_tokens.sql
 var migration27 []byte
 
+//go:embed sql/028_cdn_operations.sql
+var migration28 []byte
+
 // The lock is scoped to the selected database on a single writable primary.
 const acquireLock = `SELECT GET_LOCK(CONCAT('edge:schema:', LEFT(SHA2(DATABASE(),256),48)),30)`
 
@@ -201,6 +205,7 @@ func pendingMigrations() []migration {
 		{version: 25, sha256: migration25SHA256, script: string(migration25)},
 		{version: 26, sha256: migration26SHA256, script: string(migration26)},
 		{version: 27, sha256: migration27SHA256, script: string(migration27)},
+		{version: 28, sha256: migration28SHA256, script: string(migration28)},
 	}
 }
 

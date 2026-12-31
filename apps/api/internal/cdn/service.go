@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -56,6 +57,7 @@ type TXTResolver interface {
 }
 
 type Service struct {
+	dnsSlots  sync.Map
 	db        *sql.DB
 	resolver  TXTResolver
 	secret    []byte

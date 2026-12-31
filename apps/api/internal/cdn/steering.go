@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
@@ -19,7 +20,10 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const maxSteeringBatch = 64
+const (
+	maxSteeringBatch    = 64
+	steeringConcurrency = 2
+)
 
 type SteeringConfig struct {
 	GeoRules     []GeoRule `json:"geo_rules,omitempty"`
@@ -60,6 +64,7 @@ type steeringEndpoints struct {
 }
 
 type steeringPolicy struct {
+	lease                                         string
 	staged                                        bool
 	rules, managed                                []GeoRule
 	version                                       uint64
@@ -217,8 +222,8 @@ func (s *Service) DisableSteering(ctx context.Context, actor, project, site, cla
 	}
 	ctx = WithRequestID(ctx, auditRequestID(ctx))
 	digest := sha256.Sum256([]byte("cdn.steering.disable|" + project + "|" + site + "|" + claim))
-	err := s.withSteeringLock(ctx, 5, func(conn *sql.Conn) error {
-		tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	err := func() error {
+		tx, err := s.begin(ctx, true)
 		if err != nil {
 			return err
 		}
@@ -246,7 +251,7 @@ func (s *Service) DisableSteering(ctx context.Context, actor, project, site, cla
 			return err
 		}
 		if !replayed {
-			if _, err = tx.ExecContext(ctx, `UPDATE cdn_steering_policies SET deleting=TRUE,desired_digest=NULL,
+			if _, err = tx.ExecContext(ctx, `UPDATE cdn_steering_policies SET deleting=TRUE,config_version=config_version+1,desired_digest=NULL,
  state='pending',error_code=NULL,updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?)`, claim); err != nil {
 				return err
 			}
@@ -262,9 +267,9 @@ func (s *Service) DisableSteering(ctx context.Context, actor, project, site, cla
 		if err = tx.Commit(); err != nil {
 			return err
 		}
-		_, err = s.reconcileSteeringConn(ctx, conn, claim)
+		_, err = s.reconcileSteering(ctx, claim)
 		return err
-	})
+	}()
 	if err != nil {
 		return "", err
 	}
@@ -298,10 +303,7 @@ func (s *Service) ReconcileSteering(ctx context.Context, actor, project, site, c
 	if policy.deleting {
 		return SteeringClaim{}, ErrConflict
 	}
-	err = s.withSteeringLock(ctx, 5, func(conn *sql.Conn) error {
-		_, err := s.reconcileSteeringConn(ctx, conn, claim)
-		return err
-	})
+	_, err = s.reconcileSteering(ctx, claim)
 	if err != nil {
 		return SteeringClaim{}, err
 	}
@@ -314,9 +316,26 @@ func (s *Service) RunSteering(ctx context.Context, interval time.Duration) {
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var running sync.Map
+	var workers sync.WaitGroup
+	defer workers.Wait()
 	for {
-		if err := s.reconcileSteeringDue(ctx, maxSteeringBatch); err != nil && ctx.Err() == nil {
-			log.Print("CDN DNS steering deferred by provider or database availability")
+		batches, err := s.steeringBatchesDue(ctx, maxSteeringBatch)
+		if err != nil && ctx.Err() == nil {
+			log.Print("CDN DNS steering queue unavailable")
+		}
+		// A slow provider can outlive this tick. Do not queue another
+		// batch for it or delay the next tick for other providers.
+		for provider, claims := range batches {
+			if _, busy := running.LoadOrStore(provider, struct{}{}); busy {
+				continue
+			}
+			workers.Go(func() {
+				defer running.Delete(provider)
+				if err := s.reconcileSteeringBatch(ctx, claims, interval); err != nil && ctx.Err() == nil {
+					log.Print("CDN DNS steering deferred by provider or database availability")
+				}
+			})
 		}
 		select {
 		case <-ctx.Done():
@@ -326,70 +345,112 @@ func (s *Service) RunSteering(ctx context.Context, interval time.Duration) {
 	}
 }
 
-func (s *Service) reconcileSteeringDue(ctx context.Context, limit int) error {
+func (s *Service) steeringBatchesDue(ctx context.Context, limit int) (map[string][]string, error) {
 	if limit < 1 || limit > maxSteeringBatch {
-		return ErrInvalid
+		return nil, ErrInvalid
 	}
-	return s.withSteeringLock(ctx, 1, func(conn *sql.Conn) error {
-		rows, err := conn.QueryContext(ctx, `SELECT LOWER(HEX(claim_id)) FROM cdn_steering_policies
- WHERE (deleting=TRUE OR checked_at IS NULL OR state IN ('pending','failed','degraded') OR checked_at<=UTC_TIMESTAMP(6)-INTERVAL 15 SECOND)
- ORDER BY COALESCE(checked_at,'1000-01-01 00:00:00'),claim_id LIMIT ?`, limit)
-		if err != nil {
-			return err
-		}
-		var claims []string
-		for rows.Next() {
-			var claim string
-			if err = rows.Scan(&claim); err != nil {
-				rows.Close()
-				return err
-			}
-			claims = append(claims, claim)
-		}
-		if err = rows.Close(); err != nil {
-			return err
-		}
-		if err = rows.Err(); err != nil {
-			return err
-		}
-		var failures error
-		for _, claim := range claims {
-			if _, err = s.reconcileSteeringConn(ctx, conn, claim); err != nil {
-				failures = errors.Join(failures, err)
-			}
-		}
-		return failures
-	})
-}
-
-func (s *Service) withSteeringLock(ctx context.Context, wait int, fn func(*sql.Conn) error) error {
-	conn, err := s.db.Conn(ctx)
+	// Interleave providers before LIMIT. A single backlog can use spare
+	// capacity but cannot crowd other providers out of the result.
+	rows, err := s.db.QueryContext(ctx, `SELECT LOWER(HEX(p.claim_id)),c.provider
+ FROM cdn_steering_policies p JOIN dns_connections c ON c.id=p.connection_id
+ WHERE (p.lease_until IS NULL OR p.lease_until<=UTC_TIMESTAMP(6))
+ AND (p.deleting=TRUE OR p.checked_at IS NULL OR p.state IN ('pending','failed','degraded') OR p.checked_at<=UTC_TIMESTAMP(6)-INTERVAL 15 SECOND)
+ ORDER BY ROW_NUMBER() OVER (PARTITION BY c.provider ORDER BY p.checked_at,p.claim_id),
+          p.checked_at,p.claim_id LIMIT ?`, limit)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer conn.Close()
-	var acquired sql.NullInt64
-	if err = conn.QueryRowContext(ctx, `SELECT GET_LOCK(CONCAT('edge:cdn:steering:',LEFT(SHA2(DATABASE(),256),48)),?)`, wait).Scan(&acquired); err != nil {
-		return err
+	defer rows.Close()
+	batches := make(map[string][]string)
+	for rows.Next() {
+		var claim, provider string
+		if err = rows.Scan(&claim, &provider); err != nil {
+			return nil, err
+		}
+		batches[provider] = append(batches[provider], claim)
 	}
-	if !acquired.Valid || acquired.Int64 != 1 {
-		return ErrConflict
+	if err = rows.Err(); err != nil {
+		return nil, err
 	}
-	defer func() {
-		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer cancel()
-		_, _ = conn.ExecContext(release, `SELECT RELEASE_LOCK(CONCAT('edge:cdn:steering:',LEFT(SHA2(DATABASE(),256),48)))`)
-	}()
-	return fn(conn)
+	return batches, nil
 }
 
-func (s *Service) reconcileSteeringConn(ctx context.Context, conn *sql.Conn, claim string) (string, error) {
-	policy, err := loadSteeringPolicy(ctx, conn, claim)
+func (s *Service) reconcileSteeringBatch(ctx context.Context, claims []string, interval time.Duration) error {
+	// Finish work already leased but refresh the selection on the next
+	// tick instead of spending many timeouts draining a stale batch.
+	until := time.Now().Add(interval)
+	jobs := make(chan string, len(claims))
+	for _, claim := range claims {
+		jobs <- claim
+	}
+	close(jobs)
+	var workers sync.WaitGroup
+	var failures [steeringConcurrency]error
+	for i := range min(len(claims), steeringConcurrency) {
+		workers.Go(func() {
+			for claim := range jobs {
+				if ctx.Err() != nil || time.Now().After(until) {
+					return
+				}
+				if _, err := s.reconcileSteering(ctx, claim); err != nil {
+					failures[i] = errors.Join(failures[i], err)
+				}
+			}
+		})
+	}
+	workers.Wait()
+	return errors.Join(failures[:]...)
+}
+
+// Do not pin a sql.Conn while waiting for DNS. The external call has a
+// shorter deadline than the lease. Every mutation checks owner and version.
+func (s *Service) reconcileSteering(ctx context.Context, claim string) (string, error) {
+	policy, err := loadSteeringPolicy(ctx, s.db, claim)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
+	}
+	gate, _ := s.dnsSlots.LoadOrStore(policy.provider, make(chan struct{}, steeringConcurrency))
+	slots := gate.(chan struct{})
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	default:
+		return "", ErrConflict
+	}
+	lease, err := newID()
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	conn := s.db
+	acquired, err := conn.ExecContext(ctx, `UPDATE cdn_steering_policies
+ SET lease_id=UNHEX(?),lease_until=UTC_TIMESTAMP(6)+INTERVAL 45 SECOND
+ WHERE claim_id=UNHEX(?) AND config_version=? AND (lease_until IS NULL OR lease_until<=UTC_TIMESTAMP(6))`, lease, claim, policy.version)
+	if err != nil {
+		return "", err
+	}
+	if n, err := acquired.RowsAffected(); err != nil || n != 1 {
+		return "", ErrConflict
+	}
+	defer func() {
+		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		if _, err := conn.ExecContext(release, `UPDATE cdn_steering_policies SET lease_id=NULL,lease_until=NULL
+ WHERE claim_id=UNHEX(?) AND lease_id=UNHEX(?)`, claim, lease); err != nil {
+			log.Print("CDN steering lease will expire before retry")
+		}
+	}()
+	// Another owner may have finished between the initial read and claim.
+	policy, err = loadSteeringPolicy(ctx, conn, claim)
+	if err != nil {
+		return "", err
+	}
+	if policy.lease != lease {
+		return "", ErrConflict
 	}
 	if policy.connectionState != "valid" || !withinDNSZone(policy.domain, policy.zone) {
 		return "", s.failSteering(ctx, conn, policy, "dns_connection_ineligible")
@@ -417,7 +478,7 @@ func (s *Service) reconcileSteeringConn(ctx context.Context, conn *sql.Conn, cla
 	}
 	if bytes.Equal(policy.digest, digest[:]) {
 		_, err = conn.ExecContext(ctx, `UPDATE cdn_steering_policies SET state=?,error_code=NULL,
- checked_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?) AND config_version=?`, state, claim, policy.version)
+ checked_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?) AND config_version=? AND lease_id=UNHEX(?) AND lease_until>UTC_TIMESTAMP(6)`, state, claim, policy.version, policy.lease)
 		return state, err
 	}
 	provider, err := s.steeringProvider(policy)
@@ -436,7 +497,7 @@ func (s *Service) reconcileSteeringConn(ctx context.Context, conn *sql.Conn, cla
 	}
 	res, err := conn.ExecContext(ctx, `UPDATE cdn_steering_policies
  SET desired_digest=NULL,managed_rules=?,state='pending',updated_at=UTC_TIMESTAMP(6)
- WHERE claim_id=UNHEX(?) AND config_version=?`, managedJSON, claim, policy.version)
+ WHERE claim_id=UNHEX(?) AND config_version=? AND lease_id=UNHEX(?) AND lease_until>UTC_TIMESTAMP(6)`, managedJSON, claim, policy.version, policy.lease)
 	if err != nil {
 		return "", err
 	}
@@ -455,8 +516,8 @@ func (s *Service) reconcileSteeringConn(ctx context.Context, conn *sql.Conn, cla
 	}
 	defer tx.Rollback()
 	if res, err = tx.ExecContext(ctx, `UPDATE cdn_steering_policies SET desired_digest=?,managed_rules=geo_rules,state=?,error_code=NULL,
- checked_at=UTC_TIMESTAMP(6),applied_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?) AND config_version=?`,
-		digest[:], state, claim, policy.version); err != nil {
+ checked_at=UTC_TIMESTAMP(6),applied_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?) AND config_version=? AND lease_id=UNHEX(?) AND lease_until>UTC_TIMESTAMP(6)`,
+		digest[:], state, claim, policy.version, policy.lease); err != nil {
 		return "", err
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
@@ -468,7 +529,7 @@ func (s *Service) reconcileSteeringConn(ctx context.Context, conn *sql.Conn, cla
 	return state, tx.Commit()
 }
 
-func (s *Service) finishSteeringRemoval(ctx context.Context, conn *sql.Conn, policy steeringPolicy) error {
+func (s *Service) finishSteeringRemoval(ctx context.Context, conn *sql.DB, policy steeringPolicy) error {
 	if policy.staged {
 		if err := s.withdrawSteeringRecords(ctx, conn, policy); err != nil {
 			return err
@@ -480,7 +541,7 @@ func (s *Service) finishSteeringRemoval(ctx context.Context, conn *sql.Conn, pol
 	}
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `DELETE FROM cdn_steering_policies
- WHERE claim_id=UNHEX(?) AND connection_id=UNHEX(?) AND deleting=TRUE`, policy.claim, policy.connection)
+ WHERE claim_id=UNHEX(?) AND connection_id=UNHEX(?) AND deleting=TRUE AND config_version=? AND lease_id=UNHEX(?) AND lease_until>UTC_TIMESTAMP(6)`, policy.claim, policy.connection, policy.version, policy.lease)
 	if err != nil {
 		return err
 	}
@@ -502,9 +563,9 @@ func (s *Service) steeringProvider(policy steeringPolicy) (dnsProvider, error) {
 	return s.providers(policy.provider, policy.zone, credentials)
 }
 
-func (s *Service) failSteering(ctx context.Context, conn *sql.Conn, policy steeringPolicy, code string) error {
+func (s *Service) failSteering(ctx context.Context, conn *sql.DB, policy steeringPolicy, code string) error {
 	_, updateErr := conn.ExecContext(ctx, `UPDATE cdn_steering_policies SET desired_digest=NULL,state='failed',error_code=?,
- checked_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?) AND config_version=?`, code, policy.claim, policy.version)
+ checked_at=UTC_TIMESTAMP(6),updated_at=UTC_TIMESTAMP(6) WHERE claim_id=UNHEX(?) AND config_version=? AND lease_id=UNHEX(?) AND lease_until>UTC_TIMESTAMP(6)`, code, policy.claim, policy.version, policy.lease)
 	return errors.Join(ruleError(code, "CDN DNS 调度更新失败，将自动重试", ErrConflict), updateErr)
 }
 
@@ -520,7 +581,7 @@ func recordSystemAudit(ctx context.Context, tx *sql.Tx, org, action, resource st
 	return err
 }
 
-func (s *Service) withdrawSteeringRecords(ctx context.Context, conn *sql.Conn, policy steeringPolicy) error {
+func (s *Service) withdrawSteeringRecords(ctx context.Context, conn *sql.DB, policy steeringPolicy) error {
 	provider, err := s.steeringProvider(policy)
 	if err != nil {
 		_ = s.failSteering(ctx, conn, policy, "provider_unavailable")
@@ -540,7 +601,7 @@ func (s *Service) withdrawSteeringRecords(ctx context.Context, conn *sql.Conn, p
 func loadSteeringPolicy(ctx context.Context, db steeringQueryer, claim string) (steeringPolicy, error) {
 	var policy steeringPolicy
 	var sealed, digest, rawRules, rawManaged []byte
-	err := db.QueryRowContext(ctx, `SELECT LOWER(HEX(p.claim_id)),CAST(d.canonical_name AS CHAR),LOWER(HEX(d.site_id)),
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(LOWER(HEX(p.lease_id)),''),LOWER(HEX(p.claim_id)),CAST(d.canonical_name AS CHAR),LOWER(HEX(d.site_id)),
  LOWER(HEX(s.project_id)),LOWER(HEX(pr.org_id)),LOWER(HEX(p.connection_id)),c.zone,c.provider,c.state,p.ttl_seconds,c.credential_ref,
 	p.geo_rules,p.managed_rules,p.config_version,p.desired_digest,p.deleting,p.state,COALESCE(p.error_code,''),
  COALESCE(DATE_FORMAT(p.checked_at,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
@@ -548,7 +609,7 @@ func loadSteeringPolicy(ctx context.Context, db steeringQueryer, claim string) (
  FROM cdn_steering_policies p JOIN domain_claims d ON d.id=p.claim_id JOIN cdn_sites s ON s.id=d.site_id
  JOIN projects pr ON pr.id=s.project_id JOIN dns_connections c ON c.id=p.connection_id AND c.project_id=s.project_id
  WHERE p.claim_id=UNHEX(?) AND d.verified_at IS NOT NULL AND d.released_at IS NULL`, claim).
-		Scan(&policy.claim, &policy.domain, &policy.site, &policy.project, &policy.org, &policy.connection,
+		Scan(&policy.lease, &policy.claim, &policy.domain, &policy.site, &policy.project, &policy.org, &policy.connection,
 			&policy.zone, &policy.provider, &policy.connectionState, &policy.ttl, &sealed, &rawRules, &rawManaged, &policy.version, &digest, &policy.deleting, &policy.state,
 			&policy.errorCode, &policy.checkedAt, &policy.appliedAt)
 	if err == nil {

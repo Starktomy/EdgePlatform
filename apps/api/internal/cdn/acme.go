@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"edge.local/platform/contracts/device"
@@ -321,6 +322,15 @@ func (s *Service) RunACME(ctx context.Context, interval time.Duration) {
 	if s.issuer == nil || interval < 5*time.Second {
 		return
 	}
+	var workers sync.WaitGroup
+	workers.Go(func() {
+		s.runCertificateJob(ctx, interval, func() error { return s.publishIssuedCertificates(ctx, 4) })
+	})
+	s.runCertificateJob(ctx, interval, func() error { _, err := s.issueACMEOrders(ctx, 4); return err })
+	workers.Wait()
+}
+
+func (s *Service) runCertificateJob(ctx context.Context, interval time.Duration, job func() error) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -328,7 +338,7 @@ func (s *Service) RunACME(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			if _, err := s.ProcessACMEOrders(ctx, 4); err != nil && ctx.Err() == nil {
+			if err := job(); err != nil && ctx.Err() == nil {
 				log.Printf("CDN ACME processing deferred (%T)", err)
 			}
 			timer.Reset(interval)
@@ -336,38 +346,56 @@ func (s *Service) RunACME(ctx context.Context, interval time.Duration) {
 	}
 }
 
+// Explicit single-pass calls also process completed deliveries. Long-running
+// replicas publish on an independent timer, even while a CA is unavailable.
 func (s *Service) ProcessACMEOrders(ctx context.Context, limit int) (int, error) {
+	processed, err := s.issueACMEOrders(ctx, limit)
+	if err != nil {
+		return processed, err
+	}
+	return processed, s.publishIssuedCertificates(ctx, limit)
+}
+
+func (s *Service) issueACMEOrders(ctx context.Context, limit int) (int, error) {
 	if s.issuer == nil || limit < 1 || limit > 32 {
 		return 0, ErrInvalid
 	}
 	if err := s.scheduleRenewals(ctx, limit); err != nil {
 		return 0, err
 	}
-	processed := 0
+	var processed int
+	var failures error
 	for processed < limit {
-		id, lease, err := s.claimACMEOrder(ctx)
-		if err != nil {
-			return processed, err
+		var workers sync.WaitGroup
+		var results [4]error
+		count := 0
+		for count < len(results) && processed < limit {
+			id, lease, err := s.claimACMEOrder(ctx)
+			if err != nil || id == "" {
+				failures = errors.Join(failures, err)
+				break
+			}
+			i := count
+			count++
+			processed++
+			workers.Go(func() {
+				if issueErr := s.processACMEOrder(ctx, id, lease); issueErr != nil {
+					next := "retry"
+					if errors.Is(issueErr, sql.ErrNoRows) || errors.Is(issueErr, ErrInvalid) {
+						next = "failed"
+					}
+					_, results[i] = s.db.ExecContext(ctx, `UPDATE acme_orders SET state=?,lease_id=NULL,retry_at=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE
+ WHERE id=UNHEX(?) AND state='validating' AND lease_id=UNHEX(?) AND retry_at>UTC_TIMESTAMP(6)`, next, id, lease)
+				}
+			})
 		}
-		if id == "" {
+		workers.Wait()
+		failures = errors.Join(failures, errors.Join(results[:]...))
+		if count < len(results) || failures != nil {
 			break
 		}
-		processed++
-		if issueErr := s.processACMEOrder(ctx, id, lease); issueErr != nil {
-			next := "retry"
-			if errors.Is(issueErr, sql.ErrNoRows) || errors.Is(issueErr, ErrInvalid) {
-				next = "failed"
-			}
-			if _, err = s.db.ExecContext(ctx, `UPDATE acme_orders SET state=?,lease_id=NULL,retry_at=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE
- WHERE id=UNHEX(?) AND state='validating' AND lease_id=UNHEX(?) AND retry_at>UTC_TIMESTAMP(6)`, next, id, lease); err != nil {
-				return processed, err
-			}
-		}
 	}
-	if err := s.publishIssuedCertificates(ctx, limit); err != nil {
-		return processed, err
-	}
-	return processed, nil
+	return processed, failures
 }
 
 // Claim a single order per transaction so each replica can take the
