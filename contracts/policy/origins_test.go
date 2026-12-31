@@ -63,3 +63,22 @@ func TestCDNOriginsValidateWireAddresses(t *testing.T) {
 		t.Fatal("valid cache limits rejected")
 	}
 }
+
+func TestCDNOriginsExcludeEveryListener(t *testing.T) {
+	l := func(ip string) *artifact.Listener {
+		return &artifact.Listener{Address: netip.MustParseAddr(ip).AsSlice(), Port: 443, Transport: artifact.Listener_TCP}
+	}
+	origin := &artifact.CDNOrigin{Address: netip.MustParseAddr("93.184.216.1").AsSlice(), Port: 443, Host: "origin.example"}
+	plan := &artifact.CDNPlan{Sites: []*artifact.Site{{Origins: []*artifact.CDNOrigin{origin}}}, Listeners: []*artifact.Listener{l("93.184.216.2"), l("93.184.216.3")}}
+	if !ValidCDNOrigins(plan) {
+		t.Fatal("valid multi-listener plan rejected")
+	}
+	plan.Listeners[1] = l("93.184.216.1")
+	if ValidCDNOrigins(plan) {
+		t.Fatal("secondary listener used as origin")
+	}
+	plan.Listeners[1] = l("93.184.216.2")
+	if ValidCDNOrigins(plan) {
+		t.Fatal("duplicate listener accepted")
+	}
+}

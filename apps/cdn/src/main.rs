@@ -69,6 +69,7 @@ struct Config {
     dir: PathBuf,
     machine: Vec<u8>,
     listen: SocketAddr,
+    listeners: Vec<SocketAddr>,
     origins: HashSet<SocketAddr>,
     access_log: bool,
     http3: bool,
@@ -80,7 +81,8 @@ struct Config {
 
 fn config() -> Result<Config> {
     let mut args = env::args().skip(1);
-    let (mut dir, mut machine, mut listen) = (None, None, None);
+    let (mut dir, mut machine) = (None, None);
+    let mut listeners = Vec::new();
     let mut origins = HashSet::new();
     let mut access_log = false;
     let mut http3 = false;
@@ -105,7 +107,16 @@ fn config() -> Result<Config> {
             "--asn-mmdb" if asn.is_none() => asn = Some(PathBuf::from(value)),
             "--state" if dir.is_none() => dir = Some(PathBuf::from(value)),
             "--machine" if machine.is_none() => machine = Some(hex::decode(value)?),
-            "--listen" if listen.is_none() => listen = Some(value.parse::<SocketAddr>()?),
+            "--listen" => {
+                for item in value.split(',') {
+                    let addr = item.parse::<SocketAddr>()?;
+                    ensure!(
+                        listeners.len() < 8 && !listeners.contains(&addr),
+                        "duplicate or too many listeners"
+                    );
+                    listeners.push(addr);
+                }
+            }
             "--cache-dir" if cache_dir.is_none() => cache_dir = Some(PathBuf::from(value)),
             "--memory-cache-bytes" if memory_bytes.is_none() => {
                 memory_bytes = Some(
@@ -123,15 +134,28 @@ fn config() -> Result<Config> {
             _ => bail!("invalid or duplicate option"),
         }
     }
-    let listen = listen.unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 443)));
+    if listeners.is_empty() {
+        listeners.push(SocketAddr::from(([0, 0, 0, 0], 443)));
+    }
+    let listen = listeners[0];
     let machine = machine.context("missing --machine")?;
     ensure!(
-        machine.len() == 16 && listen.port() > 0 && !listen.ip().is_multicast(),
+        machine.len() == 16
+            && listen.port() > 0
+            && listeners.iter().all(|addr| {
+                addr.port() == listen.port()
+                    && !addr.ip().is_multicast()
+                    && (listeners.len() == 1 || !addr.ip().is_unspecified())
+                    && addr.ip() == addr.ip().to_canonical()
+                    && !matches!(addr, SocketAddr::V6(v6) if v6.scope_id()!=0)
+            }),
         "invalid machine or listener"
     );
     let local = origin::local_addresses()?;
     ensure!(
-        origins.iter().all(|a| origin::allowed(*a, listen, &local)),
+        origins
+            .iter()
+            .all(|a| listeners.iter().all(|l| origin::allowed(*a, *l, &local))),
         "allowlisted origins must be non-local public IPs and ports"
     );
     ensure!(
@@ -147,6 +171,7 @@ fn config() -> Result<Config> {
         dir: dir.context("missing --state")?,
         machine,
         listen,
+        listeners,
         origins,
         access_log,
         http3,
@@ -174,7 +199,6 @@ fn main() -> Result<()> {
     let socket = std::os::unix::net::UnixListener::bind(&path)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     socket.set_nonblocking(true)?;
-    let listen = cfg.listen.to_string();
     let meter = metering::Metering::open(&cfg.dir)?;
     let state = Arc::new(snapshot::Runtime::open(cfg)?);
     let access = access::AccessLogger::open(&state.cfg.dir)?;
@@ -188,13 +212,6 @@ fn main() -> Result<()> {
         },
     );
     srv.bootstrap();
-    let mut tls = TlsSettings::with_callbacks(Box::new(proxy::Certificates {
-        state: state.clone(),
-        index: Ssl::new_ex_index()?,
-    }))?;
-    tls.set_options(SslOptions::NO_TICKET | SslOptions::NO_RENEGOTIATION);
-    tls.set_session_cache_mode(SslSessionCacheMode::OFF);
-    tls.enable_h2();
     let guard = security::Guard::new(state.cfg.dir.clone(), hex::encode(&state.cfg.machine));
     srv.add_service(background_service(
         "security-filter",
@@ -207,22 +224,30 @@ fn main() -> Result<()> {
         access.clone(),
         guard.clone(),
     );
-    if state.cfg.http3 {
-        let socket =
-            std::net::UdpSocket::bind(state.cfg.listen).context("bind HTTP/3 UDP listener")?;
-        socket.set_nonblocking(true)?;
-        srv.add_service(background_service(
-            "edge-cdn-http3",
-            http3::Service {
-                socket,
-                state: state.clone(),
-                proxy: Arc::new(pingora::proxy::http_proxy(&srv.configuration, cdn.clone())),
-                guard,
-            },
-        ));
+    let mut http = pingora::proxy::http_proxy_service(&srv.configuration, cdn.clone());
+    for listen in &state.cfg.listeners {
+        let mut tls = TlsSettings::with_callbacks(Box::new(proxy::Certificates {
+            state: state.clone(),
+            index: Ssl::new_ex_index()?,
+        }))?;
+        tls.set_options(SslOptions::NO_TICKET | SslOptions::NO_RENEGOTIATION);
+        tls.set_session_cache_mode(SslSessionCacheMode::OFF);
+        tls.enable_h2();
+        if state.cfg.http3 {
+            let socket = std::net::UdpSocket::bind(listen).context("bind HTTP/3 UDP listener")?;
+            socket.set_nonblocking(true)?;
+            srv.add_service(background_service(
+                &format!("edge-cdn-http3-{listen}"),
+                http3::Service {
+                    socket,
+                    state: state.clone(),
+                    proxy: Arc::new(pingora::proxy::http_proxy(&srv.configuration, cdn.clone())),
+                    guard: guard.clone(),
+                },
+            ));
+        }
+        http.add_tls_with_settings(&listen.to_string(), None, tls);
     }
-    let mut http = pingora::proxy::http_proxy_service(&srv.configuration, cdn);
-    http.add_tls_with_settings(&listen, None, tls);
     srv.add_service(http);
     srv.add_service(background_service(
         "edge-cdn-control",

@@ -173,6 +173,30 @@ fn listener_matches(bound: SocketAddr, published: SocketAddr) -> bool {
     }
 }
 
+// One machine snapshot is authorized on the entire allocated listener set.
+// Reject subsets, duplicates and implicit wildcard expansion before TLS loads.
+fn validate_listeners(cfg: &Config, published: &[artifact::Listener]) -> Result<()> {
+    ensure!(
+        !published.is_empty() && published.len() == cfg.listeners.len() && published.len() <= 8,
+        "listener count mismatch"
+    );
+    let mut seen = HashSet::new();
+    for listener in published {
+        let ap = addr(&listener.address, listener.port)?;
+        ensure!(
+            listener.transport == artifact::listener::Transport::Tcp as i32
+                && !listener.ipv6_only
+                && seen.insert(ap)
+                && cfg
+                    .listeners
+                    .iter()
+                    .any(|bound| listener_matches(*bound, ap)),
+            "unallocated listener"
+        );
+    }
+    Ok(())
+}
+
 fn addr(raw: &[u8], port: u32) -> Result<SocketAddr> {
     let ip = match raw.len() {
         4 => IpAddr::from(<[u8; 4]>::try_from(raw)?),
@@ -554,7 +578,8 @@ fn random_namespace() -> Result<[u8; 32]> {
     }
 }
 pub struct Runtime {
-    pub h3_ready: AtomicBool,
+    pub h3_listeners: AtomicUsize,
+    pub probed_revision: AtomicU64,
     pub cache: crate::cache::Cache,
     pub cfg: Config,
     pub current: ArcSwapOption<Snapshot>,
@@ -675,7 +700,10 @@ fn load_route(
         let address = addr(&o.address, o.port)?;
         ensure!(
             (cfg.origins.is_empty() || cfg.origins.contains(&address))
-                && crate::origin::allowed(address, cfg.listen, local)
+                && cfg
+                    .listeners
+                    .iter()
+                    .all(|l| crate::origin::allowed(address, *l, local))
                 && crate::origin::valid_name(&o.host)
                 && (!o.http3 || !o.tls_name.is_empty())
                 && (o.tls_name.is_empty() || crate::origin::valid_name(&o.tls_name))
@@ -828,6 +856,10 @@ fn decode_receipt(checkpoint: &[u8], raw: &[u8]) -> Option<pb::Result> {
 }
 
 impl Runtime {
+    pub fn h3_ready(&self) -> bool {
+        self.h3_listeners.load(Ordering::Acquire) == self.cfg.listeners.len()
+    }
+
     pub fn open(cfg: Config) -> Result<Self> {
         let mut active = None;
         let mut last = None;
@@ -876,7 +908,8 @@ impl Runtime {
         Ok(Self {
             cfg,
             cache,
-            h3_ready: AtomicBool::new(false),
+            h3_listeners: AtomicUsize::new(0),
+            probed_revision: AtomicU64::new(0),
             current: ArcSwapOption::from(active),
             last: Mutex::new(last),
             receipt: ArcSwapOption::from(receipt),
@@ -973,16 +1006,8 @@ impl Runtime {
                 && plan.platform_baseline_ref.is_empty(),
             "unsupported plan"
         );
-        let [l] = plan.listeners.as_slice() else {
-            bail!("expected one listener")
-        };
-        ensure!(
-            l.transport == artifact::listener::Transport::Tcp as i32
-                && !l.ipv6_only
-                && listener_matches(cfg.listen, addr(&l.address, l.port)?)
-                && plan.sites.len() <= 128,
-            "unallocated listener"
-        );
+        validate_listeners(cfg, &plan.listeners)?;
+        ensure!(plan.sites.len() <= 128, "too many sites");
         let mut seen = HashSet::new();
         let mut names = HashSet::new();
         let mut routes = HashMap::new();
@@ -1143,6 +1168,7 @@ mod tests {
             dir: state.0.clone(),
             machine: MACHINE.to_vec(),
             listen: "127.0.0.1:18443".parse().unwrap(),
+            listeners: vec!["127.0.0.1:18443".parse().unwrap()],
             origins: ["93.184.216.2:18092", "93.184.216.2:18093"]
                 .into_iter()
                 .map(|origin| origin.parse().unwrap())
@@ -1396,6 +1422,27 @@ mod tests {
         );
         site.serve_until_ms = now_ms() - 1;
         assert!(load_route(&cfg, &HashSet::new(), site, None, None).is_err());
+    }
+
+    #[test]
+    fn multi_listener_requires_exact_authorized_set() {
+        let state = TempState::new("listener-allocation");
+        let mut cfg = config(&state);
+        cfg.listeners.push("[::1]:18443".parse().unwrap());
+        let tcp = artifact::listener::Transport::Tcp as i32;
+        let a = artifact::Listener {
+            address: vec![127, 0, 0, 1],
+            port: 18443,
+            transport: tcp,
+            ipv6_only: false,
+        };
+        let b = artifact::Listener {
+            address: std::net::Ipv6Addr::LOCALHOST.octets().to_vec(),
+            ..a.clone()
+        };
+        assert!(validate_listeners(&cfg, std::slice::from_ref(&a)).is_err());
+        assert!(validate_listeners(&cfg, &[a.clone(), a.clone()]).is_err());
+        assert!(validate_listeners(&cfg, &[b, a]).is_ok());
     }
 
     #[test]

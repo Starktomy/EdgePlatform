@@ -34,6 +34,35 @@ pub struct Control {
 #[async_trait]
 impl BackgroundService for Control {
     async fn start(&self, mut stop: ShutdownWatch) {
+        // A cold checkpoint verifies the artifact, not this process's
+        // listeners. Hold readiness until every allocated socket is live.
+        if let Some(snap) = self.state.current.load_full() {
+            let state = self.state.clone();
+            let mut shutdown = stop.clone();
+            tokio::spawn(async move {
+                loop {
+                    let worker = state.clone();
+                    let candidate = snap.clone();
+                    let verified =
+                        tokio::task::spawn_blocking(move || check_tls(&worker, &candidate)).await;
+                    if !state
+                        .current
+                        .load()
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &snap))
+                    {
+                        return;
+                    }
+                    if matches!(verified, Ok(Ok(()))) {
+                        state
+                            .probed_revision
+                            .fetch_max(snap.version.revision, Ordering::Release);
+                        return;
+                    }
+                    tokio::select! {_=shutdown.changed()=>return,_=tokio::time::sleep(Duration::from_secs(2))=>{}}
+                }
+            });
+        }
         let socket =
             tokio::net::UnixListener::from_std(self.socket.try_clone().expect("control listener"))
                 .expect("tokio listener");
@@ -69,41 +98,40 @@ fn local_request<T>(r: Request<T>) -> Result<T, Status> {
 // the origin by a control probe, and the probe cannot dial a remote address.
 fn check_tls(state: &Runtime, snap: &Snapshot) -> Result<()> {
     let until = Instant::now() + Duration::from_secs(10);
-    for (name, route) in &snap.routes {
-        ensure!(Instant::now() < until, "probe deadline");
-        let timeout = Duration::from_secs(2);
-        let tcp = TcpStream::connect_timeout(&state.cfg.listen, timeout)?;
-        tcp.set_read_timeout(Some(timeout))?;
-        tcp.set_write_timeout(Some(timeout))?;
-        let mut ctx = SslConnector::builder(SslMethod::tls())?;
-        ctx.cert_store_mut().add_cert(route.chain[0].clone())?;
-        ctx.cert_store_mut()
-            .set_flags(X509VerifyFlags::PARTIAL_CHAIN)?;
-        ctx.set_alpn_protos(b"\x02h2")?;
-        let stream = ctx.build().connect(name, tcp)?;
-        ensure!(
-            stream.ssl().selected_alpn_protocol() == Some(&b"h2"[..]),
-            "HTTP/2 ALPN unavailable"
-        );
-        let cert = stream
-            .ssl()
-            .peer_certificate()
-            .ok_or_else(|| anyhow::anyhow!("no leaf"))?;
-        ensure!(
-            cert.digest(MessageDigest::sha256())?.as_ref() == route.fingerprint,
-            "unexpected certificate"
-        );
-    }
-    if state.cfg.http3 && !snap.routes.is_empty() {
-        ensure!(
-            state.h3_ready.load(Ordering::Acquire),
-            "HTTP/3 listener not ready"
-        );
-        // All callers run check_tls on a Tokio blocking worker. Keep the
-        // same deadline across TCP and UDP, including all configured names.
-        tokio::runtime::Handle::try_current()?.block_on(async {
-            tokio::time::timeout_at(until.into(), crate::http3::check(state.cfg.listen, snap)).await
-        })??;
+    for listener in &state.cfg.listeners {
+        for (name, route) in &snap.routes {
+            ensure!(Instant::now() < until, "probe deadline");
+            let timeout = Duration::from_secs(2);
+            let tcp = TcpStream::connect_timeout(listener, timeout)?;
+            tcp.set_read_timeout(Some(timeout))?;
+            tcp.set_write_timeout(Some(timeout))?;
+            let mut ctx = SslConnector::builder(SslMethod::tls())?;
+            ctx.cert_store_mut().add_cert(route.chain[0].clone())?;
+            ctx.cert_store_mut()
+                .set_flags(X509VerifyFlags::PARTIAL_CHAIN)?;
+            ctx.set_alpn_protos(b"\x02h2")?;
+            let stream = ctx.build().connect(name, tcp)?;
+            ensure!(
+                stream.ssl().selected_alpn_protocol() == Some(&b"h2"[..]),
+                "HTTP/2 ALPN unavailable"
+            );
+            let cert = stream
+                .ssl()
+                .peer_certificate()
+                .ok_or_else(|| anyhow::anyhow!("no leaf"))?;
+            ensure!(
+                cert.digest(MessageDigest::sha256())?.as_ref() == route.fingerprint,
+                "unexpected certificate"
+            );
+        }
+        if state.cfg.http3 && !snap.routes.is_empty() {
+            ensure!(state.h3_ready(), "HTTP/3 listener not ready");
+            // All callers run check_tls on a Tokio blocking worker. Keep the
+            // same deadline across TCP and UDP, including all configured names.
+            tokio::runtime::Handle::try_current()?.block_on(async {
+                tokio::time::timeout_at(until.into(), crate::http3::check(*listener, snap)).await
+            })??;
+        }
     }
     Ok(())
 }
@@ -310,6 +338,8 @@ impl Runtime {
             self.current.store(previous);
             self.draining.store(draining, Ordering::Release);
         } else {
+            self.probed_revision
+                .store(next.version.revision, Ordering::Release);
             *guard = Some(r);
         }
         outcome
@@ -317,12 +347,13 @@ impl Runtime {
     fn health(&self) -> pb::Health {
         let snapshot = self.current.load_full();
         let ready = snapshot.as_ref().is_some_and(|s| {
-            !s.degraded
+            self.probed_revision.load(Ordering::Acquire) == s.version.revision
+                && !s.degraded
                 && s.live()
                 && !s.routes.is_empty()
                 && s.routes.values().all(|r| r.expires > now_ms())
         }) && !self.draining.load(Ordering::Acquire)
-            && (!self.cfg.http3 || self.h3_ready.load(Ordering::Acquire));
+            && (!self.cfg.http3 || self.h3_ready());
         pb::Health {
             cdn_cache: Some(self.cache.stats()),
             active: snapshot.map(|s| s.version.clone()),
@@ -351,7 +382,13 @@ impl Workload for Arc<Runtime> {
             "tls".into(),
             "origin_http3".into(),
         ];
-        if self.h3_ready.load(Ordering::Acquire) {
+        for addr in &self.cfg.listeners {
+            features.push(format!("cdn_bind_{addr}"));
+        }
+        if self.cfg.listeners.len() > 1 {
+            features.push("cdn_multi_listener".into())
+        }
+        if self.h3_ready() {
             features.push("http3".into())
         }
         if self.cache.memory_enabled() {

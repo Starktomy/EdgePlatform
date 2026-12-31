@@ -122,7 +122,7 @@ impl Service {
             self.socket.try_clone()?,
             Arc::new(quinn::TokioRuntime),
         )?;
-        self.state.h3_ready.store(true, Ordering::Release);
+        self.state.h3_listeners.fetch_add(1, Ordering::AcqRel);
         let mut tasks = JoinSet::new();
         loop {
             let incoming = tokio::select! {
@@ -150,14 +150,14 @@ impl Service {
             };
             let proxy = self.proxy.clone();
             let guard = self.guard.clone();
-            let local = self.state.cfg.listen;
+            let local = self.socket.local_addr()?;
             let watch = stop.clone();
             tasks.spawn(async move {
                 let _slot = slot;
                 let _ = serve(incoming, snapshot, proxy, guard, local, watch).await;
             });
         }
-        self.state.h3_ready.store(false, Ordering::Release);
+        self.state.h3_listeners.fetch_sub(1, Ordering::AcqRel);
         let _ = timeout(Duration::from_secs(4), async {
             while tasks.join_next().await.is_some() {}
         })
@@ -279,7 +279,7 @@ pub(crate) async fn exercise(state: Arc<Runtime>) -> Result<()> {
     };
     let (stop, mut watch) = tokio::sync::watch::channel(false);
     let server = tokio::spawn(async move { service.run(&mut watch).await });
-    while !state.h3_ready.load(Ordering::Acquire) {
+    while !state.h3_ready() {
         tokio::task::yield_now().await;
     }
     let snapshot = state.current.load_full().unwrap();
@@ -309,6 +309,6 @@ pub(crate) async fn exercise(state: Arc<Runtime>) -> Result<()> {
     driver.await?;
     stop.send(true)?;
     server.await??;
-    ensure!(!state.h3_ready.load(Ordering::Acquire));
+    ensure!(!state.h3_ready());
     Ok(())
 }

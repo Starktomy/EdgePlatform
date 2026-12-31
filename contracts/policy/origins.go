@@ -10,19 +10,27 @@ import (
 // ValidCDNOrigins also covers persisted releases being redelivered to an
 // older worker. Empty plans are valid and withdraw all sites.
 func ValidCDNOrigins(plan *artifact.CDNPlan) bool {
-	if plan == nil || len(plan.Listeners) != 1 {
+	if plan == nil || len(plan.Listeners) < 1 || len(plan.Listeners) > 8 {
 		return false
 	}
 	if l := plan.GetCacheLimits(); l != nil && (l.MemoryMib > 4096 || l.DiskMib > 16384) {
 		return false
 	}
-	listen, ok := netip.AddrFromSlice(plan.Listeners[0].GetAddress())
-	if !ok {
-		return false
-	}
-	for _, site := range plan.Sites {
-		if !ValidSiteOrigins(site, listen) {
+	seen := make(map[netip.Addr]bool, len(plan.Listeners))
+	for _, listener := range plan.Listeners {
+		listen, ok := netip.AddrFromSlice(listener.GetAddress())
+		if !ok || seen[listen.Unmap()] {
 			return false
+		}
+		seen[listen.Unmap()] = true
+		if len(plan.Listeners) > 1 && (listener.Port == 0 || listener.Port > 65535 || listener.Port != plan.Listeners[0].Port ||
+			listener.Transport != artifact.Listener_TCP || listener.Ipv6Only || listen.Is4In6() || listen.IsUnspecified() || listen.IsMulticast()) {
+			return false
+		}
+		for _, site := range plan.Sites {
+			if !ValidSiteOrigins(site, listen) {
+				return false
+			}
 		}
 	}
 	return true

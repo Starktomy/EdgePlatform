@@ -182,9 +182,7 @@ pub(crate) async fn reject(s: &mut Session, code: u16) -> Result<bool> {
 impl Cdn {
     fn advertise(&self, h: &mut ResponseHeader) -> Result<()> {
         h.remove_header("alt-svc");
-        if self.state.h3_ready.load(Ordering::Acquire)
-            && !self.state.draining.load(Ordering::Acquire)
-        {
+        if self.state.h3_ready() && !self.state.draining.load(Ordering::Acquire) {
             h.insert_header(
                 "Alt-Svc",
                 format!("h3=\":{}\"; ma=300", self.state.cfg.listen.port()),
@@ -385,7 +383,11 @@ impl ProxyHttp for Cdn {
                 site: route.binding.site,
                 peer: peer.ip().to_canonical(),
                 remote: peer,
-                local: self.state.cfg.listen,
+                local: s
+                    .server_addr()
+                    .and_then(|a| a.as_inet())
+                    .copied()
+                    .unwrap_or(self.state.cfg.listen),
                 empty: body_empty,
                 cookie: cookie.as_deref(),
                 geo: &self.state.cfg.geo,
