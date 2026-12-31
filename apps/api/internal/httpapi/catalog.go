@@ -1,19 +1,6 @@
 package httpapi
 
-import (
-	"slices"
-
-	"edge.local/platform/apps/api/internal/commerce"
-)
-
-func catalogStaff(op operation) operation {
-	return func(r *request) (any, error) {
-		if !slices.Contains(r.principal.Roles, "catalog") {
-			return nil, forbidden
-		}
-		return op(r)
-	}
-}
+import "edge.local/platform/apps/api/internal/commerce"
 
 func (s *server) products(r *request) (any, error) {
 	return rowPage(s, r, func(cursor string, limit int) ([]commerce.CatalogProduct, error) {

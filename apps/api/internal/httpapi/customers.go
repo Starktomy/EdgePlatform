@@ -1,20 +1,10 @@
 package httpapi
 
 import (
-	"slices"
 	"time"
 
 	"edge.local/platform/apps/api/internal/identity"
 )
-
-func customerStaff(op operation) operation {
-	return func(r *request) (any, error) {
-		if !slices.Contains(r.principal.Roles, "customers") {
-			return nil, forbidden
-		}
-		return op(r)
-	}
-}
 
 func (s *server) adminCustomers(r *request) (any, error) {
 	if len(r.URL.Query()["search"]) > 1 {

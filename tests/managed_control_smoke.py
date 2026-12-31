@@ -102,6 +102,11 @@ def exercise(stack, work):
     auth = '/api/v1/admin/auth/'
     superadmin = call(a, auth+'sessions', operator)
     machine = call(b, auth+'sessions', users['machine'])
+    assert call(b, '/api/v1/admin/me', user=superadmin)['roles'] == ['superadmin']
+    for endpoint in ('products', 'orders', 'payments', 'refunds', 'customers', 'tickets', 'notices',
+                     'proxy/services', 'cdn/pools', 'security', 'bgp/approval-policy'):
+        call(b, '/api/v1/admin/' + endpoint, user=superadmin)
+        call(a, '/api/v1/admin/' + endpoint, user=machine, want=403)
     relay = '/api/v1/admin/settings/smtp'
     assert call(a, relay, user=superadmin) == {'configured': False, 'revision': 0}
     call(a, relay, smtp, user=machine, revision=0, want=403)

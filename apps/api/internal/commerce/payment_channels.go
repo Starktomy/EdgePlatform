@@ -29,7 +29,7 @@ func (s *Service) CreatePaymentChannel(ctx context.Context, actor, key, method, 
 		return PaymentChannel{}, err
 	}
 	defer tx.Rollback()
-	if err = authorizeFinanceStaff(ctx, tx, actor); err != nil {
+	if err = authorizeFinanceStaff(ctx, tx, actor, true); err != nil {
 		return PaymentChannel{}, err
 	}
 	provider, err := loadStripeProvider(signingRef)
@@ -102,7 +102,7 @@ func (s *Service) PaymentChannels(ctx context.Context, actor string) ([]PaymentC
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err = authorizeFinanceStaff(ctx, tx, actor); err != nil {
+	if err = authorizeFinanceStaff(ctx, tx, actor, false); err != nil {
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(id)),method,account_key,state

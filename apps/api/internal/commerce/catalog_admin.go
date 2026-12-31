@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"edge.local/platform/apps/api/internal/authorization"
 	"edge.local/platform/apps/api/internal/lifecycle"
 )
 
@@ -58,17 +59,8 @@ func (s *Service) catalogTx(ctx context.Context, actor string, write bool) (*sql
 	if err != nil {
 		return nil, err
 	}
-	query := `SELECT 1 FROM staff_roles r JOIN identities i ON i.id=r.identity_id AND i.audience=r.audience
- WHERE r.identity_id=UNHEX(?) AND r.audience='staff' AND r.role_key='catalog'
- AND r.scope_id=UNHEX(REPEAT('00',16)) AND i.state='active'
- AND (r.valid_until IS NULL OR r.valid_until>UTC_TIMESTAMP(6))`
-	// This row serializes retries of a staff member's first request even
-	// when no product or idempotency record exists yet.
-	if write {
-		query += " FOR UPDATE"
-	}
-	var ok int
-	err = tx.QueryRowContext(ctx, query, actor).Scan(&ok)
+	// Lock the grant on writes to serialize retries before a product exists.
+	err = authorization.Catalog.Check(ctx, tx, actor, write)
 	if err != nil {
 		_ = tx.Rollback()
 		if errors.Is(err, sql.ErrNoRows) {

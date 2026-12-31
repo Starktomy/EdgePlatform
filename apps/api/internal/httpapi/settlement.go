@@ -4,8 +4,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 
+	"edge.local/platform/apps/api/internal/authorization"
 	"edge.local/platform/apps/api/internal/commerce"
 )
 
@@ -95,7 +95,7 @@ func (s *server) rights(r *request) (any, error) {
 }
 
 func (s *server) adminPayments(r *request) (any, error) {
-	if !slices.Contains(r.principal.Roles, "finance") {
+	if !authorization.Finance.Allows(r.principal.Roles) {
 		return nil, forbidden
 	}
 	return rowPage(s, r, func(after string, limit int) ([]commerce.PaymentRecord, error) {

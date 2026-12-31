@@ -23,6 +23,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"edge.local/platform/apps/api/internal/authorization"
 	"edge.local/platform/contracts/netpolicy"
 	"golang.org/x/net/idna"
 )
@@ -260,15 +261,7 @@ func authorizeStaff(ctx context.Context, tx *sql.Tx, actor string, lock bool) er
 	if !validID(actor) {
 		return ErrInvalid
 	}
-	query := `SELECT 1 FROM staff_roles r
- JOIN identities i ON i.id=r.identity_id AND i.audience='staff' AND i.state='active'
- WHERE r.identity_id=UNHEX(?) AND r.audience='staff' AND r.role_key='cdn'
- AND r.scope_id=UNHEX(REPEAT('00',16)) AND (r.valid_until IS NULL OR r.valid_until>UTC_TIMESTAMP(6))`
-	if lock {
-		query += " FOR UPDATE"
-	}
-	var exists int
-	err := tx.QueryRowContext(ctx, query, actor).Scan(&exists)
+	err := authorization.CDN.Check(ctx, tx, actor, lock)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrDenied
 	}

@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"edge.local/platform/apps/api/internal/authorization"
 	"github.com/go-sql-driver/mysql"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -145,9 +146,8 @@ func (s *Service) CreateProxyOperator(ctx context.Context, email, password strin
 	return s.createStaff(ctx, email, password, "proxy")
 }
 
-// CreateSuperadmin is only exposed by trusted staff provisioning. The special
-// grant controls network review policy and direct network releases. Unrelated
-// product scopes continue to require their own explicit grants.
+// CreateSuperadmin grants every staff module, including direct network releases.
+// Only trusted local provisioning can issue this platform grant.
 func (s *Service) CreateSuperadmin(ctx context.Context, email, password string) error {
 	return s.createStaff(ctx, email, password, "superadmin")
 }
@@ -189,9 +189,7 @@ func (s *Service) ProvisionStaff(ctx context.Context, email, password, role stri
 }
 
 func provisionStaff(ctx context.Context, db transactionStarter, email, password, role string, emailMFA bool) error {
-	switch role {
-	case "finance", "machine", "cdn", "catalog", "customers", "support", "proxy", "superadmin", "network":
-	default:
+	if !authorization.StaffRole(role).Valid() {
 		return ErrInvalid
 	}
 	normalized, err := ValidateStaffCredentials(email, password)

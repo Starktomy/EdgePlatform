@@ -1,19 +1,6 @@
 package httpapi
 
-import (
-	"slices"
-
-	"edge.local/platform/apps/api/internal/support"
-)
-
-func supportStaff(fn operation) operation {
-	return func(r *request) (any, error) {
-		if !slices.Contains(r.principal.Roles, "support") && !slices.Contains(r.principal.Roles, "ops") {
-			return nil, forbidden
-		}
-		return fn(r)
-	}
-}
+import "edge.local/platform/apps/api/internal/support"
 
 func (s *server) tickets(r *request) (any, error) {
 	return rowPage(s, r, func(after string, limit int) ([]support.Ticket, error) {

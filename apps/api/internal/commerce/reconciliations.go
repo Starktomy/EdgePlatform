@@ -56,7 +56,7 @@ func (s *Service) ReconcilePaymentChannel(ctx context.Context, actor, key, chann
 		return Reconciliation{}, err
 	}
 	defer tx.Rollback()
-	if err = authorizeFinanceStaff(ctx, tx, actor); err != nil {
+	if err = authorizeFinanceStaff(ctx, tx, actor, true); err != nil {
 		return Reconciliation{}, err
 	}
 	digest := sha256.Sum256([]byte("payment.reconcile\x00" + channelID + "\x00" + businessDay + "\x00" +
@@ -171,7 +171,7 @@ func (s *Service) ReconciliationsPage(ctx context.Context, actor, after string, 
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err = authorizeFinanceStaff(ctx, tx, actor); err != nil {
+	if err = authorizeFinanceStaff(ctx, tx, actor, false); err != nil {
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(merchant_id)),DATE_FORMAT(business_day,'%Y-%m-%d'),currency,

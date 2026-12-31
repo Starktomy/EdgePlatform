@@ -1,22 +1,12 @@
 package httpapi
 
 import (
-	"slices"
 	"strconv"
 	"time"
 
 	"edge.local/platform/apps/api/internal/fleet"
 	"edge.local/platform/contracts/release"
 )
-
-func machineOnly(fn operation) operation {
-	return func(r *request) (any, error) {
-		if !slices.Contains(r.principal.Roles, "machine") {
-			return nil, forbidden
-		}
-		return fn(r)
-	}
-}
 
 func (s *server) machines(r *request) (any, error) {
 	return rowPage(s, r, func(cursor string, limit int) ([]fleet.Machine, error) {

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"edge.local/platform/apps/api/internal/authorization"
 	"edge.local/platform/apps/api/internal/lifecycle"
 )
 
@@ -27,15 +28,11 @@ type Refund struct {
 	CreatedAt   string `json:"created_at"`
 }
 
-func authorizeFinanceStaff(ctx context.Context, tx *sql.Tx, actor string) error {
+func authorizeFinanceStaff(ctx context.Context, tx *sql.Tx, actor string, lock bool) error {
 	if !validID(actor) {
 		return ErrDenied
 	}
-	var ok int
-	err := tx.QueryRowContext(ctx, `SELECT 1 FROM staff_roles r JOIN identities i ON i.id=r.identity_id AND i.audience=r.audience
- WHERE r.identity_id=UNHEX(?) AND r.audience='staff' AND r.role_key='finance'
- AND r.scope_id=UNHEX(REPEAT('00',16)) AND i.state='active'
- AND (r.valid_until IS NULL OR r.valid_until>UTC_TIMESTAMP(6))`, actor).Scan(&ok)
+	err := authorization.Finance.Check(ctx, tx, actor, lock)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrDenied
 	}
@@ -71,7 +68,7 @@ func (s *Service) AdminCreateRefund(ctx context.Context, actor, key, paymentID s
 		return Refund{}, err
 	}
 	defer tx.Rollback()
-	if err = authorizeFinanceStaff(ctx, tx, actor); err != nil {
+	if err = authorizeFinanceStaff(ctx, tx, actor, true); err != nil {
 		return Refund{}, err
 	}
 	var orderID string
@@ -217,7 +214,7 @@ func (s *Service) ReviewRefund(ctx context.Context, actor, key, refundID, decisi
 		return Refund{}, err
 	}
 	defer tx.Rollback()
-	if err = authorizeFinanceStaff(ctx, tx, actor); err != nil {
+	if err = authorizeFinanceStaff(ctx, tx, actor, true); err != nil {
 		return Refund{}, err
 	}
 	scope := mustHexStrict(refundID)
@@ -297,7 +294,7 @@ func (s *Service) SubmitRefund(ctx context.Context, actor, refundID, key string)
 		return Refund{}, err
 	}
 	defer tx.Rollback()
-	if err = authorizeFinanceStaff(ctx, tx, actor); err != nil {
+	if err = authorizeFinanceStaff(ctx, tx, actor, true); err != nil {
 		tx.Rollback()
 		return Refund{}, err
 	}
@@ -691,7 +688,7 @@ func (s *Service) AdminRefundsPage(ctx context.Context, actor, after string, lim
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err = authorizeFinanceStaff(ctx, tx, actor); err != nil {
+	if err = authorizeFinanceStaff(ctx, tx, actor, false); err != nil {
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(r.id)),LOWER(HEX(r.payment_id)),LOWER(HEX(p.order_id)),

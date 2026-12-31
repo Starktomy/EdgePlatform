@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"edge.local/platform/apps/api/internal/authorization"
 	"edge.local/platform/apps/api/internal/lifecycle"
 )
 
@@ -83,15 +84,8 @@ func (c AccountChange) valid() bool {
 	return false
 }
 
-func customerOperator(ctx context.Context, tx *sql.Tx, actor []byte, lock bool) error {
-	query := `SELECT 1 FROM identities i JOIN staff_roles r ON r.identity_id=i.id AND r.audience=i.audience
- WHERE i.id=? AND i.audience='staff' AND i.state='active' AND r.role_key='customers'
- AND r.scope_id=UNHEX(REPEAT('00',16)) AND (r.valid_until IS NULL OR r.valid_until>UTC_TIMESTAMP(6))`
-	if lock {
-		query += " FOR UPDATE"
-	}
-	var ok int
-	err := tx.QueryRowContext(ctx, query, actor).Scan(&ok)
+func customerOperator(ctx context.Context, tx *sql.Tx, actor string, lock bool) error {
+	err := authorization.Customers.Check(ctx, tx, actor, lock)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrCustomerForbidden
 	}
@@ -113,8 +107,7 @@ func readCustomer(row interface{ Scan(...any) error }) (CustomerAccount, error) 
 }
 
 func (s *Service) Customers(ctx context.Context, actor, search, after string, limit int) ([]CustomerAccount, error) {
-	id, err := parseID(actor)
-	if err != nil || limit < 1 || limit > 100 {
+	if _, err := parseID(actor); err != nil || limit < 1 || limit > 100 {
 		return nil, ErrInvalid
 	}
 	query := selectAccount
@@ -145,7 +138,7 @@ func (s *Service) Customers(ctx context.Context, actor, search, after string, li
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err = customerOperator(ctx, tx, id, false); err != nil {
+	if err = customerOperator(ctx, tx, actor, false); err != nil {
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, query+" ORDER BY i.id LIMIT ?", append(args, limit+1)...)
@@ -165,8 +158,7 @@ func (s *Service) Customers(ctx context.Context, actor, search, after string, li
 }
 
 func (s *Service) CustomerDetail(ctx context.Context, actor, target string) (CustomerAccount, error) {
-	id, err := parseID(actor)
-	if err != nil {
+	if _, err := parseID(actor); err != nil {
 		return CustomerAccount{}, err
 	}
 	account, err := parseID(target)
@@ -178,7 +170,7 @@ func (s *Service) CustomerDetail(ctx context.Context, actor, target string) (Cus
 		return CustomerAccount{}, err
 	}
 	defer tx.Rollback()
-	if err = customerOperator(ctx, tx, id, false); err != nil {
+	if err = customerOperator(ctx, tx, actor, false); err != nil {
 		return CustomerAccount{}, err
 	}
 	item, err := readCustomer(tx.QueryRowContext(ctx, selectAccount+" AND i.id=?", account))
@@ -230,7 +222,7 @@ func (s *Service) UpdateCustomer(ctx context.Context, actor, target, key string,
 		if change.Action != "profile" {
 			return ErrCustomerForbidden
 		}
-	} else if err = customerOperator(ctx, tx, id, true); err != nil {
+	} else if err = customerOperator(ctx, tx, actor, true); err != nil {
 		return err
 	}
 	var state string

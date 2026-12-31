@@ -3,20 +3,10 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
-	"slices"
 	"time"
 
 	"edge.local/platform/apps/api/internal/provision"
 )
-
-func proxyStaff(fn operation) operation {
-	return func(r *request) (any, error) {
-		if !slices.Contains(r.principal.Roles, "proxy") {
-			return nil, forbidden
-		}
-		return fn(r)
-	}
-}
 
 func proxyRuleProblem(err error) error {
 	if err == nil {

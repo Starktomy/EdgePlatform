@@ -239,18 +239,18 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "POST /api/v1/admin/tickets/{id}/closures", true, supportStaff(s.adminCloseTicket))
 		}
 		if s.Settings != nil {
-			s.route(routes, "GET /api/v1/admin/settings/control", true, settingsStaff(s.getControl))
-			s.route(routes, "PUT /api/v1/admin/settings/control", true, settingsStaff(s.saveControl))
-			s.route(routes, "GET /api/v1/admin/settings/smtp", true, settingsStaff(s.smtpSettings))
-			s.route(routes, "PUT /api/v1/admin/settings/smtp", true, settingsStaff(s.updateSMTPSettings))
-			s.route(routes, "GET /api/v1/admin/settings/subscription-delivery", true, settingsStaff(s.subscriptionDeliverySettings))
-			s.route(routes, "PUT /api/v1/admin/settings/subscription-delivery", true, settingsStaff(s.updateSubscriptionDeliverySettings))
+			s.route(routes, "GET /api/v1/admin/settings/control", true, superadminOnly(s.getControl))
+			s.route(routes, "PUT /api/v1/admin/settings/control", true, superadminOnly(s.saveControl))
+			s.route(routes, "GET /api/v1/admin/settings/smtp", true, superadminOnly(s.smtpSettings))
+			s.route(routes, "PUT /api/v1/admin/settings/smtp", true, superadminOnly(s.updateSMTPSettings))
+			s.route(routes, "GET /api/v1/admin/settings/subscription-delivery", true, superadminOnly(s.subscriptionDeliverySettings))
+			s.route(routes, "PUT /api/v1/admin/settings/subscription-delivery", true, superadminOnly(s.updateSubscriptionDeliverySettings))
 		}
 		if s.Routing != nil {
 			s.route(routes, "GET /api/v1/admin/bgp/approval-policy", true, networkStaff(s.bgpApprovalPolicy))
-			s.route(routes, "GET /api/v1/admin/security", true, networkStaff(s.securityOverview))
-			s.route(routes, "POST /api/v1/admin/security", true, networkStaff(s.securityChange))
-			s.route(routes, "PUT /api/v1/admin/bgp/approval-policy", true, networkStaff(s.bgpSetApprovalPolicy))
+			s.route(routes, "GET /api/v1/admin/security", true, superadminOnly(s.securityOverview))
+			s.route(routes, "POST /api/v1/admin/security", true, superadminOnly(s.securityChange))
+			s.route(routes, "PUT /api/v1/admin/bgp/approval-policy", true, superadminOnly(s.bgpSetApprovalPolicy))
 			s.route(routes, "GET /api/v1/admin/bgp/machines", true, networkStaff(s.bgpMachines))
 			s.route(routes, "GET /api/v1/admin/bgp/peers", true, networkStaff(s.bgpPeers))
 			s.route(routes, "GET /api/v1/admin/bgp/routes", true, networkStaff(s.bgpRoutes))

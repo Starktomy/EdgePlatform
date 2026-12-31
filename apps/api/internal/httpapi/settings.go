@@ -4,22 +4,12 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
 	"edge.local/platform/apps/api/internal/platformsettings"
 	"edge.local/platform/contracts/release"
 )
-
-func settingsStaff(fn operation) operation {
-	return func(r *request) (any, error) {
-		if !slices.Contains(r.principal.Roles, "superadmin") {
-			return nil, forbidden
-		}
-		return fn(r)
-	}
-}
 
 func settingsRevision(r *request) (uint64, error) {
 	if tags := r.Header.Values("If-Match"); len(tags) == 1 && tags[0] == revisionTag(0) {

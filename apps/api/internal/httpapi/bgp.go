@@ -1,21 +1,11 @@
 package httpapi
 
 import (
-	"slices"
 	"time"
 
 	"edge.local/platform/apps/api/internal/cdn"
 	"edge.local/platform/apps/api/internal/routing"
 )
-
-func networkStaff(fn operation) operation {
-	return func(r *request) (any, error) {
-		if !slices.Contains(r.principal.Roles, "network") && !slices.Contains(r.principal.Roles, "superadmin") {
-			return nil, forbidden
-		}
-		return fn(r)
-	}
-}
 
 func (s *server) bgpApprovalPolicy(r *request) (any, error) {
 	policy, err := s.Routing.ApprovalPolicy(r.Context(), r.principal.ID)
@@ -26,9 +16,6 @@ func (s *server) bgpApprovalPolicy(r *request) (any, error) {
 }
 
 func (s *server) bgpSetApprovalPolicy(r *request) (any, error) {
-	if !slices.Contains(r.principal.Roles, "superadmin") {
-		return nil, forbidden
-	}
 	revision, err := requiredRevision(r, routing.ErrPolicyRevision)
 	if err != nil {
 		return nil, err

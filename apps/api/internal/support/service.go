@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"edge.local/platform/apps/api/internal/authorization"
 	"edge.local/platform/apps/api/internal/lifecycle"
 )
 
@@ -113,14 +114,7 @@ func checkStaff(ctx context.Context, tx *sql.Tx, actor string, lock bool) error 
 	if !validID(actor) {
 		return ErrDenied
 	}
-	var ok int
-	query := `SELECT 1 FROM staff_roles r JOIN identities i ON i.id=r.identity_id AND i.audience=r.audience
- WHERE r.identity_id=UNHEX(?) AND r.audience='staff' AND r.role_key IN ('support','ops') AND r.scope_id=UNHEX(REPEAT('00',16))
- AND i.state='active' AND (r.valid_until IS NULL OR r.valid_until>UTC_TIMESTAMP(6)) LIMIT 1`
-	if lock {
-		query += " FOR UPDATE"
-	}
-	err := tx.QueryRowContext(ctx, query, actor).Scan(&ok)
+	err := authorization.Support.Check(ctx, tx, actor, lock)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrDenied
 	}

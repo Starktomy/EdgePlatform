@@ -1,21 +1,11 @@
 package httpapi
 
 import (
-	"slices"
 	"strconv"
 	"strings"
 
 	"edge.local/platform/apps/api/internal/commerce"
 )
-
-func financeStaff(fn operation) operation {
-	return func(r *request) (any, error) {
-		if !slices.Contains(r.principal.Roles, "finance") {
-			return nil, forbidden
-		}
-		return fn(r)
-	}
-}
 
 func parseMinorAmount(raw string) (int64, error) {
 	amount, err := strconv.ParseInt(raw, 10, 64)

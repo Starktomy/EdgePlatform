@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"time"
 
+	"edge.local/platform/apps/api/internal/authorization"
 	"github.com/go-sql-driver/mysql"
 )
 
@@ -100,10 +101,7 @@ func (s *Service) CreateDiscoveryToken(ctx context.Context, actor, key, requestI
 	}
 	defer tx.Rollback()
 
-	var ok int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM staff_roles r JOIN identities i ON i.id=r.identity_id
- WHERE r.identity_id=UNHEX(?) AND r.audience='staff' AND r.role_key='machine' AND i.state='active'
- AND r.scope_id=UNHEX(REPEAT('00',16)) AND (r.valid_until IS NULL OR r.valid_until>UTC_TIMESTAMP(6)) FOR UPDATE`, actor).Scan(&ok)
+	err = authorization.Machine.Check(ctx, tx, actor, true)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DiscoveryToken{}, "", ErrDenied
 	}
@@ -184,10 +182,7 @@ func (s *Service) RevokeDiscoveryToken(ctx context.Context, actor, key, requestI
 	}
 	defer tx.Rollback()
 
-	var ok int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM staff_roles r JOIN identities i ON i.id=r.identity_id
- WHERE r.identity_id=UNHEX(?) AND r.audience='staff' AND r.role_key='machine' AND i.state='active'
- AND r.scope_id=UNHEX(REPEAT('00',16)) AND (r.valid_until IS NULL OR r.valid_until>UTC_TIMESTAMP(6)) FOR UPDATE`, actor).Scan(&ok)
+	err = authorization.Machine.Check(ctx, tx, actor, true)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrDenied
 	}

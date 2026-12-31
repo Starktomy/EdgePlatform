@@ -2,10 +2,10 @@ package httpapi
 
 import (
 	"net/http"
-	"slices"
 	"strconv"
 	"time"
 
+	"edge.local/platform/apps/api/internal/authorization"
 	"edge.local/platform/apps/api/internal/commerce"
 	"edge.local/platform/apps/api/internal/identity"
 )
@@ -272,7 +272,7 @@ func (s *server) detail(r *request) (any, error) {
 }
 
 func (s *server) adminOrders(r *request) (any, error) {
-	if !slices.Contains(r.principal.Roles, "finance") {
+	if !authorization.Finance.Allows(r.principal.Roles) {
 		return nil, forbidden
 	}
 	return rowPage(s, r, func(after string, limit int) ([]commerce.Order, error) {

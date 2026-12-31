@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"edge.local/platform/apps/api/internal/authorization"
 	"edge.local/platform/apps/api/internal/lifecycle"
 	"github.com/go-sql-driver/mysql"
 )
@@ -106,10 +107,7 @@ func (s *Service) Execute(ctx context.Context, actor, key, requestID string, cmd
 	}
 	defer tx.Rollback()
 	// Serialize command keys for this operator; check the grant again in the write transaction.
-	var ok int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM staff_roles r JOIN identities i ON i.id=r.identity_id
- WHERE r.identity_id=UNHEX(?) AND r.audience='staff' AND r.role_key='machine' AND i.state='active'
- AND r.scope_id=UNHEX(REPEAT('00',16)) AND (r.valid_until IS NULL OR r.valid_until>UTC_TIMESTAMP(6)) FOR UPDATE`, actor).Scan(&ok)
+	err = authorization.Machine.Check(ctx, tx, actor, true)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Result{}, ErrDenied
 	}
