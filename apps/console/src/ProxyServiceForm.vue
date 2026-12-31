@@ -33,6 +33,8 @@ const padding = ref(false)
 const brutal = ref(false)
 const brutalUp = ref(20)
 const brutalDown = ref(50)
+const mieruMux = ref('')
+const trafficPattern = ref('')
 const salamander = ref(false)
 const masquerade = ref('')
 const status = ref(200)
@@ -60,12 +62,13 @@ const securities = computed(() => {
 const vision = computed(() => protocol.value === 'vless' && security.value !== 'none' && transport.value === 'tcp')
 const canMux = computed(() => !flow.value && !['udp', 'quic'].includes(transport.value) &&
   ['vless', 'vmess', 'trojan', 'shadowsocks', 'shadowtls'].includes(protocol.value))
+const canBrutal = computed(() => canMux.value && transport.value === 'tcp')
 const canKernel = computed(() => !flow.value && security.value === 'tls' && transport.value === 'tcp' &&
   ['vless', 'vmess', 'trojan', 'anytls'].includes(protocol.value))
 watch(protocol, () => {
   transport.value = transports.value[0]
   security.value = native.value ? 'native' : 'tls'
-  flow.value = serverName.value = grpc.value = shadowServer.value = ech.value = masquerade.value = ''
+  flow.value = serverName.value = grpc.value = shadowServer.value = ech.value = masquerade.value = mieruMux.value = trafficPattern.value = ''
   path.value = '/'
   congestion.value = 'bbr'
   relay.value = 'native'
@@ -74,6 +77,7 @@ watch(protocol, () => {
 })
 watch(securities, values => { if (!values.includes(security.value)) security.value = values[0] })
 watch(vision, valid => { if (!valid) flow.value = '' })
+watch(canBrutal, valid => { if (!valid) brutal.value = false })
 watch(security, () => {
   serverName.value = ech.value = ''
   skew.value = ''
@@ -125,11 +129,15 @@ const clientOptions = computed(() => {
   if (canMux.value && acceleration.value === 'smux') {
     options.multiplex_enabled = true
     if (padding.value) options.multiplex_padding = true
-    if (brutal.value) {
+    if (canBrutal.value && brutal.value) {
       options.brutal_enabled = true
       options.brutal_up_mbps = brutalUp.value
       options.brutal_down_mbps = brutalDown.value
     }
+  }
+  if (protocol.value === 'mieru') {
+    if (mieruMux.value) options.multiplexing = mieruMux.value
+    if (trafficPattern.value) options.traffic_pattern = trafficPattern.value
   }
   if (canKernel.value) {
     if (['tx', 'both'].includes(acceleration.value)) options.kernel_tx = true
@@ -226,7 +234,7 @@ function submit() {
           </select></label>
           <p v-if="congestion === 'bbr2'" class="full muted">客户端使用 bbr2，服务端使用 bbr。</p>
         </template>
-        <details v-if="security === 'tls' || security === 'reality' || canMux" class="full">
+        <details v-if="security === 'tls' || security === 'reality' || canMux || protocol === 'mieru'" class="full">
           <summary>高级选项<span>{{ proxyFeatures(clientOptions) }}</span></summary>
           <div class="fields">
             <label v-if="security === 'tls'" class="full">ECH 公共域名
@@ -270,14 +278,25 @@ function submit() {
             </select></label>
             <p v-if="flow" class="full muted">启用 Vision 后，无法同时使用 kTLS 或多路复用。</p>
             <p v-if="canKernel && acceleration && acceleration !== 'smux'" class="full muted">节点的 Linux 内核需支持 kTLS。</p>
+            <template v-if="protocol === 'mieru'">
+              <label>Mieru 多路复用<select v-model="mieruMux">
+                <option value="">默认</option>
+                <option value="MULTIPLEXING_OFF">关闭</option>
+                <option value="MULTIPLEXING_LOW">低</option>
+                <option value="MULTIPLEXING_MIDDLE">中</option>
+                <option value="MULTIPLEXING_HIGH">高</option>
+              </select></label>
+              <label class="full">Traffic Pattern（Base64）
+                <input v-model.trim="trafficPattern" maxlength="256" placeholder="可选，留空使用默认流量模式"/>
+              </label>
+            </template>
             <template v-if="canMux && acceleration === 'smux'">
               <label class="check"><input type="checkbox" v-model="padding"/>启用填充</label>
-              <label class="check"><input type="checkbox" v-model="brutal"/>TCP Brutal</label>
-              <template v-if="brutal">
+              <label v-if="canBrutal" class="check"><input type="checkbox" v-model="brutal"/>TCP Brutal</label>
+              <template v-if="canBrutal && brutal">
                 <p class="full muted">节点需加载 tcp-brutal 内核模块。速率按客户端方向填写。</p>
                 <label>上行（Mbps）<input v-model.number="brutalUp" type="number" min="1" max="1000000" required/></label>
                 <label>下行（Mbps）<input v-model.number="brutalDown" type="number" min="1" max="1000000" required/></label>
-                <p class="full muted">请确认节点已加载 TCP Brutal 内核模块，并按线路容量填写速率。</p>
               </template>
             </template>
           </div>

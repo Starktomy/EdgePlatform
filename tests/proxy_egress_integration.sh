@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -f "$work"/{worker.test,ready}; rmdir "$work"' EXIT
-go test -c -o "$work/worker.test" ./apps/proxy/internal/worker
+go test -c -tags=with_utls,badlinkname -ldflags=-checklinkname=0 -o "$work/worker.test" ./apps/proxy/internal/worker
 unshare --net -- bash -es "$work" <<'INNER'
 set -euo pipefail
 work=$1

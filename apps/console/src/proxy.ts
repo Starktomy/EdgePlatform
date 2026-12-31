@@ -37,6 +37,10 @@ export function proxyFeatures(options: Record<string, unknown>) {
   if (options.masquerade_type) features.push('HTTP/3 回落')
   if (options.obfs === 'salamander') features.push('Salamander')
   if (options.zero_rtt_handshake) features.push('0-RTT')
+  if (options.multiplexing && options.multiplexing !== 'MULTIPLEXING_DEFAULT') {
+    features.push('Mieru ' + String(options.multiplexing).replace('MULTIPLEXING_', ''))
+  }
+  if (options.traffic_pattern) features.push('流量模式')
   return features.join(' · ')
 }
 

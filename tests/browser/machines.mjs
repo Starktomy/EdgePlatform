@@ -105,6 +105,7 @@ export async function exerciseMachines({ open, consoleURL, credentials, click, r
     await enroll('edge-lab-01')
     // No manual refresh. The visible page tracks the new control session.
     await page.getByText('在线', { exact: true }).waitFor({ timeout: 12000 })
+    await page.locator('tbody tr').filter({ hasText: 'edge-lab-01' }).getByText('sing-box 1.14', { exact: true }).waitFor({ timeout: 12000 })
     await click(page, '链路探测')
     await page.getByText('探测成功').waitFor()
     await page.getByText('回执编号', { exact: false }).waitFor()
@@ -117,6 +118,7 @@ export async function exerciseMachines({ open, consoleURL, credentials, click, r
       await click(page, '创建节点')
       await enroll('edge-lab-02')
       await page.locator('tbody tr').filter({ hasText: 'edge-lab-02' }).getByText('在线', { exact: true }).waitFor({ timeout: 15000 })
+      await page.locator('tbody tr').filter({ hasText: 'edge-lab-02' }).getByText('sing-box 1.14', { exact: true }).waitFor({ timeout: 12000 })
       const portCheck = createServer()
       portCheck.listen(0, '127.0.0.1')
       await once(portCheck, 'listening')

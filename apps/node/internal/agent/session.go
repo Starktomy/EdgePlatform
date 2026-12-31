@@ -272,12 +272,13 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 		s.leases.bind(client, w.Session)
 		defer s.leases.unbind(client)
 	}
+	advertised114 := slices.Contains(hello.Capabilities, policy.SingBox114Capability)
 	var sessionGoroutines sync.WaitGroup
 	telemetryCtx, stopTelemetry := context.WithCancel(ctx)
 	sessionGoroutines.Add(1)
 	go func() {
 		defer sessionGoroutines.Done()
-		if s.reportTelemetry(telemetryCtx, client, boot, w.Session, slices.Contains(hello.Capabilities, policy.SingBox114Capability)) {
+		if s.reportTelemetry(telemetryCtx, client, boot, w.Session, advertised114) {
 			cancel() // Renegotiate capabilities after a local worker upgrade or rollback.
 		}
 	}()
@@ -394,6 +395,15 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 				}
 				if err := sendResult(out.result); err != nil {
 					return err
+				}
+				if out.module == pb.Module_PROXY && advertised114 && out.result != nil &&
+					out.result.State == pb.ResultState_FAILED &&
+					(out.result.ErrorCode == "invalid_artifact" || out.result.ErrorCode == "invalid_proxy_artifact") {
+					proxy := s.probeWorker(ctx, pb.Module_PROXY, s.proxyDir, false)
+					if proxy.GetReachable() && proxy.GetBuildId() != "" &&
+						!slices.Contains(proxy.GetFeatures(), policy.SingBox114Capability) {
+						cancel() // Immediately renegotiate capabilities after a local worker rollback.
+					}
 				}
 			}
 			if next := successors[out.module]; next != nil && ctx.Err() == nil {
