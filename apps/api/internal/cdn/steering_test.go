@@ -565,14 +565,21 @@ func TestSteeringBacklogAndBlockedProviderDoNotDelayOtherProviders(t *testing.T)
 	configure(f.verifiedSite("third-site", "third.steer.example", origin(18094)), "steering-third", connection.ID)
 	fast := f.verifiedSite("fast-site", "fast.steer.example", origin(18095))
 	configure(fast, "steering-fast", other.ID)
-	f.exec("UPDATE cdn_steering_policies SET checked_at=UTC_TIMESTAMP(6) WHERE connection_id=UNHEX(?)", other.ID)
+	// Keep the second connection behind the unchecked backlog by age,
+	// but make it due so the limit must interleave the two connections.
+	f.exec("UPDATE cdn_steering_policies SET checked_at=UTC_TIMESTAMP(6)-INTERVAL 15 SECOND WHERE connection_id=UNHEX(?)", other.ID)
 	batches, err := f.svc.steeringBatchesDue(f.ctx, 2)
-	if err != nil || len(batches["rfc2136"]) != 1 || len(batches["bunny"]) != 1 {
+	if err != nil || len(batches) != 2 || len(batches["rfc2136:"+connection.ID]) != 1 ||
+		!slicesEqual(batches["bunny:"+other.ID], []string{fast.Challenge.ClaimID}) {
 		t.Fatalf("unbalanced provider selection: %v, %v", batches, err)
 	}
 
 	// Make the second provider eligible only after the first tick.
 	f.exec("UPDATE cdn_steering_policies SET lease_until=UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE WHERE connection_id=UNHEX(?)", other.ID)
+	if batches, err := f.svc.steeringBatchesDue(f.ctx, maxSteeringBatch); err != nil ||
+		len(batches) != 1 || len(batches["rfc2136:"+connection.ID]) != 3 {
+		t.Fatalf("leased connection entered the queue: %v, %v", batches, err)
+	}
 	held := &heldDNS{steeringProvider: base, started: make(chan struct{}), release: make(chan struct{})}
 	f.svc.providers = func(string, string, dnsCredentials) (dnsProvider, error) { return held, nil }
 	ctx, cancel := context.WithCancel(f.ctx)

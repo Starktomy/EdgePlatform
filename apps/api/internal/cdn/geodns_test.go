@@ -128,9 +128,20 @@ func TestGeoDNSPlacementHealthAndReplicaCleanup(t *testing.T) {
 			rr.mu.Unlock()
 			replica := NewWithSecret(f.db, f.resolver, f.svc.secret)
 			replica.providers = f.svc.providers
+			// A fresh replica must honor the failed update's retry window.
+			f.count(1, `SELECT COUNT(*) FROM cdn_steering_policies
+ WHERE claim_id=UNHEX(?) AND state='failed' AND error_code='dns_update_failed'
+ AND checked_at IS NOT NULL AND lease_until IS NULL`, claim)
+			if batches, err := replica.steeringBatchesDue(f.ctx, 4); err != nil || len(batches) != 0 {
+				t.Fatalf("failed update retried during backoff: %v, %v", batches, err)
+			}
+			f.exec(`UPDATE cdn_steering_policies SET checked_at=UTC_TIMESTAMP(6)-INTERVAL 15 SECOND
+ WHERE claim_id=UNHEX(?)`, claim)
 			if err = replica.reconcileSteeringDue(f.ctx, 4); err != nil {
 				t.Fatal(err)
 			}
+			f.count(1, `SELECT COUNT(*) FROM cdn_steering_policies
+ WHERE claim_id=UNHEX(?) AND state='active' AND error_code IS NULL AND lease_until IS NULL`, claim)
 			live = read()
 			if live[rules[1].scope()] != nil || live[dnsScope{}]["AAAA"] != "2001:db8::10" {
 				t.Fatalf("stale scope or missing fallback %v", live)
