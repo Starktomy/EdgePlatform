@@ -122,6 +122,8 @@ message RoutingIntent {
   enum Engine {
     ENGINE_UNSPECIFIED = 0;
     BIRD = 1;
+    // Rejected by older workers before any configuration change.
+    HOST_NETWORK_V1 = 2;
   }
   bool enabled = 1;
   Engine engine = 2;

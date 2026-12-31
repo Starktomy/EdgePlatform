@@ -274,6 +274,8 @@ type RoutingIntent_Engine int32
 const (
 	RoutingIntent_ENGINE_UNSPECIFIED RoutingIntent_Engine = 0
 	RoutingIntent_BIRD               RoutingIntent_Engine = 1
+	// Rejected by older workers before any configuration change.
+	RoutingIntent_HOST_NETWORK_V1 RoutingIntent_Engine = 2
 )
 
 // Enum value maps for RoutingIntent_Engine.
@@ -281,10 +283,12 @@ var (
 	RoutingIntent_Engine_name = map[int32]string{
 		0: "ENGINE_UNSPECIFIED",
 		1: "BIRD",
+		2: "HOST_NETWORK_V1",
 	}
 	RoutingIntent_Engine_value = map[string]int32{
 		"ENGINE_UNSPECIFIED": 0,
 		"BIRD":               1,
+		"HOST_NETWORK_V1":    2,
 	}
 )
 
@@ -4122,16 +4126,17 @@ const file_control_proto_rawDesc = "" +
 	"\aapplied\x18\x01 \x03(\v2\x18.edge.control.v1.VersionR\aapplied\x12<\n" +
 	"\rneed_snapshot\x18\x02 \x03(\v2\x17.edge.control.v1.TargetR\fneedSnapshot\",\n" +
 	"\x05Drain\x12#\n" +
-	"\rgrace_seconds\x18\x01 \x01(\rR\fgraceSeconds\"\x8c\x02\n" +
+	"\rgrace_seconds\x18\x01 \x01(\rR\fgraceSeconds\"\xa1\x02\n" +
 	"\rRoutingIntent\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12=\n" +
 	"\x06engine\x18\x02 \x01(\x0e2%.edge.control.v1.RoutingIntent.EngineR\x06engine\x12\x1f\n" +
 	"\vbgp_enabled\x18\x03 \x01(\bR\n" +
 	"bgpEnabled\x12U\n" +
-	"\x17enabled_wireguard_links\x18\x04 \x03(\v2\x1d.edge.control.v1.BackboneLinkR\x15enabledWireguardLinks\"*\n" +
+	"\x17enabled_wireguard_links\x18\x04 \x03(\v2\x1d.edge.control.v1.BackboneLinkR\x15enabledWireguardLinks\"?\n" +
 	"\x06Engine\x12\x16\n" +
 	"\x12ENGINE_UNSPECIFIED\x10\x00\x12\b\n" +
-	"\x04BIRD\x10\x01\"\x8b\x01\n" +
+	"\x04BIRD\x10\x01\x12\x13\n" +
+	"\x0fHOST_NETWORK_V1\x10\x02\"\x8b\x01\n" +
 	"\fBackboneLink\x12\x17\n" +
 	"\alink_id\x18\x01 \x01(\fR\x06linkId\x12;\n" +
 	"\x1apeer_routing_assignment_id\x18\x02 \x01(\fR\x17peerRoutingAssignmentId\x12%\n" +

@@ -39,6 +39,35 @@ message RouterPlan {
   bool ecmp = 13;
   uint32 ecmp_max_paths = 14;
   repeated string rpki_servers = 15;
+  // Explicitly separate host delivery and access tunnels from BGP backbone links.
+  repeated HostAddress host_addresses = 16;
+  repeated ServiceTunnel service_tunnels = 17;
+}
+message HostAddress {
+  string address = 1;
+  string prefix = 2;
+  string mode = 3;
+  string device = 4;
+  string next_hop = 5;
+  uint32 probe_port = 6;
+  string anycast_group = 7;
+  int64 expires_unix = 8;
+  bytes authorization_id = 9;
+  bytes backend_machine_id = 10;
+  uint32 mask_bits = 11;
+}
+// Unlike backbone links, private keys never leave these two workers.
+message ServiceTunnel {
+  bytes link_id = 1;
+  bytes peer_machine_id = 2;
+  bytes local_public_key = 3;
+  bytes peer_public_key = 4;
+  string endpoint = 5;
+  string local_ip = 6;
+  string peer_ip = 7;
+  uint32 listen_port = 8;
+  uint32 mtu = 9;
+  repeated string service_ips = 10;
 }
 message Peer {
   bytes id = 1;
