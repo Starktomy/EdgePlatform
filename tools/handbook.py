@@ -56,6 +56,7 @@ for key,title,path in [
         ('cdn-openflare','CDN 全链路与缺口','docs/spec/cdn-openflare.md'),
         ('cdn','Rust CDN 引擎设计','docs/spec/cdn.md'),
         ('fabric','边缘接入与区域 Anycast','docs/spec/fabric.md'),
+        ('upgrade','升级与验收','docs/upgrade.md'),
         ('security-ops','安全中心部署与验收','deploy/security.md'),
         ('live-security','BuyVM 与 DartNode 安全功能真机验收','docs/live-security-2026-12-30.md'),
         ('security','统一安全中心执行状态与目标设计','docs/spec/security.md'),

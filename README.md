@@ -8,7 +8,7 @@
 
 EdgePlatform 是一个面向边缘网络、CDN、订阅代理与商业化运营的一体化控制与数据平面平台。平台以单一 Go 控制面（EdgeAPI）服务客户门户（EdgePortal）与员工管理台（EdgeConsole），以 MariaDB 作为唯一持久化存储（无 Redis 依赖），并通过 mTLS gRPC 双向控制流统一管理分布式 EdgeNode 节点。
 
-[快速开始](#快速开始) · [1Panel 单机部署](deploy/docker/1panel/README.md) · [节点安装与模块](deploy/edge-node.README.md) · [模块配置](#模块配置) · [运维与接口](#运维与接口) · [性能基准](#性能基准) · [开发手册](docs/development.md)
+[v1.0.6 升级与验收](docs/upgrade.md) · [快速开始](#快速开始) · [1Panel 单机部署](deploy/docker/1panel/README.md) · [节点安装与模块](deploy/edge-node.README.md) · [模块配置](#模块配置) · [运维与接口](#运维与接口) · [性能基准](#性能基准) · [开发手册](docs/development.md)
 
 ## 系统架构
 
@@ -33,10 +33,10 @@ flowchart TB
 
 | 领域 | 核心能力 | 参考文档 |
 | --- | --- | --- |
-| 机器管理与批量接入 | 单机一次性令牌、受限批量发现令牌（`max_uses` 1–100、24h 过期、可随时吊销）、mTLS 证书自动续签、多控制端切换、链路探测与签名升级 | [节点部署](deploy/edge-node.README.md) |
+| 机器管理与批量接入 | 机器角色与带宽预算、网卡与端口盘点、维护影响预览、单机一次性令牌、受限批量发现令牌（`max_uses` 1–100、24h 过期、可随时吊销）、mTLS 证书自动续签、多控制端切换、链路探测与签名升级 | [节点部署](deploy/edge-node.README.md) |
 | 运营网络 | BIRD 2 管理 BGP、RPKI、BFD 与 ECMP，支持全表、筛选、默认路由与空 FIB 策略；按计划配置内核 WireGuard，支持双人审批与回滚 | [网络变更审批](apps/console/README.md#网络变更审批) |
-| CDN 与 WAF | Rust/Pingora 提供 HTTPS、HTTP/2 与可选 HTTP/3，独立选择回源协议；支持多源站切换、GeoDNS、ACME、内存/磁盘两级缓存、内置 WAF 与可选 OWASP CRS 4.25.3、预热与按路径清理 | [CDN 运行手册](apps/cdn/README.md) · [两级缓存](apps/cdn/README.md#按机器配置两级缓存) · [WAF 规则](apps/cdn/README.md#waf-规则与生效顺序) |
-| 订阅与正向代理 | sing-box 承载多协议订阅，Go 正向代理提供账号密码认证的 HTTP/CONNECT 与 SOCKS5（含 UDP）；支持双栈公网出口、托管出口池、配额、限速与按活跃来源 IP 计数的设备租约 | [代理运营](apps/console/README.md#代理运营) |
+| CDN 与 WAF | Rust/Pingora 提供 HTTPS、HTTP/2 与可选 HTTP/3，独立选择回源协议；支持多集群投放、滚动发布、多地址监听、多源站切换、GeoDNS、ACME、内存/磁盘两级缓存、内置 WAF 与可选 OWASP CRS 4.25.3、预热与按路径清理 | [CDN 运行手册](apps/cdn/README.md) · [两级缓存](apps/cdn/README.md#按机器配置两级缓存) · [WAF 规则](apps/cdn/README.md#waf-规则与生效顺序) |
+| 订阅与正向代理 | 代理节点按机器归属，支持入口别名与跨机迁移。sing-box 承载多协议订阅，Go 正向代理提供账号密码认证的 HTTP/CONNECT 与 SOCKS5（含 UDP）；支持双栈公网出口、托管出口池、配额、限速与按活跃来源 IP 计数的设备租约 | [代理运营](apps/console/README.md#代理运营) |
 | 统一主机安全 | 可选 eBPF/XDP 与 nftables 本地防护，支持固定策略公钥、救援网段与本地回退 | [安全中心部署与恢复](deploy/security.md) |
 | 客户与商业化运营 | 组织与项目权限、邮件找回与二次验证、商品与套餐、下单、合同、续费、退款、对账、工单、公告、知识库与站内信 | [客户站](apps/portal/README.md) · [员工站](apps/console/README.md) |
 
@@ -90,6 +90,7 @@ flowchart TB
 
 | 模块 | 服务进程 | 默认与关键参数 | 说明 |
 | --- | --- | --- | --- |
+| `access` | `edge-router --host-only` | 与 `router` 二选一 | Linux 宿主机的业务 IP 管理和独立 WireGuard 接入，无需 BIRD |
 | `router` | `edge-router` | `--router-id IPv4` | 由 BIRD 2 与内核 WireGuard 承载 BGP / BFD / RPKI 与骨干隧道 |
 | `proxy` | `edge-proxy` | 默认仅允许测试目标 `127.0.0.1:18082`，`--public-egress` 开放公网出口 | 控制端初始化本地 18080/18081；托管出口池需在 `proxy.json` 登记允许的本机源地址 |
 | `cdn` | `edge-cdn` | 默认 `127.0.0.1:18443`，对外服务时用 `--cdn-listen` 指定本机单播 IP 和端口，按需启用 `--http3` | 未传 `--allow-origin` 时允许已校验的公网源站，仍强制拦截私网/回环与[保留地址](contracts/netpolicy/excluded.cidr)；两级缓存上限在管理站设置 |

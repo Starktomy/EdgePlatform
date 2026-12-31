@@ -109,8 +109,13 @@ jobs:
           if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
             test "$draft" = true || { echo 'This version is already published'; exit 1; }
           else
-            cat > release-notes.md <<EOF
-          支持 Linux amd64 和 arm64。升级前请备份数据库、密钥和配置，并阅读[升级说明](https://github.com/$GH_REPO/blob/$TAG/docs/spec/proxy.md)。
+            : > release-notes.md
+            if [[ -f "docs/releases/$TAG.md" ]]; then
+              cat "docs/releases/$TAG.md" >> release-notes.md
+              echo >> release-notes.md
+            fi
+            cat >> release-notes.md <<EOF
+          支持 Linux amd64 和 arm64。升级前请备份数据库、密钥和配置，并阅读[升级说明](https://github.com/$GH_REPO/blob/$TAG/docs/upgrade.md)。
 
           - EdgeAPI 镜像 \`$IMAGE:$TAG\`
           - EdgeNode 镜像 \`$NODE_IMAGE:$TAG\`
