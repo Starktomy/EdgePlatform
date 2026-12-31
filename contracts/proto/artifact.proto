@@ -227,4 +227,18 @@ message SingBoxOptions {
   string reality_handshake_server = 19;
   uint32 reality_handshake_port = 20;
   string reality_server_name = 21;
+  string ech_key = 22;
+  bool kernel_tx = 23;
+  bool kernel_rx = 24;
+  uint32 masquerade_status = 25;
+  string masquerade_content_type = 26;
+  string masquerade_content = 27;
+  bool multiplex_enabled = 28;
+  bool multiplex_padding = 29;
+  bool brutal_enabled = 30;
+  uint32 brutal_up_mbps = 31;
+  uint32 brutal_down_mbps = 32;
+  string shadowtls_handshake_server = 33;
+  bool zero_rtt_handshake = 34;
+  string reality_max_time_difference = 35;
 }

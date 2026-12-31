@@ -1843,30 +1843,44 @@ func (x *Inbound) GetSingbox() *SingBoxOptions {
 }
 
 type SingBoxOptions struct {
-	state                  protoimpl.MessageState `protogen:"open.v1"`
-	Method                 string                 `protobuf:"bytes,1,opt,name=method,proto3" json:"method,omitempty"`
-	ServerPassword         string                 `protobuf:"bytes,2,opt,name=server_password,json=serverPassword,proto3" json:"server_password,omitempty"`
-	AlterId                uint32                 `protobuf:"varint,3,opt,name=alter_id,json=alterId,proto3" json:"alter_id,omitempty"`
-	WsPath                 string                 `protobuf:"bytes,4,opt,name=ws_path,json=wsPath,proto3" json:"ws_path,omitempty"`
-	GrpcService            string                 `protobuf:"bytes,5,opt,name=grpc_service,json=grpcService,proto3" json:"grpc_service,omitempty"`
-	HttpPath               string                 `protobuf:"bytes,6,opt,name=http_path,json=httpPath,proto3" json:"http_path,omitempty"`
-	HttpHost               []string               `protobuf:"bytes,7,rep,name=http_host,json=httpHost,proto3" json:"http_host,omitempty"`
-	RealityPrivateKey      string                 `protobuf:"bytes,8,opt,name=reality_private_key,json=realityPrivateKey,proto3" json:"reality_private_key,omitempty"`
-	RealityShortId         []string               `protobuf:"bytes,9,rep,name=reality_short_id,json=realityShortId,proto3" json:"reality_short_id,omitempty"`
-	Obfs                   string                 `protobuf:"bytes,10,opt,name=obfs,proto3" json:"obfs,omitempty"`
-	ObfsPassword           string                 `protobuf:"bytes,11,opt,name=obfs_password,json=obfsPassword,proto3" json:"obfs_password,omitempty"`
-	UpMbps                 uint32                 `protobuf:"varint,12,opt,name=up_mbps,json=upMbps,proto3" json:"up_mbps,omitempty"`
-	DownMbps               uint32                 `protobuf:"varint,13,opt,name=down_mbps,json=downMbps,proto3" json:"down_mbps,omitempty"`
-	CongestionControl      string                 `protobuf:"bytes,14,opt,name=congestion_control,json=congestionControl,proto3" json:"congestion_control,omitempty"`
-	Alpn                   []string               `protobuf:"bytes,15,rep,name=alpn,proto3" json:"alpn,omitempty"`
-	PaddingScheme          string                 `protobuf:"bytes,16,opt,name=padding_scheme,json=paddingScheme,proto3" json:"padding_scheme,omitempty"`
-	MieruTransport         string                 `protobuf:"bytes,17,opt,name=mieru_transport,json=mieruTransport,proto3" json:"mieru_transport,omitempty"`
-	TrafficPattern         string                 `protobuf:"bytes,18,opt,name=traffic_pattern,json=trafficPattern,proto3" json:"traffic_pattern,omitempty"`
-	RealityHandshakeServer string                 `protobuf:"bytes,19,opt,name=reality_handshake_server,json=realityHandshakeServer,proto3" json:"reality_handshake_server,omitempty"`
-	RealityHandshakePort   uint32                 `protobuf:"varint,20,opt,name=reality_handshake_port,json=realityHandshakePort,proto3" json:"reality_handshake_port,omitempty"`
-	RealityServerName      string                 `protobuf:"bytes,21,opt,name=reality_server_name,json=realityServerName,proto3" json:"reality_server_name,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	state                    protoimpl.MessageState `protogen:"open.v1"`
+	Method                   string                 `protobuf:"bytes,1,opt,name=method,proto3" json:"method,omitempty"`
+	ServerPassword           string                 `protobuf:"bytes,2,opt,name=server_password,json=serverPassword,proto3" json:"server_password,omitempty"`
+	AlterId                  uint32                 `protobuf:"varint,3,opt,name=alter_id,json=alterId,proto3" json:"alter_id,omitempty"`
+	WsPath                   string                 `protobuf:"bytes,4,opt,name=ws_path,json=wsPath,proto3" json:"ws_path,omitempty"`
+	GrpcService              string                 `protobuf:"bytes,5,opt,name=grpc_service,json=grpcService,proto3" json:"grpc_service,omitempty"`
+	HttpPath                 string                 `protobuf:"bytes,6,opt,name=http_path,json=httpPath,proto3" json:"http_path,omitempty"`
+	HttpHost                 []string               `protobuf:"bytes,7,rep,name=http_host,json=httpHost,proto3" json:"http_host,omitempty"`
+	RealityPrivateKey        string                 `protobuf:"bytes,8,opt,name=reality_private_key,json=realityPrivateKey,proto3" json:"reality_private_key,omitempty"`
+	RealityShortId           []string               `protobuf:"bytes,9,rep,name=reality_short_id,json=realityShortId,proto3" json:"reality_short_id,omitempty"`
+	Obfs                     string                 `protobuf:"bytes,10,opt,name=obfs,proto3" json:"obfs,omitempty"`
+	ObfsPassword             string                 `protobuf:"bytes,11,opt,name=obfs_password,json=obfsPassword,proto3" json:"obfs_password,omitempty"`
+	UpMbps                   uint32                 `protobuf:"varint,12,opt,name=up_mbps,json=upMbps,proto3" json:"up_mbps,omitempty"`
+	DownMbps                 uint32                 `protobuf:"varint,13,opt,name=down_mbps,json=downMbps,proto3" json:"down_mbps,omitempty"`
+	CongestionControl        string                 `protobuf:"bytes,14,opt,name=congestion_control,json=congestionControl,proto3" json:"congestion_control,omitempty"`
+	Alpn                     []string               `protobuf:"bytes,15,rep,name=alpn,proto3" json:"alpn,omitempty"`
+	PaddingScheme            string                 `protobuf:"bytes,16,opt,name=padding_scheme,json=paddingScheme,proto3" json:"padding_scheme,omitempty"`
+	MieruTransport           string                 `protobuf:"bytes,17,opt,name=mieru_transport,json=mieruTransport,proto3" json:"mieru_transport,omitempty"`
+	TrafficPattern           string                 `protobuf:"bytes,18,opt,name=traffic_pattern,json=trafficPattern,proto3" json:"traffic_pattern,omitempty"`
+	RealityHandshakeServer   string                 `protobuf:"bytes,19,opt,name=reality_handshake_server,json=realityHandshakeServer,proto3" json:"reality_handshake_server,omitempty"`
+	RealityHandshakePort     uint32                 `protobuf:"varint,20,opt,name=reality_handshake_port,json=realityHandshakePort,proto3" json:"reality_handshake_port,omitempty"`
+	RealityServerName        string                 `protobuf:"bytes,21,opt,name=reality_server_name,json=realityServerName,proto3" json:"reality_server_name,omitempty"`
+	EchKey                   string                 `protobuf:"bytes,22,opt,name=ech_key,json=echKey,proto3" json:"ech_key,omitempty"`
+	KernelTx                 bool                   `protobuf:"varint,23,opt,name=kernel_tx,json=kernelTx,proto3" json:"kernel_tx,omitempty"`
+	KernelRx                 bool                   `protobuf:"varint,24,opt,name=kernel_rx,json=kernelRx,proto3" json:"kernel_rx,omitempty"`
+	MasqueradeStatus         uint32                 `protobuf:"varint,25,opt,name=masquerade_status,json=masqueradeStatus,proto3" json:"masquerade_status,omitempty"`
+	MasqueradeContentType    string                 `protobuf:"bytes,26,opt,name=masquerade_content_type,json=masqueradeContentType,proto3" json:"masquerade_content_type,omitempty"`
+	MasqueradeContent        string                 `protobuf:"bytes,27,opt,name=masquerade_content,json=masqueradeContent,proto3" json:"masquerade_content,omitempty"`
+	MultiplexEnabled         bool                   `protobuf:"varint,28,opt,name=multiplex_enabled,json=multiplexEnabled,proto3" json:"multiplex_enabled,omitempty"`
+	MultiplexPadding         bool                   `protobuf:"varint,29,opt,name=multiplex_padding,json=multiplexPadding,proto3" json:"multiplex_padding,omitempty"`
+	BrutalEnabled            bool                   `protobuf:"varint,30,opt,name=brutal_enabled,json=brutalEnabled,proto3" json:"brutal_enabled,omitempty"`
+	BrutalUpMbps             uint32                 `protobuf:"varint,31,opt,name=brutal_up_mbps,json=brutalUpMbps,proto3" json:"brutal_up_mbps,omitempty"`
+	BrutalDownMbps           uint32                 `protobuf:"varint,32,opt,name=brutal_down_mbps,json=brutalDownMbps,proto3" json:"brutal_down_mbps,omitempty"`
+	ShadowtlsHandshakeServer string                 `protobuf:"bytes,33,opt,name=shadowtls_handshake_server,json=shadowtlsHandshakeServer,proto3" json:"shadowtls_handshake_server,omitempty"`
+	ZeroRttHandshake         bool                   `protobuf:"varint,34,opt,name=zero_rtt_handshake,json=zeroRttHandshake,proto3" json:"zero_rtt_handshake,omitempty"`
+	RealityMaxTimeDifference string                 `protobuf:"bytes,35,opt,name=reality_max_time_difference,json=realityMaxTimeDifference,proto3" json:"reality_max_time_difference,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *SingBoxOptions) Reset() {
@@ -2042,6 +2056,104 @@ func (x *SingBoxOptions) GetRealityHandshakePort() uint32 {
 func (x *SingBoxOptions) GetRealityServerName() string {
 	if x != nil {
 		return x.RealityServerName
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetEchKey() string {
+	if x != nil {
+		return x.EchKey
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetKernelTx() bool {
+	if x != nil {
+		return x.KernelTx
+	}
+	return false
+}
+
+func (x *SingBoxOptions) GetKernelRx() bool {
+	if x != nil {
+		return x.KernelRx
+	}
+	return false
+}
+
+func (x *SingBoxOptions) GetMasqueradeStatus() uint32 {
+	if x != nil {
+		return x.MasqueradeStatus
+	}
+	return 0
+}
+
+func (x *SingBoxOptions) GetMasqueradeContentType() string {
+	if x != nil {
+		return x.MasqueradeContentType
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetMasqueradeContent() string {
+	if x != nil {
+		return x.MasqueradeContent
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetMultiplexEnabled() bool {
+	if x != nil {
+		return x.MultiplexEnabled
+	}
+	return false
+}
+
+func (x *SingBoxOptions) GetMultiplexPadding() bool {
+	if x != nil {
+		return x.MultiplexPadding
+	}
+	return false
+}
+
+func (x *SingBoxOptions) GetBrutalEnabled() bool {
+	if x != nil {
+		return x.BrutalEnabled
+	}
+	return false
+}
+
+func (x *SingBoxOptions) GetBrutalUpMbps() uint32 {
+	if x != nil {
+		return x.BrutalUpMbps
+	}
+	return 0
+}
+
+func (x *SingBoxOptions) GetBrutalDownMbps() uint32 {
+	if x != nil {
+		return x.BrutalDownMbps
+	}
+	return 0
+}
+
+func (x *SingBoxOptions) GetShadowtlsHandshakeServer() string {
+	if x != nil {
+		return x.ShadowtlsHandshakeServer
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetZeroRttHandshake() bool {
+	if x != nil {
+		return x.ZeroRttHandshake
+	}
+	return false
+}
+
+func (x *SingBoxOptions) GetRealityMaxTimeDifference() string {
+	if x != nil {
+		return x.RealityMaxTimeDifference
 	}
 	return ""
 }
@@ -2246,7 +2358,8 @@ const file_artifact_proto_rawDesc = "" +
 	"\x12require_accounting\x18\n" +
 	" \x01(\bR\x11requireAccounting\x124\n" +
 	"\x16sealed_certificate_ref\x18\v \x01(\fR\x14sealedCertificateRef\x12:\n" +
-	"\asingbox\x18\f \x01(\v2 .edge.artifact.v1.SingBoxOptionsR\asingbox\"\x87\x06\n" +
+	"\asingbox\x18\f \x01(\v2 .edge.artifact.v1.SingBoxOptionsR\asingbox\"\xea\n" +
+	"\n" +
 	"\x0eSingBoxOptions\x12\x16\n" +
 	"\x06method\x18\x01 \x01(\tR\x06method\x12'\n" +
 	"\x0fserver_password\x18\x02 \x01(\tR\x0eserverPassword\x12\x19\n" +
@@ -2269,7 +2382,21 @@ const file_artifact_proto_rawDesc = "" +
 	"\x0ftraffic_pattern\x18\x12 \x01(\tR\x0etrafficPattern\x128\n" +
 	"\x18reality_handshake_server\x18\x13 \x01(\tR\x16realityHandshakeServer\x124\n" +
 	"\x16reality_handshake_port\x18\x14 \x01(\rR\x14realityHandshakePort\x12.\n" +
-	"\x13reality_server_name\x18\x15 \x01(\tR\x11realityServerNameB:Z8edge.local/platform/contracts/gen/artifact/v1;artifactv1b\x06proto3"
+	"\x13reality_server_name\x18\x15 \x01(\tR\x11realityServerName\x12\x17\n" +
+	"\aech_key\x18\x16 \x01(\tR\x06echKey\x12\x1b\n" +
+	"\tkernel_tx\x18\x17 \x01(\bR\bkernelTx\x12\x1b\n" +
+	"\tkernel_rx\x18\x18 \x01(\bR\bkernelRx\x12+\n" +
+	"\x11masquerade_status\x18\x19 \x01(\rR\x10masqueradeStatus\x126\n" +
+	"\x17masquerade_content_type\x18\x1a \x01(\tR\x15masqueradeContentType\x12-\n" +
+	"\x12masquerade_content\x18\x1b \x01(\tR\x11masqueradeContent\x12+\n" +
+	"\x11multiplex_enabled\x18\x1c \x01(\bR\x10multiplexEnabled\x12+\n" +
+	"\x11multiplex_padding\x18\x1d \x01(\bR\x10multiplexPadding\x12%\n" +
+	"\x0ebrutal_enabled\x18\x1e \x01(\bR\rbrutalEnabled\x12$\n" +
+	"\x0ebrutal_up_mbps\x18\x1f \x01(\rR\fbrutalUpMbps\x12(\n" +
+	"\x10brutal_down_mbps\x18  \x01(\rR\x0ebrutalDownMbps\x12<\n" +
+	"\x1ashadowtls_handshake_server\x18! \x01(\tR\x18shadowtlsHandshakeServer\x12,\n" +
+	"\x12zero_rtt_handshake\x18\" \x01(\bR\x10zeroRttHandshake\x12=\n" +
+	"\x1breality_max_time_difference\x18# \x01(\tR\x18realityMaxTimeDifferenceB:Z8edge.local/platform/contracts/gen/artifact/v1;artifactv1b\x06proto3"
 
 var (
 	file_artifact_proto_rawDescOnce sync.Once

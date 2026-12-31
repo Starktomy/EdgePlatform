@@ -162,6 +162,16 @@ func WorkerMaterial(protocol, method string, secret []byte, principal, credentia
 		return []byte(username + "\n" + password), nil
 	case "shadowsocks":
 		return ShadowsocksKey(secret, principal, credential, generation, method)
+	case "shadowtls":
+		stlsPass, err := Password(secret, "shadowtls", principal, credential, generation, 32)
+		if err != nil {
+			return nil, err
+		}
+		ssPass, err := ShadowsocksPassword(secret, principal, credential, generation, method)
+		if err != nil {
+			return nil, err
+		}
+		return []byte(stlsPass + "\n" + ssPass), nil
 	default:
 		return nil, ErrUnsupported
 	}

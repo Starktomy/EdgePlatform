@@ -23012,7 +23012,8 @@
               "tuic",
               "naive",
               "anytls",
-              "mieru"
+              "mieru",
+              "shadowtls"
             ]
           },
           "min_ready": {
@@ -26434,7 +26435,8 @@
               "tuic",
               "naive",
               "anytls",
-              "mieru"
+              "mieru",
+              "shadowtls"
             ]
           },
           "min_ready": {

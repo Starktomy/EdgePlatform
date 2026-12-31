@@ -34,7 +34,9 @@ func HandlerFor(p Profile) (Handler, bool) {
 	case "vless", "vmess", "trojan":
 		switch p.Transport {
 		case "tcp", "ws", "grpc", "http", "httpupgrade":
-			if p.Security == "tls" || p.Security == "none" || (p.Security == "reality" && p.Protocol == "vless" && p.Transport == "tcp") {
+			if p.Security == "tls" || p.Security == "none" ||
+				(p.Security == "reality" && (p.Protocol == "vless" || p.Protocol == "trojan") &&
+					(p.Transport == "tcp" || p.Transport == "grpc" || p.Transport == "http")) {
 				return SingBox, true
 			}
 		}
@@ -42,12 +44,20 @@ func HandlerFor(p Profile) (Handler, bool) {
 		if p.Transport == "quic" && p.Security == "tls" {
 			return SingBox, true
 		}
-	case "anytls", "naive":
+	case "anytls":
 		if p.Transport == "tcp" && p.Security == "tls" {
+			return SingBox, true
+		}
+	case "naive":
+		if (p.Transport == "tcp" || p.Transport == "quic") && p.Security == "tls" {
 			return SingBox, true
 		}
 	case "shadowsocks", "mieru":
 		if (p.Transport == "tcp" || p.Transport == "udp") && p.Security == "native" {
+			return SingBox, true
+		}
+	case "shadowtls":
+		if p.Transport == "tcp" && p.Security == "native" {
 			return SingBox, true
 		}
 	}
