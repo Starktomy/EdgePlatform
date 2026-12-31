@@ -4,7 +4,7 @@ import { localTime } from '../../../packages/ui/format'
 import { request, message, RequestError } from '../../../packages/ui/http'
 import UsagePanel from '../../../packages/ui/UsagePanel.vue'
 import ProxyServiceForm from './ProxyServiceForm.vue'
-import { proxyActions, proxyBase, proxyOptions, releaseState, type ProxyMachine, type ProxyGroup,
+import { proxyActions, proxyBase, proxyDNSName, proxyFeatures, proxyOptions, releaseState, type ProxyMachine, type ProxyGroup,
   type ProxyService, type ProxyEndpoint } from './proxy'
 
 type Receipt = { revision: string; state: string; expires_at: string; received_at?: string; error_code?: string }
@@ -31,6 +31,12 @@ const groupName = ref('')
 const region = ref('')
 const included = ref<string[]>([])
 const service = computed(() => services.value.find(s => s.id === serviceID.value))
+const listener = computed(() => ['quic', 'udp'].includes(service.value?.link_transport ?? '') ? 'UDP' : 'TCP')
+const features = computed(() => proxyFeatures(service.value?.client_options ?? {}))
+const invalidECHHost = computed(() => {
+  const options = service.value?.client_options
+  return !!options?.ech_public_name && !options.server_name && !!host.value && !proxyDNSName(host.value)
+})
 const ttl = ref(300)
 const publishing = ref<ProxyMachine>()
 const dialog = ref<HTMLDialogElement>()
@@ -69,7 +75,7 @@ async function created(id: string) {
   error.value = ''
 }
 function addEndpoint() {
-  if (!service.value || !machineID.value) return
+  if (!service.value || !machineID.value || invalidECHHost.value) return
   void mutate({ path: '/endpoints', method: 'POST', body: {
     service_id: serviceID.value, machine_id: machineID.value, host: host.value, port: port.value,
     listen_address: '127.0.0.1', listen_port: listenPort.value, weight: weight.value,
@@ -161,8 +167,11 @@ watch(machines, list => {
         <label class="choose">协议服务<select v-model="serviceID" :disabled="busy">
           <option v-for="s in services" :key="s.id" :value="s.id">{{ s.name }} · {{ s.protocol }} / {{ s.link_transport }} / {{ s.security_mode }}</option>
         </select></label>
-        <p class="muted" v-if="service">至少 {{ service.min_ready }} 台就绪 · {{ service.flow_key || '默认流控' }}
+        <p class="muted" v-if="service">{{ listener }} 监听 · 至少 {{ service.min_ready }} 台就绪 · {{ service.flow_key || '默认流控' }}
           <template v-if="service.client_options?.server_name"> · SNI {{ service.client_options.server_name }}</template>
+          <template v-if="service.client_options?.congestion_control"> · {{ service.client_options.congestion_control }}</template>
+          <template v-if="service.client_options?.udp_over_stream"> · UDP over Stream</template>
+          <template v-if="features"> · {{ features }}</template>
         </p>
         <p class="empty" v-if="!nodes.length">等待订阅代理节点接入。已分配正向代理的节点不参与订阅发布。</p>
         <form class="fields" @submit.prevent="addEndpoint" v-else-if="service">
@@ -176,7 +185,8 @@ watch(machines, list => {
           <label v-if="service.security_mode === 'tls'" class="full">节点证书 SHA-256 指纹
             <input v-model.trim="cert" required maxlength="64" pattern="[0-9a-fA-F]{64}" :disabled="busy" placeholder="叶证书的 64 位十六进制摘要"/>
           </label>
-          <button class="full" :disabled="locked || !machineID || !host">登记入口</button>
+          <p class="error full" role="alert" v-if="invalidECHHost">此服务使用入口主机作为 ECH 的服务器名称，请填写公网域名。</p>
+          <button class="full" :disabled="locked || !machineID || !host || invalidECHHost">登记入口</button>
         </form>
       </template>
     </section>

@@ -17,6 +17,29 @@ export type ProxyMachine = {
   active_revision: string; ready: boolean; rejected: boolean
 }
 
+// Match the DNS-only inputs in contracts/netpolicy. IP literals are valid
+// endpoint addresses except when the client uses that host as its ECH name.
+export function proxyDNSName(value: string) {
+  const host = value.toLowerCase()
+  const labels = host.split('.')
+  return host.length <= 253 && labels.length > 1 && !/^\d+$/.test(labels[labels.length - 1]) &&
+    !/\.(localhost|local|internal|home\.arpa|onion|invalid)$/.test(host) &&
+    labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+}
+
+export function proxyFeatures(options: Record<string, unknown>) {
+  const features: string[] = []
+  if (options.ech_public_name) features.push('ECH')
+  if (options.reality_max_time_difference) features.push('时钟偏差 ' + options.reality_max_time_difference)
+  if (options.kernel_tx || options.kernel_rx) features.push('kTLS ' + (options.kernel_tx ? (options.kernel_rx ? '双向' : '发送') : '接收'))
+  if (options.multiplex_enabled) features.push(options.multiplex_padding ? 'smux 填充' : 'smux')
+  if (options.brutal_enabled) features.push('TCP Brutal')
+  if (options.masquerade_type) features.push('HTTP/3 回落')
+  if (options.obfs === 'salamander') features.push('Salamander')
+  if (options.zero_rtt_handshake) features.push('0-RTT')
+  return features.join(' · ')
+}
+
 export function releaseState(machine: ProxyMachine) {
   if (machine.rejected) return '节点拒绝'
   if (machine.desired_revision === '0') return '待首次发布'
