@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"edge.local/platform/apps/proxy/internal/worker"
 	"golang.org/x/sys/unix"
@@ -36,7 +37,15 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	err = w.Serve(ctx)
-	w.Close()
+	for attempt := 0; ; attempt++ {
+		if closeErr := w.Shutdown(); closeErr == nil {
+			break
+		} else if attempt == 3 {
+			log.Fatal("cannot persist final proxy usage: ", closeErr)
+		}
+		log.Print("retrying final proxy usage persistence")
+		time.Sleep(time.Second << attempt)
+	}
 	if err != nil {
 		log.Fatal(err)
 	}

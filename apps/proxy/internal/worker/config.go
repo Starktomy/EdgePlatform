@@ -117,7 +117,11 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 	}
 	if singbox.Handles(p) {
 		target := w.singboxTarget()
-		cfg, err := singbox.ParseConfig(p, t.ResourceId, v.Revision, m.ExpiresAtMs,
+		parse := singbox.ParseConfig
+		if restore {
+			parse = singbox.ParseCheckpoint
+		}
+		cfg, err := parse(p, t.ResourceId, v.Revision, m.ExpiresAtMs,
 			time.Unix(i.ExecuteBeforeUnix, 0), w.dir, target, time.Now())
 		if err != nil {
 			return nil, errInvalid
@@ -125,11 +129,11 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 		if !restore && !time.Now().Before(cfg.Until) {
 			return nil, errExpired
 		}
-		plans, err := w.quotaLedger.prepare(p.Access.Grants)
+		plans, err := w.quotaLedger.prepare(p.Access.Grants, restore)
 		if err != nil {
 			return nil, err
 		}
-		plans = w.clampQuotaPlansLocked(plans)
+
 		cfg.EgressBind = sources.IPv4
 		cfg.EgressBind6 = sources.IPv6
 		cfg.PublicEgress = w.public
@@ -214,11 +218,11 @@ func (w *Worker) load(r *local.ExecuteRequest, restore bool) (*configuration, er
 			specificGrant[key] = grant.Id
 		}
 	}
-	plans, err := w.quotaLedger.prepare(a.Grants)
+	plans, err := w.quotaLedger.prepare(a.Grants, restore)
 	if err != nil {
 		return nil, err
 	}
-	plans = w.clampQuotaPlansLocked(plans)
+
 	cfg.quotaPlans = plans
 	quotaByID := make(map[[16]byte]*limits.Quota, len(plans))
 	for _, plan := range plans {

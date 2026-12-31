@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"log"
 	"maps"
 	"net"
 	"net/netip"
@@ -65,19 +66,39 @@ func (w *Worker) stopLocked() {
 	}
 	if w.singbox != nil {
 		w.singbox.Close()
-		w.singbox = nil
 	}
 }
 
 func (w *Worker) Close() {
+	if err := w.Shutdown(); err != nil {
+		log.Print("proxy shutdown: unable to persist final usage")
+	}
+}
+
+// Shutdown retains the state lock and unsaved counters on error for retry.
+func (w *Worker) Shutdown() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	_ = w.captureUsageLocked(time.Now())
+	if w.lock == nil {
+		return nil
+	}
+	for _, q := range w.quotas {
+		q.Drain()
+	}
 	w.stopLocked()
+	for _, q := range w.quotas {
+		q.WaitDrained()
+	}
+	if err := w.captureUsageLocked(time.Now()); err != nil {
+		return err
+	}
+	w.singbox = nil
 	if w.leases != nil {
 		w.leases.Close()
 	}
-	w.lock.Close()
+	err := w.lock.Close()
+	w.lock = nil
+	return err
 }
 
 func (w *Worker) protocol(l net.Listener) string {
@@ -178,11 +199,21 @@ func (w *Worker) Status(_ context.Context, q *local.StatusRequest) (*local.Statu
 	}
 	if w.config != nil && w.config.singbox != nil {
 		health.Ready = !w.stopped && w.singbox != nil && w.singbox.Active(time.Now())
+		if w.config.singbox.MissingTLS() {
+			health.ReasonCode = "tls_material_unavailable"
+		}
 		if w.singbox != nil {
 			resp.ActiveConnections += uint64(w.singbox.ActiveConnections())
 		}
 	} else {
 		health.Ready = !w.stopped && w.config != nil && time.Now().Before(w.config.until) && len(w.listeners) == 2
+		if !w.stopped && w.config != nil && time.Now().Before(w.config.until) && len(w.listeners) != 2 {
+			health.ReasonCode = "listener_unavailable"
+		}
+	}
+	if w.usage != nil && w.usage.blocked.Load() {
+		health.Ready = false
+		health.ReasonCode = "usage_backlog"
 	}
 	return resp, nil
 }
@@ -258,7 +289,8 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 		}
 		return result, nil
 	}
-	if proto.Equal(req, w.request) {
+	if proto.Equal(req, w.request) && (cfg.singbox != nil && w.singbox != nil && w.singbox.Active(time.Now()) ||
+		cfg.singbox == nil && len(w.listeners) == len(cfg.ports)) {
 		return w.result, nil
 	}
 	if err = w.captureUsageLocked(time.Now()); err != nil {
@@ -270,6 +302,10 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	}
 	if w.singbox != nil {
 		w.singbox.Close()
+		if err = w.captureUsageLocked(time.Now()); err != nil {
+			result.ErrorCode = "usage_persist_failed"
+			return result, nil
+		}
 		w.singbox = nil
 	}
 	next, err := w.prepare(cfg)

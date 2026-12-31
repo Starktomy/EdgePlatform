@@ -2,6 +2,7 @@ package worker
 
 import (
 	"crypto/sha256"
+	"log"
 	"time"
 
 	control "edge.local/platform/contracts/gen/control/v1"
@@ -26,7 +27,19 @@ func (w *Worker) trackReturnsLocked(plans []quotaGrantPlan) {
 
 // Seal under the same debit lock as HTTP, SOCKS and sing-box before taking
 // the final traffic snapshot. Reports use separate, later sequence numbers.
-func (w *Worker) captureUsageLocked(now time.Time) error {
+func (w *Worker) captureUsageLocked(now time.Time) (err error) {
+	if w.usage == nil {
+		return nil
+	}
+	defer func() {
+		paused := err != nil || w.usage.index.Check(maxUsageBatch) != nil
+		if before := w.usage.blocked.Swap(paused); before != paused {
+			log.Printf("proxy traffic paused for metering=%t, %d batches queued", paused, w.usage.index.Len())
+		}
+	}()
+	if err = w.finishBatchesLocked(); err != nil {
+		return err
+	}
 	var returns []*control.GrantReturn
 	for id, plan := range w.returns {
 		if plan.until > now.UnixMilli() {
@@ -57,9 +70,6 @@ func (w *Worker) captureUsageLocked(now time.Time) error {
 		if err := w.persistReturnsLocked(returns[:n], now); err != nil {
 			return err
 		}
-		for _, report := range returns[:n] {
-			delete(w.returns, [16]byte(report.GrantId))
-		}
 		returns = returns[n:]
 	}
 	return nil
@@ -81,44 +91,6 @@ func (w *Worker) persistReturnsLocked(reports []*control.GrantReturn, now time.T
 		FromUnixMs: now.UnixMilli() - 1, ToUnixMs: now.UnixMilli(),
 		Payload: payload, PayloadSha256: sum[:], PolicyRevision: active.Revision,
 	}
-	// A crash between these writes leaves capacity frozen, never reusable
-	// locally after the control plane has received the return.
-	if err := w.quotaLedger.seal(reports, w.usage.epoch, batch.Sequence, now); err != nil {
-		return err
-	}
-	if err := w.usage.persist(batch); err != nil {
-		return err
-	}
-	w.usage.nextSeq++
-	return nil
-}
-
-func (l *quotaLedger) seal(reports []*control.GrantReturn, epoch []byte, sequence uint64, now time.Time) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	nextEpoch, hasEpoch, err := validateMeterState(epoch, sequence)
-	if err != nil {
-		return err
-	}
-	nextGrants := make(map[[16]byte]quotaRecord, len(l.grants))
-	for id, record := range l.grants {
-		nextGrants[id] = record
-	}
-	for _, report := range reports {
-		id := [16]byte(report.GrantId)
-		record, ok := nextGrants[id]
-		if !ok || record.SealedUntil > report.ValidUntilMs {
-			return errInvalid
-		}
-		record.Remaining = min(record.Remaining, report.RemainingUnits)
-		record.SealedUntil = report.ValidUntilMs
-		record.UpdatedAt = now.UnixMilli()
-		nextGrants[id] = record
-	}
-	if err := writeQuotaDocument(l.dir, nextGrants, nextEpoch, hasEpoch, sequence); err != nil {
-		return err
-	}
-	l.grants = nextGrants
-	l.epoch, l.hasEpoch, l.sequence = nextEpoch, hasEpoch, sequence
-	return nil
+	w.usage.staged = []*control.UsageBatch{batch}
+	return w.finishBatchesLocked()
 }

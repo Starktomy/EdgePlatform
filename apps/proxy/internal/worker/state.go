@@ -180,7 +180,7 @@ func (w *Worker) restore() error {
 		if err = w.commitQuotasLocked(cfg, time.Now()); err != nil {
 			return err
 		}
-		if !time.Now().Before(cfg.until) {
+		if cfg.singbox.MissingTLS() || !time.Now().Before(cfg.until) {
 			return nil
 		}
 		w.singbox, err = singbox.New(cfg.singbox, w.singboxTarget(), time.Now())

@@ -19,7 +19,8 @@ import (
 const (
 	quotaFile          = "quota.json"
 	quotaFileVersion   = 1
-	maxQuotaFileSize   = 16 << 20
+	maxQuotaFileSize   = 48 << 20
+	quotaProgressFile  = "quota.progress"
 	maxQuotaGrantCount = 65536
 )
 
@@ -29,13 +30,17 @@ type quotaRecord struct {
 	Remaining   uint64 `json:"remaining"`
 	UpdatedAt   int64  `json:"updated_at"`
 	SealedUntil int64  `json:"sealed_until,omitempty"`
+	ValidUntil  int64  `json:"valid_until,omitempty"`
 }
 
 type quotaDocument struct {
-	Version    uint32                 `json:"version"`
-	MeterEpoch string                 `json:"meter_epoch,omitempty"`
-	Sequence   uint64                 `json:"sequence"`
-	Grants     map[string]quotaRecord `json:"grants"`
+	Version      uint32                 `json:"version"`
+	LegacyUntil  int64                  `json:"legacy_until,omitempty"`
+	ClosedBefore int64                  `json:"closed_before,omitempty"`
+	HasProgress  bool                   `json:"has_progress,omitempty"`
+	MeterEpoch   string                 `json:"meter_epoch,omitempty"`
+	Sequence     uint64                 `json:"sequence"`
+	Grants       map[string]quotaRecord `json:"grants"`
 }
 
 type quotaGrantPlan struct {
@@ -54,22 +59,25 @@ type quotaGrantPlan struct {
 // snapshot from replenishing quota after restart, reload, or another node has
 // already consumed part of the same grant.
 type quotaLedger struct {
-	mu                sync.Mutex
-	dir               string
-	epoch             [16]byte
-	hasEpoch          bool
-	sequence          uint64
-	grants            map[[16]byte]quotaRecord
-	pendingDeductions map[[16]byte]uint64
-	inherited         map[[16]byte]bool
+	mu           sync.Mutex
+	dir          string
+	epoch        [16]byte
+	hasEpoch     bool
+	sequence     uint64
+	grants       map[[16]byte]quotaRecord
+	legacyUntil  int64
+	closedBefore int64
+	progress     map[string]quotaDelta
+	hasProgress  bool
+	inherited    map[[16]byte]bool
 }
 
 func newQuotaLedger(dir string, usage *usageStore, now time.Time) (*quotaLedger, error) {
 	ledger := &quotaLedger{
-		dir:               dir,
-		inherited:         make(map[[16]byte]bool),
-		grants:            make(map[[16]byte]quotaRecord),
-		pendingDeductions: make(map[[16]byte]uint64),
+		dir:       dir,
+		inherited: make(map[[16]byte]bool),
+		grants:    make(map[[16]byte]quotaRecord),
+		progress:  make(map[string]quotaDelta),
 	}
 	raw, err := readPrivateLimit(dir, quotaFile, maxQuotaFileSize)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -83,7 +91,7 @@ func newQuotaLedger(dir string, usage *usageStore, now time.Time) (*quotaLedger,
 		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&document); err != nil || decoder.Decode(&struct{}{}) != io.EOF ||
-			document.Version != quotaFileVersion || len(document.Grants) > maxQuotaGrantCount {
+			document.Version != quotaFileVersion || len(document.Grants) > 2*maxQuotaGrantCount {
 			return nil, errInvalid
 		}
 		if document.MeterEpoch != "" {
@@ -95,10 +103,19 @@ func newQuotaLedger(dir string, usage *usageStore, now time.Time) (*quotaLedger,
 		} else if document.Sequence != 0 {
 			return nil, errInvalid
 		}
+		if document.ClosedBefore < 0 || document.LegacyUntil < 0 {
+			return nil, errInvalid
+		}
+		ledger.closedBefore, ledger.legacyUntil = document.ClosedBefore, document.LegacyUntil
+		ledger.hasProgress = document.HasProgress
 		ledger.sequence = document.Sequence
+		legacyCount := 0
 		for rawID, record := range document.Grants {
+			if record.ValidUntil == 0 && record.SealedUntil == 0 {
+				legacyCount++
+			}
 			id, ok := settingsID(rawID)
-			if !ok || id == ([16]byte{}) || record.UpdatedAt <= 0 || record.SealedUntil < 0 {
+			if !ok || id == ([16]byte{}) || record.UpdatedAt <= 0 || record.SealedUntil < 0 || record.ValidUntil < 0 {
 				return nil, errInvalid
 			}
 			entitlement, ok := settingsID(record.Entitlement)
@@ -112,40 +129,36 @@ func newQuotaLedger(dir string, usage *usageStore, now time.Time) (*quotaLedger,
 			ledger.grants[id] = record
 			ledger.inherited[id] = true
 		}
+		if legacyCount > maxQuotaGrantCount || len(document.Grants)-legacyCount > maxQuotaGrantCount {
+			return nil, errInvalid
+		}
 	}
-	if usage != nil {
-		pending, err := usage.pending()
-		if err != nil {
+	if ledger.hasProgress {
+		if err := ledger.loadProgress(); err != nil {
 			return nil, err
 		}
-		for _, batch := range pending {
-			if ledger.hasEpoch && bytes.Equal(batch.MeterEpoch, ledger.epoch[:]) && batch.Sequence <= ledger.sequence {
-				continue
+	}
+	if usage != nil && ledger.hasEpoch {
+		if usage.index.Len() == 0 {
+			// Retain the sequence even if the last batch was isolated.
+			usage.epoch = append([]byte(nil), ledger.epoch[:]...)
+		}
+		if !bytes.Equal(usage.epoch, ledger.epoch[:]) || ledger.sequence == ^uint64(0) {
+			return nil, errInvalid
+		}
+		usage.nextSeq = max(usage.nextSeq, ledger.sequence+1)
+		if err := usage.index.Replay(ledger.sequence, func(name string) error {
+			batch, err := usage.read(name)
+			if err != nil {
+				return err
 			}
 			lines := new(control.UsageLines)
 			if proto.Unmarshal(batch.Payload, lines) != nil {
-				return nil, errInvalid
+				return errInvalid
 			}
-			for _, line := range lines.Lines {
-				if line == nil || len(line.QuotaGrantId) != 16 || line.Quantity == 0 {
-					continue
-				}
-				var id [16]byte
-				copy(id[:], line.QuotaGrantId)
-				if record, ok := ledger.grants[id]; ok {
-					if line.Quantity >= record.Remaining {
-						record.Remaining = 0
-					} else {
-						record.Remaining -= line.Quantity
-					}
-					record.UpdatedAt = now.UnixMilli()
-					ledger.grants[id] = record
-				} else if line.Quantity > ^uint64(0)-ledger.pendingDeductions[id] {
-					return nil, errInvalid
-				} else {
-					ledger.pendingDeductions[id] += line.Quantity
-				}
-			}
+			return ledger.persistBatch(batch, lines)
+		}); err != nil {
+			return nil, err
 		}
 	}
 	return ledger, nil
@@ -153,7 +166,7 @@ func newQuotaLedger(dir string, usage *usageStore, now time.Time) (*quotaLedger,
 
 // prepare validates the grant set, rejects conflicting grant identities, and
 // returns monotonic remaining allowances without mutating live quota objects.
-func (l *quotaLedger) prepare(grants []*access.Grant) ([]quotaGrantPlan, error) {
+func (l *quotaLedger) prepare(grants []*access.Grant, restore bool) ([]quotaGrantPlan, error) {
 	seenID := make(map[[16]byte]bool, len(grants))
 	seenScope := make(map[string]bool, len(grants))
 	l.mu.Lock()
@@ -189,45 +202,44 @@ func (l *quotaLedger) prepare(grants []*access.Grant) ([]quotaGrantPlan, error) 
 			if record.Remaining < plan.remaining {
 				plan.remaining = record.Remaining
 			}
-		} else if deduction := l.pendingDeductions[plan.id]; deduction >= plan.remaining {
-			plan.remaining = 0
-		} else {
-			plan.remaining -= deduction
 		}
-		if _, pending := l.pendingDeductions[plan.id]; pending {
-			plan.recovered = true
+		if plan.until <= l.closedBefore {
+			// A crash can leave the previous checkpoint in place after
+			// advancing the local watermark. Keep its revision only.
+			if !restore || !plan.recovered {
+				return nil, errStale
+			}
+			plan.sealed = true
 		}
 		plans = append(plans, plan)
 	}
 	return plans, nil
 }
 
-func (w *Worker) currentQuotaLimitsLocked() map[[16]byte]uint64 {
-	out := make(map[[16]byte]uint64, len(w.quotas))
-	for id, limit := range w.quotas {
-		out[id] = limit.Remaining()
-	}
-	return out
-}
-
-func (w *Worker) clampQuotaPlansLocked(plans []quotaGrantPlan) []quotaGrantPlan {
-	live := w.currentQuotaLimitsLocked()
-	for i := range plans {
-		if remaining, ok := live[plans[i].id]; ok && remaining < plans[i].remaining {
-			plans[i].remaining = remaining
-		}
-	}
-	return plans
-}
-
 func (w *Worker) stagedQuotaLocked(plan quotaGrantPlan) *limits.Quota {
 	if current := w.quotas[plan.id]; current != nil {
 		return current
 	}
-	return limits.NewQuota(plan.remaining)
+	limit := limits.NewQuota(plan.remaining)
+	limit.PauseWhile(&w.usage.blocked)
+	return limit
 }
 
 func (w *Worker) commitQuotasLocked(cfg *configuration, now time.Time) error {
+	// Preserve the previous checkpoint and every grant awaiting a final
+	// sample. Remove idle references only after the checkpoint has switched.
+	for id, q := range w.quotas {
+		if w.config != nil && w.config.quotas[id] != nil || cfg.quotas[id] != nil {
+			continue
+		}
+		if _, report := w.returns[id]; report {
+			continue
+		}
+		if q.RetireIfIdle() {
+			delete(w.quotas, id)
+		}
+	}
+	w.usage.pruneCounters(w.quotas)
 	for _, plan := range cfg.quotaPlans {
 		limit := cfg.quotas[plan.id]
 		if limit == nil {
@@ -239,7 +251,7 @@ func (w *Worker) commitQuotasLocked(cfg *configuration, now time.Time) error {
 		}
 		w.quotas[plan.id] = limit
 	}
-	if err := w.quotaLedger.commitPlans(cfg.quotaPlans, w.currentQuotaLimitsLocked(), w.usage.epoch, w.usage.persistedSequence(), now); err != nil {
+	if err := w.quotaLedger.commitPlans(cfg.quotaPlans, w.quotas, w.usage.epoch, w.usage.persistedSequence(), now); err != nil {
 		return err
 	}
 	w.trackReturnsLocked(cfg.quotaPlans)
@@ -256,88 +268,91 @@ func (l *quotaLedger) periodFor(id [16]byte) (string, bool) {
 	return rec.Period, ok
 }
 
-func (l *quotaLedger) commitPlans(plans []quotaGrantPlan, limits map[[16]byte]uint64, epoch []byte, sequence uint64, now time.Time) error {
+// A signed grant ends no later than the close of its UTC billing month.
+// Only later authenticated grants can advance this fence. Local wall clock
+// changes cannot recycle old grants or release funds on the server.
+func periodFence(plans []quotaGrantPlan) int64 {
+	var fence int64
+	for _, p := range plans {
+		if p.until <= 0 {
+			return 0
+		}
+		until := time.UnixMilli(p.until - 1).UTC()
+		start := time.Date(until.Year(), until.Month(), 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+		if fence == 0 || start < fence {
+			fence = start
+		}
+	}
+	return fence
+}
+
+func (l *quotaLedger) commitPlans(plans []quotaGrantPlan, live map[[16]byte]*limits.Quota, epoch []byte, sequence uint64, now time.Time) error {
 	if l == nil {
 		return nil
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	nextGrants := make(map[[16]byte]quotaRecord, len(l.grants)+len(plans))
-	activeSet := make(map[[16]byte]bool, len(plans))
-	for _, plan := range plans {
-		activeSet[plan.id] = true
+	nextEpoch, hasEpoch, err := validateMeterState(epoch, sequence)
+	if err != nil || !hasEpoch || l.hasEpoch && (l.epoch != nextEpoch || sequence < l.sequence) {
+		return errInvalid
 	}
+	fence := max(l.closedBefore, periodFence(plans))
+	// Old ledgers lack deadlines on unsealed grants. Keep them for
+	// one full signed period, with a separate bounded migration budget.
+	legacyUntil := l.legacyUntil
+	if legacyUntil == 0 && fence > 0 {
+		legacyUntil = time.UnixMilli(fence).UTC().AddDate(0, 1, 0).UnixMilli()
+	}
+	nextGrants := make(map[[16]byte]quotaRecord, len(l.grants))
 	for id, record := range l.grants {
-		if len(l.grants)+len(plans) >= maxQuotaGrantCount-1024 &&
-			!activeSet[id] && record.SealedUntil > 0 && record.SealedUntil < now.UnixMilli() && record.Remaining == 0 {
+		deadline := max(record.ValidUntil, record.SealedUntil)
+		if deadline == 0 {
+			deadline = legacyUntil
+		}
+		if live[id] == nil && deadline > 0 && deadline <= fence {
 			continue
 		}
 		nextGrants[id] = record
 	}
-	nextPending := make(map[[16]byte]uint64, len(l.pendingDeductions))
-	for id, amount := range l.pendingDeductions {
-		nextPending[id] = amount
-	}
 	for _, plan := range plans {
+		previous, known := l.grants[plan.id]
 		remaining := plan.remaining
-		if current, ok := limits[plan.id]; ok && current < remaining {
-			remaining = current
-		}
-		if record, ok := nextGrants[plan.id]; ok && record.Remaining < remaining {
-			remaining = record.Remaining
+		if known {
+			remaining = min(remaining, previous.Remaining)
 		}
 		nextGrants[plan.id] = quotaRecord{
 			Entitlement: hex.EncodeToString(plan.entitlement[:]),
 			Period:      hex.EncodeToString(plan.period[:]),
-			Remaining:   remaining,
-			UpdatedAt:   now.UnixMilli(),
-			SealedUntil: nextGrants[plan.id].SealedUntil,
+			Remaining:   remaining, UpdatedAt: now.UnixMilli(),
+			SealedUntil: previous.SealedUntil, ValidUntil: max(previous.ValidUntil, plan.until),
 		}
-		if plan.recovered {
-			l.inherited[plan.id] = true
-		}
-		delete(nextPending, plan.id)
 	}
-	if len(nextGrants) > maxQuotaGrantCount {
+	legacyCount := 0
+	for _, g := range nextGrants {
+		if g.ValidUntil == 0 && g.SealedUntil == 0 {
+			legacyCount++
+		}
+	}
+	if legacyCount > maxQuotaGrantCount || len(nextGrants)-legacyCount > maxQuotaGrantCount {
 		return errInvalid
 	}
-	nextEpoch, hasEpoch, err := validateMeterState(epoch, sequence)
-	if err != nil {
-		return err
-	}
-	if err := writeQuotaDocument(l.dir, nextGrants, nextEpoch, hasEpoch, sequence); err != nil {
-		return err
-	}
-	l.grants, l.pendingDeductions = nextGrants, nextPending
-	l.epoch, l.hasEpoch, l.sequence = nextEpoch, hasEpoch, sequence
-	return nil
-}
-
-func (l *quotaLedger) persistProgress(limits map[[16]byte]uint64, epoch []byte, sequence uint64, now time.Time) error {
-	if l == nil {
-		return nil
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	nextGrants := make(map[[16]byte]quotaRecord, len(l.grants))
-	for id, record := range l.grants {
-		if current, ok := limits[id]; ok {
-			if current < record.Remaining {
-				record.Remaining = current
-				record.UpdatedAt = now.UnixMilli()
-			}
+	if !l.hasProgress {
+		if err := writeQuotaFile(l.dir, quotaProgressFile, []byte("{}")); err != nil {
+			return err
 		}
-		nextGrants[id] = record
 	}
-	nextEpoch, hasEpoch, err := validateMeterState(epoch, sequence)
-	if err != nil {
+	if err := writeQuotaDocument(l.dir, nextGrants, nextEpoch, hasEpoch, sequence, fence, legacyUntil); err != nil {
 		return err
 	}
-	if err := writeQuotaDocument(l.dir, nextGrants, nextEpoch, hasEpoch, sequence); err != nil {
-		return err
-	}
-	l.grants = nextGrants
+	l.grants, l.closedBefore, l.legacyUntil = nextGrants, fence, legacyUntil
 	l.epoch, l.hasEpoch, l.sequence = nextEpoch, hasEpoch, sequence
+	l.progress = make(map[string]quotaDelta)
+	l.hasProgress = true
+	for id := range l.inherited {
+		if _, ok := l.grants[id]; !ok {
+			delete(l.inherited, id)
+		}
+	}
 	return nil
 }
 
@@ -356,8 +371,8 @@ func validateMeterState(epoch []byte, sequence uint64) ([16]byte, bool, error) {
 	return out, true, nil
 }
 
-func writeQuotaDocument(dir string, grants map[[16]byte]quotaRecord, epoch [16]byte, hasEpoch bool, sequence uint64) error {
-	document := quotaDocument{Version: quotaFileVersion, Sequence: sequence, Grants: make(map[string]quotaRecord, len(grants))}
+func writeQuotaDocument(dir string, grants map[[16]byte]quotaRecord, epoch [16]byte, hasEpoch bool, sequence uint64, fence, legacyUntil int64) error {
+	document := quotaDocument{Version: quotaFileVersion, ClosedBefore: fence, LegacyUntil: legacyUntil, HasProgress: true, Sequence: sequence, Grants: make(map[string]quotaRecord, len(grants))}
 	if hasEpoch {
 		document.MeterEpoch = hex.EncodeToString(epoch[:])
 	}
@@ -368,6 +383,10 @@ func writeQuotaDocument(dir string, grants map[[16]byte]quotaRecord, epoch [16]b
 	if err != nil || len(raw) == 0 || len(raw) > maxQuotaFileSize {
 		return errInvalid
 	}
+	return writeQuotaFile(dir, quotaFile, raw)
+}
+
+func writeQuotaFile(dir, filename string, raw []byte) error {
 	file, err := os.CreateTemp(dir, ".quota-*")
 	if err != nil {
 		return err
@@ -389,7 +408,7 @@ func writeQuotaDocument(dir string, grants map[[16]byte]quotaRecord, epoch [16]b
 	if err != nil {
 		return err
 	}
-	if err = os.Rename(name, dir+string(os.PathSeparator)+quotaFile); err != nil {
+	if err = os.Rename(name, dir+string(os.PathSeparator)+filename); err != nil {
 		return err
 	}
 	directory, err := os.Open(dir)

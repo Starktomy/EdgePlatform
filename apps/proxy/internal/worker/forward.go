@@ -58,11 +58,33 @@ func (c *connection) close() {
 }
 
 func (w *Worker) accept(l net.Listener) {
+	var delay time.Duration
+	defer func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		addr := l.Addr().String()
+		if w.listeners[addr] == l {
+			delete(w.listeners, addr)
+			_ = l.Close()
+		}
+	}()
 	for {
 		client, err := l.Accept()
 		if err != nil {
+			var transient net.Error
+			if !errors.Is(err, net.ErrClosed) && errors.As(err, &transient) && transient.Temporary() {
+				delay = min(time.Second, max(5*time.Millisecond, delay*2))
+				time.Sleep(delay)
+				w.mu.Lock()
+				active := !w.stopped && w.listeners[l.Addr().String()] == l
+				w.mu.Unlock()
+				if active {
+					continue
+				}
+			}
 			return
 		}
+		delay = 0
 		source := connectionSource(client)
 		w.mu.Lock()
 		preAuth := 0
