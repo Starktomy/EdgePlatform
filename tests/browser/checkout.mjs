@@ -1,3 +1,4 @@
+import { exerciseTicketPaging } from './tickets.mjs'
 import { exerciseWAF } from './waf.mjs'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
@@ -111,6 +112,7 @@ try {
   await section(customer, '项目权益').getByRole('cell', { name: '订阅代理', exact: true }).waitFor()
   assert.equal(await customer.getByRole('button', { name: '去支付' }).count(), 0)
   await capture(customer, 'EdgePortal')
+  await exerciseTicketPaging(customer, portal, click)
 
   await customer.getByRole('radio', { name: /订阅代理/ }).check()
   await click(customer, '获取报价')

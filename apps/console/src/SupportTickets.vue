@@ -1,116 +1,41 @@
 <script setup lang="ts">
-import { onMounted, onScopeDispose, ref } from 'vue'
 import { localTime } from '../../../packages/ui/format'
-import { message, pages, request, RequestError } from '../../../packages/ui/http'
-
-type Ticket = {
-  id: string
-  project_id: string
-  subject: string
-  priority: number
-  state: string
-  assigned_to?: string
-  created_at: string
-}
-type Message = {
-  id: string
-  ticket_id: string
-  sender_id: string
-  audience: 'customer' | 'staff'
-  content: string
-  sent_at: string
-}
-type TicketDetail = Ticket & { messages: Message[] }
-
+import { ticketQueue } from '../../../packages/ui/tickets'
 const props = defineProps<{ csrf: string }>()
 const emit = defineEmits<{ expired: [] }>()
-const base = '/api/v1/admin/tickets'
-const tickets = ref<Ticket[]>([])
-const selected = ref<TicketDetail>()
-const loading = ref(true)
-const busy = ref(false)
-const error = ref('')
-const notice = ref('')
-const reply = ref('')
-const controller = new AbortController()
+const base = () => '/api/v1/admin/tickets'
 const stateNames: Record<string, string> = {
   open: '待受理', waiting_staff: '等待客服', waiting_customer: '等待客户回复', closed: '已关闭'
 }
 
-function handle(err: unknown) {
-  if (err instanceof RequestError && err.status === 401) emit('expired')
-  else error.value = message(err)
-}
-
-async function refresh() {
-  loading.value = true
-  error.value = ''
-  try { tickets.value = await pages<Ticket>(base, controller.signal) }
-  catch (err) { if (!controller.signal.aborted) handle(err) }
-  finally { if (!controller.signal.aborted) loading.value = false }
-}
-
-async function openTicket(id: string) {
-  error.value = notice.value = ''
-  try { selected.value = await request<TicketDetail>(base + '/' + encodeURIComponent(id), { signal: controller.signal }) }
-  catch (err) { if (!controller.signal.aborted) handle(err) }
-}
-
-async function sendReply() {
-  if (busy.value || !selected.value || !reply.value.trim()) return
-  busy.value = true
-  error.value = notice.value = ''
-  try {
-    selected.value = await request<TicketDetail>(base + '/' + encodeURIComponent(selected.value.id) + '/messages', {
-      method: 'POST', csrf: props.csrf, signal: controller.signal, body: { message: reply.value.trim() }
-    })
-    reply.value = ''
-    notice.value = '回复已发送给客户。'
-    await refresh()
-  } catch (err) { if (!controller.signal.aborted) handle(err) }
-  finally { busy.value = false }
-}
-
-async function closeTicket() {
-  if (busy.value || !selected.value) return
-  busy.value = true
-  error.value = notice.value = ''
-  try {
-    selected.value = await request<TicketDetail>(base + '/' + encodeURIComponent(selected.value.id) + '/closures', {
-      method: 'POST', csrf: props.csrf, signal: controller.signal, body: {}
-    })
-    notice.value = '工单已关闭。'
-    await refresh()
-  } catch (err) { if (!controller.signal.aborted) handle(err) }
-  finally { busy.value = false }
-}
-
-onMounted(refresh)
-onScopeDispose(() => controller.abort())
+const { list, selected, busy, opening, error, notice, reply, openTicket, sendReply, closeTicket } =
+  ticketQueue(base, () => props.csrf, () => emit('expired'))
 </script>
 
 <template>
   <div class="support-admin">
     <div class="row between">
       <div><div class="eyebrow">客户支持</div><h1>工单队列</h1><p class="muted">查看项目工单，回复客户或结束已处理的问题。</p></div>
-      <button class="quiet" type="button" :disabled="loading" @click="refresh">刷新</button>
+      <button class="quiet" type="button" :disabled="list.loading || busy" @click="list.refresh">刷新</button>
     </div>
-    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <p v-if="error || list.error" class="error" role="alert">{{ error || list.error }}</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <div class="grid">
       <section class="panel">
-        <p v-if="loading" class="muted" role="status">正在读取工单…</p>
-        <p v-else-if="!tickets.length" class="muted">当前没有项目工单。</p>
+        <p v-if="list.loading && !list.items.length" class="muted" role="status">正在读取工单…</p>
+        <p v-else-if="!list.items.length" class="muted">当前没有项目工单。</p>
         <div v-else class="ticket-list">
-          <button v-for="ticket in tickets" :key="ticket.id" type="button" class="ticket-row"
+          <button v-for="ticket in list.items" :key="ticket.id" type="button" class="ticket-row" :disabled="busy"
             :class="{ active: selected?.id === ticket.id }" @click="openTicket(ticket.id)">
             <span><strong>{{ ticket.subject }}</strong><small>项目 {{ ticket.project_id.slice(0, 8) }} · P{{ ticket.priority }} · {{ localTime(ticket.created_at) }}</small></span>
             <span class="tag">{{ stateNames[ticket.state] ?? ticket.state }}</span>
           </button>
+          <button v-if="list.hasNext" type="button" class="quiet" :disabled="list.loading || busy" @click="list.more">加载更多工单</button>
         </div>
       </section>
       <form class="panel" @submit.prevent="sendReply">
-        <p v-if="!selected" class="muted">从左侧选择一个工单查看完整对话。</p>
+        <p v-if="opening" role="status">正在读取对话…</p>
+        <p v-else-if="!selected" class="muted">从左侧选择一个工单查看完整对话。</p>
         <template v-else>
           <div class="row between"><div><h2>{{ selected.subject }}</h2><small class="muted">项目 {{ selected.project_id }}</small></div><span class="tag">{{ stateNames[selected.state] ?? selected.state }}</span></div>
           <div class="messages">
