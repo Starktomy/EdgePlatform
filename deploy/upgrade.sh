@@ -76,10 +76,12 @@ fi
 units=()
 node_flags=()
 new_env=0
+access_only=0
 select_worker() {
     local role=$1 flag=$1
     case $role in
         router) flag=routing; units+=(edge-bird) ;;
+        access) flag=access; role=router; access_only=1 ;;
         cdn|proxy) [[ -s $config/$role.env ]] || die "missing $role.env" ;;
         *) die "unknown worker $role" ;;
     esac
@@ -104,16 +106,19 @@ if [[ $component == node ]]; then
             for ((i=0; i<${#options[@]}; i+=2)); do
                 case ${options[i]} in
                     --routing-state) role=router ;;
+                    --access-state) role=access ;;
                     --proxy-state) role=proxy ;;
                     --cdn-state) role=cdn ;;
                     *) die 'unexpected EDGE_MODULES flag' ;;
                 esac
-                [[ ${options[i+1]:-} == "/var/lib/edge-node/$role" ]] || die 'unexpected worker directory'
+                worker_dir=$role
+                if [[ $role == access ]]; then worker_dir=router; fi
+                [[ ${options[i+1]:-} == "/var/lib/edge-node/$worker_dir" ]] || die 'unexpected worker directory'
                 select_worker "$role"
             done
         fi
     elif [[ -n ${EDGE_NODE_MODULES:-} ]]; then
-        [[ $mode == install && ${EDGE_NODE_MODULES} =~ ^(router|proxy|cdn)(,(router|proxy|cdn))*$ ]] || die 'invalid initial worker list'
+        [[ $mode == install && ${EDGE_NODE_MODULES} =~ ^(router|access|proxy|cdn)(,(router|access|proxy|cdn))*$ ]] || die 'invalid initial worker list'
         IFS=, read -ra roles <<<"$EDGE_NODE_MODULES"
         for role in "${roles[@]}"; do select_worker "$role"; done
         new_env=1
@@ -236,6 +241,20 @@ for u in "${units[@]}"; do
     else
         [[ -f $stage/unpacked/$u.service ]] || die "missing $u unit"
         sed "s|/opt/$service/current|$prefix/current|g" "$stage/unpacked/$u.service" > "$stage/$u.unit"
+    fi
+    if [[ $access_only == 1 && $u == edge-router ]]; then
+        # Same socket and executable. Keep this role independent of BIRD and
+        # do not let optional router.env arguments override its restriction.
+        if [[ $manager == openrc ]]; then
+            sed -i -e '/edge-router) after edge-bird/d' -e 's|/edge-node launch edge-router"|/edge-node launch edge-access"|' "$stage/$u.unit"
+            grep -q '/edge-node launch edge-access"' "$stage/$u.unit" || die 'missing OpenRC access-mode launcher'
+        else
+            sed -i -e '/^Wants=edge-bird.service$/d' -e 's/ edge-bird.service$//' \
+                -e 's, /var/lib/edge-node/bird$,,' -e 's, edge-node/bird$,,' \
+                -e '/^EnvironmentFile=/d' -e '/^ExecStart=/s/ --bird-config .*/ --host-only/' "$stage/$u.unit"
+            grep -q '^ExecStart=.* --host-only$' "$stage/$u.unit" || die 'missing restricted worker command'
+            if grep -q 'edge-bird\|/edge-node/bird' "$stage/$u.unit"; then die 'unexpected BIRD dependency'; fi
+        fi
     fi
     if manage is-active "$u"; then active[$u]=yes; fi
     if manage is-enabled "$u"; then enabled[$u]=yes; fi

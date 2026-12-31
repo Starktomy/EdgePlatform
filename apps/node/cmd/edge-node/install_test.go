@@ -144,12 +144,13 @@ func TestWildcardListenAndAllowOriginValidation(t *testing.T) {
 			t.Fatalf("accepted unspecified allow-origin %s", addr)
 		}
 	}
-	for _, addr := range []string{"0.0.0.0:443", "[::]:443", "127.0.0.1:18443"} {
+	for _, addr := range []string{"0.0.0.0:443", "[::]:443", "127.0.0.1:18443", "127.0.0.1:18443,[::1]:18443"} {
 		if _, err := normalizeCDNListen(addr); err != nil {
 			t.Fatalf("rejected valid CDN listen %s: %v", addr, err)
 		}
 	}
-	for _, bad := range []string{"0.0.0.0:0", "[::ffff:0.0.0.0]:443", "224.0.0.1:443"} {
+	for _, bad := range []string{"0.0.0.0:0", "[::ffff:0.0.0.0]:443", "224.0.0.1:443",
+		"0.0.0.0:443,[::1]:443", "127.0.0.1:443,127.0.0.1:443", "127.0.0.1:443,[::1]:8443"} {
 		if _, err := normalizeCDNListen(bad); err == nil {
 			t.Fatalf("accepted invalid CDN listen %s", bad)
 		}

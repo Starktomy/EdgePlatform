@@ -224,8 +224,10 @@ def prepare_api(args, release, work, stage, config, prefix, owner):
 def prepare_node(args, release, work, stage, root, owner):
     require(args.endpoints, 'Node enrollment requires --endpoints')
     modules = args.modules.split(',') if args.modules else []
-    require(set(modules) <= {'router', 'proxy', 'cdn'} and len(set(modules)) == len(modules),
+    require(set(modules) <= {'router', 'access', 'proxy', 'cdn'} and len(set(modules)) == len(modules),
             'Unknown or repeated worker')
+    require('access' not in modules or ('router' not in modules and not args.router_id),
+            'Select only one of access without a router ID and router with a router ID')
     if modules:
         require(shutil.which('ss'), 'Install iproute2 for worker readiness checks')
     if 'router' in modules:
@@ -234,6 +236,8 @@ def prepare_node(args, release, work, stage, root, owner):
         require(os.access(root / 'usr/sbin/bird', os.X_OK), 'Install BIRD 2 before enabling routing')
     settings = {}
     for module in modules:
+        if module == 'access':
+            continue
         source = args.input / (module + '.env')
         if module == 'router' and not source.exists():
             continue
@@ -267,7 +271,7 @@ def arguments(argv):
     parser.add_argument('--migrator', default='edge_migrator', help='TLS database migration user')
     parser.add_argument('--admin-email', help='create a full-access platform superadmin using input/admin-password')
     parser.add_argument('--endpoints', help='comma-separated control addresses for node enrollment')
-    parser.add_argument('--modules', default='', help='comma-separated node workers: router,proxy,cdn')
+    parser.add_argument('--modules', default='', help='comma-separated node workers: router or access, proxy, cdn')
     parser.add_argument('--router-id', help='initial IPv4 router ID')
     return parser.parse_args(argv)
 

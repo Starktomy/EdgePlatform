@@ -1,6 +1,6 @@
 # EdgeNode 安装、模块配置与升级
 
-每台边缘节点由低权限 `edge-node` 控制器管理，向 EdgeAPI 主动建立双向 mTLS gRPC 控制流（默认 `7443` 端口），并按需启用 `router`（BIRD 2 + 内核 WireGuard）、`proxy`（sing-box + 正向代理）、`cdn`（Rust/Pingora + WAF）与 `security`（eBPF/XDP + nftables）工作模块。
+每台边缘节点由低权限 `edge-node` 控制器管理，向 EdgeAPI 主动建立双向 mTLS gRPC 控制流（默认 `7443` 端口），并按需启用 `access`（主机 IP + 内核 WireGuard，无 BGP）、`router`（BIRD 2 + 内核 WireGuard）、`proxy`（sing-box + 正向代理）、`cdn`（Rust/Pingora + WAF）与 `security`（eBPF/XDP + nftables）工作模块。
 
 - **Linux 宿主机安装**：使用统一安装脚本 `install-node.sh`，支持 Debian/Ubuntu/RHEL（systemd）与 Alpine Linux（OpenRC），基础安装无需 Python 或 OpenSSL CLI。启用签名自动更新时需要支持 Ed25519 和 `pkeyutl -rawin` 的 OpenSSL 3。
 - **Docker 容器安装**：适用于无需 BGP/WireGuard 与宿主机 XDP 的纯 `cdn` / `proxy` 节点，见 [Docker EdgeNode 手册](docker/edge-node/README.md)。
@@ -30,8 +30,8 @@ tmp=$(mktemp) && \
 | --- | --- | --- |
 | `--endpoints HOST:7443[,...]` | 内嵌控制地址 | 必填，1–32 个控制端 `host:port`，支持逗号分隔故障切换 |
 | `--ca FILE` | 内嵌 CA 或 `/root/edge-enroll/machine-ca.pem` | 集群设备 CA 公钥路径 |
-| `--modules LIST` | 空（仅控制器） | 逗号分隔启用模块，如 `router,proxy,cdn` |
-| `--router-id IPv4` | — | 启用 `router` 时指定本机 BGP Router ID |
+| `--modules LIST` | 空（仅控制器） | 逗号分隔，如 `access,cdn` 或 `router,proxy,cdn`。`router` 与 `access` 互斥 |
+| `--router-id IPv4` | — | 仅 `router` 使用，指定初始化 BIRD 的唯一 Router ID |
 | `--public-egress` | 关闭 | 允许 `edge-proxy` 对校验通过的公网目标出站 |
 | `--cdn-listen IP:PORT` | `0.0.0.0:443` | `edge-cdn` 监听地址与端口 |
 | `--allow-origin IP:PORT` | 可选（不限制公网源站） | 可重复指定；设置后仅允许白名单源站，未设置时仍强制拦截私网/回环与保留地址 |
@@ -61,9 +61,14 @@ Alpine 节点需使用**持久化磁盘安装**（不支持仅内存的 diskless
 
 | 模块 | 环境文件 | 核心参数与行为 |
 | --- | --- | --- |
-| `router` | `router.env` | 设置 `EDGE_ROUTER_ARGS=--router-id <IPv4>`；通过 BIRD 2 与内核 WireGuard 管理 BGP/RPKI/BFD/ECMP |
+| `access` | `node.env` | 控制器使用 `--access-state`，服务名为 `edge-router`。工作进程固定使用 `--host-only`，不使用 BIRD 和 `router.env` |
+| `router` | `node.env` 和可选的 `router.env` | 安装器使用 Router ID 初始化 BIRD，运行中按签发计划管理 BGP、RPKI、BFD、ECMP、内核 WireGuard 和业务 IP |
 | `proxy` | `proxy.env` | 默认仅允许回环测试源站（`127.0.0.1:18082`）；加 `--public-egress` 后允许校验通过的全球单播公网目标并禁止混合私网 DNS 解析 |
 | `cdn` | `cdn.env` | 默认 `EDGE_CDN_ARGS=--machine <MACHINE_HEX> --listen 0.0.0.0:443`；`--allow-origin` 为可选白名单，未设置时允许所有公网源站但始终拒绝私网、回环与保留地址 |
+
+### 主机网络接入
+
+仅需托管 IP 和点对点业务隧道时，选择 `--modules access`，可与 CDN 或代理组合。不要提供 `--router-id`。确认 Linux 内核支持所需的 WireGuard 和 dummy 设备。托管现有网卡上的新增地址需要内核支持 `IFA_PROTO` 标记。设备私钥保存在 `/var/lib/edge-node/router/wg-access.key`，无需上传。安装完成后在机器网络页单独提交并审批计划，再分别检查两端就绪状态。详见[业务接入与发布顺序](../docs/spec/fabric.md)。
 
 ### CDN 专项说明
 

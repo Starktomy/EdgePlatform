@@ -108,3 +108,17 @@ func TestParseEnvOptionsAndBuildLaunchArgs(t *testing.T) {
 		t.Fatalf("argv=%v, want %v", argv, wantArgv)
 	}
 }
+
+func TestAccessLaunchWithoutBIRD(t *testing.T) {
+	dir := t.TempDir()
+	argv, err := buildLaunchArgs("access", "/opt/edge-node/current", launchStateDir, launchBirdDir, dir)
+	if err != nil || !reflect.DeepEqual(argv, []string{"/opt/edge-node/current/edge-router", "--state", "/var/lib/edge-node/router", "--host-only"}) {
+		t.Fatalf("access argv=%v, err=%v", argv, err)
+	}
+	if !reflect.DeepEqual(launchCaps["access"], []string{"net_admin"}) {
+		t.Fatal("access capabilities")
+	}
+	if err = command(t.Context(), []string{"run", "--state", dir, "--access-state", dir, "--routing-state", dir}); err == nil {
+		t.Fatal("access and BGP flags must conflict")
+	}
+}

@@ -147,31 +147,45 @@ func normalizeAddrPort(v string) (string, error) {
 }
 
 func normalizeCDNListen(v string) (string, error) {
-	ap, err := netip.ParseAddrPort(v)
-	if err != nil || ap.Addr().Zone() != "" || ap.Addr().Is4In6() || ap.Addr().IsMulticast() || ap.Port() == 0 {
-		return "", fmt.Errorf("expected IP:port or [IPv6]:port, got %q", v)
+	values := strings.Split(v, ",")
+	if len(values) > 8 {
+		return "", errors.New("at most eight CDN listeners")
 	}
-	return ap.String(), nil
+	var port uint16
+	seen := map[netip.Addr]bool{}
+	for i, item := range values {
+		ap, err := netip.ParseAddrPort(item)
+		if err != nil || ap.Addr().Zone() != "" || ap.Addr().Is4In6() || ap.Addr().IsMulticast() || ap.Port() == 0 ||
+			port != 0 && port != ap.Port() || seen[ap.Addr()] || len(values) > 1 && ap.Addr().IsUnspecified() {
+			return "", fmt.Errorf("expected unique CDN IPs on a common port, got %q", item)
+		}
+		seen[ap.Addr()] = true
+		values[i] = ap.String()
+		port = ap.Port()
+	}
+	return strings.Join(values, ","), nil
 }
 
-// Probe before consuming an enrollment token. The worker's own bind is
-// still authoritative if another process takes the port after this check.
+// Probe the complete set before consuming an enrollment token. The worker's
+// own bind is still authoritative if another process takes a port later.
 func checkCDNListen(address string, http3 bool) error {
-	addr, err := normalizeCDNListen(address)
+	normalized, err := normalizeCDNListen(address)
 	if err != nil {
 		return err
 	}
-	tcp, err := net.Listen("tcp", addr)
-	if err != nil {
-		return fmt.Errorf("CDN TCP listener unavailable: %w", err)
-	}
-	defer tcp.Close()
-	if http3 {
-		udp, err := net.ListenPacket("udp", addr)
+	for _, addr := range strings.Split(normalized, ",") {
+		tcp, err := net.Listen("tcp", addr)
 		if err != nil {
-			return fmt.Errorf("CDN HTTP/3 UDP listener unavailable: %w", err)
+			return fmt.Errorf("CDN TCP listener unavailable: %w", err)
 		}
-		return udp.Close()
+		defer tcp.Close()
+		if http3 {
+			udp, err := net.ListenPacket("udp", addr)
+			if err != nil {
+				return fmt.Errorf("CDN HTTP/3 UDP listener unavailable: %w", err)
+			}
+			defer udp.Close()
+		}
 	}
 	return nil
 }
@@ -381,7 +395,7 @@ func runInstall(ctx context.Context, args []string) error {
 	fs.StringVar(&endpoints, "endpoints", "", "control endpoints")
 	fs.StringVar(&caPath, "ca", "", "machine CA PEM path")
 	fs.StringVar(&tokenFile, "token-file", "", "enrollment token file")
-	fs.StringVar(&modulesRaw, "modules", "", "comma-separated modules: router,proxy,cdn")
+	fs.StringVar(&modulesRaw, "modules", "", "comma-separated modules: router or access, proxy, cdn")
 	fs.StringVar(&routerID, "router-id", "", "IPv4 router ID")
 	fs.StringVar(&cdnListen, "cdn-listen", "0.0.0.0:443", "CDN listen IP:port")
 	fs.Var(&allowOrigins, "allow-origin", "optional allowed public origin IP:port")
@@ -414,12 +428,15 @@ func runInstall(ctx context.Context, args []string) error {
 	seenMod := map[string]bool{}
 	if modulesRaw != "" {
 		for _, m := range strings.Split(modulesRaw, ",") {
-			if m != "router" && m != "proxy" && m != "cdn" || seenMod[m] {
+			if m != "access" && m != "router" && m != "proxy" && m != "cdn" || seenMod[m] {
 				return fmt.Errorf("invalid or duplicate module %q", m)
 			}
 			seenMod[m] = true
 			modules = append(modules, m)
 		}
+	}
+	if seenMod["router"] && seenMod["access"] {
+		return errors.New("select only one of router and access")
 	}
 	if seenMod["router"] != (routerID != "") {
 		return errors.New("use --router-id only with the router module")

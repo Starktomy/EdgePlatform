@@ -23,6 +23,7 @@ Usage: sh install-node.sh [--endpoints HOST:7443[,HOST:7443]] [--ca FILE]
   [--public-egress] [--cdn-listen IP:PORT] [--allow-origin IP:PORT ...] [--http3]
   [--archive FILE] [--token-file FILE]
   [--auto-update-url URL --auto-update-key FILE [--auto-update-channel NAME] [--auto-update-min-serial N]]
+Use access instead of router for host IPs and WireGuard without BGP.
 Default: controller only. Place the public machine-ca.pem and optional
 enrollment.token in /root/edge-enroll, or use the personalized script and
 enter the one-time token at the hidden prompt. Do not put tokens in argv.
@@ -96,6 +97,12 @@ if [ "$AUTO_UPDATE_REQUESTED" = 1 ]; then
     [ -n "$AUTO_UPDATE_URL" ] && [ -n "$AUTO_UPDATE_KEY" ] ||
         fail 'Automatic updates require both --auto-update-url and --auto-update-key.'
 fi
+case ",$MODULES," in
+    *,access,*)
+        [ -z "$ROUTER_ID" ] || fail 'The access worker does not take a router ID.'
+        case ",$MODULES," in *,router,*) fail 'Select only one of access and router.' ;; esac
+        ;;
+esac
 [ -n "$ENDPOINTS" ] || fail 'Supply --endpoints control.example.net:7443'
 for file in /etc/edge-node /opt/edge-node/current /etc/init.d/edge-node /etc/systemd/system/edge-node.service; do
     if [ -e "$file" ] || [ -L "$file" ]; then
@@ -107,10 +114,11 @@ ensure_host_tools() {
     if [ "$OS_KIND" = alpine ]; then
         pkgs="bash ca-certificates coreutils curl diffutils findutils flock runuser setpriv shadow tar util-linux-misc"
         case ",$MODULES," in
-            *,cdn,*|*,proxy,*|*,router,*) pkgs="$pkgs iproute2-ss libgcc" ;;
+            *,cdn,*|*,proxy,*|*,router,*|*,access,*) pkgs="$pkgs iproute2-ss libgcc" ;;
         esac
         case ",$MODULES," in
             *,router,*) pkgs="$pkgs bird2 iproute2 wireguard-tools-wg" ;;
+            *,access,*) pkgs="$pkgs iproute2 wireguard-tools-wg" ;;
         esac
         [ -z "$AUTO_UPDATE_URL" ] || pkgs="$pkgs openssl"
         # shellcheck disable=SC2086
@@ -124,9 +132,10 @@ ensure_host_tools() {
     command -v flock >/dev/null 2>&1 || missing="$missing util-linux"
     command -v sha256sum >/dev/null 2>&1 || missing="$missing coreutils"
     case ",$MODULES," in
-        *,cdn,*|*,proxy,*|*,router,*) command -v ss >/dev/null 2>&1 || missing="$missing iproute2" ;;
+        *,cdn,*|*,proxy,*|*,router,*|*,access,*) command -v ss >/dev/null 2>&1 || missing="$missing iproute2" ;;
     esac
     case ",$MODULES," in
+        *,access,*) command -v wg >/dev/null 2>&1 || missing="$missing wireguard-tools" ;;
         *,router,*)
             command -v bird >/dev/null 2>&1 || missing="$missing bird2"
             command -v wg >/dev/null 2>&1 || missing="$missing wireguard-tools"

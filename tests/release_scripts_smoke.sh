@@ -119,6 +119,23 @@ for f in ["run/edge-bird/bird.ctl", "var/lib/edge-node/cdn/ingest.sock", "var/li
 signal.pause()
 PY
 listener_pid=$!
+# Leaf access uses the routing socket without installing or requiring BIRD.
+leaf="$work/access-node"
+if EDGE_NODE_MODULES=access,router "$work/$root/install.sh" node "$archive" invalid "$leaf" 2>/dev/null; then exit 1; fi
+mv "$EDGE_SYSTEM_ROOT/usr/sbin/bird" "$work/saved-bird"
+EDGE_NODE_MODULES=access "$work/$root/install.sh" node "$archive" first "$leaf"
+grep -q -- '--access-state /var/lib/edge-node/router' "$config/node.env"
+grep -q -- '--host-only$' "$units/edge-router.service"
+if grep -q 'edge-bird' "$units/edge-router.service"; then exit 1; fi
+[[ ! -e $units/edge-bird.service && ! -e $state/bird/edge.conf ]]
+"$leaf/current/upgrade.sh" --controller-only node "$archive" second "$leaf"
+touch "$work/fail-edge-node.service"
+if "$leaf/current/upgrade.sh" node "$archive" failed "$leaf" 2>/dev/null; then exit 1; fi
+[[ $(readlink "$leaf/current") == "$leaf/releases/second" && ! -e $units/edge-bird.service ]]
+grep -q -- '--host-only$' "$units/edge-router.service"
+rm -f "$units/edge-router.service" "$units/edge-node.service" "$config/node.env" "$work/edge-router.service."* "$work/edge-node.service."*
+mv "$work/saved-bird" "$EDGE_SYSTEM_ROOT/usr/sbin/bird"
+echo 'OK  Access-only install, upgrade and rollback do not require BIRD'
 if EDGE_NODE_MODULES=router,unknown "$work/$root/install.sh" node "$archive" first "$prefix" 2>/dev/null; then exit 1; fi
 [[ ! -e $config/node.env ]]
 touch "$config/update.env"

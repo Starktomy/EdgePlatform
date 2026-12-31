@@ -35,6 +35,7 @@ var launchCaps = map[string][]string{
 	"api":    nil,
 	"node":   nil,
 	"router": {"net_admin"},
+	"access": {"net_admin"},
 	"bird":   {"net_admin", "net_bind_service", "net_raw"},
 	"proxy":  {"net_bind_service"},
 	"cdn":    {"net_bind_service"},
@@ -164,6 +165,9 @@ func parseEnvAssignment(raw []byte, key string) ([]string, error) {
 }
 
 func buildLaunchArgs(role, dir, stateDir, birdDir, envDir string) ([]string, error) {
+	if role == "access" {
+		return []string{filepath.Join(dir, "edge-router"), "--state", filepath.Join(stateDir, "router"), "--host-only"}, nil
+	}
 	binary := filepath.Join(dir, "edge-"+role)
 	if role == "api" {
 		return []string{binary, "serve", "--config", "/etc/edge-api/server.json"}, nil
@@ -327,6 +331,9 @@ func isolateMounts(role string, uid, gid int) error {
 		return err
 	}
 	names := []string{role}
+	if role == "access" {
+		names = []string{"router"}
+	}
 	if role == "router" {
 		names = []string{"router", "bird"}
 	}

@@ -15,6 +15,7 @@ import (
 func main() {
 	_ = unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)
 	state := flag.String("state", "", "private router worker state directory")
+	hostOnly := flag.Bool("host-only", false, "only host addresses and business access, never BGP")
 	birdConfig := flag.String("bird-config", "/etc/bird/edge.conf", "managed BIRD configuration path")
 	site := flag.String("bird-site", "", "local BIRD policy and underlay declarations")
 	birdSocket := flag.String("bird-socket", "/run/bird/bird.ctl", "BIRD control socket")
@@ -26,7 +27,8 @@ func main() {
 		os.Exit(2)
 	}
 	worker, err := routing.Open(*state, routing.BIRDSpeaker{
-		Binary: *birdBinary, Client: *birdClient, ConfigPath: *birdConfig, SitePath: *site, Socket: *birdSocket,
+		HostOnly: *hostOnly,
+		Binary:   *birdBinary, Client: *birdClient, ConfigPath: *birdConfig, SitePath: *site, Socket: *birdSocket,
 	}, routing.KernelWireGuard{})
 	if err != nil {
 		log.Fatal(err)
