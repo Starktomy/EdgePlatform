@@ -79,6 +79,8 @@ EdgeAPI 在容器模式下默认仅监听本机回环 HTTP（`127.0.0.1:8080` �
    - 管理站：[openresty-console.conf.example](openresty-console.conf.example) → 转发至 `http://127.0.0.1:8081`
 3. 代理必须保留原始 `Host`，设置 `X-Forwarded-Proto https`，并用 `$remote_addr` 覆盖 `X-Forwarded-For`（防止客户端伪造来源 IP）。
 
+4. 保留客户站示例的 `location ^~ /s/`。订阅凭据在路径中，该位置禁用访问日志、携带请求信息的错误日志和缓存。检查入口负载均衡、WAF、CDN、监控与链路追踪的 URI、Referer 和错误字段，将订阅路径统一记录为 `/s/[redacted]`。用唯一的合成标记请求一次普通路径和编码路径，检查所有日志中都找不到标记。不要用真实订阅链接测试。
+
 > **排查 HTTP 421**：若浏览器访问返回 `421 Misdirected Request`，说明 OpenResty 连接到 `8080/8081` 时使用的源 IP 不在 `EDGE_TRUSTED_PROXY_IPS` 中。请检查 `docker compose logs edge-api` 记录的实际来源 IP（常见为宿主机 Docker 网桥网关 IP），将其追加到 `.env` 的 `EDGE_TRUSTED_PROXY_IPS` 后执行 `docker compose up -d` 即可生效。
 
 ## 5. 平台初始化与员工管理

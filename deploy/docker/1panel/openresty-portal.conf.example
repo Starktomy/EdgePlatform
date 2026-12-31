@@ -11,3 +11,20 @@ location / {
     proxy_cache off;
     proxy_redirect off;
 }
+
+# 订阅凭据位于路径中。禁用该路径的访问日志及包含请求 URI 的错误日志。
+location ^~ /s/ {
+    access_log off;
+    error_log /dev/null;
+    proxy_no_cache 1;
+    add_header Cache-Control "private, no-store" always;
+    add_header Referrer-Policy "no-referrer" always;
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Connection "";
+    proxy_cache off;
+    proxy_redirect off;
+}

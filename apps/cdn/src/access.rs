@@ -77,9 +77,13 @@ pub struct AccessRecord {
     pub waf_hits: Vec<pb::WafHit>,
 }
 
-struct State {
+#[derive(Default)]
+struct Buffer {
     pending: BTreeMap<AccessContext, Vec<pb::CdnAccessLine>>,
     pending_lines: usize,
+}
+struct State {
+    pending: BTreeMap<AccessContext, Vec<pb::CdnAccessLine>>,
     spool_batches: usize,
     next_sequence: HashMap<[u8; 32], u64>,
     dirty: bool,
@@ -87,6 +91,7 @@ struct State {
 
 pub struct AccessLogger {
     dir: PathBuf,
+    buffer: Mutex<Buffer>,
     state: Mutex<State>,
     notify: tokio::sync::Notify,
 }
@@ -139,9 +144,9 @@ impl AccessLogger {
         Ok(Arc::new(Self {
             dir,
             notify: tokio::sync::Notify::new(),
+            buffer: Mutex::default(),
             state: Mutex::new(State {
                 pending: BTreeMap::new(),
-                pending_lines: 0,
                 spool_batches,
                 next_sequence,
                 dirty: false,
@@ -149,9 +154,8 @@ impl AccessLogger {
         }))
     }
 
-    /// Record one completed request. Reaching a full batch flushes it before
-    /// returning, so normal traffic is handed to durable files without waiting
-    /// for the background timer. A storage failure retains the in-memory line.
+    /// A full buffer wakes the writer. No filesystem operation holds the
+    /// request-path lock. The line limit includes the writer's retry buffer.
     pub fn record(&self, context: AccessContext, observation: AccessRecord) {
         if !context.valid()
             || !(100..=599).contains(&observation.status)
@@ -180,14 +184,18 @@ impl AccessLogger {
             sampled_at_unix_ms: observation.sampled_at_ms.clamp(1, i64::MAX - 1),
             status: u32::from(observation.status),
             method: method.clone(),
-            path: path.clone(),
+            path: if subscription_path(path) {
+                "/s/[redacted]".into()
+            } else {
+                path.clone()
+            },
             delivered_bytes: observation.delivered_bytes,
             cache: observation.cache.wire(),
             duration_ms: observation.duration_ms,
             waf_hits: observation.waf_hits,
         };
         let flush_due = {
-            let Ok(mut state) = self.state.lock() else {
+            let Ok(mut state) = self.buffer.lock() else {
                 return;
             };
             if state.pending_lines >= MAX_PENDING_LINES {
@@ -213,6 +221,17 @@ impl AccessLogger {
             save_sequences(&self.dir, &state.next_sequence)?;
             state.dirty = false;
         }
+        let previous = self.flush_buffer(&mut state)?;
+        {
+            let mut buffer = self
+                .buffer
+                .lock()
+                .map_err(|_| anyhow!("access buffer poisoned"))?;
+            std::mem::swap(&mut state.pending, &mut buffer.pending);
+        }
+        Ok(previous + self.flush_buffer(&mut state)?)
+    }
+    fn flush_buffer(&self, state: &mut State) -> Result<usize> {
         let contexts: Vec<AccessContext> = state.pending.keys().copied().collect();
         let mut written = 0usize;
         for context in contexts {
@@ -262,7 +281,13 @@ impl AccessLogger {
                 // memory before checkpointing so a retry cannot duplicate it.
                 state.next_sequence.insert(key, sequence);
                 state.dirty = true;
-                state.pending_lines = state.pending_lines.saturating_sub(lines.len());
+                {
+                    let mut buffer = self
+                        .buffer
+                        .lock()
+                        .map_err(|_| anyhow!("access buffer poisoned"))?;
+                    buffer.pending_lines = buffer.pending_lines.saturating_sub(lines.len());
+                }
                 if remaining == 0 {
                     state.pending.remove(&context);
                 } else if let Some(pending) = state.pending.get_mut(&context) {
@@ -468,6 +493,22 @@ fn valid_batch(batch: &pb::CdnAccessBatch) -> bool {
             == lines.lines.len()
 }
 
+// Recognize the same root route after URI decoding and slash/dot normalization
+// that an upstream reverse proxy can apply. Never store the decoded path.
+fn subscription_path(path: &str) -> bool {
+    let decoded = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
+    let mut depth = 0usize;
+    for part in decoded.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => depth = depth.saturating_sub(1),
+            "s" if depth == 0 => return true,
+            _ => depth += 1,
+        }
+    }
+    false
+}
+
 fn valid_path(path: &str) -> bool {
     path.starts_with('/')
         && !path.contains(['?', '#'])
@@ -638,8 +679,9 @@ fn persist_batch(dir: &Path, batch: &pb::CdnAccessBatch) -> Result<()> {
     file.write_all(&raw)?;
     file.sync_all()?;
     drop(file);
+    // The sequence checkpoint syncs both directory changes. A successful
+    // rename must never leave these same lines in the in-memory retry buffer.
     fs::rename(&temporary, &target)?;
-    File::open(dir)?.sync_all()?;
     Ok(())
 }
 
@@ -733,6 +775,21 @@ fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn subscription_paths_are_redacted_before_spooling() {
+        for path in [
+            "/s/example",
+            "//s/example",
+            "/%73%2fexample",
+            "/a/../s/example",
+        ] {
+            assert!(super::subscription_path(path));
+        }
+        for path in ["/styles/example", "/assets/s/image.png", "/sitemap.xml"] {
+            assert!(!super::subscription_path(path));
+        }
+    }
+
     use super::*;
     use std::thread;
 
@@ -770,6 +827,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn writer_does_not_block_recording_and_subscription_tokens_stay_private() {
+        let root = tempfile::tempdir().unwrap();
+        let logger = AccessLogger::open(root.path()).unwrap();
+        let io = logger.state.lock().unwrap();
+        logger.record(context(1), observation("/s/sample-token", 7));
+        drop(io);
+        assert_eq!(logger.flush().unwrap(), 1);
+        let batch = pending_batches(&logger.dir).unwrap().remove(0);
+        let lines = pb::CdnAccessLines::decode(batch.payload.as_slice()).unwrap();
+        assert_eq!(lines.lines[0].path, "/s/[redacted]");
+    }
     #[test]
     fn batches_are_durable_bounded_and_recover_their_sequence() {
         let root = private_root("durable");
@@ -916,7 +985,7 @@ mod tests {
         logger.state.lock().unwrap().spool_batches = MAX_PENDING_BATCHES;
         logger.record(context(3), observation("/queued", 1));
         assert!(logger.flush().is_err());
-        assert_eq!(logger.state.lock().unwrap().pending_lines, 1);
+        assert_eq!(logger.buffer.lock().unwrap().pending_lines, 1);
         logger.state.lock().unwrap().spool_batches = 0;
         logger.flush().unwrap();
         assert_eq!(pending_batches(&logger.dir).unwrap().len(), 1);
