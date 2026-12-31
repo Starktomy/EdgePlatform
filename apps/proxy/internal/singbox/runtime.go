@@ -5,9 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/netip"
-	"os"
 	"reflect"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -137,8 +135,7 @@ func accelerationAvailable(inbounds []Inbound) bool {
 		return false
 	}
 	if brutal {
-		available, err := os.ReadFile("/proc/sys/net/ipv4/tcp_available_congestion_control")
-		return err == nil && slices.Contains(strings.Fields(string(available)), "brutal")
+		return brutalAvailable()
 	}
 	return true
 }

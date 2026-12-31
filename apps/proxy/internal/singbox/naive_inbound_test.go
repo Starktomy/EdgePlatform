@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -124,10 +125,73 @@ func TestNaiveHotUserUpdates(t *testing.T) {
 			if server.ActiveConnections() != 0 {
 				t.Fatal("active streams remain after removing all users")
 			}
+			// Zero-user non-CONNECT or missing-Padding requests return 400.
+			badReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("https://127.0.0.1:%d/", port), nil)
+			badResp, err := client.Do(badReq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = badResp.Body.Close()
+			if badResp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("zero-user GET status = %d, want 400", badResp.StatusCode)
+			}
 			connect(rotated, http.StatusProxyAuthRequired)
 			apply(other)
 			connect(other, http.StatusOK).echo(t, "restored")
+
+			// Verify HTTP/3 shutdown does not linger on active/idle QUIC connections.
+			if transport == "quic" {
+				done := make(chan struct{})
+				go func() {
+					server.Close()
+					close(done)
+				}()
+				select {
+				case <-done:
+				case <-time.After(3 * time.Second):
+					t.Fatal("Naive HTTP/3 Close() lingered instead of closing promptly")
+				}
+			}
 		})
+	}
+}
+
+func TestNaiveZeroUserRejectsHTTP11KeepAlive(t *testing.T) {
+	cert, key, _ := makeCert(t, t.TempDir())
+	pem, err := os.ReadFile(cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pem) {
+		t.Fatal("invalid test certificate")
+	}
+	targetPort, stop := startEcho(t)
+	defer stop()
+	target := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), targetPort)
+	port := freePort(t)
+	cfg := tcpServerConfig(t, "naive", port, cert, key)
+	cfg.Users = nil
+	server, err := New(cfg, target, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+
+	client := &http.Client{
+		Timeout: 3 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				ServerName: "localhost",
+				RootCAs:    roots,
+				NextProtos: []string{"http/1.1"},
+			},
+		},
+	}
+	defer client.CloseIdleConnections()
+	_, err = client.Get(fmt.Sprintf("https://127.0.0.1:%d/", port))
+	if err == nil {
+		t.Fatal("expected HTTP/1.1 non-CONNECT request to be hijacked and closed")
 	}
 }
 

@@ -7,7 +7,11 @@ import (
 	"net/http"
 	"slices"
 	"sync/atomic"
+	"time"
 
+	"github.com/sagernet/quic-go"
+	"github.com/sagernet/quic-go/congestion"
+	"github.com/sagernet/quic-go/http3"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/inbound"
 	"github.com/sagernet/sing-box/common/listener"
@@ -15,9 +19,14 @@ import (
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/protocol/naive"
-	_ "github.com/sagernet/sing-box/protocol/naive/quic"
+	qtls "github.com/sagernet/sing-quic"
+	congestion_meta1 "github.com/sagernet/sing-quic/congestion_meta1"
+	congestion_meta2 "github.com/sagernet/sing-quic/congestion_meta2"
+	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/auth"
+	E "github.com/sagernet/sing/common/exceptions"
 	N "github.com/sagernet/sing/common/network"
+	"github.com/sagernet/sing/common/ntp"
 )
 
 var _ adapter.UpdatableInbound[naiveUser] = (*naiveInbound)(nil)
@@ -122,10 +131,28 @@ func (r naiveUserRouter) RoutePacketConnectionEx(ctx context.Context, conn N.Pac
 	r.Router.RoutePacketConnectionEx(ctx, conn, metadata, onClose)
 }
 
+func rejectNaiveHTTP(w http.ResponseWriter, statusCode int) {
+	if hijacker, ok := w.(http.Hijacker); ok {
+		conn, _, err := hijacker.Hijack()
+		if err == nil {
+			if tcpConn, isTCP := common.Cast[*net.TCPConn](conn); isTCP {
+				_ = tcpConn.SetLinger(0)
+			}
+			_ = conn.Close()
+			return
+		}
+	}
+	w.WriteHeader(statusCode)
+}
+
 func (n *naiveInbound) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	handler := n.handler.Load()
 	if handler == nil {
-		w.WriteHeader(http.StatusProxyAuthRequired)
+		if r.Method != http.MethodConnect || r.Header.Get("Padding") == "" {
+			rejectNaiveHTTP(w, http.StatusBadRequest)
+			return
+		}
+		rejectNaiveHTTP(w, http.StatusProxyAuthRequired)
 		return
 	}
 	handler.ServeHTTP(w, r)
@@ -139,6 +166,15 @@ func (n *naiveInbound) Start(stage adapter.StartStage, scope *adapter.Scope) err
 	if err != nil {
 		return err
 	}
+	if n.options.Network == "udp" {
+		if !slices.Contains(config.NextProtos(), http3.NextProtoH3) {
+			config.SetNextProtos(append(append([]string{}, config.NextProtos()...), http3.NextProtoH3))
+		}
+	} else {
+		if !slices.Contains(config.NextProtos(), "h2") {
+			config.SetNextProtos(append([]string{"h2"}, config.NextProtos()...))
+		}
+	}
 	scope.Add(config.Close)
 	if err := config.Start(); err != nil {
 		return err
@@ -146,15 +182,61 @@ func (n *naiveInbound) Start(stage adapter.StartStage, scope *adapter.Scope) err
 	socket := listener.New(listener.Options{Context: n.ctx, Logger: n.logger, Listen: n.options.ListenOptions})
 	scope.Add(socket.Close)
 	if n.options.Network == "udp" {
-		h3, err := naive.ConfigureHTTP3ListenerFunc(n.ctx, n.logger, socket, n, config, n.options)
+		if err := qtls.ConfigureHTTP3(config); err != nil {
+			return err
+		}
+		udpConn, err := socket.ListenUDP()
 		if err != nil {
 			return err
 		}
-		scope.Add(h3.Close)
+		var congestionControl func(conn *quic.Conn) congestion.CongestionControl
+		timeFunc := ntp.TimeFuncFromContext(n.ctx)
+		if timeFunc == nil {
+			timeFunc = time.Now
+		}
+		switch n.options.QUICCongestionControl {
+		case "", "bbr":
+			congestionControl = func(conn *quic.Conn) congestion.CongestionControl {
+				return congestion_meta2.NewBbrSenderWithProfile(conn.InitialPacketSize(), congestion_meta2.ProfileStandard)
+			}
+		case "cubic":
+			congestionControl = func(conn *quic.Conn) congestion.CongestionControl {
+				return congestion_meta1.NewCubicSender(congestion_meta1.DefaultClock{TimeFunc: timeFunc}, conn.InitialPacketSize(), false)
+			}
+		case "reno":
+			congestionControl = func(conn *quic.Conn) congestion.CongestionControl {
+				return congestion_meta1.NewCubicSender(congestion_meta1.DefaultClock{TimeFunc: timeFunc}, conn.InitialPacketSize(), true)
+			}
+		default:
+			_ = udpConn.Close()
+			return E.New("unknown quic congestion control: ", n.options.QUICCongestionControl)
+		}
+		quicListener, err := qtls.Listen(udpConn, config, &quic.Config{
+			MaxIncomingStreams: 1 << 60,
+			Allow0RTT:          false,
+			DisablePathManager: true,
+		})
+		if err != nil {
+			_ = udpConn.Close()
+			return err
+		}
+		h3Server := &http3.Server{
+			Handler: n,
+			ConnContext: func(ctx context.Context, conn *quic.Conn) context.Context {
+				conn.SetCongestionControl(congestionControl(conn))
+				return n.ctx
+			},
+		}
+		scope.Add(func() error {
+			return errors.Join(quicListener.Close(), h3Server.Close(), udpConn.Close())
+		})
+		go func() {
+			err := h3Server.ServeListener(quicListener)
+			if err != nil && !errors.Is(err, http.ErrServerClosed) && !E.IsClosedOrCanceled(err) {
+				n.logger.Error("Naive HTTP/3 listener failed: ", err)
+			}
+		}()
 		return nil
-	}
-	if !slices.Contains(config.NextProtos(), "h2") {
-		config.SetNextProtos(append([]string{"h2"}, config.NextProtos()...))
 	}
 	tcp, err := socket.ListenTCP()
 	if err != nil {
@@ -164,6 +246,7 @@ func (n *naiveInbound) Start(stage adapter.StartStage, scope *adapter.Scope) err
 		Handler:           n,
 		BaseContext:       func(net.Listener) context.Context { return scope.Context() },
 		ReadHeaderTimeout: config.HandshakeTimeout(),
+		IdleTimeout:       30 * time.Second,
 	}
 	scope.Add(server.Close)
 	go func() {

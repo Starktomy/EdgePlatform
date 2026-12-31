@@ -19,10 +19,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const maxMasqueradeBodyBytes = 4 << 20
+
 func newMasquerade(scope *adapter.Scope, state string, m *option.Hysteria2Masquerade, sources egress.Sources) (http.Handler, error) {
 	switch m.Type {
 	case "string":
 		o := m.StringOptions
+		if o.StatusCode < 200 || o.StatusCode > 599 {
+			return nil, ErrInvalid
+		}
 		contentType := o.Headers.Build().Get("Content-Type")
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", contentType)
@@ -59,6 +64,7 @@ func newMasquerade(scope *adapter.Scope, state string, m *option.Hysteria2Masque
 			DialContext: sources.Dial, TLSHandshakeTimeout: 5 * time.Second,
 			ResponseHeaderTimeout: 5 * time.Second, IdleConnTimeout: 30 * time.Second,
 			MaxConnsPerHost: 16, MaxResponseHeaderBytes: 32 << 10,
+			DisableCompression: true,
 		}
 		scope.Add(func() error { transport.CloseIdleConnections(); return nil })
 		return proxySite(origin, transport), nil
@@ -170,7 +176,7 @@ func proxySite(origin *url.URL, transport http.RoundTripper) http.Handler {
 		}
 		w.WriteHeader(response.StatusCode)
 		if r.Method == http.MethodGet {
-			_, _ = io.Copy(w, response.Body)
+			_, _ = io.Copy(w, io.LimitReader(response.Body, maxMasqueradeBodyBytes))
 		}
 	})
 }

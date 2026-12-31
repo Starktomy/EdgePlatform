@@ -87,6 +87,20 @@ func TestSingBox114InboundValidationRejections(t *testing.T) {
 		t.Fatal("accepted Brutal without Multiplex")
 	}
 
+	// Brutal over non-TCP transports (WS, gRPC) must fail.
+	in = baseVLESS()
+	in.LinkTransport = "ws"
+	in.Singbox = &artifact.SingBoxOptions{WsPath: "/ws", MultiplexEnabled: true, BrutalEnabled: true, BrutalUpMbps: 100, BrutalDownMbps: 100}
+	if err := (vlessHandler{}).ValidateInbound(in); err == nil {
+		t.Fatal("accepted Brutal over WebSocket")
+	}
+	in = baseVLESS()
+	in.LinkTransport = "grpc"
+	in.Singbox = &artifact.SingBoxOptions{GrpcService: "tun", MultiplexEnabled: true, BrutalEnabled: true, BrutalUpMbps: 100, BrutalDownMbps: 100}
+	if err := (vlessHandler{}).ValidateInbound(in); err == nil {
+		t.Fatal("accepted Brutal over gRPC")
+	}
+
 	// Invalid RealityMaxTimeDifference must fail.
 	in = baseVLESS()
 	in.SecurityMode = "reality"

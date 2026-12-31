@@ -7,7 +7,8 @@ import (
 	"github.com/enfein/mieru/v3/apis/trafficpattern"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/inbound"
-	"github.com/sagernet/sing-box/protocol/mieru"
+	C "github.com/sagernet/sing-box/constant"
+	"github.com/sagernet/sing-box/option"
 )
 
 func init() { protocolHandlers["mieru"] = mieruHandler{} }
@@ -27,7 +28,7 @@ func (mieruHandler) SupportsListenerTransport(t artifact.Listener_Transport) boo
 func (mieruHandler) UpdatesSupported() bool { return false }
 
 func (mieruHandler) RegisterInbound(registry *inbound.Registry) {
-	mieru.RegisterInbound(registry)
+	inbound.Register[option.MieruInboundOptions](registry, C.TypeMieru, newMieruInbound)
 }
 
 func (mieruHandler) ValidateInbound(in *artifact.Inbound) error {

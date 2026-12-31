@@ -21,6 +21,8 @@ import (
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	"edge.local/platform/contracts/proxyidentity"
 	"github.com/sagernet/quic-go/http3"
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/option"
 )
 
 func trustedTestTLS(t *testing.T, certificate string) *tls.Config {
@@ -191,5 +193,33 @@ func TestMasqueradeConfinesOriginAndCredentials(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("origin calls = %d", calls)
+	}
+}
+
+func TestMasqueradeBodyCapAndStatusValidation(t *testing.T) {
+	origin, _ := url.Parse("https://public.example.test/")
+	oversized := strings.Repeat("a", maxMasqueradeBodyBytes+4096)
+	h := proxySite(origin, siteTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: 200,
+			Body:       io.NopCloser(strings.NewReader(oversized)),
+			Header:     http.Header{"Content-Type": {"text/plain"}},
+		}, nil
+	}))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "https://public.example.test/large", nil))
+	if w.Code != 200 || w.Body.Len() != maxMasqueradeBodyBytes {
+		t.Fatalf("proxy body len = %d, want %d", w.Body.Len(), maxMasqueradeBodyBytes)
+	}
+
+	for _, status := range []int{0, 101, 600} {
+		scope := adapter.NewScope(t.Context(), nil)
+		_, err := newMasquerade(scope, t.TempDir(), &option.Hysteria2Masquerade{
+			Type:          "string",
+			StringOptions: option.Hysteria2MasqueradeString{StatusCode: status, Content: "x"},
+		}, struct{ IPv4, IPv6 netip.Addr }{})
+		if err == nil {
+			t.Errorf("accepted invalid string masquerade status %d", status)
+		}
 	}
 }

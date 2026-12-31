@@ -257,7 +257,8 @@ func validateMultiplexConfig(in Inbound, allowed bool) error {
 		return ErrInvalid
 	}
 	if o.BrutalEnabled {
-		if o.BrutalUpMbps == 0 || o.BrutalUpMbps > 1_000_000 || o.BrutalDownMbps == 0 || o.BrutalDownMbps > 1_000_000 {
+		if !policy.ValidBrutal(in.profile()) ||
+			o.BrutalUpMbps == 0 || o.BrutalUpMbps > 1_000_000 || o.BrutalDownMbps == 0 || o.BrutalDownMbps > 1_000_000 {
 			return ErrInvalid
 		}
 	} else if o.BrutalUpMbps != 0 || o.BrutalDownMbps != 0 {
