@@ -4,7 +4,7 @@
 
 - **单 `docker-compose.yml` 编排**：仅包含一次性迁移初始化容器 `migrate` 与长驻控制面容器 `edge-api`。
 - **零 Redis、零 Python、零宿主机预处理脚本**：`edge-api bootstrap` 在容器内自动生成集群主密钥、设备 CA 与管理员初始账号，并保存在 Docker 命名卷 `edge_api`、`edge_migrations`、`edge_bootstrap` 中。
-- **内置节点安装包**：`edge-api` 镜像已内嵌 `install-node.sh` 及全平台节点安装归档，控制台可直接提供公网下载入口。
+- **节点安装脚本**随正式镜像交付，内含各平台节点包的 SHA-256。节点从对应版本的 GitHub Release 下载归档。受限网络可用 `--archive` 指向预先核验的本地归档。
 
 ## 1. 在 1Panel 准备 MariaDB 数据库
 
@@ -95,18 +95,18 @@ EdgeAPI 在容器模式下默认仅监听本机回环 HTTP（`127.0.0.1:8080` �
 
 ## 6. 接入边缘节点
 
-在管理站「**边缘节点**」页面打开接入向导，支持单机一次性令牌与批量发现令牌（Discovery Token，可限制最大使用次数并随时吊销）：
+在管理站「边缘节点」选择单机或受限批量令牌。将令牌单独下载，安全传至节点 `/root/edge-enroll/enrollment.token`，目录权限 `0700`、文件权限 `0600`，均归 root 所有。命令中只包含文件路径。注册后删除下载副本，撤销未用完的批量令牌。
 
-- **Linux 宿主机节点**（Debian / Ubuntu / RHEL / Alpine）：直接复制向导生成的 `curl ... /api/v1/public/node-installer` 一键命令在目标主机以 `root` 执行，脚本会自动识别 systemd 或 OpenRC 并隐藏提示输入令牌。
+- **Linux 宿主机节点**（Debian / Ubuntu / RHEL / Alpine）：直接复制向导生成的 `curl ... /api/v1/public/node-installer` 一键命令在目标主机以 `root` 执行，脚本会自动识别 systemd 或 OpenRC 并读取令牌文件。
 - **Docker 容器节点**（纯 `cdn` / `proxy` 节点）：选择「Docker 容器」模式，复制向导生成的两步命令，容器会自动拉取 `/api/v1/public/control-ca.pem` 完成注册。详见[Docker EdgeNode 手册](../edge-node/README.md)。
 
 ## 7. 升级、密码同步与备份
 
-- **镜像升级**：修改 `.env` 中的 `EDGE_API_IMAGE`（如更新到新版本 Tag），然后执行：
+- **镜像升级**前先备份数据库和 `edge_api` 卷。从 027 或更早版本升级到 029 时，安排维护窗口，排空请求、暂停旧 API 和后台任务。将 `.env` 中的 `EDGE_API_IMAGE` 指向同一新版本。
   ```bash
-  docker compose pull && docker compose up -d
+  docker compose pull && docker compose stop edge-api && docker compose up -d
   ```
-  `migrate` 会自动应用增量 SQL 迁移并完成升级，无需人工干预。
+  先检查 `docker compose logs migrate` 和就绪探测，确认迁移成功后再恢复流量。通知用户重新登录并重新发布代理快照。只降级镜像无法回退数据库迁移。
 - **修改数据库密码**：更新 `.env` 中的 `EDGE_DB_PASSWORD` 后执行 `docker compose up -d`，`migrate --bootstrap` 会自动检测密码变化并同步更新持久化卷内的密码文件。
 - **数据备份**：除定期备份 MariaDB 数据库外，**务必同时备份 `edge_api` 命名卷**（内含集群主密钥与设备 CA，数据库备份无法替代主密钥）：
   ```bash

@@ -50,7 +50,7 @@ flowchart TB
 | --- | --- | --- | --- |
 | EdgeAPI 容器 | `ghcr.io/starktomy/edgeplatform/edge-api:v1.0.3` | 仅需外部 MariaDB 11.8+；内置 `bootstrap` 自动生成主密钥、设备 CA 与管理员凭据，内嵌静态前端与节点安装脚本 | [1Panel 部署](deploy/docker/1panel/README.md) · [多副本容器](deploy/docker/edge-api/README.md) |
 | EdgeAPI 原生包 | `edge-api-linux-<arch>.tar.gz` | Linux systemd 或 Alpine OpenRC，搭配本机或远端 MariaDB | [原生部署与多副本](deploy/README.md) |
-| EdgeNode 宿主机 | `install-node.sh` + `edge-node-{linux,alpine}-<arch>.tar.gz` | 纯 POSIX `sh` + Go `edge-node install`，自动识别 Debian/Ubuntu/RHEL（systemd）与 Alpine（OpenRC），无需 Python 与宿主机 OpenSSL CLI | [节点安装与升级](deploy/edge-node.README.md) |
+| EdgeNode 宿主机 | `install-node.sh` + `edge-node-{linux,alpine}-<arch>.tar.gz` | 纯 POSIX `sh` + Go `edge-node install`，自动识别 Debian/Ubuntu/RHEL（systemd）与 Alpine（OpenRC），基础安装无需 Python 与 OpenSSL CLI，签名自动更新需 OpenSSL 3 | [节点安装与升级](deploy/edge-node.README.md) |
 | EdgeNode 容器 | `ghcr.io/starktomy/edgeplatform/edge-node:v1.0.3` | 非特权 UID `10002`、只读根文件系统，适用于纯 `cdn` / `proxy` 边缘节点 | [Docker EdgeNode](deploy/docker/edge-node/README.md) |
 
 ## 快速开始
@@ -69,12 +69,12 @@ flowchart TB
 
 ### 接入边缘节点
 
-在管理站「边缘节点」打开接入向导，可签发**单机一次性令牌**或**批量发现令牌（Discovery Token）**，控制台会自动生成可直接复制的命令：
+在管理站「边缘节点」签发单机或受限批量令牌。先单独下载令牌，通过可信通道传到节点 `/root/edge-enroll/enrollment.token`，将目录和文件权限分别设为 `0700`、`0600`，属主为 root。向导生成的命令只引用文件路径。注册后清理下载副本，并撤销不再需要的批量令牌。
 
-- **Linux 宿主机一键安装**（自动识别 systemd / OpenRC，终端隐藏输入令牌，零 Python 依赖）：
+- **Linux 宿主机一键安装**（自动识别 systemd / OpenRC，默认读取上述令牌文件）：
   ```bash
   tmp=$(mktemp) && \
-    curl -fsSL https://console.example.net/api/v1/public/node-installer -o "$tmp" && \
+    curl -q -fsSL --proto =https --proto-redir =https https://console.example.net/api/v1/public/node-installer -o "$tmp" && \
     sudo sh "$tmp" --modules cdn && \
     rm -f "$tmp"
   ```
@@ -91,8 +91,8 @@ flowchart TB
 | 模块 | 服务进程 | 默认与关键参数 | 说明 |
 | --- | --- | --- | --- |
 | `router` | `edge-router` | `--router-id IPv4` | 由 BIRD 2 与内核 WireGuard 承载 BGP / BFD / RPKI 与骨干隧道 |
-| `proxy` | `edge-proxy` | 默认回环源站；`--public-egress` 开放公网出口 | 控制端初始化本地 18080/18081；托管出口池需在 `proxy.json` 登记允许的本机源地址 |
-| `cdn` | `edge-cdn` | 默认 `--listen 0.0.0.0:443`；`--allow-origin` 可选；`--http3` | 未传 `--allow-origin` 时允许已校验的公网源站，仍强制拦截私网/回环与[保留地址](contracts/netpolicy/excluded.cidr)；两级缓存上限在管理站设置 |
+| `proxy` | `edge-proxy` | 默认仅允许测试目标 `127.0.0.1:18082`，`--public-egress` 开放公网出口 | 控制端初始化本地 18080/18081；托管出口池需在 `proxy.json` 登记允许的本机源地址 |
+| `cdn` | `edge-cdn` | 默认 `127.0.0.1:18443`，对外服务时用 `--cdn-listen` 指定本机单播 IP 和端口，按需启用 `--http3` | 未传 `--allow-origin` 时允许已校验的公网源站，仍强制拦截私网/回环与[保留地址](contracts/netpolicy/excluded.cidr)；两级缓存上限在管理站设置 |
 | `security` | `edge-node-security` | 独立启用 | eBPF/XDP 与 nftables 主机防护，启用前须固定策略公钥与救援网段 |
 
 详细参数、HTTP/3 回源、GeoIP/ASN 数据库与工作进程挂载隔离边界见 [EdgeNode 手册](deploy/edge-node.README.md)。
@@ -105,7 +105,7 @@ flowchart TB
 | --- | --- | --- |
 | 获取统一节点安装脚本 | 公开 | `GET /api/v1/public/node-installer` |
 | 获取集群设备 CA 公钥 | 公开 | `GET /api/v1/public/control-ca.pem` |
-| 创建 / 列出 / 吊销批量发现令牌 | 员工 | `GET/POST /api/v1/admin/machines/discovery-tokens`、`POST .../revoke` |
+| 创建 / 列出 / 吊销批量发现令牌 | 员工 | `GET/POST /api/v1/admin/machines/discovery-tokens`、`POST .../{id}/revocations` |
 | 节点状态、链路探测与缓存统计 | 员工 | `GET /api/v1/admin/machines/{id}`、`POST .../probes` |
 | BGP 与代理运行健康 / 用量 | 员工 | `GET /api/v1/admin/bgp/peers`、`GET /api/v1/admin/bgp/health`、`GET /api/v1/admin/proxy/usage` |
 | 平台总览、审计日志与备份清单 | 员工 | `GET /api/v1/admin/overview`、`GET /api/v1/admin/audit-logs`、`GET /api/v1/admin/backups` |
@@ -113,7 +113,7 @@ flowchart TB
 
 完整接口契约见 [路由清单](contracts/http/routes.csv) 与 [OpenAPI 规范](contracts/http/openapi.json)（筛选 `x-implementation: local`）。
 
-- **数据库版本与升级**：当前数据库迁移基线为 **`027`**（`027_discovery_tokens.sql`）。升级前请备份 MariaDB、集群密钥与 `edge_api` 卷，详见[滚动更新与回退](deploy/README.md#滚动更新与回退)及[升级与密钥轮换](deploy/README.md#升级与密钥轮换)。
+- **数据库版本与升级**：当前数据库迁移基线为 **`029`**（`029_usage_and_release_bindings.sql`）。从 027 或更早版本升级时，先备份 MariaDB、集群密钥与 `edge_api` 卷，暂停旧 API 写入并安排所有副本一起切换。升级后需重新登录并重新发布代理快照。详见[滚动更新与回退](deploy/README.md#滚动更新与回退)及[升级与密钥轮换](deploy/README.md#升级与密钥轮换)。
 - **日志与监控**：控制面查看 `docker compose logs -f edge-api` 或 `journalctl -u edge-api -f`；节点查看 `journalctl -u edge-node -u edge-cdn -u edge-proxy -u edge-router -n 100` 或 Alpine syslog。当前版本未内置 Prometheus `/metrics`，建议监控两站 `/readyz` 与管理站遥测采样时间。
 
 ## 性能基准
@@ -154,8 +154,10 @@ python3 -m pip install -r tools/requirements.txt
 npm --prefix apps/portal ci && npm --prefix apps/console ci
 make check docs web
 make cdn-check
-make api-bundle node-bundle
+make node-bundle api-bundle
 ```
+
+本机构建用于开发和离线安装。要发布带在线节点安装脚本的 API，先按[打包说明](deploy/README.md#systemd-安装)备齐并校验 Linux、Alpine 两种系统的 amd64 和 arm64 归档。
 
 连接独立测试 MariaDB（设置 `TEST_DB_SOCKET`）后可执行 `make integration`。更多开发与验收流程见[开发手册](docs/development.md)与[开发规范](docs/spec/standards.md)。
 
