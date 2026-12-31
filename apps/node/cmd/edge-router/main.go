@@ -32,7 +32,7 @@ func main() {
 		log.Fatal(err)
 	}
 	if err = worker.RestoreLinks(); err != nil {
-		log.Fatal(err)
+		log.Print("router recovery pending")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

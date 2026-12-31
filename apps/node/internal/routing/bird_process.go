@@ -35,7 +35,7 @@ func (s BIRDSpeaker) command(ctx context.Context, name string, args ...string) (
 	return output, nil
 }
 
-func (s BIRDSpeaker) Prepare(ctx context.Context, cfg Config) ([]byte, error) {
+func (s BIRDSpeaker) render(cfg Config) ([]byte, error) {
 	var site []byte
 	if s.SitePath != "" && cfg.BGPEnabled {
 		// Only a host administrator can supply native BIRD declarations.
@@ -60,7 +60,11 @@ func (s BIRDSpeaker) Prepare(ctx context.Context, cfg Config) ([]byte, error) {
 			return nil, fmt.Errorf("cannot read BIRD site policy")
 		}
 	}
-	rendered, err := render(cfg, site)
+	return render(cfg, site)
+}
+
+func (s BIRDSpeaker) Prepare(ctx context.Context, cfg Config) ([]byte, error) {
+	rendered, err := s.render(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -173,12 +177,14 @@ func writePrivate(path string, content []byte) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if d, openErr := os.Open(dir); openErr == nil {
-		syncErr := d.Sync()
-		_ = d.Close()
-		if syncErr != nil {
-			return syncErr
-		}
+	return syncDirectory(dir)
+}
+
+func syncDirectory(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
 	}
-	return nil
+	defer d.Close()
+	return d.Sync()
 }

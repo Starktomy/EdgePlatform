@@ -36,7 +36,14 @@ func (s *workService) Status(ctx context.Context, req *local.StatusRequest) (*lo
 		health.Ready = false
 		health.ReasonCode = "target_mismatch"
 	}
-	return &local.StatusResponse{Health: health}, nil
+	response := &local.StatusResponse{Health: health}
+	if s.worker.mu.TryLock() {
+		defer s.worker.mu.Unlock()
+		if result := s.worker.result; health.Ready && len(result.GetReceiptId()) == 16 && proto.Equal(result.Active, health.Active) {
+			response.RecoveryResults = []*control.Result{result}
+		}
+	}
+	return response, nil
 }
 
 func (s *workService) Probe(ctx context.Context, req *local.ProbeRequest) (*local.ProbeResult, error) {
@@ -78,6 +85,8 @@ func (w *Worker) Serve(ctx context.Context) error {
 	local.RegisterWorkloadServer(server, &workService{worker: w})
 	stop := context.AfterFunc(ctx, server.Stop)
 	defer stop()
+	stopSampling := w.startSampling(ctx)
+	defer stopSampling()
 	err = server.Serve(privateListener{listener})
 	if ctx.Err() != nil {
 		return nil

@@ -36,16 +36,22 @@ type FIBObserver interface {
 }
 
 type Worker struct {
-	mu        sync.Mutex
-	dir       string
-	speaker   BIRDSpeaker
-	kernel    Kernel
-	active    []*WireGuardLink
-	peers     []*artifact.Peer
-	result    *control.Result
-	degraded  bool
-	draining  bool
-	accepting bool
+	mu             sync.Mutex
+	dir            string
+	speaker        BIRDSpeaker
+	kernel         Kernel
+	active         []*WireGuardLink
+	peers          []*artifact.Peer
+	result         *control.Result
+	degraded       bool
+	draining       bool
+	accepting      bool
+	expectedConfig [32]byte
+	pending        *artifact.RouterPlan
+	sampling       bool
+	sampled        time.Time
+	health         *control.Health
+	refresh        chan struct{}
 }
 
 func Open(dir string, speaker BIRDSpeaker, kernel Kernel) (*Worker, error) {
@@ -61,8 +67,11 @@ func Open(dir string, speaker BIRDSpeaker, kernel Kernel) (*Worker, error) {
 			return nil, errors.New("router worker directory must be private")
 		}
 	}
-	worker := &Worker{dir: dir, speaker: speaker, kernel: kernel, accepting: true}
+	worker := &Worker{dir: dir, speaker: speaker, kernel: kernel, accepting: true, refresh: make(chan struct{}, 1)}
 	if err := worker.restore(); err != nil {
+		return nil, err
+	}
+	if err := worker.restoreJournal(); err != nil {
 		return nil, err
 	}
 	return worker, nil
@@ -73,21 +82,25 @@ func Open(dir string, speaker BIRDSpeaker, kernel Kernel) (*Worker, error) {
 // active.bin is the authority that this worker actually completed the switch.
 func (w *Worker) restore() error {
 	path := filepath.Join(w.dir, "active.bin")
-	raw, err := os.ReadFile(path)
+	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || len(raw) == 0 || len(raw) > 4<<20 {
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() <= 0 || info.Size() > 4<<20 {
+		return errors.New("invalid router active state")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 || len(raw) > 4<<20 {
 		return errors.New("invalid router active state")
 	}
 	manifest := new(artifact.Manifest)
 	if proto.Unmarshal(raw, manifest) != nil || manifest.SchemaVersion != 1 || manifest.Desired == nil ||
 		manifest.Desired.Target == nil || manifest.Desired.Target.Module != control.Module_ROUTING ||
-		manifest.GetRouting() == nil || len(manifest.Desired.ContentSha256) != sha256.Size {
+		manifest.Desired.Revision == 0 || len(manifest.MachineId) != 16 || !bytes.Equal(manifest.Desired.Target.ResourceId, manifest.MachineId) ||
+		len(manifest.Desired.Target.AssignmentId) != 16 || manifest.GetRouting() == nil || len(manifest.Desired.ContentSha256) != sha256.Size {
 		return errors.New("invalid router active state")
 	}
 	encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(manifest.GetRouting())
@@ -98,10 +111,16 @@ func (w *Worker) restore() error {
 	if !bytes.Equal(digest[:], manifest.Desired.ContentSha256) {
 		return errors.New("invalid router active state")
 	}
-	_, links, err := Compile(manifest.GetRouting())
+	cfg, links, err := Compile(manifest.GetRouting())
 	if err != nil {
 		return err
 	}
+	expected, err := w.speaker.render(cfg)
+	if err != nil {
+		return err
+	}
+	w.expectedConfig = sha256.Sum256(expected)
+	w.degraded = len(links) > 0 || !matchesConfiguration(w.speaker.ConfigPath, w.expectedConfig)
 	transition, err := os.ReadFile(filepath.Join(w.dir, "result.bin"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -130,12 +149,9 @@ func (w *Worker) restore() error {
 func (w *Worker) RestoreLinks() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for _, link := range w.active {
-		if err := w.kernel.Apply(*link); err != nil {
-			return err
-		}
-	}
-	return nil
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return w.reconcileLocked(ctx)
 }
 
 // stageLinks journals only changed devices. Undo in reverse binding order so
@@ -229,7 +245,7 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	}
 	now := time.Now()
 	if i.GetDesired().GetTarget().GetModule() != control.Module_ROUTING || !i.FullSnapshot ||
-		len(i.Desired.Target.AssignmentId) != 16 || i.Routing == nil ||
+		len(i.Desired.Target.AssignmentId) != 16 || i.Desired.Revision == 0 || len(i.Desired.Target.ResourceId) != 16 || i.Routing == nil ||
 		i.ExecuteBeforeUnix <= now.Unix() || len(i.ArtifactSha256) != sha256.Size {
 		result.ErrorCode = "invalid_instruction"
 		return result, nil
@@ -295,11 +311,28 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	for i := range links {
 		applied[i] = &links[i]
 	}
+	if w.pending != nil || w.degraded {
+		if err := w.reconcileLocked(ctx); err != nil {
+			result.ErrorCode = "router_recovery_failed"
+			return result, nil
+		}
+	}
 	previous, readErr := os.ReadFile(w.speaker.ConfigPath)
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		result.ErrorCode = "bird_read_failed"
 		return result, nil
 	}
+	if ctx.Err() != nil || i.ExecuteBeforeUnix <= time.Now().Unix() || manifest.ExpiresAtMs <= time.Now().UnixMilli() {
+		result.ErrorCode = "expired"
+		return result, nil
+	}
+	if err := writePrivate(filepath.Join(w.dir, "pending.bin"), raw); err != nil {
+		result.ErrorCode = "persist_failed"
+		return result, nil
+	}
+	w.pending = plan
+	w.health = nil
+	defer w.requestSample()
 	rollbackLinks, linkFailure := stageLinks(w.kernel, w.active, applied)
 	fail := func(code string, restoreBird bool) (*control.Result, error) {
 		result.ErrorCode = code
@@ -311,6 +344,9 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 				previous, _ = Render(Config{RouterID: cfg.RouterID, LocalASN: cfg.LocalASN, FibMode: "none"})
 			}
 			rollbackErr = errors.Join(rollbackErr, w.speaker.Activate(recovery, previous))
+		}
+		if rollbackErr == nil {
+			rollbackErr = w.finishJournal()
 		}
 		if rollbackErr != nil {
 			result.ErrorCode = "router_rollback_failed"
@@ -339,8 +375,16 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	committed.Active = i.Desired
 	committed.EvidenceSha256 = i.Desired.ContentSha256
 	if err := writePrivate(filepath.Join(w.dir, "active.bin"), raw); err != nil {
-		// Keep the process state aligned with the system if the durable commit
-		// point did not advance after BIRD accepted the candidate.
+		// A failed directory fsync after rename leaves the commit uncertain.
+		// Keep the journal until a subsequent reconciliation syncs it.
+		// Never offer a successful receipt before that point.
+		if installed, readErr := os.ReadFile(filepath.Join(w.dir, "active.bin")); readErr == nil && bytes.Equal(installed, raw) {
+			w.degraded = true
+			w.expectedConfig = sha256.Sum256(render)
+			w.active, w.peers = applied, plan.Peers
+			w.result = &control.Result{Requested: i.Desired, Active: i.Desired, State: control.ResultState_VERIFIED, EvidenceSha256: i.Desired.ContentSha256}
+			return nil, err
+		}
 		return fail("persist_failed", true)
 	}
 	encodedResult, err := proto.MarshalOptions{Deterministic: true}.Marshal(committed)
@@ -349,48 +393,12 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 		// cannot invalidate it; restore will reconstruct an equivalent state.
 		_ = writePrivate(filepath.Join(w.dir, "result.bin"), encodedResult)
 	}
-	w.degraded = false
+	w.expectedConfig = sha256.Sum256(render)
+	w.degraded = w.finishJournal() != nil
 	w.active = applied
 	w.peers = manifest.GetRouting().Peers
 	w.result = committed
 	return w.result, nil
-}
-
-func (w *Worker) Status(ctx context.Context) *control.Health {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	ready := w.result != nil && w.result.State == control.ResultState_VERIFIED && !w.draining && !w.degraded
-	h := &control.Health{Active: w.result.GetActive(), Ready: ready}
-	if ready {
-		if w.speaker.Status(ctx) != nil {
-			h.Ready = false
-			h.ReasonCode = "bird_unavailable"
-		} else {
-			samples, expectedFIB, err := w.speaker.observeWithKernel(ctx, w.peers)
-			if err != nil {
-				h.Ready = false
-				h.ReasonCode = "bird_protocols_unavailable"
-			} else {
-				h.BirdFibCount = expectedFIB
-				h.RoutingPeers = samples
-				if observer, ok := w.kernel.(FIBObserver); ok {
-					observation, observeErr := observer.ObserveFIB()
-					if observeErr != nil {
-						h.Ready = false
-						h.ReasonCode = "kernel_fib_unavailable"
-					} else {
-						h.KernelFibCount = observation.KernelRoutes
-						h.MultipathRouteCount = observation.MultipathRoutes
-						if observation.KernelRoutes != expectedFIB {
-							h.Ready = false
-							h.ReasonCode = "kernel_fib_mismatch"
-						}
-					}
-				}
-			}
-		}
-	}
-	return h
 }
 
 func (w *Worker) verifyFIB(ctx context.Context, expected uint64, peers []*artifact.Peer) (FIBObservation, error) {
@@ -406,7 +414,7 @@ func (w *Worker) verifyFIB(ctx context.Context, expected uint64, peers []*artifa
 				expected = refreshed
 			}
 		}
-		last, lastErr = observer.ObserveFIB()
+		last, lastErr = observeFIB(ctx, observer)
 		if lastErr == nil && last.KernelRoutes == expected {
 			return last, nil
 		}

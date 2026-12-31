@@ -3,6 +3,7 @@
 package routing
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"time"
@@ -149,19 +150,36 @@ func removeTunnel(name, owner string) error {
 // actually installed for the BIRD routing protocol. WireGuard interface routes
 // and unrelated host protocols are deliberately excluded.
 func (KernelWireGuard) ObserveFIB() (FIBObservation, error) {
+	return (KernelWireGuard{}).ObserveFIBContext(context.Background())
+}
+
+func (KernelWireGuard) ObserveFIBContext(ctx context.Context) (FIBObservation, error) {
+	type prefixKey struct {
+		table int
+		bits  int
+		ip    [16]byte
+	}
 	var observation FIBObservation
 	for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
 		// Count as netlink streams the dump. For IPv6 ECMP, Linux emits one
 		// RTM_NEWROUTE per nexthop, so deduplicate sibling routes by (Table, Dst).
-		var v6Counts map[string]uint8
+		if ctx.Err() != nil {
+			return FIBObservation{}, ctx.Err()
+		}
+		var v6Counts map[prefixKey]uint8
 		if family == unix.AF_INET6 {
-			v6Counts = make(map[string]uint8)
+			v6Counts = make(map[prefixKey]uint8)
 		}
 		err := netlink.RouteListFilteredIter(family,
 			&netlink.Route{Protocol: netlink.RouteProtocol(unix.RTPROT_BIRD)}, netlink.RT_FILTER_PROTOCOL,
 			func(route netlink.Route) bool {
+				if ctx.Err() != nil {
+					return false
+				}
 				if family == unix.AF_INET6 && route.Dst != nil {
-					key := fmt.Sprintf("%d/%s", route.Table, route.Dst.String())
+					bits, _ := route.Dst.Mask.Size()
+					key := prefixKey{table: route.Table, bits: bits}
+					copy(key.ip[:], route.Dst.IP.To16())
 					prev := v6Counts[key]
 					if prev == 0 {
 						observation.KernelRoutes++
@@ -182,6 +200,9 @@ func (KernelWireGuard) ObserveFIB() (FIBObservation, error) {
 				}
 				return true
 			})
+		if ctx.Err() != nil {
+			return FIBObservation{}, ctx.Err()
+		}
 		if err != nil {
 			return FIBObservation{}, err
 		}
