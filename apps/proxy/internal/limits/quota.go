@@ -2,6 +2,7 @@ package limits
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -15,10 +16,19 @@ type Quota struct {
 	until     int64
 	sealed    bool
 	inFlight  uint64
+	drained   chan struct{}
+	paused    *atomic.Bool
 }
 
 func NewQuota(units uint64) *Quota {
 	return &Quota{remaining: units, ceiling: units}
+}
+
+// PauseWhile stops new debits when the durable metering queue is full.
+func (q *Quota) PauseWhile(flag *atomic.Bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.paused = flag
 }
 
 func (q *Quota) Remaining() uint64 {
@@ -34,7 +44,7 @@ func (q *Quota) Take(n int) bool {
 }
 
 func (q *Quota) takeLocked(n int) bool {
-	if n < 0 || q.remaining == 0 || uint64(n) > q.remaining || q.sealed || q.until > 0 && time.Now().UnixMilli() >= q.until {
+	if n < 0 || q.paused != nil && q.paused.Load() || q.drained != nil || q.remaining == 0 || uint64(n) > q.remaining || q.sealed || q.until > 0 && time.Now().UnixMilli() >= q.until {
 		return false
 	}
 	q.remaining -= uint64(n)
@@ -88,6 +98,34 @@ func (t *Transfer) Finish(transferred int) {
 		q.remaining = min(q.remaining+uint64(t.reserved-transferred), q.ceiling)
 	}
 	q.inFlight--
+	if q.inFlight == 0 && q.drained != nil {
+		close(q.drained)
+	}
+}
+
+// Drain permanently fences new transfers. The channel closes after the last
+// transfer has recorded its actual byte count and refunded any unused debit.
+func (q *Quota) Drain() <-chan struct{} {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.drained == nil {
+		q.drained = make(chan struct{})
+		if q.inFlight == 0 {
+			close(q.drained)
+		}
+	}
+	return q.drained
+}
+
+// WaitDrained waits only when the owner has initiated final shutdown.
+// A live reconfiguration shares quota objects and must not fence them.
+func (q *Quota) WaitDrained() {
+	q.mu.Lock()
+	done := q.drained
+	q.mu.Unlock()
+	if done != nil {
+		<-done
+	}
 }
 
 // Install never increases a local balance. A later signed extension can
@@ -118,4 +156,15 @@ func (q *Quota) Seal(until int64, now time.Time) (uint64, bool) {
 		return 0, false
 	}
 	return q.remaining, true
+}
+
+// RetireIfIdle fences an unreferenced grant before its counters are pruned.
+func (q *Quota) RetireIfIdle() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.inFlight != 0 {
+		return false
+	}
+	q.sealed = true
+	return true
 }

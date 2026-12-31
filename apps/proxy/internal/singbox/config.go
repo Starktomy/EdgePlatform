@@ -135,6 +135,9 @@ type Quota struct {
 }
 
 type Config struct {
+	// A checkpoint with unavailable local TLS material may restore identity
+	// fences and quotas, but must never be used to start a listener.
+	missingTLS   bool
 	Inbounds     []Inbound
 	Users        []User
 	Quotas       []Quota
@@ -175,6 +178,20 @@ func (c *Config) nextTransition(now time.Time) time.Time {
 
 func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, manifestExpiresAt int64,
 	instructionExpires time.Time, stateDir string, target netip.AddrPort, now time.Time) (*Config, error) {
+	return parseConfig(plan, machine, revision, manifestExpiresAt, instructionExpires, stateDir, target, now, false)
+}
+
+// ParseCheckpoint tolerates only missing or expired runtime credentials. All
+// structural, authorization, revocation and identity checks still apply.
+func ParseCheckpoint(plan *artifact.ProxyPlan, machine []byte, revision uint64, manifestExpiresAt int64,
+	instructionExpires time.Time, stateDir string, target netip.AddrPort, now time.Time) (*Config, error) {
+	return parseConfig(plan, machine, revision, manifestExpiresAt, instructionExpires, stateDir, target, now, true)
+}
+
+func (c *Config) MissingTLS() bool { return c.missingTLS }
+
+func parseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, manifestExpiresAt int64,
+	instructionExpires time.Time, stateDir string, target netip.AddrPort, now time.Time, restoring bool) (*Config, error) {
 	if plan == nil || len(machine) != 16 || revision == 0 || manifestExpiresAt <= 0 || stateDir == "" ||
 		!target.IsValid() || target.Addr() != netip.MustParseAddr("127.0.0.1") || target.Port() == 0 {
 		return nil, ErrInvalid
@@ -262,7 +279,10 @@ func ParseConfig(plan *artifact.ProxyPlan, machine []byte, revision uint64, mani
 			}
 			entry.CertPath, entry.KeyPath, err = readCertificate(state, stateDir, in.SealedCertificateRef, now)
 			if err != nil {
-				return nil, ErrInvalid
+				if !restoring {
+					return nil, ErrInvalid
+				}
+				cfg.missingTLS = true
 			}
 		} else if len(in.SealedCertificateRef) != 0 {
 			return nil, ErrInvalid

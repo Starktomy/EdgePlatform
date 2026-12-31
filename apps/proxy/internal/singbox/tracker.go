@@ -9,9 +9,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"edge.local/platform/apps/proxy/internal/limits"
 	"github.com/sagernet/sing-box/adapter"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/transport/v2raywebsocket"
 	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/buf"
@@ -43,6 +45,7 @@ type Tracker struct {
 }
 
 type trackedUser struct {
+	transfers          sync.WaitGroup
 	up, down           atomic.Uint64
 	deltaUp, deltaDown atomic.Uint64
 	active             atomic.Int64
@@ -59,6 +62,35 @@ type trackedTCP struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	closed  atomic.Bool
+}
+
+// The Shadowsocks 2022 server initializes its response writer lazily.
+// Close reads that writer, so interrupt a blocked write before waiting for
+// it to leave the protocol implementation.
+type shadowsocksConn struct {
+	net.Conn
+	writeMu sync.Mutex
+	closed  bool
+}
+
+func (c *shadowsocksConn) Write(p []byte) (int, error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed {
+		return 0, net.ErrClosed
+	}
+	return c.Conn.Write(p)
+}
+
+func (c *shadowsocksConn) Close() error {
+	_ = c.Conn.SetWriteDeadline(time.Now())
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed {
+		return nil
+	}
+	c.closed = true
+	return c.Conn.Close()
 }
 
 type trackedUDP struct {
@@ -141,6 +173,50 @@ func (t *Tracker) limitFor(owner string) *limits.Quota {
 	return limit
 }
 
+// Register under the same lock used to retire the connection. A hot
+// policy change can then finish the old owner's accounting before it
+// publishes a replacement quota for the same login.
+func (t *Tracker) beginTransfer(owner string, user *trackedUser, closed *atomic.Bool, n int) (limits.Transfer, bool) {
+	t.mu.Lock()
+	limit := t.limits[owner]
+	if closed.Load() || limit == nil && t.quotasConfigured {
+		t.mu.Unlock()
+		return limits.Transfer{}, false
+	}
+	user.transfers.Add(1)
+	t.mu.Unlock()
+	transfer, ok := limit.Reserve(n)
+	if !ok {
+		user.transfers.Done()
+	}
+	return transfer, ok
+}
+
+// Admissions must be fenced before waiting for a user's final transfer.
+func (t *Tracker) finishUser(name string) {
+	t.CloseUser(name)
+	t.mu.Lock()
+	u := t.users[name]
+	t.mu.Unlock()
+	if u != nil {
+		u.transfers.Wait()
+	}
+}
+
+func (t *Tracker) shutdown() {
+	t.SetPolicies(nil, nil)
+	t.CloseDenied(func(netip.Addr) bool { return true })
+	t.mu.Lock()
+	users := make([]*trackedUser, 0, len(t.users))
+	for _, u := range t.users {
+		users = append(users, u)
+	}
+	t.mu.Unlock()
+	for _, u := range users {
+		u.transfers.Wait()
+	}
+}
+
 func realPeerAddr(conn any, fallback netip.Addr) netip.Addr {
 	for cur := conn; cur != nil; {
 		if wsConn, ok := cur.(*v2raywebsocket.WebsocketConn); ok && wsConn != nil && wsConn.Conn != nil {
@@ -221,6 +297,9 @@ func (t *Tracker) RoutedConnection(_ context.Context, conn net.Conn, metadata ad
 		return rejectedConn{Conn: conn, err: err}
 	}
 	u := t.user(owner)
+	if metadata.InboundType == C.TypeShadowsocks {
+		conn = &shadowsocksConn{Conn: conn}
+	}
 	c := &trackedTCP{Conn: conn, owner: owner, source: sourceAddr, tra: t, stats: u, release: release, rate: limits.NewRateLimiter(policy.RateBPS), ctx: ctx, cancel: cancel}
 	t.mu.Lock()
 	if rev != t.revision || ctx.Err() != nil {
@@ -303,11 +382,12 @@ func (c *trackedTCP) Read(p []byte) (int, error) {
 	}
 	n, err := c.Conn.Read(p)
 	if n > 0 {
-		transfer, ok := c.tra.limitFor(c.owner).Reserve(n)
+		transfer, ok := c.tra.beginTransfer(c.owner, c.stats, &c.closed, n)
 		if !ok {
 			_ = c.Close()
 			return 0, ErrQuotaExceeded
 		}
+		defer c.stats.transfers.Done()
 		if c.rate != nil {
 			if err = c.rate.Wait(c.ctx, n); err != nil {
 				transfer.Finish(0)
@@ -323,11 +403,12 @@ func (c *trackedTCP) Read(p []byte) (int, error) {
 }
 
 func (c *trackedTCP) Write(p []byte) (int, error) {
-	transfer, ok := c.tra.limitFor(c.owner).Reserve(len(p))
+	transfer, ok := c.tra.beginTransfer(c.owner, c.stats, &c.closed, len(p))
 	if !ok {
 		_ = c.Close()
 		return 0, ErrQuotaExceeded
 	}
+	defer c.stats.transfers.Done()
 	var n int
 	var err error
 	if c.rate != nil {
@@ -373,11 +454,12 @@ func (c *trackedUDP) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 	}
 	n := buffer.Len()
 	charge := max(n, 28)
-	transfer, ok := c.tra.limitFor(c.owner).Reserve(n)
+	transfer, ok := c.tra.beginTransfer(c.owner, c.stats, &c.closed, n)
 	if !ok {
 		_ = c.Close()
 		return M.Socksaddr{}, ErrQuotaExceeded
 	}
+	defer c.stats.transfers.Done()
 	if c.rate != nil {
 		if err = c.rate.Wait(c.ctx, charge); err != nil {
 			transfer.Finish(0)
@@ -396,12 +478,13 @@ func (c *trackedUDP) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 func (c *trackedUDP) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
 	n := buffer.Len()
 	charge := max(n, 28)
-	transfer, ok := c.tra.limitFor(c.owner).Reserve(n)
+	transfer, ok := c.tra.beginTransfer(c.owner, c.stats, &c.closed, n)
 	if !ok {
 		buffer.Release()
 		_ = c.Close()
 		return ErrQuotaExceeded
 	}
+	defer c.stats.transfers.Done()
 	if c.rate != nil {
 		if err := c.rate.Wait(c.ctx, charge); err != nil {
 			buffer.Release()

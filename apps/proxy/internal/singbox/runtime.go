@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/netip"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -214,7 +215,7 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]b
 }
 
 func New(cfg *Config, target netip.AddrPort, now time.Time) (*Runtime, error) {
-	if cfg == nil || !target.IsValid() || target.Addr() != netip.MustParseAddr("127.0.0.1") {
+	if cfg == nil || cfg.missingTLS || !target.IsValid() || target.Addr() != netip.MustParseAddr("127.0.0.1") {
 		return nil, ErrInvalid
 	}
 	r, err := compile(cfg, target, now, make(map[[16]byte]*limits.Quota))
@@ -301,6 +302,9 @@ func (r *Runtime) updateUsersLocked(desired map[string]activeUser) error {
 }
 
 func (r *Runtime) stopRunning() {
+	if r.tracker != nil {
+		r.tracker.shutdown()
+	}
 	if r.timer != nil {
 		r.timer.Stop()
 		r.timer = nil
@@ -429,8 +433,42 @@ func (r *Runtime) Close() {
 	r.stopRunning()
 }
 
+// A lease extension does not change static authentication state. Never
+// retain an expired session, a changed policy or a different quota owner.
+func (r *Runtime) leaseOnly(next *Config, now time.Time) bool {
+	old := r.cfg
+	if old == nil || !now.Before(old.Until) || next.Until.Before(old.Until) ||
+		len(old.Users) != len(next.Users) || len(old.Quotas) != len(next.Quotas) ||
+		old.EgressRef != next.EgressRef || !reflect.DeepEqual(old.Revoked, next.Revoked) {
+		return false
+	}
+	for i, user := range next.Users {
+		previous := old.Users[i]
+		if !now.Before(previous.Until) || user.Until.Before(previous.Until) ||
+			previous.From.Before(old.Until) != user.From.Before(next.Until) {
+			return false
+		}
+		// The publisher sets ValidFrom to its issue time minus clock skew.
+		if !previous.From.After(now) && !user.From.After(now) {
+			previous.From = user.From
+		}
+		previous.Until = user.Until
+		if !reflect.DeepEqual(previous, user) {
+			return false
+		}
+	}
+	for i, grant := range next.Quotas {
+		previous := old.Quotas[i]
+		if previous.ID != grant.ID || previous.Principal != grant.Principal || previous.Entitlement != grant.Entitlement ||
+			grant.ValidUntilMs < previous.ValidUntilMs || old.GrantLimits[grant.ID] != next.GrantLimits[grant.ID] {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Change, error) {
-	if cfg == nil || !target.IsValid() || target.Addr() != netip.MustParseAddr("127.0.0.1") {
+	if cfg == nil || cfg.missingTLS || !target.IsValid() || target.Addr() != netip.MustParseAddr("127.0.0.1") {
 		return nil, ErrInvalid
 	}
 	r.mu.Lock()
@@ -439,26 +477,34 @@ func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Ch
 		return nil, ErrInvalid
 	}
 	newSpec := SpecHash(cfg, target)
+	if r.box != nil && newSpec == r.spec && r.leaseOnly(cfg, now) {
+		r.tracker.SetQuotaLimits(quotaLimits(cfg, r.grants, true))
+		r.cfg = cfg
+		r.refreshLocked(now)
+		if r.box == nil {
+			return nil, ErrInvalid
+		}
+		return nil, nil
+	}
 	if r.box != nil && newSpec == r.spec && allUpdatesSupported(cfg) {
 		desired := activeUsers(cfg, now)
-		if r.tracker != nil {
-			r.tracker.SetAliases(userAliases(cfg))
-			r.tracker.SetQuotaLimits(quotaLimits(cfg, r.grants, true))
-			r.tracker.setActiveUsers(desired)
+		changes := r.diffChanges(desired)
+		r.tracker.SetPolicies(nil, nil)
+		for key := range r.active {
+			if next, ok := desired[key]; !ok || !r.active[key].same(next) {
+				r.tracker.finishUser(key)
+			}
 		}
+		r.drainUsageLocked()
+		r.tracker.SetAliases(userAliases(cfg))
+		r.tracker.SetQuotaLimits(quotaLimits(cfg, r.grants, true))
 		if err := r.updateUsersLocked(desired); err != nil {
 			// A partially updated inbound set cannot serve as the old revision.
 			r.stopRunning()
 			return nil, err
 		}
-		changes := r.diffChanges(desired)
-		for key := range r.active {
-			if next, ok := desired[key]; !ok || !r.active[key].same(next) {
-				r.tracker.CloseUser(key)
-			}
-		}
+		r.tracker.setActiveUsers(desired)
 		r.target = target
-		r.drainUsageLocked()
 		r.active, r.cfg = desired, cfg
 		r.schedule(now)
 		return changes, nil
@@ -472,6 +518,9 @@ func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Ch
 	}
 	// Stop the old listener before binding the replacement. If the new box
 	// fails to start, rebuild the old configuration and keep serving it.
+	if oldTracker != nil {
+		oldTracker.shutdown()
+	}
 	if r.box != nil {
 		_ = r.box.Close()
 		if r.cancel != nil {
@@ -498,7 +547,6 @@ func (r *Runtime) Apply(cfg *Config, target netip.AddrPort, now time.Time) ([]Ch
 			}
 		}
 		_ = oldCancel
-		_ = oldTracker
 		return nil, ErrInvalid
 	}
 	r.box, r.ctx, r.cancel, r.tracker, r.cfg, r.spec, r.active = next.box, next.ctx, next.cancel, next.tracker, cfg, newSpec, activeUsers(cfg, now)
@@ -556,6 +604,15 @@ func (r *Runtime) diffChanges(desired map[string]activeUser) []Change {
 // A fresh snapshot may predate unreported traffic. Never replenish a
 // reservation when credentials rotate or listeners are rebuilt.
 func quotaLimits(cfg *Config, grants map[[16]byte]*limits.Quota, install bool) map[string]*limits.Quota {
+	if install && cfg.GrantLimits != nil {
+		// The worker owns the monotonic ledger and the pending return set.
+		// Keep only the grants still referenced by this runtime.
+		for id := range grants {
+			if cfg.GrantLimits[id] == nil {
+				delete(grants, id)
+			}
+		}
+	}
 	for _, quota := range cfg.Quotas {
 		units := quota.Units
 		if floor, ok := cfg.QuotaFloors[quota.ID]; ok && floor < units {
