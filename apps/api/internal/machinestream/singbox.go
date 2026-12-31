@@ -15,6 +15,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+var errSingboxCapabilityMissing = errors.New("singbox capability missing")
+
 // nextSingboxRelease dispatches or refreshes the subscription sing-box plan
 // for a machine. A machine has at most one PROXY assignment, so forward proxy
 // and sing-box controls are mutually exclusive at publication time.
@@ -27,6 +29,8 @@ func (s *Service) nextSingboxRelease(ctx context.Context, c *session) (*pb.Instr
 		return nil, status.Error(codes.FailedPrecondition, "sing-box plan signer unavailable")
 	}
 	var instruction *pb.Instruction
+	var controlRev uint64
+	var withheld bool
 	err := s.active(ctx, c, false, func(tx *sql.Tx) error {
 		var revision uint64
 		var ttl uint32
@@ -38,6 +42,7 @@ func (s *Service) nextSingboxRelease(ctx context.Context, c *session) (*pb.Instr
 		if err != nil {
 			return err
 		}
+		controlRev = revision
 		if ttl < 15 || ttl > 86400 {
 			return status.Error(codes.FailedPrecondition, "invalid sing-box release lease")
 		}
@@ -60,6 +65,7 @@ func (s *Service) nextSingboxRelease(ctx context.Context, c *session) (*pb.Instr
 			return err
 		}
 		if requires114 && !c.singbox114 {
+			withheld = true
 			return nil
 		}
 		if refresh || !bytes.Equal(recipient, c.cert) || verified.Valid && !verified.Bool && retry {
@@ -101,9 +107,21 @@ func (s *Service) nextSingboxRelease(ctx context.Context, c *session) (*pb.Instr
 		instruction = &decoded
 		return nil
 	})
-	if err != nil || instruction == nil {
+	if errors.Is(err, errSingboxCapabilityMissing) {
+		c.singboxWithheldRev = controlRev
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
 	}
+	if withheld {
+		c.singboxWithheldRev = controlRev
+		return nil, nil
+	}
+	if instruction == nil {
+		return nil, nil
+	}
+	c.singboxWithheldRev = 0
 	c.proxyPending = instruction
 	c.proxyRevision = instruction.Desired.Revision
 	return instruction, nil
@@ -120,6 +138,10 @@ func stageAndDecodeSingboxTx(ctx context.Context, tx *sql.Tx, s *Service, c *ses
 	if err != nil {
 		if errors.Is(err, provision.ErrCredential) {
 			return errIdentity
+		}
+		var rule *provision.RuleError
+		if !c.singbox114 && errors.As(err, &rule) && rule.Code == "singbox_capability_missing" {
+			return errSingboxCapabilityMissing
 		}
 		return err
 	}

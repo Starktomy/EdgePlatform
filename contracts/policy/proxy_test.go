@@ -15,6 +15,7 @@ func TestAdmission(t *testing.T) {
 		{Profile{Protocol: "vless", Transport: "splithttp", Security: "tls"}, ""},
 		{Profile{Protocol: "vless", Transport: "tcp", Security: "unsupported"}, ""},
 		{Profile{Protocol: "vless", Transport: "tcp", Security: "tls", Flow: "unknown"}, ""},
+		{Profile{Protocol: "trojan", Transport: "tcp", Security: "none"}, ""},
 		{Profile{Protocol: "http", Transport: "tcp", Security: "tls", UDP: true}, ""},
 		{Profile{}, ""},
 	} {

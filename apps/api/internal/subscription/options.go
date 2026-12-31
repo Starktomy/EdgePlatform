@@ -2,7 +2,9 @@ package subscription
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"math"
 	"strings"
 	"time"
 	"unicode"
@@ -120,12 +122,165 @@ func validPath(value string) bool {
 }
 
 // Validate the TrafficPattern envelope without linking the data plane into
-// the API. The worker checks field values with its pinned Mieru library.
+// the API. Mirrors mieru/v3/apis/trafficpattern validation on the wire.
 func validMieruTrafficPattern(encoded string) bool {
 	raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
 	if err != nil || len(raw) == 0 {
 		return false
 	}
+	type tcpFragState struct {
+		minLen, maxLen uint64
+	}
+	type nonceState struct {
+		hasMin, hasMax bool
+		minLen, maxLen uint64
+	}
+	var tcpFrag tcpFragState
+	var nonce nonceState
+
+	validTCPFragment := func(b []byte) bool {
+		for len(b) > 0 {
+			field, kind, n := protowire.ConsumeTag(b)
+			if n < 0 || kind != protowire.VarintType {
+				return false
+			}
+			b = b[n:]
+			v, n := protowire.ConsumeVarint(b)
+			if n < 0 {
+				return false
+			}
+			b = b[n:]
+			switch field {
+			case 1: // enable
+				if v > 1 {
+					return false
+				}
+			case 2: // maxSleepMs [0, 100]
+				if v > 100 {
+					return false
+				}
+			case 3: // target [0, 1]
+				if v > 1 {
+					return false
+				}
+			case 4: // minLen [0, 1024]
+				if v > 1024 {
+					return false
+				}
+				tcpFrag.minLen = v
+			case 5: // maxLen [0, 1024]
+				if v > 1024 {
+					return false
+				}
+				tcpFrag.maxLen = v
+			case 6: // maxFragments: 0 or [2, 16]
+				if v == 1 || v > 16 {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+
+	validNonce := func(b []byte) bool {
+		for len(b) > 0 {
+			field, kind, n := protowire.ConsumeTag(b)
+			if n < 0 {
+				return false
+			}
+			b = b[n:]
+			switch {
+			case field >= 1 && field <= 4 && kind == protowire.VarintType:
+				v, n := protowire.ConsumeVarint(b)
+				if n < 0 {
+					return false
+				}
+				b = b[n:]
+				switch field {
+				case 1: // type [0, 3]
+					if v > 3 {
+						return false
+					}
+				case 2: // applyToAllUDPPacket
+					if v > 1 {
+						return false
+					}
+				case 3: // minLen [0, 12]
+					if v > 12 {
+						return false
+					}
+					nonce.hasMin = true
+					nonce.minLen = v
+				case 4: // maxLen [0, 12]
+					if v > 12 {
+						return false
+					}
+					nonce.hasMax = true
+					nonce.maxLen = v
+				}
+			case field == 5 && kind == protowire.BytesType: // customHexStrings
+				s, n := protowire.ConsumeBytes(b)
+				if n < 0 || !utf8.Valid(s) {
+					return false
+				}
+				b = b[n:]
+				decoded, err := hex.DecodeString(string(s))
+				if err != nil || len(decoded) > 12 {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+
+	validPadding := func(b []byte) bool {
+		for len(b) > 0 {
+			field, kind, n := protowire.ConsumeTag(b)
+			if n < 0 || kind != protowire.VarintType || (field != 1 && field != 2) {
+				return false
+			}
+			b = b[n:]
+			v, n := protowire.ConsumeVarint(b)
+			if n < 0 || v > 255 {
+				return false
+			}
+			b = b[n:]
+		}
+		return true
+	}
+
+	validLowEntropy := func(b []byte) bool {
+		for len(b) > 0 {
+			field, kind, n := protowire.ConsumeTag(b)
+			if n < 0 || kind != protowire.VarintType {
+				return false
+			}
+			b = b[n:]
+			v, n := protowire.ConsumeVarint(b)
+			if n < 0 {
+				return false
+			}
+			b = b[n:]
+			switch field {
+			case 1: // mode [0, 4]
+				if v > 4 {
+					return false
+				}
+			case 2: // maskRotation: 0..15 or 16*1..16*15 (16..240)
+				if v > 15 && (v > 240 || v%16 != 0) {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+
 	for len(raw) > 0 {
 		field, kind, n := protowire.ConsumeTag(raw)
 		if n < 0 {
@@ -134,24 +289,49 @@ func validMieruTrafficPattern(encoded string) bool {
 		raw = raw[n:]
 		switch {
 		case (field == 1 || field == 2) && kind == protowire.VarintType: // seed, unlockAll
-			_, n = protowire.ConsumeVarint(raw)
-		case field >= 3 && field <= 6 && kind == protowire.BytesType: // nested patterns
-			var nested []byte
-			nested, n = protowire.ConsumeBytes(raw)
-			for len(nested) > 0 {
-				_, _, size := protowire.ConsumeField(nested)
-				if size < 0 {
+			v, n := protowire.ConsumeVarint(raw)
+			if n < 0 {
+				return false
+			}
+			if field == 1 && (int64(int32(v)) != int64(v) && uint64(int64(v)) != v || int64(v) < math.MinInt32 || int64(v) > math.MaxInt32) {
+				// Accept signed 32-bit int32 varint (including negative sign-extended 64-bit)
+				if int64(v) < math.MinInt32 || int64(v) > math.MaxInt32 {
 					return false
 				}
-				nested = nested[size:]
+			}
+			if field == 2 && v > 1 {
+				return false
+			}
+			raw = raw[n:]
+		case field >= 3 && field <= 6 && kind == protowire.BytesType: // nested patterns
+			nested, n := protowire.ConsumeBytes(raw)
+			if n < 0 {
+				return false
+			}
+			raw = raw[n:]
+			var ok bool
+			switch field {
+			case 3:
+				ok = validTCPFragment(nested)
+			case 4:
+				ok = validNonce(nested)
+			case 5:
+				ok = validPadding(nested)
+			case 6:
+				ok = validLowEntropy(nested)
+			}
+			if !ok {
+				return false
 			}
 		default:
 			return false
 		}
-		if n < 0 {
-			return false
-		}
-		raw = raw[n:]
+	}
+	if tcpFrag.minLen > 0 && tcpFrag.maxLen > 0 && tcpFrag.minLen > tcpFrag.maxLen {
+		return false
+	}
+	if nonce.hasMin && nonce.hasMax && nonce.minLen > nonce.maxLen {
+		return false
 	}
 	return true
 }
@@ -300,7 +480,7 @@ func ValidateClientOptions(protocol string, raw []byte) error {
 // Reality keys may be absent during creation, before a service ID exists.
 func ParseServiceOptions(p policy.Profile, raw []byte) (ClientOptions, error) {
 	handler, ok := policy.HandlerFor(p)
-	if !ok || handler != policy.SingBox || p.Protocol == "trojan" && p.Security == "none" {
+	if !ok || handler != policy.SingBox {
 		return ClientOptions{}, ErrInvalid
 	}
 	o, err := parseClientOptions(p.Protocol, raw)
@@ -316,7 +496,8 @@ func ParseServiceOptions(p policy.Profile, raw []byte) (ClientOptions, error) {
 		p.Security != "reality" && (o.RealityPublicKey != "" || o.RealityShortID != "" || o.RealityMaxTimeDifference != "") ||
 		o.ECHPublicName != "" && (p.Security != "tls" || o.ServerName != "" && !netpolicy.DNSName(strings.ToLower(o.ServerName))) ||
 		(o.KernelTx || o.KernelRx) && !policy.ValidKernelTLS(p) ||
-		o.MultiplexEnabled && !policy.ValidMultiplex(p) {
+		o.MultiplexEnabled && !policy.ValidMultiplex(p) ||
+		o.BrutalEnabled && !policy.ValidBrutal(p) {
 		return ClientOptions{}, ErrInvalid
 	}
 	return o, nil

@@ -59,6 +59,7 @@ type session struct {
 	forwardProxy       bool
 	singbox            bool
 	singbox114         bool
+	singboxWithheldRev uint64
 	proxyRevision      uint64
 	proxyPending       *pb.Instruction
 	cdn                bool

@@ -34,7 +34,7 @@ func HandlerFor(p Profile) (Handler, bool) {
 	case "vless", "vmess", "trojan":
 		switch p.Transport {
 		case "tcp", "ws", "grpc", "http", "httpupgrade":
-			if p.Security == "tls" || p.Security == "none" ||
+			if p.Security == "tls" || (p.Security == "none" && p.Protocol != "trojan") ||
 				(p.Security == "reality" && (p.Protocol == "vless" || p.Protocol == "trojan") &&
 					(p.Transport == "tcp" || p.Transport == "grpc" || p.Transport == "http")) {
 				return SingBox, true

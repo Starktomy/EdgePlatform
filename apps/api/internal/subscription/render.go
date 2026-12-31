@@ -181,7 +181,7 @@ func tlsFor(secret []byte, e readyEndpoint, o ClientOptions) (map[string]any, bo
 			name = e.Host
 		}
 		tls := map[string]any{"enabled": true, "server_name": name}
-		if e.Protocol == "tuic" || e.Protocol == "hysteria2" {
+		if e.Protocol == "tuic" || e.Protocol == "hysteria" || e.Protocol == "hysteria2" {
 			tls["alpn"] = []string{"h3"}
 		}
 		if o.ECHPublicName != "" {
@@ -283,6 +283,8 @@ func (s *Service) outboundsFor(e readyEndpoint, principal string, generation uin
 			password = base64.StdEncoding.EncodeToString(material)
 			if e.Transport == "udp" {
 				out["network"] = "udp"
+			} else if e.Transport == "tcp" && !o.MultiplexEnabled {
+				out["network"] = "tcp"
 			}
 		}
 		if strings.HasPrefix(o.Method, "2022-") {

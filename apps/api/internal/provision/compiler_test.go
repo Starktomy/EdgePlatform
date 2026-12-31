@@ -181,7 +181,7 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 				t.Fatal("ShadowTLS handshake, default 2022 method, or service key missing")
 			}
 		case "hysteria":
-			if options.UpMbps != 20 || options.DownMbps != 50 || options.Obfs != "salamander" ||
+			if options.UpMbps != 50 || options.DownMbps != 20 || options.Obfs != "salamander" ||
 				len(inbound.SealedCertificateRef) != 32 {
 				t.Fatalf("hysteria options = %+v", options)
 			}
@@ -340,6 +340,12 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 			if outbound["password"] != stls || outbound["version"] != float64(3) {
 				t.Fatal("ShadowTLS version or outer credentials mismatch")
 			}
+		case "hysteria":
+			alpn := outbound["tls"].(map[string]any)["alpn"].([]any)
+			if outbound["up_mbps"] != float64(20) || outbound["down_mbps"] != float64(50) ||
+				len(alpn) != 1 || alpn[0] != "h3" {
+				t.Fatal("Hysteria client rates or ALPN mismatch")
+			}
 		case "hysteria2":
 			ech := outbound["tls"].(map[string]any)["ech"].(map[string]any)
 			obfs := outbound["obfs"].(map[string]any)
@@ -418,5 +424,9 @@ func TestQUICInboundOptions(t *testing.T) {
 		proxy.MasqueradeType != "proxy" || proxy.MasqueradeUrl != "https://example.org/" || proxy.MasqueradeDirectory != "" ||
 		file.EchKey == "" || proxy.EchKey != file.EchKey {
 		t.Fatal("incorrect Hysteria2 masquerade projection or inconsistent ECH material on the same service")
+	}
+	hy := compile("hysteria", `{"up_mbps":20,"down_mbps":50,"obfs":"salamander"}`)
+	if hy.UpMbps != 50 || hy.DownMbps != 20 || hy.Obfs != "salamander" {
+		t.Fatalf("hysteria server rates not swapped: %+v", hy)
 	}
 }

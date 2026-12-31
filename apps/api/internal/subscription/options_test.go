@@ -3,6 +3,7 @@ package subscription
 import (
 	"bytes"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"edge.local/platform/contracts/policy"
 	"edge.local/platform/contracts/proxyidentity"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 func TestServiceProfilesAndSchemaSelection(t *testing.T) {
@@ -47,23 +49,87 @@ func TestServiceProfilesAndSchemaSelection(t *testing.T) {
 }
 
 func TestMieruClientOptions(t *testing.T) {
+	encodePattern := func(fields ...func([]byte) []byte) string {
+		var b []byte
+		for _, fn := range fields {
+			b = fn(b)
+		}
+		return base64.StdEncoding.EncodeToString(b)
+	}
+	submsg := func(field protowire.Number, inner func([]byte) []byte) func([]byte) []byte {
+		return func(b []byte) []byte {
+			b = protowire.AppendTag(b, field, protowire.BytesType)
+			return protowire.AppendBytes(b, inner(nil))
+		}
+	}
+	varintField := func(field protowire.Number, v uint64) func([]byte) []byte {
+		return func(b []byte) []byte {
+			b = protowire.AppendTag(b, field, protowire.VarintType)
+			return protowire.AppendVarint(b, v)
+		}
+	}
+	bytesField := func(field protowire.Number, s string) func([]byte) []byte {
+		return func(b []byte) []byte {
+			b = protowire.AppendTag(b, field, protowire.BytesType)
+			return protowire.AppendBytes(b, []byte(s))
+		}
+	}
+
 	for _, level := range []string{"DEFAULT", "OFF", "LOW", "MIDDLE", "HIGH"} {
 		raw := `{"traffic_pattern":"CAE=","multiplexing":"MULTIPLEXING_` + level + `"}`
 		if err := ValidateClientOptions("mieru", []byte(raw)); err != nil {
 			t.Errorf("valid Mieru level %s: %v", level, err)
 		}
 	}
-	for _, raw := range []string{`{}`, `{"traffic_pattern":"GgIQZA=="}`} {
+	validCustomHex := encodePattern(submsg(4, func(b []byte) []byte {
+		b = varintField(1, 3)(b)
+		return bytesField(5, "00010203")(b)
+	}))
+	validLowEntropy := encodePattern(submsg(6, func(b []byte) []byte {
+		b = varintField(1, 2)(b)
+		return varintField(2, 32)(b)
+	}))
+	for _, raw := range []string{
+		`{}`,
+		`{"traffic_pattern":"GgIQZA=="}`,
+		`{"traffic_pattern":"` + validCustomHex + `"}`,
+		`{"traffic_pattern":"` + validLowEntropy + `"}`,
+	} {
 		if err := ValidateClientOptions("mieru", []byte(raw)); err != nil {
 			t.Errorf("valid Mieru options %s: %v", raw, err)
 		}
 	}
+	invalidPatterns := []string{
+		"LOW_ENTROPY",
+		"CAF=",     // noncanonical Base64
+		"CA==",     // truncated seed
+		"GgEQ",     // truncated nested field
+		"GAA=",     // wrong wire type for tcpFragment
+		"GgIQZQ==", // tcpFragment.maxSleepMs = 101
+		encodePattern(submsg(3, varintField(3, 2))), // tcpFragment.target = 2
+		encodePattern(submsg(3, func(b []byte) []byte {
+			b = varintField(4, 200)(b)
+			return varintField(5, 100)(b)
+		})), // tcpFragment.minLen > maxLen
+		encodePattern(submsg(3, varintField(6, 1))), // tcpFragment.maxFragments = 1
+		encodePattern(submsg(4, func(b []byte) []byte {
+			b = varintField(3, 8)(b)
+			return varintField(4, 4)(b)
+		})), // nonce.minLen > maxLen
+		encodePattern(submsg(4, varintField(4, 13))),                     // nonce.maxLen = 13
+		encodePattern(submsg(4, bytesField(5, "zz"))),                    // nonce.customHexStrings invalid hex
+		encodePattern(submsg(4, bytesField(5, strings.Repeat("aa", 13)))), // nonce.customHexStrings > 12 bytes
+		encodePattern(submsg(5, varintField(2, 256))),                    // padding.maxEndPaddingLen = 256
+		encodePattern(submsg(6, varintField(1, 5))),                      // lowEntropy.mode = 5
+		encodePattern(submsg(6, varintField(2, 17))),                     // lowEntropy.maskRotation = 17
+	}
+	for _, pat := range invalidPatterns {
+		raw := `{"traffic_pattern":"` + pat + `"}`
+		if !errors.Is(ValidateClientOptions("mieru", []byte(raw)), ErrInvalid) {
+			t.Errorf("accepted invalid Mieru pattern %s", pat)
+		}
+	}
 	for _, raw := range []string{
-		`{"traffic_pattern":"LOW_ENTROPY"}`,
-		`{"traffic_pattern":"CAF="}`, // noncanonical Base64
-		`{"traffic_pattern":"CA=="}`, // truncated seed
-		`{"traffic_pattern":"GgEQ"}`, // truncated nested field
-		`{"traffic_pattern":"GAA="}`, // wrong wire type for tcpFragment
 		`{"multiplexing":"low"}`,
 		`{"multiplexing":"MULTIPLEXING_MEDIUM"}`,
 	} {
@@ -96,6 +162,11 @@ func TestServiceOptionsRejectIncompatibleAndSecretSettings(t *testing.T) {
 		{"vless", "tcp", "tls", "", `{"brutal_enabled":true,"brutal_up_mbps":1,"brutal_down_mbps":1}`},
 		{"vless", "tcp", "tls", "", `{"multiplex_enabled":true,"brutal_enabled":true,"brutal_up_mbps":1}`},
 		{"vless", "tcp", "tls", "", `{"multiplex_enabled":true,"brutal_enabled":true,"brutal_up_mbps":1,"brutal_down_mbps":1000001}`},
+		{"vless", "ws", "tls", "", `{"ws_path":"/","multiplex_enabled":true,"brutal_enabled":true,"brutal_up_mbps":10,"brutal_down_mbps":10}`},
+		{"vless", "grpc", "tls", "", `{"grpc_service":"tun","multiplex_enabled":true,"brutal_enabled":true,"brutal_up_mbps":10,"brutal_down_mbps":10}`},
+		{"vless", "http", "tls", "", `{"http_path":"/","multiplex_enabled":true,"brutal_enabled":true,"brutal_up_mbps":10,"brutal_down_mbps":10}`},
+		{"vless", "httpupgrade", "tls", "", `{"http_path":"/","multiplex_enabled":true,"brutal_enabled":true,"brutal_up_mbps":10,"brutal_down_mbps":10}`},
+		{"trojan", "tcp", "none", "", `{}`},
 		{"vless", "tcp", "reality", "", `{"server_name":"example.org","reality_private_key":"secret"}`},
 		{"vless", "tcp", "reality", "", `{"server_name":"example.org","reality_max_time_difference":"301s"}`},
 		{"vless", "tcp", "reality", "", `{"server_name":"example.org","ech_public_name":"cover.example.org"}`},
@@ -171,5 +242,59 @@ func TestShadowTLSRoutingAndCredentialPair(t *testing.T) {
 			}
 			used[tag] = true
 		}
+	}
+}
+
+func TestRenderHysteriaALPNAndShadowsocksNetwork(t *testing.T) {
+	s := &Service{secret: bytes.Repeat([]byte{0x23}, 32)}
+	principal := testID(t)
+	endpoints := []readyEndpoint{
+		{
+			ID: testID(t), Host: "hy.example.org", Port: 443, Transport: "udp",
+			ServiceID: testID(t), ServiceName: "a-hysteria", Protocol: "hysteria",
+			LinkTransport: "quic", SecurityMode: "tls",
+			ClientOptions: sql.NullString{Valid: true, String: `{"up_mbps":20,"down_mbps":50}`},
+		},
+		{
+			ID: testID(t), Host: "ss-tcp.example.org", Port: 8388, Transport: "tcp",
+			ServiceID: testID(t), ServiceName: "b-ss-tcp", Protocol: "shadowsocks",
+			LinkTransport: "tcp", SecurityMode: "native",
+			ClientOptions: sql.NullString{Valid: true, String: `{"method":"2022-blake3-aes-128-gcm"}`},
+		},
+		{
+			ID: testID(t), Host: "ss-mux.example.org", Port: 8389, Transport: "tcp",
+			ServiceID: testID(t), ServiceName: "c-ss-mux", Protocol: "shadowsocks",
+			LinkTransport: "tcp", SecurityMode: "native",
+			ClientOptions: sql.NullString{Valid: true, String: `{"method":"2022-blake3-aes-128-gcm","multiplex_enabled":true}`},
+		},
+		{
+			ID: testID(t), Host: "ss-udp.example.org", Port: 8390, Transport: "udp",
+			ServiceID: testID(t), ServiceName: "d-ss-udp", Protocol: "shadowsocks",
+			LinkTransport: "udp", SecurityMode: "native",
+			ClientOptions: sql.NullString{Valid: true, String: `{"method":"2022-blake3-aes-128-gcm"}`},
+		},
+	}
+	raw, err := s.renderConfig(principal, 1, endpoints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Outbounds []map[string]any `json:"outbounds"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil || len(cfg.Outbounds) != 4 {
+		t.Fatalf("unexpected rendered outbounds: %v", err)
+	}
+	alpn := cfg.Outbounds[0]["tls"].(map[string]any)["alpn"].([]any)
+	if len(alpn) != 1 || alpn[0] != "h3" {
+		t.Fatalf("hysteria tls.alpn = %v, want [h3]", alpn)
+	}
+	if cfg.Outbounds[1]["network"] != "tcp" {
+		t.Fatalf("tcp-only shadowsocks network = %v, want tcp", cfg.Outbounds[1]["network"])
+	}
+	if cfg.Outbounds[2]["network"] != nil {
+		t.Fatalf("multiplex shadowsocks network = %v, want nil", cfg.Outbounds[2]["network"])
+	}
+	if cfg.Outbounds[3]["network"] != "udp" {
+		t.Fatalf("udp-only shadowsocks network = %v, want udp", cfg.Outbounds[3]["network"])
 	}
 }

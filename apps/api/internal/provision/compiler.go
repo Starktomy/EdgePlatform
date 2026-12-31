@@ -149,7 +149,9 @@ func buildInbound(item placedEndpoint, realm []byte, secret []byte) (*artifact.I
 	case "vmess":
 		options.AlterId = item.Options.AlterID
 	case "hysteria":
-		options.UpMbps, options.DownMbps, options.Obfs = item.Options.UpMbps, item.Options.DownMbps, item.Options.Obfs
+		// Service rates are relative to the client. The server's upload cap is
+		// the client's download cap and vice versa.
+		options.UpMbps, options.DownMbps, options.Obfs = item.Options.DownMbps, item.Options.UpMbps, item.Options.Obfs
 	case "hysteria2":
 		m := item.Options.Masquerade
 		options.MasqueradeType, options.MasqueradeDirectory, options.MasqueradeUrl = m.Type, m.Directory, m.URL

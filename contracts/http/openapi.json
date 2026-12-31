@@ -31967,7 +31967,7 @@
           },
           "brutal_enabled": {
             "type": "boolean",
-            "description": "启用 TCP Brutal，要求启用 smux 并同时提供上行和下行速率。节点需支持 TCP Brutal。"
+            "description": "启用 TCP Brutal，仅限 TCP 传输，要求启用 smux 并同时提供上行和下行速率。节点需支持 TCP Brutal。"
           },
           "brutal_up_mbps": {
             "type": "integer",

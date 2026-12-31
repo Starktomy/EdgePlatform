@@ -40,6 +40,10 @@ func ValidMultiplex(p Profile) bool {
 	return false
 }
 
+func ValidBrutal(p Profile) bool {
+	return p.Transport == "tcp" && ValidMultiplex(p)
+}
+
 // Masquerade contains public Hysteria2 HTTP response settings. Directory
 // is a single site name relative to the worker's dedicated content root.
 type Masquerade struct {

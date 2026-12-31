@@ -377,4 +377,40 @@ func exerciseSingboxRelease(t *testing.T, extended bool) {
 	if _, err := subSvc.RenderToken(f.ctx, recreated.Value); err != nil {
 		t.Fatalf("recreated subscription did not render: %v", err)
 	}
+
+	if extended {
+		// Roll back a live worker to singbox_v1 and trigger an unstaged
+		// control revision bump (e.g. subscription rotation). nextTask must
+		// withhold cleanly without returning an error or hot-looping.
+		must(t, svc.saveCapabilities(f.ctx, c, []string{"singbox_v1"}))
+		c.singbox114 = false
+		c.singboxWithheldRev = 0
+		c.proxyPending = nil
+		if _, err := subSvc.RotateSubscription(f.ctx, data.customer, data.project, "sub-rotate-rollback", recreated.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		frame, err := svc.nextTask(f.ctx, c)
+		if err != nil || frame != nil {
+			t.Fatalf("rolled-back worker got frame=%v err=%v, want nil, nil", frame, err)
+		}
+		if c.singboxWithheldRev != 8 {
+			t.Fatalf("singboxWithheldRev = %d, want 8", c.singboxWithheldRev)
+		}
+		work, err := svc.pendingTasks(f.ctx, c)
+		must(t, err)
+		if work.singbox {
+			t.Fatal("pendingTasks still reports singbox work for withheld revision")
+		}
+		// Re-enabling singbox_v114 on a fresh session dispatches revision 8.
+		c2, err := svc.acquire(f.ctx, f.machine, f.cert)
+		must(t, err)
+		c2.singbox = true
+		must(t, svc.saveCapabilities(f.ctx, c2, []string{"singbox_v1", policy.SingBox114Capability}))
+		c2.singbox114 = true
+		eighth, err := nextInstruction(svc, f, c2)
+		must(t, err)
+		if eighth == nil || eighth.Desired.Revision != 8 {
+			t.Fatalf("re-upgraded instruction = %+v, want rev 8", eighth)
+		}
+	}
 }

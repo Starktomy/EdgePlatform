@@ -38,6 +38,7 @@ func TestSingBoxFeatureMatrix(t *testing.T) {
 		{Profile{Protocol: "trojan", Transport: "grpc", Security: "reality"}, true, false, true},
 		{Profile{Protocol: "vless", Transport: "http", Security: "reality"}, true, false, true},
 		{Profile{Protocol: "trojan", Transport: "ws", Security: "reality"}, false, false, false},
+		{Profile{Protocol: "trojan", Transport: "tcp", Security: "none"}, false, false, false},
 		{Profile{Protocol: "vless", Transport: "tcp", Security: "tls", Flow: "xtls-rprx-vision"}, true, false, false},
 		{Profile{Protocol: "vmess", Transport: "tcp", Security: "tls"}, true, true, true},
 		{Profile{Protocol: "anytls", Transport: "tcp", Security: "tls"}, true, true, false},
@@ -49,6 +50,23 @@ func TestSingBoxFeatureMatrix(t *testing.T) {
 		p := tc.profile
 		if _, ok := HandlerFor(p); ok != tc.allowed || ValidKernelTLS(p) != tc.ktls || ValidMultiplex(p) != tc.mux {
 			t.Errorf("unexpected features for %+v", p)
+		}
+	}
+	for _, tc := range []struct {
+		profile Profile
+		brutal  bool
+	}{
+		{Profile{Protocol: "vless", Transport: "tcp", Security: "tls"}, true},
+		{Profile{Protocol: "shadowsocks", Transport: "tcp", Security: "native"}, true},
+		{Profile{Protocol: "shadowtls", Transport: "tcp", Security: "native"}, true},
+		{Profile{Protocol: "vless", Transport: "ws", Security: "tls"}, false},
+		{Profile{Protocol: "trojan", Transport: "grpc", Security: "reality"}, false},
+		{Profile{Protocol: "vless", Transport: "http", Security: "tls"}, false},
+		{Profile{Protocol: "vless", Transport: "httpupgrade", Security: "tls"}, false},
+		{Profile{Protocol: "vless", Transport: "tcp", Security: "tls", Flow: "xtls-rprx-vision"}, false},
+	} {
+		if ValidBrutal(tc.profile) != tc.brutal {
+			t.Errorf("ValidBrutal(%+v) = %v, want %v", tc.profile, ValidBrutal(tc.profile), tc.brutal)
 		}
 	}
 }
