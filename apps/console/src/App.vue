@@ -23,31 +23,43 @@ import { type Order } from '../../../packages/ui/format'
 import { collection } from '../../../packages/ui/pager'
 
 type Profile = { id: string; email: string; email_mfa: boolean; csrf_token: string; session_id: string; roles: string[] }
-type RoleView = 'security' | 'proxyLines' | 'proxyRights' | 'proxy' | 'machine' | 'cdn' | 'network' | 'finance' | 'catalog' | 'support' | 'customers' | 'publications' | 'settings' | 'account'
+const navigation = [
+  { label: '机器管理', pages: [{ key: 'machine', label: '边缘节点', role: 'machine' }] },
+  { label: '商业管理', pages: [
+    { key: 'catalog', label: '商品与定价', role: 'catalog' },
+    { key: 'finance', label: '财务订单', role: 'finance' },
+    { key: 'customers', label: '客户管理', role: 'customers' }
+  ] },
+  { label: '代理管理', pages: [
+    { key: 'proxy', label: '代理出口', role: 'proxy' },
+    { key: 'proxyLines', label: '订阅线路', role: 'proxy' },
+    { key: 'proxyRights', label: '线路授权', role: 'proxy' }
+  ] },
+  { label: 'CDN 管理', pages: [{ key: 'cdn', label: '站点与节点池', role: 'cdn' }] },
+  { label: '客户支持', pages: [
+    { key: 'support', label: '客户工单', role: 'support' },
+    { key: 'publications', label: '内容与消息', role: 'support' }
+  ] },
+  { label: '网络管理', pages: [{ key: 'network', label: 'BGP 与 WireGuard', role: 'network' }] },
+  { label: '安全中心', pages: [{ key: 'security', label: '安全中心', role: 'superadmin' }] },
+  { label: '平台设置', pages: [{ key: 'settings', label: '平台设置', role: 'superadmin' }] }
+] as const
+type StaffPage = typeof navigation[number]['pages'][number]
 const profile = ref<Profile>()
-const view = ref<RoleView>()
-const canReadOrders = computed(() => profile.value?.roles.includes('finance'))
-const views = computed<{ key: RoleView; label: string }[]>(() => {
+const view = ref<StaffPage['key'] | 'account'>()
+
+function permitted(role: StaffPage['role']) {
   const roles = profile.value?.roles ?? []
-  const available: { key: RoleView; label: string }[] = []
-  if (roles.includes('machine')) available.push({ key: 'machine', label: '边缘节点' })
-  if (roles.includes('proxy')) available.push(
-    { key: 'proxy', label: '代理出口' },
-    { key: 'proxyLines', label: '订阅线路' },
-    { key: 'proxyRights', label: '线路授权' }
-  )
-  if (roles.includes('cdn')) available.push({ key: 'cdn', label: 'CDN 管理' })
-  if (roles.includes('network') || roles.includes('superadmin')) available.push({ key: 'network', label: 'BGP 与 WireGuard' })
-  if (roles.includes('superadmin')) available.push({ key: 'security', label: '安全中心' })
-  if (roles.includes('superadmin')) available.push({ key: 'settings', label: '平台设置' })
-  if (roles.includes('catalog')) available.push({ key: 'catalog', label: '商品与定价' })
-  if (roles.includes('finance')) available.push({ key: 'finance', label: '财务订单' })
-  if (roles.includes('customers')) available.push({ key: 'customers', label: '客户管理' })
-  if (roles.includes('support') || roles.includes('ops')) {
-    available.push({ key: 'support', label: '客户工单' }, { key: 'publications', label: '内容与消息' })
-  }
-  return available
-})
+  return roles.includes('superadmin') || roles.includes(role) || (role === 'support' && roles.includes('ops'))
+}
+
+const sections = computed(() => navigation.map(section => ({
+  label: section.label,
+  pages: section.pages.filter(page => permitted(page.role))
+})).filter(section => section.pages.length))
+const activeSection = computed(() => sections.value.find(section => section.pages.some(page => page.key === view.value)))
+// Do not fetch or retain financial records while working in another module.
+const canReadOrders = computed(() => view.value === 'finance' && permitted('finance'))
 const booting = ref(true)
 const notice = ref('')
 function securityChanged(login: string, result: string) {
@@ -75,9 +87,10 @@ function expired() {
 
 async function restore() {
   profile.value = await request<Profile>(base + '/me')
-  if (!views.value.some(item => item.key === view.value)) {
-    view.value = profile.value.email.endsWith('@edge.invalid') && profile.value.roles.includes('superadmin')
-      ? 'settings' : views.value[0]?.key
+  if (!activeSection.value) {
+    view.value = permitted('superadmin')
+      ? (profile.value.email.endsWith('@edge.invalid') ? 'settings' : 'network')
+      : sections.value[0]?.pages[0].key
   }
 }
 
@@ -178,10 +191,15 @@ async function logout() {
       </div>
     </div></header>
     <main class="wrap dashboard">
-      <nav v-if="views.length > 1 || view === 'account'" class="role-nav" aria-label="运营功能">
-        <button v-for="item in views" :key="item.key" type="button" class="quiet"
-          :class="{ active: view === item.key }" :aria-current="view === item.key ? 'page' : undefined"
-          @click="view = item.key">{{ item.label }}</button>
+      <nav v-if="sections.length > 1 || (sections.length && view === 'account')" class="role-nav" aria-label="运营功能">
+        <button v-for="section in sections" :key="section.label" type="button"
+          :aria-current="activeSection === section ? (section.pages.length > 1 ? 'true' : 'page') : undefined"
+          @click="activeSection !== section && (view = section.pages[0].key)">{{ section.label }}</button>
+      </nav>
+      <nav v-if="activeSection && activeSection.pages.length > 1" class="page-nav" :aria-label="activeSection.label">
+        <button v-for="page in activeSection.pages" :key="page.key" type="button" class="quiet"
+          :aria-current="view === page.key ? 'page' : undefined"
+          @click="view = page.key">{{ page.label }}</button>
       </nav>
       <StaffSecurity v-if="view === 'account'" :profile="profile" @changed="securityChanged"
         @expired="expired" @settings="view = 'settings'"/>
@@ -218,11 +236,24 @@ async function logout() {
 </template>
 
 <style scoped>
-.role-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 22px; padding-bottom: 14px; border-bottom: 1px solid var(--rule); }
-.role-nav button { min-height: 38px; padding-inline: 15px; }
-.role-nav .active { color: var(--accent); background: var(--wash); border-color: var(--accent); }
+.role-nav, .page-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 22px; }
+.role-nav { border-bottom: 1px solid var(--rule); }
+.role-nav button {
+  color: var(--muted); background: transparent; padding: 9px 16px 13px; font-size: 15px;
+  border: 0; border-radius: 0; border-bottom: 3px solid transparent; margin-bottom: -1px;
+}
+.role-nav button:hover, .role-nav [aria-current] { color: var(--accent); }
+.role-nav [aria-current] { border-color: var(--accent); }
+.page-nav button { min-height: 38px; padding: 6px 14px; }
+.page-nav [aria-current] { color: var(--accent); background: var(--wash); border-color: var(--accent); }
 .account span { overflow-wrap: anywhere; }
+@media (max-width: 880px) {
+  .role-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding-bottom: 10px; }
+  .role-nav button { font-size: 14px; padding: 5px 0; border: none; border-radius: 8px; margin: 0; }
+  .role-nav [aria-current] { background: var(--wash); }
+}
 @media (max-width: 700px) {
+  .page-nav button { flex: 1; padding-inline: 4px; }
   .account { width: 100%; gap: 8px; }
   .account span { width: 100%; }
   .account button { min-height: 36px; }

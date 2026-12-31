@@ -41,7 +41,7 @@ def exercise(stack, work):
     finally:
         if proc.poll() is None:
             proc.kill()
-    print('OK  Desktop and mobile console, generated account, password change, SMTP and email factor lifecycle')
+    print('OK  Superadmin modules and writes, desktop and mobile console, password, SMTP and email factor lifecycle')
 
 
 if __name__ == '__main__':
