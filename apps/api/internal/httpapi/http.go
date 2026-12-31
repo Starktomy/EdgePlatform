@@ -408,7 +408,7 @@ func New(cfg Config) (http.Handler, error) {
 			if cfg := s.loadSubscriptionDelivery(r.Context()); len(cfg.Domains) > 0 && cfg.MatchHost(r.Host) {
 				w.Header().Del("Content-Security-Policy")
 				if r.Method == http.MethodGet {
-					if token, ok := cfg.ExtractToken(r.URL.Path); ok {
+					if token, ok := cfg.ExtractTokenForHost(r.Host, r.URL); ok {
 						s.serveSubscriptionToken(w, r, token, cfg)
 						return
 					}
@@ -430,7 +430,7 @@ func New(cfg Config) (http.Handler, error) {
 		}
 		if s.Audience == Customer && s.Subscription != nil && r.Method == http.MethodGet {
 			if cfg := s.loadSubscriptionDelivery(r.Context()); len(cfg.Domains) == 0 && !cfg.DisablePortalPath && cfg.NormalizedPathTemplate() != platformsettings.DefaultSubscriptionPathTemplate {
-				if token, ok := cfg.ExtractToken(r.URL.Path); ok {
+				if token, ok := cfg.ExtractTokenForHost("", r.URL); ok {
 					s.serveSubscriptionToken(w, r, token, cfg)
 					return
 				}

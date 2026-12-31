@@ -39,7 +39,7 @@ func TestDedicatedSubscriptionHostAndSilentErrors(t *testing.T) {
 		if cfg.MatchHost(req.Host) {
 			w.Header().Del("Content-Security-Policy")
 			if req.Method == http.MethodGet {
-				if token, ok := cfg.ExtractToken(req.URL.Path); ok {
+				if token, ok := cfg.ExtractTokenForHost(req.Host, req.URL); ok {
 					s.serveSubscriptionToken(w, req, token, cfg)
 					return w
 				}
@@ -90,19 +90,24 @@ func TestEnrichIssuedURLsMultiDomainRotation(t *testing.T) {
 			Key:      make([]byte, 32),
 		},
 		subDelivery: platformsettings.SubscriptionDelivery{
-			Domains:      []string{"sub1.example.test", "sub2.example.test"},
-			PathTemplate: "/assets/v2/{token}.json",
+			Domains: []string{"sub1.example.test", "sub2.example.test"},
+			DomainTemplates: map[string]string{
+				"sub1.example.test": "/pkg/2026/{t1}/{t2}/manifest.json",
+			},
+			PathTemplate: "/assets/v2/app.json?v={token}",
 			Rotation:     "round_robin",
 		},
 		subDeliveryAt: time.Now().Add(time.Minute),
 	}
 	r := &request{Request: httptest.NewRequest(http.MethodPost, "https://portal.example.test/api/v1/projects/p/proxy/subscriptions", nil)}
-	first := s.enrichIssuedURLs(r, subscription.Issued{ID: "1", Value: "tok1"})
-	second := s.enrichIssuedURLs(r, subscription.Issued{ID: "2", Value: "tok2"})
-	if first.URL != "https://sub1.example.test/assets/v2/tok1.json" || second.URL != "https://sub2.example.test/assets/v2/tok2.json" {
+	first := s.enrichIssuedURLs(r, subscription.Issued{ID: "1", Value: "tok1_012345"})
+	second := s.enrichIssuedURLs(r, subscription.Issued{ID: "2", Value: "tok2_6789ab"})
+	if first.URL != "https://sub1.example.test/pkg/2026/tok1_/012345/manifest.json" ||
+		second.URL != "https://sub2.example.test/assets/v2/app.json?v=tok2_6789ab" {
 		t.Fatalf("unexpected rotation: %+v / %+v", first, second)
 	}
-	if len(second.URLs) != 2 || second.URLs[0] != second.URL || second.URLs[1] != "https://sub1.example.test/assets/v2/tok2.json" {
+	if len(second.URLs) != 2 || second.URLs[0] != second.URL ||
+		second.URLs[1] != "https://sub1.example.test/pkg/2026/tok2_/6789ab/manifest.json" {
 		t.Fatalf("unexpected backup URLs: %v", second.URLs)
 	}
 }

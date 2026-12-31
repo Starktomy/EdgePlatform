@@ -31824,6 +31824,15 @@
               "maxLength": 253
             }
           },
+          "domain_templates": {
+            "type": "object",
+            "description": "按订阅域名覆盖的独立路径模板，键必须是 domains 中的域名，值支持 {token} 或 {t1}/{t2} 拆分占位符及查询参数。",
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            }
+          },
           "path_template": {
             "type": "string",
             "minLength": 8,
@@ -31869,6 +31878,14 @@
             "items": {
               "type": "string",
               "maxLength": 253
+            }
+          },
+          "domain_templates": {
+            "type": "object",
+            "description": "按订阅域名覆盖的独立路径模板（可选），键必须是 domains 中的域名。",
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 128
             }
           },
           "path_template": {
