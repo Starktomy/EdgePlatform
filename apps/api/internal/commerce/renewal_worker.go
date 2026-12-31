@@ -201,10 +201,25 @@ func (item dueRenewal) bindOrder(ctx context.Context, tx *sql.Tx, orderID string
 	}
 	// Persist the provider idempotency key before any request can leave.
 	a := Attempt{OrderID: orderID, MethodID: channel.id, Provider: channel.method, AmountMinor: q.AmountMinor, Currency: q.Currency}
-	return ensurePendingAttempt(ctx, tx, &a)
+	// Only a committed created row proves the provider has never been
+	// contacted, including when restoring a database predating dispatch markers.
+	return insertCreatedAttempt(ctx, tx, &a)
 }
 
 func (s *Service) dispatchRenewal(ctx context.Context, item dueRenewal, orderID string) error {
+	channel, err := loadPaymentChannel(ctx, s.db, item.reference.ChannelID)
+	if err != nil {
+		return err
+	}
+	if channel.method != "stripe" {
+		return ErrConflict
+	}
+	provider, err := loadStripeProvider(channel.signingRef)
+	if err != nil {
+		return err
+	}
+	defer clear(provider.secretKey)
+	defer clear(provider.webhookSecret)
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
@@ -216,15 +231,16 @@ func (s *Service) dispatchRenewal(ctx context.Context, item dueRenewal, orderID 
 	var key []byte
 	var expired bool
 	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(a.id)),a.request_key,o.amount_minor,o.currency,
- COALESCE(a.provider_ref,''),a.expires_at<=UTC_TIMESTAMP(6)
+ COALESCE(a.provider_ref,''),a.expires_at<=UTC_TIMESTAMP(6),a.state
  FROM orders o JOIN payment_attempts a ON a.order_id=o.id
  WHERE o.id=UNHEX(?) AND o.org_id=UNHEX(?) AND o.renewal_mandate_id=UNHEX(?) AND o.renewal_due_at=?
- AND o.state='pending' AND a.state='pending' AND a.merchant_id=UNHEX(?) FOR UPDATE`,
-		orderID, ref.OrgID, item.id, item.due, ref.ChannelID).Scan(&a.ID, &key, &a.AmountMinor, &a.Currency, &existing, &expired)
+ AND o.state='pending' AND a.state IN ('created','pending') AND a.merchant_id=UNHEX(?)
+ AND (a.state='pending' OR (a.dispatch_started_at IS NULL AND a.provider_ref IS NULL)) FOR UPDATE`,
+		orderID, ref.OrgID, item.id, item.due, ref.ChannelID).Scan(&a.ID, &key, &a.AmountMinor, &a.Currency, &existing, &expired, &a.State)
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(key, a.merchantKey()) || a.Currency != "CNY" || existing == "" && expired {
+	if !bytes.Equal(key, a.merchantKey()) || a.Currency != "CNY" || existing == "" && expired && a.State != "created" {
 		// An unknown outcome past the local resubmission window requires
 		// a signed receipt or manual reconciliation, never a fresh intent.
 		return ErrConflict
@@ -234,26 +250,27 @@ func (s *Service) dispatchRenewal(ctx context.Context, item dueRenewal, orderID 
  WHERE id=UNHEX(?) AND method='stripe' AND state='enabled' LOCK IN SHARE MODE`, ref.ChannelID).Scan(&signingRef); err != nil {
 		return err
 	}
+	if signingRef != channel.signingRef {
+		return ErrConflict
+	}
 	if existing == "" {
 		// Serialize dispatch with revocation. Every POST, even a retry of the
 		// same idempotency key, requires a currently authorized mandate.
 		if err = item.lock(ctx, tx, a.AmountMinor); err != nil {
 			return err
 		}
+		if a.State == "created" && !lifecycle.Allowed("payment_attempts", "created", "pending") {
+			return ErrConflict
+		}
 		if _, err = tx.ExecContext(ctx, `UPDATE payment_attempts
- SET dispatch_started_at=COALESCE(dispatch_started_at,UTC_TIMESTAMP(6)) WHERE id=UNHEX(?)`, a.ID); err != nil {
+ SET expires_at=IF(state='created',UTC_TIMESTAMP(6)+INTERVAL 15 MINUTE,expires_at),
+ dispatch_started_at=COALESCE(dispatch_started_at,UTC_TIMESTAMP(6)),state='pending' WHERE id=UNHEX(?)`, a.ID); err != nil {
 			return err
 		}
 	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	provider, err := loadStripeProvider(signingRef)
-	if err != nil {
-		return err
-	}
-	defer clear(provider.secretKey)
-	defer clear(provider.webhookSecret)
 	intent, err := provider.resolveOffSession(ctx, ref.Customer, ref.PaymentMethod, a.AmountMinor,
 		a.Currency, a.ID, orderID, existing)
 	if err != nil {

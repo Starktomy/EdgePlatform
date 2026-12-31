@@ -153,6 +153,10 @@ func (a Attempt) merchantKey() []byte {
 // StartCheckout locks the order before inspecting any attempts, including when
 // different billing members or client keys race to start the same checkout.
 func (s *Service) StartCheckout(ctx context.Context, userID, orgID, orderID, methodID, key string) (Attempt, error) {
+	return s.startCheckout(ctx, userID, orgID, orderID, methodID, key, "")
+}
+
+func (s *Service) startCheckout(ctx context.Context, userID, orgID, orderID, methodID, key, signingRef string) (Attempt, error) {
 	if !validID(orderID) || !validID(methodID) || !validKey(key) {
 		return Attempt{}, ErrInvalid
 	}
@@ -187,6 +191,9 @@ func (s *Service) StartCheckout(ctx context.Context, userID, orgID, orderID, met
 	channel, err := loadPaymentChannel(ctx, tx, methodID)
 	if err != nil {
 		return Attempt{}, err
+	}
+	if signingRef != "" && channel.signingRef != signingRef {
+		return Attempt{}, ErrConflict
 	}
 	a := Attempt{ID: ref, OrderID: orderID, MethodID: methodID, AmountMinor: order.AmountMinor,
 		Currency: order.Currency, Provider: channel.method}
@@ -277,12 +284,22 @@ func ensurePendingAttempt(ctx context.Context, tx *sql.Tx, a *Attempt) error {
 	if !lifecycle.Allowed("payment_attempts", "", "created") || !lifecycle.Allowed("payment_attempts", "created", "pending") {
 		return ErrConflict
 	}
-	a.ID, a.State = newID(), "pending"
-	_, err = tx.ExecContext(ctx, `INSERT INTO payment_attempts(id,order_id,merchant_id,request_key,state,expires_at)
- VALUES(UNHEX(?),UNHEX(?),UNHEX(?),?,'created',UTC_TIMESTAMP(6)+INTERVAL 15 MINUTE)`, a.ID, a.OrderID, a.MethodID, a.merchantKey())
-	if err != nil {
+	if err := insertCreatedAttempt(ctx, tx, a); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE payment_attempts SET state='pending' WHERE id=UNHEX(?) AND state='created'", a.ID)
+	a.State = "pending"
+	_, err = tx.ExecContext(ctx, `UPDATE payment_attempts SET state='pending',
+ dispatch_started_at=IF(?='stripe',UTC_TIMESTAMP(6),NULL)
+ WHERE id=UNHEX(?) AND state='created'`, a.Provider, a.ID)
+	return err
+}
+
+func insertCreatedAttempt(ctx context.Context, tx *sql.Tx, a *Attempt) error {
+	if !lifecycle.Allowed("payment_attempts", "", "created") {
+		return ErrConflict
+	}
+	a.ID, a.State = newID(), "created"
+	_, err := tx.ExecContext(ctx, `INSERT INTO payment_attempts(id,order_id,merchant_id,request_key,state,expires_at)
+ VALUES(UNHEX(?),UNHEX(?),UNHEX(?),?,'created',UTC_TIMESTAMP(6)+INTERVAL 15 MINUTE)`, a.ID, a.OrderID, a.MethodID, a.merchantKey())
 	return err
 }

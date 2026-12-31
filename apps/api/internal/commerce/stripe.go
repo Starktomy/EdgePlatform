@@ -492,7 +492,17 @@ func (s *Service) StartHostedCheckout(ctx context.Context, userID, orgID, orderI
 	if provider == "sandbox" && !allowSandbox {
 		return Attempt{}, ErrNotFound
 	}
-	attempt, err := s.StartCheckout(ctx, userID, orgID, orderID, methodID, key)
+	var client *stripeProvider
+	if provider == "stripe" {
+		// Local failures cannot leave a pending, possibly charged attempt.
+		client, err = loadStripeProvider(signingRef)
+		if err != nil {
+			return Attempt{}, err
+		}
+		defer clear(client.secretKey)
+		defer clear(client.webhookSecret)
+	}
+	attempt, err := s.startCheckout(ctx, userID, orgID, orderID, methodID, key, signingRef)
 	if err != nil {
 		return Attempt{}, err
 	}
@@ -503,12 +513,6 @@ func (s *Service) StartHostedCheckout(ctx context.Context, userID, orgID, orderI
 	case "sandbox":
 		return s.CheckoutSandboxAttempt(ctx, attempt)
 	case "stripe":
-		client, err := loadStripeProvider(signingRef)
-		if err != nil {
-			return Attempt{}, err
-		}
-		defer clear(client.secretKey)
-		defer clear(client.webhookSecret)
 		session, err := client.createCheckout(ctx, attempt)
 		if err != nil {
 			return Attempt{}, err

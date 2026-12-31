@@ -232,6 +232,19 @@ func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
 	if err != nil || len(methods) != 1 || methods[0].Provider != "stripe" {
 		t.Fatalf("methods = %+v, %v", methods, err)
 	}
+	if err := os.Rename(configPath, configPath+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.StartHostedCheckout(ctx, user, org, orderID, channelID, "stripe-checkout", false); err == nil {
+		t.Fatal("missing provider config accepted")
+	}
+	var attempts int
+	if err := db.QueryRow("SELECT COUNT(*) FROM payment_attempts").Scan(&attempts); err != nil || attempts != 0 || sessionRequests.Load() != 0 {
+		t.Fatalf("preflight wrote attempts=%d calls=%d error=%v", attempts, sessionRequests.Load(), err)
+	}
+	if err := os.Rename(configPath+".offline", configPath); err != nil {
+		t.Fatal(err)
+	}
 	attempt, err := svc.StartHostedCheckout(ctx, user, org, orderID, channelID, "stripe-checkout", false)
 	if err != nil || attempt.State != "pending" || attempt.Provider != "stripe" || !strings.Contains(attempt.CheckoutURL, "/hosted/db-session") || sessionRequests.Load() != 1 {
 		t.Fatalf("hosted checkout = %+v, %v", attempt, err)
@@ -352,7 +365,7 @@ func TestStripeHostedCheckoutAndSignedBooking(t *testing.T) {
 }
 
 func TestStripeAutoRenewalChargesOffSessionOnce(t *testing.T) {
-	for _, scenario := range []string{"immediate", "processing", "declined", "revoked", "lost-response", "short-capture",
+	for _, scenario := range []string{"immediate", "config-recovered", "processing", "declined", "revoked", "lost-response", "short-capture",
 		"cancel-in-flight", "cancel-processing", "cancel-lost-response", "webhook-before-decline", "webhook-canceled"} {
 		t.Run(scenario, func(t *testing.T) { runAutoRenewal(t, scenario) })
 	}
@@ -524,6 +537,22 @@ func runAutoRenewal(t *testing.T, scenario string) {
 			t.Fatalf("stale queued mandate: %v, requests=%d", err, intents.Load())
 		}
 		return
+	}
+	if scenario == "config-recovered" {
+		if err := os.Rename(configPath, configPath+".offline"); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.renewMandate(ctx, item); err == nil || intents.Load() != 0 {
+			t.Fatalf("missing config produced %d requests: %v", intents.Load(), err)
+		}
+		var n int
+		if err := db.QueryRow("SELECT COUNT(*) FROM payment_attempts WHERE state='created' AND dispatch_started_at IS NULL").Scan(&n); err != nil || n != 1 {
+			t.Fatalf("unsent attempts %d: %v", n, err)
+		}
+		exec("UPDATE payment_attempts SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 DAY")
+		if err := os.Rename(configPath+".offline", configPath); err != nil {
+			t.Fatal(err)
+		}
 	}
 	wantRequests := int32(1)
 	type result struct {

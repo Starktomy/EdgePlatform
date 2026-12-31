@@ -312,7 +312,7 @@ func cancelUndispatchedRenewalsTx(ctx context.Context, tx *sql.Tx, contractID st
  JOIN renewal_mandates rm ON rm.id=o.renewal_mandate_id
  JOIN payment_attempts a ON a.order_id=o.id
  WHERE rm.contract_id=UNHEX(?) AND rm.revoked_at IS NOT NULL
- AND o.state='pending' AND a.state='pending'
+ AND o.state='pending' AND a.state='created'
  AND a.dispatch_started_at IS NULL AND a.provider_ref IS NULL FOR UPDATE`, contractID)
 	if err != nil {
 		return err
@@ -332,7 +332,7 @@ func cancelUndispatchedRenewalsTx(ctx context.Context, tx *sql.Tx, contractID st
 		return err
 	}
 	for _, p := range pending {
-		if _, err := tx.ExecContext(ctx, `UPDATE payment_attempts SET state='failed' WHERE id=UNHEX(?) AND state='pending'`, p.attemptID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE payment_attempts SET state='failed' WHERE id=UNHEX(?) AND state='created'`, p.attemptID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE orders SET state='cancelled' WHERE id=UNHEX(?) AND state='pending'`, p.orderID); err != nil {
