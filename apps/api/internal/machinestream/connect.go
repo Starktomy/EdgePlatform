@@ -170,6 +170,7 @@ func (s *Service) handshake(ctx context.Context, p *transport, machineID, certDi
 		c.cdn = slices.Contains(h.Capabilities, policy.CDNCapability)
 		c.forwardProxy = slices.Contains(h.Capabilities, "proxy_forward_v1")
 		c.singbox = slices.Contains(h.Capabilities, "singbox_v1")
+		c.singbox114 = slices.Contains(h.Capabilities, policy.SingBox114Capability)
 		c.routing = slices.Contains(h.Capabilities, "routing_bird_v1")
 		return c, nil
 	}

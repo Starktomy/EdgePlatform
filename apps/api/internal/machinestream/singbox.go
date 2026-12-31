@@ -43,13 +43,13 @@ func (s *Service) nextSingboxRelease(ctx context.Context, c *session) (*pb.Instr
 		}
 		var encoded, recipient []byte
 		var first, last uint64
-		var refresh, retry bool
+		var refresh, retry, requires114 bool
 		var verified sql.NullBool
-		err = tx.QueryRowContext(ctx, `SELECT instruction,cert_digest,first_epoch,last_dispatch_epoch,
+		err = tx.QueryRowContext(ctx, `SELECT instruction,cert_digest,first_epoch,last_dispatch_epoch,requires_v114,
  verified,(expires_at<=UTC_TIMESTAMP(6)+INTERVAL ? SECOND OR bindings_indexed=FALSE),
  COALESCE(received_at<=UTC_TIMESTAMP(6)-INTERVAL 5 SECOND,FALSE)
  FROM singbox_releases WHERE machine_id=? AND revision=? FOR UPDATE`, min(ttl/3, 30), c.machine, revision).
-			Scan(&encoded, &recipient, &first, &last, &verified, &refresh, &retry)
+			Scan(&encoded, &recipient, &first, &last, &requires114, &verified, &refresh, &retry)
 		if errors.Is(err, sql.ErrNoRows) {
 			if err := provision.PrepareAssignmentTx(ctx, tx, c.machine, c.org, revision); err != nil {
 				return err
@@ -58,6 +58,9 @@ func (s *Service) nextSingboxRelease(ctx context.Context, c *session) (*pb.Instr
 		}
 		if err != nil {
 			return err
+		}
+		if requires114 && !c.singbox114 {
+			return nil
 		}
 		if refresh || !bytes.Equal(recipient, c.cert) || verified.Valid && !verified.Bool && retry {
 			if revision == ^uint64(0) {

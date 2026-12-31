@@ -18,6 +18,7 @@ import (
 	access "edge.local/platform/contracts/gen/access/v1"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	pb "edge.local/platform/contracts/gen/control/v1"
+	"edge.local/platform/contracts/policy"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -81,9 +82,21 @@ func verifiedSingboxResult(i *pb.Instruction, epoch uint64) *pb.Result {
 }
 
 func TestSingboxPublishDispatchReceiptAndSubscriptionReadiness(t *testing.T) {
+	t.Run("v1", func(t *testing.T) { exerciseSingboxRelease(t, false) })
+	t.Run("v114", func(t *testing.T) { exerciseSingboxRelease(t, true) })
+}
+
+func exerciseSingboxRelease(t *testing.T, extended bool) {
 	f := newFixture(t)
 	data := seedProvisionTenant(t, f)
 	private := installMachineCert(t, f)
+	options := json.RawMessage(`{}`)
+	wantSchema := uint32(1)
+	if extended {
+		options = json.RawMessage(`{"multiplex_enabled":true}`)
+		f.exec(`UPDATE machines SET capabilities='["singbox_v1","singbox_v114"]' WHERE id=?`, f.machine)
+		wantSchema = policy.SingBox114Schema
+	}
 	secret := bytes.Repeat([]byte{0x73}, 32)
 	subSvc, err := subscription.New(f.db, secret)
 	must(t, err)
@@ -97,7 +110,7 @@ func TestSingboxPublishDispatchReceiptAndSubscriptionReadiness(t *testing.T) {
 	must(t, err)
 	service, err := prov.CreateService(f.ctx, data.staff, "svc-create", provision.CreateServiceInput{
 		Name: "vless-primary", Protocol: "vless", MinReady: 1, TemplateID: hex.EncodeToString(random(16)),
-		LinkTransport: "tcp", SecurityMode: "none", ClientOptions: json.RawMessage(`{}`),
+		LinkTransport: "tcp", SecurityMode: "none", ClientOptions: options,
 	})
 	must(t, err)
 	endpoint, err := prov.CreateEndpoint(f.ctx, data.staff, "ep-create", provision.CreateEndpointInput{
@@ -121,6 +134,20 @@ func TestSingboxPublishDispatchReceiptAndSubscriptionReadiness(t *testing.T) {
 	c, err := svc.acquire(f.ctx, f.machine, f.cert)
 	must(t, err)
 	c.singbox = true
+	if extended {
+		// A worker rollback after staging must suppress both polling and
+		// direct redispatch of the existing encrypted release.
+		must(t, svc.saveCapabilities(f.ctx, c, []string{"singbox_v1"}))
+		work, err := svc.pendingTasks(f.ctx, c)
+		must(t, err)
+		blocked, err := svc.nextSingboxRelease(f.ctx, c)
+		must(t, err)
+		if work.singbox || blocked != nil {
+			t.Fatal("a downgraded worker was offered an extended snapshot")
+		}
+		must(t, svc.saveCapabilities(f.ctx, c, []string{"singbox_v1", policy.SingBox114Capability}))
+		c.singbox114 = true
+	}
 	first, err := nextInstruction(svc, f, c)
 	must(t, err)
 	if first == nil || first.Desired.Revision != 1 || first.CoordinatorEpoch != c.wire.Epoch ||
@@ -138,6 +165,9 @@ func TestSingboxPublishDispatchReceiptAndSubscriptionReadiness(t *testing.T) {
 	}
 	var manifest artifact.Manifest
 	must(t, proto.Unmarshal(plain, &manifest))
+	if manifest.SchemaVersion != wantSchema {
+		t.Fatalf("manifest version %d, want %d", manifest.SchemaVersion, wantSchema)
+	}
 	plan := manifest.GetProxy()
 	if plan == nil || len(plan.Inbounds) != 1 || plan.Inbounds[0].Protocol != "vless" ||
 		plan.Inbounds[0].Listener.Port != 18443 || plan.Access == nil || len(plan.Access.Upsert) != 1 {

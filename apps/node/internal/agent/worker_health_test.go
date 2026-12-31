@@ -5,11 +5,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	pb "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
+	"edge.local/platform/contracts/policy"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -20,6 +22,7 @@ type healthWorkload struct {
 	module       pb.Module
 	buildID      string
 	features     []string
+	schemas      []uint32
 	describeErr  error
 	statusErr    error
 	status       *pb.Health
@@ -38,7 +41,7 @@ func (w *healthWorkload) Describe(ctx context.Context, _ *local.DescribeRequest)
 	if w.describeErr != nil {
 		return nil, w.describeErr
 	}
-	return &local.Capabilities{Module: w.module, BuildId: w.buildID, Features: append([]string(nil), w.features...), SchemaVersions: []uint32{1}}, nil
+	return &local.Capabilities{Module: w.module, BuildId: w.buildID, Features: append([]string(nil), w.features...), SchemaVersions: w.schemas}, nil
 }
 
 func (w *healthWorkload) Status(_ context.Context, req *local.StatusRequest) (*local.StatusResponse, error) {
@@ -258,5 +261,21 @@ func TestHasWorkerOutboxRoom(t *testing.T) {
 	s.Proxy.Outbox = s.Proxy.Outbox[:maxWorkerReceipts-1]
 	if !s.hasWorkerOutboxRoom(pb.Module_PROXY) {
 		t.Fatal("expected room after ack")
+	}
+}
+
+func TestProxyExtensionNegotiation(t *testing.T) {
+	for _, version := range []uint32{1, policy.SingBox114Schema} {
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		stub := &healthWorkload{module: pb.Module_PROXY, buildID: "edge-proxy-test", features: []string{"singbox_v1", policy.SingBox114Capability}, schemas: []uint32{version}}
+		startHealthWorker(t, dir, stub)
+		got := (&store{}).probeWorker(t.Context(), pb.Module_PROXY, dir, false)
+		if !got.Reachable || !slices.Contains(got.Features, "singbox_v1") ||
+			slices.Contains(got.Features, policy.SingBox114Capability) != (version == policy.SingBox114Schema) || stub.lastRequest != nil {
+			t.Fatalf("schema %d: %v", version, got)
+		}
 	}
 }

@@ -58,6 +58,7 @@ type session struct {
 	recovering         bool
 	forwardProxy       bool
 	singbox            bool
+	singbox114         bool
 	proxyRevision      uint64
 	proxyPending       *pb.Instruction
 	cdn                bool

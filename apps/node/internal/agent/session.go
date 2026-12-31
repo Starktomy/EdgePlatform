@@ -225,6 +225,10 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 	var replay []*pb.Result
 	if s.proxyDir != "" {
 		hello.Capabilities = append(hello.Capabilities, proxyCapability, singboxCapability)
+		proxy := s.probeWorker(ctx, pb.Module_PROXY, s.proxyDir, false)
+		if slices.Contains(proxy.GetFeatures(), policy.SingBox114Capability) {
+			hello.Capabilities = append(hello.Capabilities, policy.SingBox114Capability)
+		}
 	}
 	if s.cdnDir != "" {
 		hello.Capabilities = append(hello.Capabilities, policy.CDNCapability)
@@ -273,7 +277,9 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 	sessionGoroutines.Add(1)
 	go func() {
 		defer sessionGoroutines.Done()
-		s.reportTelemetry(telemetryCtx, client, boot, w.Session)
+		if s.reportTelemetry(telemetryCtx, client, boot, w.Session, slices.Contains(hello.Capabilities, policy.SingBox114Capability)) {
+			cancel() // Renegotiate capabilities after a local worker upgrade or rollback.
+		}
 	}()
 	uploadCtx, stopUpload := context.WithCancel(ctx)
 	var uploadDone sync.WaitGroup

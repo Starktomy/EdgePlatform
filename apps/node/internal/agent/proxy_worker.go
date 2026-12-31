@@ -363,7 +363,7 @@ func validateManifest(data, machine []byte, i *pb.Instruction, now time.Time) (t
 	var m artifact.Manifest
 	digest := sha256.Sum256(data)
 	if len(data) == 0 || len(data) > maxManifest || !bytes.Equal(i.ArtifactSha256, digest[:]) || proto.Unmarshal(data, &m) != nil ||
-		m.SchemaVersion != 1 || !bytes.Equal(m.MachineId, machine) || !proto.Equal(m.Desired, i.Desired) {
+		(m.SchemaVersion != 1 && !(m.SchemaVersion == policy.SingBox114Schema && i.Desired.Target.Module == pb.Module_PROXY)) || !bytes.Equal(m.MachineId, machine) || !proto.Equal(m.Desired, i.Desired) {
 		return time.Time{}, errArtifact
 	}
 	if i.Desired.Target.Module == pb.Module_CDN {

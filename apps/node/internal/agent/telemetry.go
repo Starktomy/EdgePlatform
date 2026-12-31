@@ -3,10 +3,12 @@ package agent
 import (
 	"context"
 	"log"
+	"slices"
 	"time"
 
 	"edge.local/platform/apps/node/internal/sysinfo"
 	pb "edge.local/platform/contracts/gen/control/v1"
+	"edge.local/platform/contracts/policy"
 	"edge.local/platform/contracts/release"
 	"google.golang.org/protobuf/proto"
 )
@@ -21,7 +23,7 @@ const (
 // An old server can reject ReportTelemetry without affecting heartbeats or
 // configuration delivery. Samples never include paths, environment data,
 // process arguments, certificates, or private keys.
-func (s *store) reportTelemetry(ctx context.Context, client pb.MachineControlClient, boot []byte, session *pb.Session) {
+func (s *store) reportTelemetry(ctx context.Context, client pb.MachineControlClient, boot []byte, session *pb.Session, singbox114 bool) (capabilitiesChanged bool) {
 	collector := sysinfo.NewCollector("edge-node/" + release.Version)
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -50,6 +52,10 @@ func (s *store) reportTelemetry(ctx context.Context, client pb.MachineControlCli
 			inventory, resources = inventoryMessage(snapshot.Inventory), resourceMessage(snapshot.Resources)
 			health = s.workerHealth(ctx)
 			for _, h := range health {
+				if h.Module == pb.Module_PROXY && h.Reachable && h.BuildId != "" &&
+					slices.Contains(h.Features, policy.SingBox114Capability) != singbox114 {
+					return true
+				}
 				if h.Module == pb.Module_CDN {
 					cache = h.CdnCache
 				}

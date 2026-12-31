@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -28,7 +29,7 @@ var workerFeatureAllowlist = map[pb.Module]map[string]bool{
 	pb.Module_PROXY: {
 		"http": true, "socks5": true, "tcp": true, "udp": true,
 		"loopback_only": true, "public_egress": true, "ipv6": true, "disconnect": true, "accounting": true,
-		"singbox_v1": true,
+		"singbox_v1": true, policy.SingBox114Capability: true,
 	},
 	pb.Module_CDN: {
 		"cdn_https_v1": true, "http2": true, "http3": true, "tls": true,
@@ -136,6 +137,10 @@ func probeFeatures(module pb.Module, reported []string) []string {
 }
 
 func (s *store) probeWorkerHealth(ctx context.Context, module pb.Module, dir string) *pb.Health {
+	return s.probeWorker(ctx, module, dir, true)
+}
+
+func (s *store) probeWorker(ctx context.Context, module pb.Module, dir string, includeStatus bool) *pb.Health {
 	health := &pb.Health{Module: module, LastProbeUnixMs: time.Now().UnixMilli()}
 	if dir == "" {
 		return nil
@@ -176,6 +181,12 @@ func (s *store) probeWorkerHealth(ctx context.Context, module pb.Module, dir str
 	}
 	health.BuildId = buildID
 	health.Features = probeFeatures(module, capabilities.GetFeatures())
+	if module == pb.Module_PROXY && !slices.Contains(capabilities.SchemaVersions, policy.SingBox114Schema) {
+		health.Features = slices.DeleteFunc(health.Features, func(f string) bool { return f == policy.SingBox114Capability })
+	}
+	if !includeStatus {
+		return health
+	}
 	response, err := client.Status(probeCtx, &local.StatusRequest{Target: s.workerTarget(module)}, grpc.MaxCallRecvMsgSize(1<<20))
 	if err != nil {
 		switch status.Code(err) {

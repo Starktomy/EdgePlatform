@@ -24,7 +24,7 @@ const forwardCandidate = ` FROM forward_control f LEFT JOIN forward_releases r
 
 const singboxCandidate = ` FROM singbox_controls f LEFT JOIN singbox_releases r
  ON r.machine_id=f.machine_id AND r.revision=f.revision
- WHERE f.machine_id=?` + proxyDue + `LEAST(f.ttl_seconds DIV 3,30) SECOND)`
+ WHERE f.machine_id=? AND (? OR r.requires_v114=FALSE OR r.operation_id IS NULL)` + proxyDue + `LEAST(f.ttl_seconds DIV 3,30) SECOND)`
 
 const probeCandidate = ` FROM machine_probes p JOIN jobs j ON j.id=p.job_id
  WHERE p.machine_id=m.id AND j.org_id=m.org_id AND p.received_at IS NULL
@@ -53,7 +53,7 @@ func (s *Service) pendingTasks(ctx context.Context, c *session) (pendingWork, er
 			add(&work.forward, forwardCandidate, c.machine, c.cert, c.proxyRevision)
 		}
 		if c.singbox {
-			add(&work.singbox, singboxCandidate, c.machine, c.cert, c.proxyRevision)
+			add(&work.singbox, singboxCandidate, c.machine, c.singbox114, c.cert, c.proxyRevision)
 		}
 	}
 	if c.routing && c.routingPending == nil {

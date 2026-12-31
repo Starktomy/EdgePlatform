@@ -162,7 +162,7 @@ func TestDegradedRoutingDiagnosticsAndPublicProtocols(t *testing.T) {
 	if got := s.probeWorkerHealth(t.Context(), pb.Module_ROUTING, dir); got.Ready || len(got.RoutingPeers) != 0 || got.ReasonCode != "invalid_routing_sample" {
 		t.Fatal(got)
 	}
-	reported := []string{"http", "socks5", "tcp", "disconnect", "singbox_v1", "public_egress", "ipv6", "anytls", "hysteria", "hysteria2", "mieru", "naive", "shadowsocks", "trojan", "tuic", "vless", "vmess"}
+	reported := []string{"http", "socks5", "tcp", "disconnect", "singbox_v1", "singbox_v114", "shadowtls", "public_egress", "ipv6", "anytls", "hysteria", "hysteria2", "mieru", "naive", "shadowsocks", "trojan", "tuic", "vless", "vmess"}
 	if got := probeFeatures(pb.Module_PROXY, reported); len(got) != len(reported) {
 		t.Fatal(got)
 	}
