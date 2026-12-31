@@ -23,7 +23,7 @@ def _ready_endpoint(entitlement):
     """Add a disposable ready line; this is fixture setup, not a production fake."""
     service, endpoint, group, member, right = (secrets.token_hex(16) for _ in range(5))
     machine, assignment, session, cert = (secrets.token_hex(16) for _ in range(4))
-    endpoint_target = secrets.token_hex(16)
+    grant = secrets.token_hex(16)
     order = "00000000000000000000000000000001"
     # The production path only selects endpoints with an authorized SCR realm,
     # a published revision, and a live assignment/session/credential target.
@@ -49,8 +49,33 @@ VALUES(UNHEX('{right}'),UNHEX('{entitlement}'),UNHEX('{group}'),UTC_TIMESTAMP(6)
 INSERT INTO proxy_endpoint_targets(endpoint_id,assignment_id,weight,ready_until)
 VALUES(UNHEX('{endpoint}'),UNHEX('{assignment}'),1,UTC_TIMESTAMP(6)+INTERVAL 1 DAY);
 """
+    # Use the current shared project pool created by the preceding forward
+    # deployment. A live target by itself cannot serve an unbound identity.
+    sql += f"""
+START TRANSACTION;
+SELECT qp.id,e.project_id INTO @period,@project FROM entitlements e
+JOIN quota_periods qp ON qp.project_id=e.project_id AND qp.metric='proxy_transfer'
+WHERE e.id=UNHEX('{entitlement}') AND qp.start_at<=UTC_TIMESTAMP(6) AND qp.end_at>UTC_TIMESTAMP(6) FOR UPDATE;
+INSERT IGNORE INTO quota_members(project_id,entitlement_id,period_id) VALUES(@project,UNHEX('{entitlement}'),@period);
+UPDATE quota_periods SET outstanding=outstanding+1 WHERE id=@period;
+INSERT INTO quota_grants(id,project_id,entitlement_id,assignment_id,period_id,reserved,consumed,expires_at,state)
+VALUES(UNHEX('{grant}'),@project,UNHEX('{entitlement}'),UNHEX('{assignment}'),@period,1,0,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,'active');
+COMMIT;
+"""
     _dev_db_execute(sql)
-    return endpoint
+    return assignment, endpoint, grant
+
+
+def _publish_binding(target, principal, generation):
+    assignment, endpoint, grant = target
+    _dev_db_execute(f"""
+START TRANSACTION;
+UPDATE assignments SET active_rev={generation},desired_rev={generation} WHERE id=UNHEX('{assignment}');
+INSERT INTO proxy_release_bindings(assignment_id,revision,principal_id,credential_id,generation,endpoint_id,grant_id,valid_until)
+VALUES(UNHEX('{assignment}'),{generation},UNHEX('{principal}'),UNHEX('{principal}'),{generation},
+       UNHEX('{endpoint}'),UNHEX('{grant}'),UTC_TIMESTAMP(6)+INTERVAL 1 HOUR);
+COMMIT;
+""")
 
 
 def exercise_subscriptions(portal, customer, other, grants, public_get):
@@ -69,7 +94,9 @@ def exercise_subscriptions(portal, customer, other, grants, public_get):
     assert len(listed["items"]) == 1 and listed["items"][0]["ready_endpoints"] == 0
     assert listed["items"][0]["state"] == "active" and "value" not in listed["items"][0]
 
-    _ready_endpoint(right["id"])
+    target = _ready_endpoint(right["id"])
+    assert customer.request(base)["items"][0]["ready_endpoints"] == 0
+    _publish_binding(target, created["id"], 1)
     listed = customer.request(base)
     assert listed["items"][0]["ready_endpoints"] == 1
     config = public_get("/s/" + created["value"])
@@ -89,6 +116,8 @@ def exercise_subscriptions(portal, customer, other, grants, public_get):
     assert same["outbounds"][0]["uuid"] == outbound["uuid"]
     changed = customer.request(base + "/" + created["id"] + "/rotations", {"rotate_identity": True},
                                key="sub-rotate-identity")
+    assert customer.request(base)["items"][0]["ready_endpoints"] == 0
+    _publish_binding(target, created["id"], 2)
     new_config = public_get("/s/" + changed["value"])
     assert new_config["outbounds"][0]["uuid"] != outbound["uuid"]
     assert customer.request(base)["items"][0]["credential_generation"] == "2"

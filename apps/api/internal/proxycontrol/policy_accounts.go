@@ -97,25 +97,47 @@ func decodePolicy(id string, revision uint64, maxConnections, maxDevices uint32,
 }
 
 func LatestPolicyTx(ctx context.Context, tx *sql.Tx, principal string) (AccountPolicy, error) {
-	if !validPolicyID(principal) {
-		return AccountPolicy{}, ErrInvalid
+	policies, err := LatestPoliciesTx(ctx, tx, []string{principal})
+	return policies[principal], err
+}
+
+// LatestPoliciesTx loads the policy for each account in one page, including
+// defaults for accounts which have never had an explicit policy.
+func LatestPoliciesTx(ctx context.Context, tx *sql.Tx, principals []string) (map[string]AccountPolicy, error) {
+	policies := make(map[string]AccountPolicy, len(principals))
+	if len(principals) == 0 {
+		return policies, nil
 	}
-	var id string
-	var revision uint64
-	var maxConnections, maxDevices uint32
-	var rate uint64
-	var raw string
-	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),revision,max_sessions,max_devices,rate_bps,
- COALESCE(CAST(sources AS CHAR),'[]') FROM proxy_policies
- WHERE principal_id=UNHEX(?) ORDER BY revision DESC LIMIT 1`, principal).
-		Scan(&id, &revision, &maxConnections, &maxDevices, &rate, &raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return AccountPolicy{Revision: "0", RateBps: "0", Sources: []string{}}, nil
+	args := make([]any, len(principals))
+	for i, principal := range principals {
+		if !validPolicyID(principal) {
+			return nil, ErrInvalid
+		}
+		args[i] = principal
+		policies[principal] = AccountPolicy{Revision: "0", RateBps: "0", Sources: []string{}}
 	}
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(p.principal_id)),LOWER(HEX(p.id)),p.revision,p.max_sessions,p.max_devices,p.rate_bps,
+ COALESCE(CAST(p.sources AS CHAR),'[]') FROM proxy_policies p
+ WHERE p.principal_id IN (`+strings.TrimSuffix(strings.Repeat("UNHEX(?),", len(principals)), ",")+`)
+ AND p.revision=(SELECT MAX(v.revision) FROM proxy_policies v WHERE v.principal_id=p.principal_id)`, args...)
 	if err != nil {
-		return AccountPolicy{}, err
+		return nil, err
 	}
-	return decodePolicy(id, revision, maxConnections, maxDevices, rate, raw)
+	defer rows.Close()
+	for rows.Next() {
+		var principal, id, raw string
+		var revision, rate uint64
+		var connections, devices uint32
+		if err := rows.Scan(&principal, &id, &revision, &connections, &devices, &rate, &raw); err != nil {
+			return nil, err
+		}
+		decoded, err := decodePolicy(id, revision, connections, devices, rate, raw)
+		if err != nil {
+			return nil, err
+		}
+		policies[principal] = decoded
+	}
+	return policies, rows.Err()
 }
 
 func PolicyByIDTx(ctx context.Context, tx *sql.Tx, principal, id string) (AccountPolicy, error) {

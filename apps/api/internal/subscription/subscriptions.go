@@ -128,76 +128,6 @@ func (s *Service) CreateSubscription(ctx context.Context, actor, project, key st
 	return Issued{ID: principal, Value: token, ExpiresAt: formatMillis(expiryMs)}, nil
 }
 
-func (s *Service) loadSubscriptionStatus(ctx context.Context, tx *sql.Tx, id, project string) (Subscription, error) {
-	var item Subscription
-	var entitlement string
-	var entitlementState, contractState string
-	var contractActive bool
-	err := tx.QueryRowContext(ctx, `SELECT p.label,p.format_key,LOWER(HEX(p.entitlement_id)),
- e.state,c.state,c.valid_until>UTC_TIMESTAMP(6),p.follows_contract
- FROM proxy_principals p
- JOIN entitlements e ON e.id=p.entitlement_id AND e.project_id=p.project_id AND e.kind='subscription'
- JOIN contracts c ON c.id=e.contract_id AND c.project_id=e.project_id
- WHERE p.id=UNHEX(?) AND p.project_id=UNHEX(?) AND p.kind='subscription'`, id, project).
-		Scan(&item.Name, &item.Format, &entitlement, &entitlementState, &contractState, &contractActive, &item.FollowsContract)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Subscription{}, ErrNotFound
-	}
-	if err != nil {
-		return Subscription{}, err
-	}
-	item.ID = id
-	var generation uint64
-	var credentialActive, credentialRevoked bool
-	err = tx.QueryRowContext(ctx, `SELECT generation,
- valid_until>UTC_TIMESTAMP(6),revoked_at IS NOT NULL
- FROM credential_versions WHERE principal_id=UNHEX(?) AND credential_id=UNHEX(?) ORDER BY generation DESC LIMIT 1`, id, id).
-		Scan(&generation, &credentialActive, &credentialRevoked)
-	if errors.Is(err, sql.ErrNoRows) {
-		return item, nil
-	}
-	if err != nil {
-		return Subscription{}, err
-	}
-	item.CredentialGeneration = strconv.FormatUint(generation, 10)
-	var tokenExpiryMs int64
-	var tokenActive, tokenRevoked bool
-	err = tx.QueryRowContext(ctx, `SELECT TIMESTAMPDIFF(MICROSECOND,
- '1970-01-01 00:00:00',expires_at) DIV 1000, expires_at>UTC_TIMESTAMP(6),revoked_at IS NOT NULL
- FROM subscription_tokens WHERE principal_id=UNHEX(?)
- ORDER BY (revoked_at IS NULL) DESC, expires_at DESC, digest DESC LIMIT 1`, id).
-		Scan(&tokenExpiryMs, &tokenActive, &tokenRevoked)
-	hasToken := err == nil
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return Subscription{}, err
-	}
-	if hasToken {
-		item.ExpiresAt = formatMillis(tokenExpiryMs)
-	}
-	switch {
-	case credentialRevoked || tokenRevoked:
-		item.State = "revoked"
-	case !hasToken || generation == 0:
-		item.State = "pending"
-	case entitlementState != "active" || contractState != "active":
-		item.State = "pending"
-	case !contractActive || !credentialActive || !tokenActive:
-		item.State = "expired"
-	default:
-		item.State = "active"
-	}
-	endpoints, err := s.readyEndpoints(ctx, tx, entitlement)
-	if err != nil {
-		return Subscription{}, err
-	}
-	item.ReadyEndpoints = len(endpoints)
-	item.AccessPolicy, err = proxycontrol.LatestPolicyTx(ctx, tx, id)
-	if err != nil {
-		return Subscription{}, err
-	}
-	return item, nil
-}
-
 func (s *Service) SubscriptionsPage(ctx context.Context, actor, project, after string, limit int) ([]Subscription, error) {
 	if !validID(actor) || !validID(project) || limit < 1 || limit > 100 || after != "" && !validID(after) {
 		return nil, ErrInvalid
@@ -210,34 +140,58 @@ func (s *Service) SubscriptionsPage(ctx context.Context, actor, project, after s
 	if _, err := authorizeProject(ctx, tx, actor, project, false); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(id)) FROM proxy_principals
- WHERE project_id=UNHEX(?) AND kind='subscription'
- AND (?='' OR id>UNHEX(?)) ORDER BY id LIMIT ?`, project, after, after, limit+1)
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(p.id)),p.label,p.format_key,p.follows_contract,
+ COALESCE(CAST(v.generation AS CHAR),'0'),
+ COALESCE(TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',t.expires_at) DIV 1000,0),
+ CASE WHEN v.revoked_at IS NOT NULL OR t.revoked_at IS NOT NULL THEN 'revoked'
+ WHEN v.generation IS NULL OR v.generation=0 OR t.digest IS NULL OR e.state<>'active' OR c.state<>'active' THEN 'pending'
+ WHEN c.valid_until IS NULL OR c.valid_until<=UTC_TIMESTAMP(6) OR v.valid_until<=UTC_TIMESTAMP(6) OR t.expires_at<=UTC_TIMESTAMP(6) THEN 'expired'
+ ELSE 'active' END
+ FROM proxy_principals p
+ JOIN entitlements e ON e.id=p.entitlement_id AND e.project_id=p.project_id AND e.kind='subscription'
+ JOIN contracts c ON c.id=e.contract_id AND c.project_id=e.project_id
+ LEFT JOIN credential_versions v ON v.principal_id=p.id AND v.credential_id=p.id
+ AND v.generation=(SELECT MAX(x.generation) FROM credential_versions x WHERE x.credential_id=p.id AND x.principal_id=p.id)
+ LEFT JOIN subscription_tokens t ON t.digest=(SELECT x.digest FROM subscription_tokens x WHERE x.principal_id=p.id
+ AND x.entitlement_id=p.entitlement_id AND x.project_id=p.project_id
+ ORDER BY (x.revoked_at IS NULL) DESC,x.expires_at DESC,x.digest DESC LIMIT 1)
+ WHERE p.project_id=UNHEX(?) AND p.kind='subscription'
+ AND (?='' OR p.id>UNHEX(?)) ORDER BY p.id LIMIT ?`, project, after, after, limit+1)
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	defer rows.Close()
+	items := make([]Subscription, 0, limit+1)
+	var ids, active []string
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+		var item Subscription
+		var expiry int64
+		if err := rows.Scan(&item.ID, &item.Name, &item.Format, &item.FollowsContract, &item.CredentialGeneration, &expiry, &item.State); err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
+		if expiry > 0 {
+			item.ExpiresAt = formatMillis(expiry)
+		}
+		items = append(items, item)
+		ids = append(ids, item.ID)
+		if item.State == "active" {
+			active = append(active, item.ID)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	items := make([]Subscription, 0, len(ids))
-	for _, id := range ids {
-		item, err := s.loadSubscriptionStatus(ctx, tx, id, project)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, item)
+	policies, err := proxycontrol.LatestPoliciesTx(ctx, tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	ready, err := readyByPrincipal(ctx, tx, active)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i].AccessPolicy = policies[items[i].ID]
+		items[i].ReadyEndpoints = len(ready[items[i].ID])
 	}
 	return items, nil
 }
@@ -452,18 +406,18 @@ func (s *Service) RenderToken(ctx context.Context, token string) ([]byte, error)
 		return nil, err
 	}
 	defer tx.Rollback()
-	var principal, entitlement string
+	var principal string
 	var tokenActive, tokenRevoked, entitlementActive, contractActive, contractLive bool
 	var expiryMs int64
-	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(t.principal_id)),LOWER(HEX(t.entitlement_id)),
+	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(t.principal_id)),
  t.expires_at>UTC_TIMESTAMP(6),t.revoked_at IS NOT NULL,
  e.state='active',c.state='active',c.valid_until>UTC_TIMESTAMP(6),
  TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',t.expires_at) DIV 1000
  FROM subscription_tokens t
- JOIN proxy_principals p ON p.id=t.principal_id AND p.kind='subscription'
+ JOIN proxy_principals p ON p.id=t.principal_id AND p.kind='subscription' AND p.project_id=t.project_id AND p.entitlement_id=t.entitlement_id
  JOIN entitlements e ON e.id=t.entitlement_id AND e.project_id=t.project_id AND e.kind='subscription'
  JOIN contracts c ON c.id=e.contract_id AND c.project_id=e.project_id
- WHERE t.digest=?`, digest[:]).Scan(&principal, &entitlement, &tokenActive, &tokenRevoked,
+ WHERE t.digest=?`, digest[:]).Scan(&principal, &tokenActive, &tokenRevoked,
 		&entitlementActive, &contractActive, &contractLive, &expiryMs)
 	if errors.Is(err, sql.ErrNoRows) || tokenRevoked {
 		return nil, ErrNotFound
@@ -498,9 +452,9 @@ func (s *Service) RenderToken(ctx context.Context, token string) ([]byte, error)
 	if !credentialActive {
 		return nil, ErrExpired
 	}
-	endpoints, err := s.readyEndpoints(ctx, tx, entitlement)
+	ready, err := readyByPrincipal(ctx, tx, []string{principal})
 	if err != nil {
 		return nil, err
 	}
-	return s.renderConfig(principal, generation, endpoints)
+	return s.renderConfig(principal, generation, ready[principal])
 }

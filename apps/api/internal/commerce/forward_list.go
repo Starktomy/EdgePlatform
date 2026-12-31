@@ -40,6 +40,11 @@ func (s *Service) ForwardLoginsPage(ctx context.Context, actor, project, after s
  WHEN e.state<>'active' OR c.state<>'active' THEN 'pending'
  WHEN k.cert_digest IS NULL THEN 'offline'
  WHEN f.active_revision<>f.revision OR f.ready_until IS NULL OR f.ready_until<=UTC_TIMESTAMP(6) THEN 'pending'
+ WHEN NOT EXISTS(SELECT 1 FROM proxy_release_bindings b JOIN quota_grants g
+ ON g.id=b.grant_id AND g.assignment_id=b.assignment_id
+ WHERE g.entitlement_id=p.entitlement_id AND b.assignment_id=f.machine_id AND b.revision=f.active_revision AND b.principal_id=p.id
+ AND b.credential_id=v.credential_id AND b.generation=v.generation AND b.valid_until>UTC_TIMESTAMP(6)
+ AND g.state='active' AND g.consumed<g.reserved AND g.expires_at>UTC_TIMESTAMP(6)) THEN 'pending'
  ELSE 'active' END
  FROM proxy_principals p JOIN credential_versions v ON v.principal_id=p.id AND v.credential_id=p.id
  JOIN entitlements e ON e.project_id=p.project_id AND e.id=p.entitlement_id AND e.kind=p.kind
@@ -60,12 +65,16 @@ func (s *Service) ForwardLoginsPage(ctx context.Context, actor, project, after s
 	if err != nil {
 		return nil, err
 	}
-	for index := range items {
-		policy, err := proxycontrol.LatestPolicyTx(ctx, tx, items[index].ID)
-		if err != nil {
-			return nil, err
-		}
-		items[index].AccessPolicy = policy
+	ids := make([]string, len(items))
+	for i := range items {
+		ids[i] = items[i].ID
+	}
+	policies, err := proxycontrol.LatestPoliciesTx(ctx, tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i].AccessPolicy = policies[items[i].ID]
 	}
 	return items, nil
 }

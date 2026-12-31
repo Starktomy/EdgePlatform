@@ -122,7 +122,7 @@ func validName(value string) bool {
 func validFormat(value string) bool { return value == "sing-box" }
 
 func begin(ctx context.Context, db *sql.DB, write bool) (*sql.Tx, error) {
-	var options *sql.TxOptions
+	options := &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
 	if write {
 		options = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 	}

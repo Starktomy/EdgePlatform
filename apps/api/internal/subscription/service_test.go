@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"edge.local/platform/apps/api/internal/metering"
 	"edge.local/platform/apps/api/internal/migrations"
 	"github.com/go-sql-driver/mysql"
 )
@@ -196,7 +197,31 @@ func (f *subscriptionFixture) addEndpointWith(ent, group, protocol, linkTranspor
 	}
 	f.exec(`INSERT INTO proxy_endpoint_targets(endpoint_id,assignment_id,weight,ready_until)
  VALUES(UNHEX(?),UNHEX(?),1,`+until+`)`, endpoint, f.assign)
+	if published && ready && ent == f.ent {
+		f.stageBinding(f.assign, endpoint)
+	}
 	return endpoint, service
+}
+
+func (f *subscriptionFixture) stageBinding(assignment, endpoint string) {
+	f.t.Helper()
+	tx, err := f.db.BeginTx(f.ctx, nil)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer tx.Rollback()
+	now := time.Now().UTC()
+	grant, err := metering.AllocateGrantTx(f.ctx, tx, encodeID(assignment), encodeID(f.ent), now, now.Add(time.Hour))
+	if err != nil || grant == nil {
+		f.t.Fatalf("allocate grant %v %v", grant, err)
+	}
+	if err := tx.Commit(); err != nil {
+		f.t.Fatal(err)
+	}
+	f.exec(`INSERT INTO proxy_release_bindings (assignment_id,revision,principal_id,credential_id,generation,endpoint_id,grant_id,valid_until)
+ SELECT UNHEX(?),1,p.id,p.id,v.generation,UNHEX(?),?,v.valid_until FROM proxy_principals p
+ JOIN credential_versions v ON v.principal_id=p.id AND v.credential_id=p.id AND v.revoked_at IS NULL
+ WHERE p.entitlement_id=UNHEX(?)`, assignment, endpoint, grant.Id, f.ent)
 }
 
 func (f *subscriptionFixture) create(key string) Issued {
@@ -504,6 +529,9 @@ func TestReadyMinimumCountsDistinctAuthorizedMachines(t *testing.T) {
 	f.exec(`INSERT INTO assignments(id,org_id,machine_id,module,resource_id,desired_rev,active_rev,state)
  VALUES(UNHEX(?),UNHEX(?),UNHEX(?),4,UNHEX(?),1,1,'active')`, assignment, f.org, node, testID(t))
 	f.exec(`UPDATE proxy_endpoint_targets SET assignment_id=UNHEX(?) WHERE endpoint_id=UNHEX(?)`, assignment, second)
+	check(0) // A healthy assignment without the identity is insufficient.
+	f.exec("UPDATE quota_periods SET ceiling=ceiling*2")
+	f.stageBinding(assignment, second)
 	check(2)
 	f.exec("UPDATE proxy_group_members SET group_id=UNHEX(?) WHERE endpoint_id=UNHEX(?)", f.otherGroup, second)
 	check(0)
@@ -557,5 +585,67 @@ func TestUnsafeImportedEndpointsExcludedFromSubscription(t *testing.T) {
 	cfg, err := f.svc.RenderToken(f.ctx, issued.Value)
 	if err != nil || strings.Contains(string(cfg), ".example.test") {
 		t.Fatalf("unexpected rendered endpoints: %v", err)
+	}
+}
+
+func TestReadinessRequiresCurrentSnapshotAndLiveGrant(t *testing.T) {
+	f := newSubscriptionFixture(t)
+	issued := f.create("entitled")
+	f.addEndpoint(f.ent, f.group, "vless", "tcp", "tls", "", "{}", true, true)
+	check := func(want int) {
+		t.Helper()
+		page, err := f.svc.SubscriptionsPage(f.ctx, f.actor, f.project, "", 10)
+		if err != nil || len(page) != 1 || page[0].ReadyEndpoints != want {
+			t.Fatalf("page %+v: %v", page, err)
+		}
+		_, err = f.svc.RenderToken(f.ctx, issued.Value)
+		if want == 0 && !errors.Is(err, ErrNoReadyEndpoints) || want > 0 && err != nil {
+			t.Fatalf("render: %v", err)
+		}
+	}
+	check(1)
+	f.exec("UPDATE quota_grants SET consumed=reserved")
+	check(0)
+	f.exec("UPDATE quota_grants SET consumed=0")
+	f.exec("UPDATE assignments SET active_rev=2,desired_rev=2")
+	check(0)
+	f.exec("UPDATE proxy_release_bindings SET revision=2")
+	check(1)
+	f.exec("DELETE FROM proxy_release_bindings")
+	check(0)
+}
+
+func TestSubscriptionStatusPageHasConstantQueryCount(t *testing.T) {
+	f := newSubscriptionFixture(t)
+	f.db.SetMaxOpenConns(1)
+	f.exec(`INSERT INTO proxy_principals(id,project_id,entitlement_id,kind,realm_id,policy)
+ SELECT UNHEX(LPAD(HEX(seq),32,'0')),UNHEX(?),UNHEX(?),'subscription',UNHEX(?),'{}' FROM seq_1_to_101`, f.project, f.ent, SubscriptionRealmID)
+	f.exec(`INSERT INTO credential_versions(credential_id,generation,principal_id,material_ref,valid_until)
+ SELECT id,1,id,'singbox-derived-v1',UTC_TIMESTAMP(6)+INTERVAL 1 DAY FROM proxy_principals`)
+	f.exec(`INSERT INTO subscription_tokens(digest,principal_id,project_id,entitlement_id,expires_at)
+ SELECT RANDOM_BYTES(32),id,project_id,entitlement_id,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR FROM proxy_principals`)
+	f.addEndpoint(f.ent, f.group, "vless", "tcp", "tls", "", "{}", true, true)
+	count := func() uint64 {
+		var key string
+		var n uint64
+		if err := f.db.QueryRow("SHOW SESSION STATUS LIKE 'Com_stmt_execute'").Scan(&key, &n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := count()
+	page, err := f.svc.SubscriptionsPage(f.ctx, f.actor, f.project, "", 100)
+	if err != nil || len(page) != 101 {
+		t.Fatalf("page %d %v", len(page), err)
+	}
+	n := count() - before
+	t.Logf("100 accounts + lookahead: %d prepared executions", n)
+	if n > 6 {
+		t.Fatalf("unexpected fan-out %d", n)
+	}
+	for _, item := range page {
+		if item.ReadyEndpoints != 1 || item.State != "active" || item.CredentialGeneration != "1" || item.AccessPolicy.Revision != "0" {
+			t.Fatalf("unexpected subscription %+v", item)
+		}
 	}
 }

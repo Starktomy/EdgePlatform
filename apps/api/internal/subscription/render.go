@@ -62,55 +62,83 @@ var vmessSecurityModes = map[string]bool{
 	"auto": true, "aes-128-gcm": true, "chacha20-poly1305": true, "none": true, "zero": true,
 }
 
-// Count healthy machines per service inside this entitlement. Additional
-// listeners or overlapping groups on one machine do not supply redundancy.
-func (s *Service) readyEndpoints(ctx context.Context, tx *sql.Tx, entitlement string) ([]readyEndpoint, error) {
-	rows, err := tx.QueryContext(ctx, `WITH ready AS (
- SELECT DISTINCT e.id AS endpoint_id,e.service_id,m.id AS machine_id
- FROM proxy_group_rights gr
- JOIN proxy_groups g ON g.id=gr.group_id
- JOIN proxy_group_members gm ON gm.group_id=g.id
+// Group once per principal and service. A healthy node counts only if its
+// active snapshot actually contains this credential, endpoint and live grant.
+func readyByPrincipal(ctx context.Context, tx *sql.Tx, principals []string) (map[string][]readyEndpoint, error) {
+	out := make(map[string][]readyEndpoint, len(principals))
+	if len(principals) == 0 {
+		return out, nil
+	}
+	args := []any{SubscriptionRealmID}
+	for _, id := range principals {
+		args = append(args, id)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT LOWER(HEX(p.id)),m.id,s.min_ready,
+ LOWER(HEX(e.id)),e.host,e.port,e.transport,LOWER(HEX(s.id)),s.name,s.protocol,s.link_transport,s.security_mode,s.flow_key,
+ COALESCE(CAST(s.client_options AS CHAR),'{}')
+ FROM proxy_principals p
+ JOIN credential_versions v ON v.credential_id=p.id AND v.principal_id=p.id AND v.revoked_at IS NULL AND v.valid_until>UTC_TIMESTAMP(6)
+ AND v.generation=(SELECT MAX(x.generation) FROM credential_versions x WHERE x.credential_id=p.id)
+ JOIN proxy_group_rights gr ON gr.entitlement_id=p.entitlement_id AND gr.valid_until>UTC_TIMESTAMP(6)
+ JOIN proxy_group_members gm ON gm.group_id=gr.group_id
  JOIN proxy_endpoints e ON e.id=gm.endpoint_id
- JOIN proxy_services profile ON profile.id=e.service_id
- JOIN endpoint_realms er ON er.endpoint_id=e.id AND er.realm_id=UNHEX(?)
+ JOIN proxy_services s ON s.id=e.service_id
+ JOIN endpoint_realms er ON er.endpoint_id=e.id AND er.realm_id=p.realm_id
  JOIN proxy_endpoint_targets t ON t.endpoint_id=e.id AND t.weight>0 AND t.ready_until>UTC_TIMESTAMP(6)
  JOIN assignments a ON a.id=t.assignment_id AND a.module=4 AND a.active_rev>0
-  AND a.active_rev=a.desired_rev AND a.retired_at IS NULL AND a.state='active'
+ AND a.active_rev=a.desired_rev AND a.retired_at IS NULL AND a.state='active'
+ JOIN proxy_release_bindings b ON b.assignment_id=a.id AND b.revision=a.active_rev AND b.endpoint_id=e.id
+ AND b.principal_id=p.id AND b.credential_id=v.credential_id AND b.generation=v.generation AND b.valid_until>UTC_TIMESTAMP(6)
+ JOIN quota_grants g ON g.id=b.grant_id AND g.assignment_id=a.id AND g.entitlement_id=p.entitlement_id
+ AND g.state='active' AND g.consumed<g.reserved AND g.expires_at>UTC_TIMESTAMP(6)
  JOIN machines m ON m.id=a.machine_id AND m.lifecycle='online'
- JOIN machine_sessions ms ON ms.machine_id=m.id AND ms.epoch=m.session_epoch
-  AND ms.lease_until>UTC_TIMESTAMP(6)
+ JOIN machine_sessions ms ON ms.machine_id=m.id AND ms.epoch=m.session_epoch AND ms.lease_until>UTC_TIMESTAMP(6)
  JOIN machine_credentials mc ON mc.machine_id=m.id AND mc.cert_digest=ms.cert_digest
-  AND mc.auth_epoch=m.auth_epoch AND mc.revoked_at IS NULL AND mc.expires_at>UTC_TIMESTAMP(6)
- WHERE gr.entitlement_id=UNHEX(?) AND gr.valid_until>UTC_TIMESTAMP(6)
+ AND mc.auth_epoch=m.auth_epoch AND mc.revoked_at IS NULL AND mc.expires_at>UTC_TIMESTAMP(6)
+ WHERE p.kind='subscription' AND p.realm_id=UNHEX(?) AND p.id IN (`+strings.TrimSuffix(strings.Repeat("UNHEX(?),", len(principals)), ",")+`)
  AND e.published_revision IS NOT NULL
- AND (profile.security_mode<>'none' OR
-      (LENGTH(INET6_ATON(e.host))=4 AND LEFT(INET6_ATON(e.host),1)=X'7F') OR
-      INET6_ATON(e.host)=INET6_ATON('::1'))
- )
- SELECT DISTINCT LOWER(HEX(e.id)),e.host,e.port,e.transport,
- LOWER(HEX(s.id)),s.name,s.protocol,s.link_transport,s.security_mode,s.flow_key,
- COALESCE(CAST(s.client_options AS CHAR),'{}')
- FROM ready r JOIN proxy_endpoints e ON e.id=r.endpoint_id
- JOIN proxy_services s ON s.id=r.service_id
- JOIN (SELECT service_id,COUNT(DISTINCT machine_id) AS healthy FROM ready GROUP BY service_id) h
- ON h.service_id=s.id AND h.healthy>=s.min_ready
- ORDER BY s.name,s.id,e.host,e.port,e.transport,e.id`, SubscriptionRealmID, entitlement)
+ AND NOT EXISTS(SELECT 1 FROM access_revocations ar WHERE ar.credential_id=v.credential_id AND ar.through_generation>=v.generation)
+ AND (s.security_mode<>'none' OR (LENGTH(INET6_ATON(e.host))=4 AND LEFT(INET6_ATON(e.host),1)=X'7F')
+ OR INET6_ATON(e.host)=INET6_ATON('::1'))
+ ORDER BY p.id,s.name,s.id,e.host,e.port,e.transport,e.id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]readyEndpoint, 0)
+	var current, service, previous string
+	var minimum int
+	var endpoints []readyEndpoint
+	machines := map[string]struct{}{}
+	flush := func() {
+		if len(endpoints) > 0 && len(machines) >= minimum {
+			out[current] = append(out[current], endpoints...)
+		}
+		endpoints = endpoints[:0]
+		clear(machines)
+		previous = ""
+	}
 	for rows.Next() {
+		var principal, machine string
 		var item readyEndpoint
-		if err := rows.Scan(&item.ID, &item.Host, &item.Port, &item.Transport,
-			&item.ServiceID, &item.ServiceName, &item.Protocol, &item.LinkTransport,
-			&item.SecurityMode, &item.FlowKey, &item.ClientOptions); err != nil {
+		var required int
+		if err := rows.Scan(&principal, &machine, &required, &item.ID, &item.Host, &item.Port, &item.Transport,
+			&item.ServiceID, &item.ServiceName, &item.Protocol, &item.LinkTransport, &item.SecurityMode, &item.FlowKey, &item.ClientOptions); err != nil {
 			return nil, err
 		}
-		if ValidEndpointHost(item.Host, item.SecurityMode) {
-			out = append(out, item)
+		if principal != current || item.ServiceID != service {
+			flush()
+			current, service, minimum = principal, item.ServiceID, required
+		}
+		if !ValidEndpointHost(item.Host, item.SecurityMode) {
+			continue
+		}
+		machines[machine] = struct{}{}
+		if previous != item.ID {
+			endpoints = append(endpoints, item)
+			previous = item.ID
 		}
 	}
+	flush()
 	return out, rows.Err()
 }
 

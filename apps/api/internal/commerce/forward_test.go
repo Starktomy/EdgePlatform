@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"edge.local/platform/apps/api/internal/metering"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -131,6 +132,25 @@ func TestForwardLifecycle(t *testing.T) {
 	f.exec("UPDATE forward_control SET ready_until=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND")
 	f.state("pending")
 	f.exec("UPDATE forward_control SET ready_until=UTC_TIMESTAMP(6)+INTERVAL 1 HOUR")
+	f.state("pending")
+	f.exec(`INSERT INTO assignments(id,org_id,machine_id,module,resource_id,desired_rev,active_rev,state)
+ SELECT machine_id,UNHEX(?),machine_id,4,machine_id,revision,active_revision,'active' FROM forward_control`, f.org)
+	tx, err := f.db.BeginTx(f.ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	now := time.Now().UTC()
+	grant, err := metering.AllocateGrantTx(f.ctx, tx, mustHexStrict(machine), mustHexStrict(f.right), now, now.Add(time.Hour))
+	if err != nil || grant == nil {
+		t.Fatalf("grant %+v %v", grant, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`INSERT INTO proxy_release_bindings(assignment_id,revision,principal_id,credential_id,generation,endpoint_id,grant_id,valid_until)
+ SELECT machine_id,active_revision,UNHEX(?),UNHEX(?),1,RANDOM_BYTES(16),?,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR
+ FROM forward_control`, first.ID, first.ID, grant.Id)
 	f.state("active")
 	f.exec("UPDATE machine_sessions SET epoch=1")
 	f.state("offline")
