@@ -1,9 +1,11 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -38,13 +40,10 @@ func TestSeccompFilterLayout(t *testing.T) {
 	}
 }
 
-func TestParseEnvOptionsAndBuildLaunchArgs(t *testing.T) {
-	dir := t.TempDir()
-	envFile := filepath.Join(dir, "proxy.env")
-	if err := os.WriteFile(envFile, []byte("# comment\nEDGE_PROXY_ARGS=\"--allow-target 127.0.0.1:8080 --public-egress\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got, err := parseEnvOptions(envFile, "EDGE_PROXY_ARGS", false)
+const proxyEnv = "# comment\nEDGE_PROXY_ARGS=\"--allow-target 127.0.0.1:8080 --public-egress\"\n"
+
+func TestParseEnvAssignment(t *testing.T) {
+	got, err := parseEnvAssignment([]byte(proxyEnv), "EDGE_PROXY_ARGS")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,14 +51,55 @@ func TestParseEnvOptionsAndBuildLaunchArgs(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
+	for _, raw := range []string{"", "OTHER=1", "EDGE_PROXY_ARGS=\"bad", "EDGE_PROXY_ARGS=a\nEDGE_PROXY_ARGS=b", proxyEnv + "PATH=/tmp"} {
+		if _, err := parseEnvAssignment([]byte(raw), "EDGE_PROXY_ARGS"); err == nil {
+			t.Errorf("accepted invalid assignment %q", raw)
+		}
+	}
+}
+
+func TestLaunchWithoutEnvFile(t *testing.T) {
+	dir := t.TempDir()
+	argv, err := buildLaunchArgs("node", "/opt/edge-node/current", launchStateDir, launchBirdDir, dir)
+	want := []string{"/opt/edge-node/current/edge-node", "run", "--state", "/var/lib/edge-node"}
+	if err != nil || !reflect.DeepEqual(argv, want) {
+		t.Fatalf("node without optional env: got %v, %v, want %v", argv, err, want)
+	}
+	if _, err := buildLaunchArgs("proxy", "/opt/edge-node/current", launchStateDir, launchBirdDir, dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("proxy without required env: got %v, want missing file", err)
+	}
+}
+
+func TestParseEnvOptionsAndBuildLaunchArgs(t *testing.T) {
+	dir := t.TempDir()
+	envFile := filepath.Join(dir, "proxy.env")
+	if err := os.WriteFile(envFile, []byte(proxyEnv), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "proxy.link")
+	if err := os.Symlink(envFile, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseEnvOptions(link, "EDGE_PROXY_ARGS", false); !errors.Is(err, unix.ELOOP) {
+		t.Fatalf("opening symlink: got %v, want ELOOP", err)
+	}
 	if err := os.Chmod(envFile, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := parseEnvOptions(envFile, "EDGE_PROXY_ARGS", false); err == nil {
 		t.Fatal("accepted world-readable env file")
 	}
-	_ = os.Chmod(envFile, 0o600)
+	if err := os.Chmod(envFile, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	argv, err := buildLaunchArgs("proxy", "/opt/edge-node/current", "/var/lib/edge-node", "/run/edge-bird", dir)
+	// The fixture belongs to the test runner, which may be unprivileged.
+	if os.Geteuid() != 0 {
+		if err == nil || !strings.Contains(err.Error(), "protected root-owned file") {
+			t.Fatalf("expected rejection of a non-root env file, got %v", err)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

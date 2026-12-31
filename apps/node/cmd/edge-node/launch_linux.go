@@ -137,6 +137,10 @@ func parseEnvOptions(path, key string, optional bool) ([]string, error) {
 	if err != nil || len(raw) > 65536 {
 		return nil, fmt.Errorf("invalid options file size at %s", path)
 	}
+	return parseEnvAssignment(raw, key)
+}
+
+func parseEnvAssignment(raw []byte, key string) ([]string, error) {
 	var lines []string
 	for _, line := range strings.Split(string(raw), "\n") {
 		trimmed := strings.TrimSpace(line)
