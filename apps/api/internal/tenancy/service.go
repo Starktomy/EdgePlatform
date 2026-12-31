@@ -430,19 +430,8 @@ func (s *Service) RemoveMember(ctx context.Context, actor, org, key, member stri
 			return "", ErrConflict
 		}
 	}
-	var orphaned int
-	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM project_roles mine
- JOIN projects p ON p.id=mine.project_id AND p.org_id=mine.org_id
- JOIN identities mine_identity ON mine_identity.id=mine.user_id AND mine_identity.audience='customer' AND mine_identity.state='active'
- WHERE mine.org_id=UNHEX(?) AND mine.user_id=UNHEX(?) AND mine.role_key='owner'
- AND NOT EXISTS(SELECT 1 FROM project_roles other
-  JOIN identities other_identity ON other_identity.id=other.user_id AND other_identity.audience='customer' AND other_identity.state='active'
-  WHERE other.project_id=mine.project_id AND other.user_id<>mine.user_id AND other.role_key='owner')`, org, member).Scan(&orphaned)
-	if err != nil {
+	if err = requireProjectSuccessorTx(ctx, tx, org, "", member); err != nil {
 		return "", err
-	}
-	if orphaned > 0 {
-		return "", ErrConflict
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE pr FROM project_roles pr JOIN projects p ON p.id=pr.project_id AND p.org_id=pr.org_id
  WHERE pr.org_id=UNHEX(?) AND pr.user_id=UNHEX(?)`, org, member); err != nil {
@@ -548,15 +537,26 @@ func (s *Service) ProjectRolesPage(ctx context.Context, actor, org, project, aft
 	return items, rows.Err()
 }
 
-func otherProjectOwnerTx(ctx context.Context, tx *sql.Tx, org, project, member string) (bool, error) {
-	var other int
-	err := tx.QueryRowContext(ctx, `SELECT 1 FROM project_roles role
- JOIN identities identity ON identity.id=role.user_id AND identity.audience='customer' AND identity.state='active'
- WHERE role.org_id=UNHEX(?) AND role.project_id=UNHEX(?) AND role.user_id<>UNHEX(?) AND role.role_key='owner' LIMIT 1`, org, project, member).Scan(&other)
+// The organization is locked by authorizeManage before every role change.
+// A suspended owner still holds a role, but only an active owner can take over.
+// An empty project checks all of the member's roles before removing membership.
+func requireProjectSuccessorTx(ctx context.Context, tx *sql.Tx, org, project, member string) error {
+	var orphan []byte
+	err := tx.QueryRowContext(ctx, `SELECT mine.project_id FROM project_roles mine
+ WHERE mine.org_id=UNHEX(?) AND mine.user_id=UNHEX(?) AND mine.role_key='owner'
+ AND (?='' OR mine.project_id=UNHEX(?))
+ AND NOT EXISTS (SELECT 1 FROM project_roles successor
+ JOIN identities i ON i.id=successor.user_id AND i.audience='customer' AND i.state='active'
+ WHERE successor.org_id=mine.org_id AND successor.project_id=mine.project_id
+ AND successor.user_id<>mine.user_id AND successor.role_key='owner' FOR UPDATE)
+ ORDER BY mine.project_id LIMIT 1 FOR UPDATE`, org, member, project, project).Scan(&orphan)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return nil
 	}
-	return err == nil, err
+	if err != nil {
+		return err
+	}
+	return ErrConflict
 }
 
 func (s *Service) SetProjectRole(ctx context.Context, actor, org, project, key, member, role string) (string, error) {
@@ -587,19 +587,9 @@ func (s *Service) SetProjectRole(ctx context.Context, actor, org, project, key, 
 	if err != nil {
 		return "", err
 	}
-	var wasOwner bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_roles WHERE org_id=UNHEX(?) AND project_id=UNHEX(?)
- AND user_id=UNHEX(?) AND role_key='owner')`, org, project, member).Scan(&wasOwner)
-	if err != nil {
-		return "", err
-	}
-	if wasOwner && role != "owner" {
-		other, otherErr := otherProjectOwnerTx(ctx, tx, org, project, member)
-		if otherErr != nil {
-			return "", otherErr
-		}
-		if !other {
-			return "", ErrConflict
+	if role != "owner" {
+		if err = requireProjectSuccessorTx(ctx, tx, org, project, member); err != nil {
+			return "", err
 		}
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM project_roles WHERE org_id=UNHEX(?) AND project_id=UNHEX(?) AND user_id=UNHEX(?)`, org, project, member); err != nil {
@@ -638,20 +628,8 @@ func (s *Service) RemoveProjectRole(ctx context.Context, actor, org, project, ke
 	} else if replay {
 		return hex.EncodeToString(result), tx.Commit()
 	}
-	var wasOwner bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_roles WHERE org_id=UNHEX(?) AND project_id=UNHEX(?)
- AND user_id=UNHEX(?) AND role_key='owner') FOR UPDATE`, org, project, member).Scan(&wasOwner)
-	if err != nil {
+	if err = requireProjectSuccessorTx(ctx, tx, org, project, member); err != nil {
 		return "", err
-	}
-	if wasOwner {
-		other, otherErr := otherProjectOwnerTx(ctx, tx, org, project, member)
-		if otherErr != nil {
-			return "", otherErr
-		}
-		if !other {
-			return "", ErrConflict
-		}
 	}
 	result, deleteErr := tx.ExecContext(ctx, `DELETE FROM project_roles WHERE org_id=UNHEX(?) AND project_id=UNHEX(?) AND user_id=UNHEX(?)`, org, project, member)
 	if deleteErr != nil {

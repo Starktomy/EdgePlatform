@@ -278,3 +278,46 @@ func TestConcurrentDemotionsNeverRemoveTheLastOwner(t *testing.T) {
 		t.Fatalf("remaining organization owners = %d", owners)
 	}
 }
+
+func TestProjectOwnerRemovalRequiresActiveSuccessor(t *testing.T) {
+	f := newFixture(t)
+	svc := New(f.db)
+	f.exec("UPDATE project_roles SET user_id=UNHEX(?) WHERE project_id=UNHEX(?)", f.member, f.project)
+	f.exec("UPDATE identities SET state='suspended' WHERE id=UNHEX(?)", f.member)
+	if _, err := svc.RemoveMember(f.ctx, f.owner, f.org, "remove-suspended", f.member); !errors.Is(err, ErrConflict) {
+		t.Fatalf("removed suspended sole owner: %v", err)
+	}
+	if _, err := svc.SetProjectRole(f.ctx, f.owner, f.org, f.project, "add-project-owner", f.admin, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RemoveProjectRole(f.ctx, f.owner, f.org, f.project, "remove-active", f.admin); !errors.Is(err, ErrConflict) {
+		t.Fatalf("used inactive successor: %v", err)
+	}
+	f.exec("UPDATE identities SET state='active' WHERE id=UNHEX(?)", f.member)
+	results := make(chan error, 2)
+	go func() {
+		_, err := svc.RemoveMember(f.ctx, f.owner, f.org, "remove-member-owner", f.member)
+		results <- err
+	}()
+	go func() {
+		_, err := svc.RemoveProjectRole(f.ctx, f.owner, f.org, f.project, "remove-role-owner", f.admin)
+		results <- err
+	}()
+	success, conflict := 0, 0
+	for range 2 {
+		err := <-results
+		switch {
+		case err == nil:
+			success++
+		case errors.Is(err, ErrConflict):
+			conflict++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if success != 1 || conflict != 1 ||
+		f.count("SELECT COUNT(*) FROM project_roles WHERE project_id=UNHEX(?) AND role_key='owner'", f.project) != 1 ||
+		f.count("SELECT COUNT(*) FROM platform_audit WHERE org_id=UNHEX(?) AND action IN ('tenancy.project.role.remove','tenancy.member.remove')", f.org) != 1 {
+		t.Fatal("owner removal was not serialized and audited exactly once")
+	}
+}
