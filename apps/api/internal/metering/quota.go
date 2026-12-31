@@ -18,17 +18,11 @@ const (
 )
 
 type quotaPeriod struct {
-	key         string
-	projectID   string
-	poolID      []byte
 	periodID    []byte
-	ratioNum    uint64
-	ratioDen    uint64
 	ceiling     uint64
 	consumed    uint64
 	outstanding uint64
 	endAt       time.Time
-	billed      uint64
 }
 
 func unitFor(metric string) string {
@@ -78,20 +72,12 @@ func ensureQuota(ctx context.Context, tx *sql.Tx, project, entitlement []byte, m
 		return nil, err
 	}
 	period := &quotaPeriod{
-		key: projectHex + "\x00" + metric, projectID: projectHex,
-		poolID: poolID, periodID: periodID, endAt: end,
+		periodID: periodID, endAt: end,
 	}
 	if err = tx.QueryRowContext(ctx, `SELECT ceiling,consumed,outstanding
  FROM quota_periods WHERE id=? FOR UPDATE`, periodID).Scan(&period.ceiling, &period.consumed, &period.outstanding); err != nil {
 		return nil, err
 	}
-	ratioNum, ratioDen := uint64(1), uint64(1)
-	err = tx.QueryRowContext(ctx, `SELECT numerator,denominator FROM rate_windows
- WHERE pool_id=? AND starts_at<=? AND ends_at>? ORDER BY revision DESC LIMIT 1`, poolID, at, at).Scan(&ratioNum, &ratioDen)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-	period.ratioNum, period.ratioDen = ratioNum, ratioDen
 	return period, nil
 }
 

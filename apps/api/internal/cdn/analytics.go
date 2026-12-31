@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"time"
+
+	"edge.local/platform/apps/api/internal/metering"
 )
 
 type SiteUsage struct {
+	Cursor    string `json:"-"`
 	Metric    string `json:"metric"`
 	Unit      string `json:"unit"`
 	Raw       string `json:"raw"`
@@ -15,44 +17,24 @@ type SiteUsage struct {
 	SampledAt string `json:"sampled_at"`
 }
 
-func siteAnalyticsTx(ctx context.Context, tx *sql.Tx, project, siteID string, offset, limit int) ([]SiteUsage, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT ul.metric,q.unit_key,
- COALESCE(CAST(SUM(ul.raw_quantity) AS CHAR),'0'),COALESCE(CAST(SUM(ul.billed_units) AS CHAR),'0'),MAX(ub.end_ms)
- FROM usage_lines ul
- JOIN usage_batches ub ON ub.id=ul.batch_id AND ub.assignment_id=ul.assignment_id
- JOIN quota_periods qp ON qp.id=ul.period_id
- JOIN quota_pools q ON q.id=qp.pool_id
- WHERE ul.project_id=UNHEX(?) AND ul.resource_id=UNHEX(?) AND ul.metric LIKE 'cdn_%'
- GROUP BY ub.id,ul.metric,q.unit_key
- ORDER BY MAX(ub.end_ms) DESC,ub.id DESC,ul.metric ASC
- LIMIT ? OFFSET ?`, project, siteID, limit, offset)
+func siteAnalyticsTx(ctx context.Context, tx *sql.Tx, siteID, after string, limit int) ([]SiteUsage, error) {
+	rows, err := metering.SiteUsageTx(ctx, tx, siteID, after, limit)
+	if errors.Is(err, metering.ErrInvalid) {
+		return nil, ErrInvalid
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]SiteUsage, 0, limit)
-	for rows.Next() {
-		var item SiteUsage
-		var sampledAt int64
-		if err := rows.Scan(&item.Metric, &item.Unit, &item.Raw, &item.Billed, &sampledAt); err != nil {
-			return nil, err
-		}
-		item.SampledAt = time.UnixMilli(sampledAt).UTC().Format("2006-01-02T15:04:05.000000Z")
-		out = append(out, item)
+	out := make([]SiteUsage, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, SiteUsage{Cursor: row.Cursor, Metric: row.Metric, Unit: row.Unit, Raw: row.Raw, Billed: row.Billed, SampledAt: row.SampledAt.UTC().Format("2006-01-02T15:04:05.000000Z")})
 	}
-	return out, rows.Err()
-}
-
-func validateAnalyticsWindow(offset, limit int) error {
-	if offset < 0 || offset > 1_000_000 || limit < 1 || limit > 101 {
-		return ErrInvalid
-	}
-	return nil
+	return out, nil
 }
 
 // SiteAnalytics returns immutable CDN meter records for one tenant-owned site.
-func (s *Service) SiteAnalytics(ctx context.Context, actor, project, siteID string, offset, limit int) ([]SiteUsage, error) {
-	if !validID(actor) || !validID(project) || !validID(siteID) || validateAnalyticsWindow(offset, limit) != nil {
+func (s *Service) SiteAnalytics(ctx context.Context, actor, project, siteID, after string, limit int) ([]SiteUsage, error) {
+	if !validID(actor) || !validID(project) || !validID(siteID) || limit < 1 || limit > 101 {
 		return nil, ErrInvalid
 	}
 	tx, err := s.begin(ctx, false)
@@ -71,12 +53,12 @@ func (s *Service) SiteAnalytics(ctx context.Context, actor, project, siteID stri
 	if err != nil {
 		return nil, err
 	}
-	return siteAnalyticsTx(ctx, tx, project, siteID, offset, limit)
+	return siteAnalyticsTx(ctx, tx, siteID, after, limit)
 }
 
 // AdminSiteAnalytics exposes the same immutable meter projection to CDN staff.
-func (s *Service) AdminSiteAnalytics(ctx context.Context, actor, siteID string, offset, limit int) ([]SiteUsage, error) {
-	if !validID(actor) || !validID(siteID) || validateAnalyticsWindow(offset, limit) != nil {
+func (s *Service) AdminSiteAnalytics(ctx context.Context, actor, siteID, after string, limit int) ([]SiteUsage, error) {
+	if !validID(actor) || !validID(siteID) || limit < 1 || limit > 101 {
 		return nil, ErrInvalid
 	}
 	tx, err := s.begin(ctx, false)
@@ -95,5 +77,5 @@ func (s *Service) AdminSiteAnalytics(ctx context.Context, actor, siteID string, 
 	if err != nil {
 		return nil, err
 	}
-	return siteAnalyticsTx(ctx, tx, project, siteID, offset, limit)
+	return siteAnalyticsTx(ctx, tx, siteID, after, limit)
 }

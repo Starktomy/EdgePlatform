@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"edge.local/platform/apps/api/internal/metering"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	"google.golang.org/protobuf/proto"
 )
@@ -333,24 +334,47 @@ func TestSiteAnalyticsAndAccessRecordsUseProjectScope(t *testing.T) {
  VALUES(UNHEX(?),0,UNHEX(?),UNHEX(?),UNHEX(?),UNHEX(?),'cdn_delivery',0,123,123,123,UNHEX(?))`,
 		batch, f.project, f.cdnRight, site.Site.ID, period, assignment)
 
-	items, err := f.svc.SiteAnalytics(f.ctx, f.actor, f.project, site.Site.ID, 0, 10)
+	tx, err := f.db.BeginTx(f.ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err = metering.IndexUsageBatch(f.ctx, tx, mustBytes16(batch)); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := f.svc.SiteAnalytics(f.ctx, f.actor, f.project, site.Site.ID, "", 10)
 	if err != nil || len(items) != 1 || items[0].Metric != "cdn_delivery" || items[0].Unit != "bytes" ||
 		items[0].Raw != "123" || items[0].Billed != "123" || items[0].SampledAt == "" {
 		t.Fatalf("site analytics = %+v %v", items, err)
 	}
-	if items, err = f.svc.SiteAnalytics(f.ctx, f.reader, f.project, site.Site.ID, 0, 10); err != nil || len(items) != 1 {
+	if items, err = f.svc.SiteAnalytics(f.ctx, f.reader, f.project, site.Site.ID, "", 10); err != nil || len(items) != 1 {
 		t.Fatalf("reader analytics = %+v %v", items, err)
 	}
-	if _, err = f.svc.SiteAnalytics(f.ctx, f.otherActor, f.project, site.Site.ID, 0, 10); !errors.Is(err, ErrNotFound) {
+	if _, err = f.svc.SiteAnalytics(f.ctx, f.otherActor, f.project, site.Site.ID, "", 10); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("cross-tenant analytics = %v", err)
 	}
-	adminItems, err := f.svc.AdminSiteAnalytics(f.ctx, f.staff, site.Site.ID, 0, 10)
+	adminItems, err := f.svc.AdminSiteAnalytics(f.ctx, f.staff, site.Site.ID, "", 10)
 	if err != nil || len(adminItems) != 1 {
 		t.Fatalf("staff analytics = %+v %v", adminItems, err)
 	}
 	finance, _ := f.addStaff("finance")
-	if _, err = f.svc.AdminSiteAnalytics(f.ctx, finance, site.Site.ID, 0, 10); !errors.Is(err, ErrDenied) {
+	if _, err = f.svc.AdminSiteAnalytics(f.ctx, finance, site.Site.ID, "", 10); !errors.Is(err, ErrDenied) {
 		t.Fatalf("finance analytics = %v", err)
+	}
+	// An exact cursor boundary must be excluded on the next page.
+	if items[0].Cursor == "" {
+		t.Fatal("missing site cursor")
+	}
+	next, err := f.svc.SiteAnalytics(f.ctx, f.actor, f.project, site.Site.ID, items[0].Cursor, 1)
+	if err != nil || len(next) != 0 {
+		t.Fatalf("duplicate site usage page %+v %v", next, err)
+	}
+	if _, err = f.svc.SiteAnalytics(f.ctx, f.actor, f.project, site.Site.ID, "bad", 1); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid usage cursor %v", err)
 	}
 	if empty, err := f.svc.AdminSiteCacheSummary(f.ctx, f.staff, site.Site.ID); err != nil || empty != (SiteCacheSummary{}) {
 		t.Fatalf("empty cache summary %+v %v", empty, err)

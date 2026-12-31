@@ -195,9 +195,9 @@ func (s *server) cdnAdminSiteWAF(r *request) (any, error) {
 }
 
 func (s *server) cdnAdminSiteAnalytics(r *request) (any, error) {
-	return cdnOffsetPage(s, r, func(offset, limit int) ([]cdn.SiteUsage, error) {
-		return s.CDN.AdminSiteAnalytics(r.Context(), r.principal.ID, r.PathValue("site"), offset, limit)
-	})
+	return rowPage(s, r, func(after string, limit int) ([]cdn.SiteUsage, error) {
+		return s.CDN.AdminSiteAnalytics(r.Context(), r.principal.ID, r.PathValue("site"), after, limit+1)
+	}, func(item cdn.SiteUsage) string { return item.Cursor })
 }
 
 func (s *server) cdnAdminSiteAccessLogs(r *request) (any, error) {

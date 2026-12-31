@@ -212,9 +212,9 @@ func cdnOffsetPage[T any](s *server, r *request, fetch func(offset, limit int) (
 }
 
 func (s *server) cdnSiteAnalytics(r *request) (any, error) {
-	return cdnOffsetPage(s, r, func(offset, limit int) ([]cdn.SiteUsage, error) {
-		return s.CDN.SiteAnalytics(r.Context(), r.principal.ID, r.PathValue("project"), r.PathValue("site"), offset, limit)
-	})
+	return rowPage(s, r, func(after string, limit int) ([]cdn.SiteUsage, error) {
+		return s.CDN.SiteAnalytics(r.Context(), r.principal.ID, r.PathValue("project"), r.PathValue("site"), after, limit+1)
+	}, func(item cdn.SiteUsage) string { return item.Cursor })
 }
 
 func (s *server) cdnSiteAccessLogs(r *request) (any, error) {

@@ -3,7 +3,12 @@ package metering
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -13,6 +18,7 @@ var (
 )
 
 type Usage struct {
+	Cursor    string    `json:"-"`
 	Metric    string    `json:"metric"`
 	Unit      string    `json:"unit"`
 	Raw       string    `json:"raw"`
@@ -22,16 +28,21 @@ type Usage struct {
 
 // ProjectUsage returns immutable batch totals for a customer project. Prefix
 // is empty for all project usage and "proxy_" for the proxy-specific view.
-func (s *Service) ProjectUsage(ctx context.Context, actor, project, prefix string, offset, limit int) ([]Usage, error) {
-	if s == nil || s.db == nil || len(actor) != 32 || len(project) != 32 || limit < 1 || limit > 101 || offset < 0 || offset > 1_000_000 {
+func (s *Service) ProjectUsage(ctx context.Context, actor, project, prefix, after string, limit int) ([]Usage, error) {
+	if s == nil || s.db == nil || len(actor) != 32 || len(project) != 32 || limit < 1 || limit > 101 {
 		return nil, ErrInvalid
 	}
 	if !validMetricPrefix(prefix) {
 		return nil, ErrInvalid
 	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	var readable bool
 	var exists bool
-	err := s.db.QueryRowContext(ctx, `SELECT
+	err = tx.QueryRowContext(ctx, `SELECT
  EXISTS(SELECT 1 FROM projects WHERE id=UNHEX(?)),
  EXISTS(SELECT 1 FROM projects p
   JOIN memberships m ON m.org_id=p.org_id AND m.audience='customer' AND m.user_id=UNHEX(?)
@@ -48,7 +59,7 @@ func (s *Service) ProjectUsage(ctx context.Context, actor, project, prefix strin
 	if !readable {
 		return nil, ErrNotFound
 	}
-	return s.queryUsage(ctx, `ul.project_id=UNHEX(?)`, []any{project}, prefix, offset, limit)
+	return queryUsage(ctx, tx, "project", project, prefix, after, limit)
 }
 
 type QuotaBreakdown struct {
@@ -89,11 +100,11 @@ func (s *Service) AdminQuotaBreakdown(ctx context.Context, entitlementID string)
 	return out, err
 }
 
-func (s *Service) AdminUsage(ctx context.Context, prefix string, offset, limit int) ([]Usage, error) {
-	if s == nil || s.db == nil || limit < 1 || limit > 101 || offset < 0 || offset > 1_000_000 || !validMetricPrefix(prefix) {
+func (s *Service) AdminUsage(ctx context.Context, prefix, after string, limit int) ([]Usage, error) {
+	if s == nil || s.db == nil || limit < 1 || limit > 101 || !validMetricPrefix(prefix) {
 		return nil, ErrInvalid
 	}
-	return s.queryUsage(ctx, `1=1`, nil, prefix, offset, limit)
+	return queryUsage(ctx, s.db, "admin", strings.Repeat("0", 32), prefix, after, limit)
 }
 
 func validMetricPrefix(prefix string) bool {
@@ -105,22 +116,72 @@ func validMetricPrefix(prefix string) bool {
 	}
 }
 
-func (s *Service) queryUsage(ctx context.Context, where string, args []any, prefix string, offset, limit int) ([]Usage, error) {
-	if prefix != "" {
-		where += ` AND ul.metric LIKE ?`
-		args = append(args, prefix+"%")
+// IndexUsageBatch writes all three views in the same transaction as the
+// immutable lines. The migration backfills the same grouping for older batches.
+func IndexUsageBatch(ctx context.Context, tx *sql.Tx, batchID []byte) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO usage_totals(scope_type,scope_id,end_ms,batch_id,metric,unit_key,raw_quantity,billed_units)
+SELECT s.kind,CASE s.kind WHEN 'admin' THEN UNHEX(REPEAT('00',16))
+ WHEN 'project' THEN ul.project_id ELSE ul.resource_id END AS target,
+ b.end_ms,ul.batch_id,ul.metric,p.unit_key,SUM(ul.raw_quantity),SUM(ul.billed_units)
+FROM usage_lines ul JOIN usage_batches b ON b.id=ul.batch_id
+JOIN quota_periods qp ON qp.id=ul.period_id JOIN quota_pools p ON p.id=qp.pool_id
+CROSS JOIN (SELECT 'admin' AS kind UNION ALL SELECT 'project' UNION ALL SELECT 'site') s
+WHERE ul.batch_id=? AND (s.kind<>'site' OR LEFT(ul.metric,4)='cdn_')
+GROUP BY s.kind,target,b.end_ms,ul.batch_id,ul.metric,p.unit_key`, batchID)
+	return err
+}
+
+// SiteUsageTx requires the caller to authorize the site within this transaction.
+func SiteUsageTx(ctx context.Context, tx *sql.Tx, siteID, after string, limit int) ([]Usage, error) {
+	return queryUsage(ctx, tx, "site", siteID, "cdn_", after, limit)
+}
+
+// The signed HTTP cursor has room for 24 bytes before base64 encoding.
+// Milliseconds use 56 bits. The remaining byte identifies a metric, with
+// stable codes independent of the lexical query order.
+var usageMetrics = []string{"proxy_transfer", "cdn_delivery", "cdn_bandwidth_sample", "cdn_request"}
+
+func usageCursor(sampled int64, id []byte, metric string) (string, error) {
+	index := slices.Index(usageMetrics, metric)
+	if index < 0 || len(id) != 16 || sampled <= 0 || sampled >= 1<<56 {
+		return "", ErrInvalid
 	}
-	args = append(args, limit, offset)
-	rows, err := s.db.QueryContext(ctx, `SELECT ul.metric, q.unit_key,
- COALESCE(CAST(SUM(ul.raw_quantity) AS CHAR),'0'), COALESCE(CAST(SUM(ul.billed_units) AS CHAR),'0'), MAX(ub.end_ms)
- FROM usage_lines ul
- JOIN usage_batches ub ON ub.id=ul.batch_id AND ub.assignment_id=ul.assignment_id
- JOIN quota_periods qp ON qp.id=ul.period_id
- JOIN quota_pools q ON q.id=qp.pool_id
- WHERE `+where+`
- GROUP BY ub.id, ul.metric, q.unit_key
- ORDER BY MAX(ub.end_ms) DESC, ub.id DESC, ul.metric ASC
- LIMIT ? OFFSET ?`, args...)
+	var pos [24]byte
+	binary.BigEndian.PutUint64(pos[:8], uint64(sampled)<<8|uint64(index))
+	copy(pos[8:], id)
+	return base64.RawURLEncoding.EncodeToString(pos[:]), nil
+}
+
+type usageReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func queryUsage(ctx context.Context, db usageReader, scope, id, prefix, after string, limit int) ([]Usage, error) {
+	target, err := hex.DecodeString(id)
+	if err != nil || len(target) != 16 || limit < 1 || limit > 101 || !validMetricPrefix(prefix) {
+		return nil, ErrInvalid
+	}
+	query := `SELECT metric,unit_key,raw_quantity,billed_units,end_ms,batch_id FROM usage_totals
+ WHERE scope_type=? AND scope_id=?`
+	args := []any{scope, target}
+	if prefix != "" {
+		query += " AND family=?"
+		args = append(args, strings.TrimSuffix(prefix, "_"))
+	}
+	if after != "" {
+		pos, err := base64.RawURLEncoding.DecodeString(after)
+		if err != nil || len(pos) != 24 || int(pos[7]) >= len(usageMetrics) {
+			return nil, ErrInvalid
+		}
+		metric := usageMetrics[pos[7]]
+		sampled := binary.BigEndian.Uint64(pos[:8]) >> 8
+		if sampled == 0 || !strings.HasPrefix(metric, prefix) {
+			return nil, ErrInvalid
+		}
+		query += " AND (end_ms<? OR (end_ms=? AND (batch_id<? OR (batch_id=? AND metric<?))))"
+		args = append(args, sampled, sampled, pos[8:], pos[8:], metric)
+	}
+	rows, err := db.QueryContext(ctx, query+" ORDER BY end_ms DESC,batch_id DESC,metric DESC LIMIT ?", append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -129,10 +190,15 @@ func (s *Service) queryUsage(ctx context.Context, where string, args []any, pref
 	for rows.Next() {
 		var item Usage
 		var sampled int64
-		if err := rows.Scan(&item.Metric, &item.Unit, &item.Raw, &item.Billed, &sampled); err != nil {
+		var batch []byte
+		if err := rows.Scan(&item.Metric, &item.Unit, &item.Raw, &item.Billed, &sampled, &batch); err != nil {
 			return nil, err
 		}
 		item.SampledAt = time.UnixMilli(sampled).UTC()
+		item.Cursor, err = usageCursor(sampled, batch, item.Metric)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, item)
 	}
 	return out, rows.Err()

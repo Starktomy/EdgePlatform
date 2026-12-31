@@ -1,8 +1,6 @@
 package httpapi
 
 import (
-	"strconv"
-
 	"edge.local/platform/apps/api/internal/metering"
 )
 
@@ -19,30 +17,10 @@ func (s *server) adminProxyUsage(r *request) (any, error) {
 }
 
 func (s *server) usagePage(r *request, project, prefix string) (any, error) {
-	pos, limit, err := s.pagination(r)
-	if err != nil {
-		return nil, err
-	}
-	offset := 0
-	if pos != "" {
-		offset, err = strconv.Atoi(pos)
-		if err != nil || offset < 0 || offset > 1_000_000 {
-			return nil, invalid
+	return rowPage(s, r, func(after string, limit int) ([]metering.Usage, error) {
+		if project == "admin" {
+			return s.Metering.AdminUsage(r.Context(), prefix, after, limit+1)
 		}
-	}
-	var rows []metering.Usage
-	if project == "admin" {
-		rows, err = s.Metering.AdminUsage(r.Context(), prefix, offset, limit+1)
-	} else {
-		projectID := r.PathValue("project")
-		rows, err = s.Metering.ProjectUsage(r.Context(), r.principal.ID, projectID, prefix, offset, limit+1)
-	}
-	if err != nil {
-		return nil, err
-	}
-	result := map[string]any{"items": rows[:min(limit, len(rows))]}
-	if len(rows) > limit {
-		result["next_cursor"] = s.signCursor(r, strconv.Itoa(offset+limit))
-	}
-	return result, nil
+		return s.Metering.ProjectUsage(r.Context(), r.principal.ID, r.PathValue("project"), prefix, after, limit+1)
+	}, func(v metering.Usage) string { return v.Cursor })
 }

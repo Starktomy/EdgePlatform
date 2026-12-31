@@ -245,18 +245,22 @@ func TestProjectUsageRequiresReadableProjectAndPagesImmutableTotals(t *testing.T
 			t.Fatalf("ack = %v", ack)
 		}
 	}
-	rows, err := service.ProjectUsage(f.ctx, hex.EncodeToString(f.actor), hex.EncodeToString(f.project), "proxy_", 0, 1)
+	rows, err := service.ProjectUsage(f.ctx, hex.EncodeToString(f.actor), hex.EncodeToString(f.project), "proxy_", "", 1)
 	must(t, err)
 	if len(rows) != 1 || rows[0].Metric != "proxy_transfer" || rows[0].Unit != "bytes" ||
 		rows[0].Raw != "20" || rows[0].Billed != "20" || rows[0].SampledAt.IsZero() {
 		t.Fatalf("usage rows = %+v", rows)
 	}
-	rows, err = service.ProjectUsage(f.ctx, hex.EncodeToString(f.actor), hex.EncodeToString(f.project), "proxy_", 1, 1)
+	if len(rows[0].Cursor) != 32 {
+		t.Fatalf("invalid cursor %q", rows[0].Cursor)
+	}
+	f.ingest(f.machine, f.batch(3, 30), control.Disposition_STORED)
+	rows, err = service.ProjectUsage(f.ctx, hex.EncodeToString(f.actor), hex.EncodeToString(f.project), "proxy_", rows[0].Cursor, 1)
 	must(t, err)
 	if len(rows) != 1 || rows[0].Raw != "10" {
 		t.Fatalf("second page = %+v", rows)
 	}
-	if _, err = service.ProjectUsage(f.ctx, hex.EncodeToString(random(16)), hex.EncodeToString(f.project), "", 0, 10); !errors.Is(err, ErrNotFound) {
+	if _, err = service.ProjectUsage(f.ctx, hex.EncodeToString(random(16)), hex.EncodeToString(f.project), "", "", 10); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown actor error = %v", err)
 	}
 }
@@ -493,5 +497,179 @@ func TestQuotaBreakdownUsesSharedOutstandingIncludingExpiredGrants(t *testing.T)
 	if got.PoolKey != "proxy_transfer" || got.Unit != "bytes" || got.LimitUnits != "18446744073709551615" ||
 		got.ConsumedUnits != "30" || got.ReservedUnits != "270" || got.EntitlementReservedUnits != "170" || got.AvailableUnits != "18446744073709551315" {
 		t.Fatalf("breakdown %+v", got)
+	}
+}
+
+func TestMaximumDistinctProxyBatch(t *testing.T) {
+	f := newFixture(t)
+	f.ctx = t.Context()
+	f.db.SetMaxOpenConns(1)
+	f.exec("UPDATE plan_items SET policy='{\"quota_bytes\":1000000}'")
+	f.exec("INSERT INTO proxy_principals(id,project_id,entitlement_id,kind,realm_id,policy) SELECT UNHEX(LPAD(HEX(seq),32,'0')),?,?,'subscription',realm_id,'{}' FROM seq_1_to_4096 JOIN proxy_principals p ON p.id=?", f.project, f.entitlement, f.principal)
+	f.exec("INSERT INTO credential_versions(credential_id,generation,principal_id,material_ref,valid_until) SELECT UNHEX(LPAD(HEX(seq),32,'0')),1,UNHEX(LPAD(HEX(seq),32,'0')),X'01',UTC_TIMESTAMP()+INTERVAL 1 DAY FROM seq_1_to_4096")
+	b := f.batch(1, 2)
+	var base control.UsageLines
+	must(t, proto.Unmarshal(b.Payload, &base))
+	items := make([]*control.UsageLine, 4096)
+	for j := range items {
+		id := make([]byte, 16)
+		id[14] = byte((j + 1) / 256)
+		id[15] = byte(j + 1)
+		x := proto.Clone(base.Lines[0]).(*control.UsageLine)
+		x.CredentialId = id
+		x.PrincipalId = id
+		items[j] = x
+	}
+	raw, err := proto.Marshal(&control.UsageLines{Lines: items})
+	must(t, err)
+	sum := sha256.Sum256(raw)
+	b.Payload, b.PayloadSha256 = raw, sum[:]
+	assertMaxBatch(t, f, b, 8192, 8192)
+}
+func TestMaximumCDNBatch(t *testing.T) {
+	f := newFixture(t)
+	f.ctx = t.Context()
+	f.db.SetMaxOpenConns(1)
+	f.exec("UPDATE assignments SET module=3 WHERE id=?", f.assignment)
+	op, site := random(16), random(16)
+	f.exec("INSERT INTO cdn_releases(operation_id,machine_id,assignment_id,revision,artifact_id,instruction,expires_at,first_epoch) VALUES(?,?,?,1,?,X'01',UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,1)", op, f.machine, f.assignment, random(16))
+	f.exec("INSERT INTO cdn_release_sites(operation_id,site_id,project_id,entitlement_id) VALUES(?,?,?,?)", op, site, f.project, f.entitlement)
+
+	for i, n := range []int{4096} {
+		items := make([]*control.UsageLine, n)
+		for j := range items {
+			items[j] = &control.UsageLine{EntitlementId: f.entitlement, ResourceId: site, Metric: "cdn_request", Quantity: 1}
+		}
+		raw, err := proto.Marshal(&control.UsageLines{Lines: items})
+		must(t, err)
+		sum := sha256.Sum256(raw)
+		now := time.Now()
+		batch := &control.UsageBatch{BatchId: random(16), AssignmentId: f.assignment, MeterEpoch: f.assignment, Sequence: uint64(i + 1), FromUnixMs: now.Add(-time.Second).UnixMilli(), ToUnixMs: now.UnixMilli(), Payload: raw, PayloadSha256: sum[:], PolicyRevision: 1}
+
+		assertMaxBatch(t, f, batch, 4096, 0)
+	}
+}
+
+func assertMaxBatch(t *testing.T, f *fixture, batch *control.UsageBatch, total, grants uint64) {
+	t.Helper()
+	countStatements := func() uint64 {
+		var key string
+		var n uint64
+		must(t, f.db.QueryRow("SHOW SESSION STATUS LIKE 'Com_stmt_execute'").Scan(&key, &n))
+		return n
+	}
+	before := countStatements()
+	ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	ack, err := New(f.db).Ingest(ctx, f.machine, batch)
+	elapsed := time.Since(start)
+	must(t, err)
+	statements := countStatements() - before
+	t.Logf("4096 lines: %v prepared executions in %v", statements, elapsed)
+	if ack.Disposition != control.Disposition_STORED || statements > 100 {
+		t.Fatalf("ack=%v statements=%d", ack, statements)
+	}
+	f.ingest(f.machine, batch, control.Disposition_DUPLICATE)
+	var batches, lines, period, grant uint64
+	must(t, f.db.QueryRow(`SELECT (SELECT COUNT(*) FROM usage_batches),(SELECT COUNT(*) FROM usage_lines),
+ (SELECT SUM(consumed) FROM quota_periods),(SELECT COALESCE(SUM(consumed),0) FROM quota_grants)`).Scan(&batches, &lines, &period, &grant))
+	if batches != 1 || lines != 4096 || period != total || grant != grants {
+		t.Fatalf("batches=%d lines=%d period=%d grant=%d", batches, lines, period, grant)
+	}
+}
+
+func TestBatchesRoundPerLineValidateEveryOwnerAndRollback(t *testing.T) {
+	f := newFixture(t)
+	b := f.batch(1, 1)
+	f.exec(`INSERT INTO rate_windows(id,pool_id,revision,starts_at,ends_at,numerator,denominator)
+ SELECT RANDOM_BYTES(16),id,1,UTC_TIMESTAMP(6)-INTERVAL 1 DAY,UTC_TIMESTAMP(6)+INTERVAL 1 DAY,1,2 FROM quota_pools`)
+	var decoded control.UsageLines
+	must(t, proto.Unmarshal(b.Payload, &decoded))
+	other := proto.Clone(decoded.Lines[0]).(*control.UsageLine)
+	decoded.Lines = append(decoded.Lines, other)
+	send := func(want control.Disposition) {
+		t.Helper()
+		raw, err := proto.Marshal(&decoded)
+		must(t, err)
+		digest := sha256.Sum256(raw)
+		b.Payload, b.PayloadSha256 = raw, digest[:]
+		f.ingest(f.machine, b, want)
+	}
+	other.CredentialGeneration = 2
+	send(control.Disposition_QUARANTINE)
+	other.CredentialGeneration = 1
+	other.EndpointId = random(16)
+	send(control.Disposition_QUARANTINE)
+	other.EndpointId = nil
+	other.Quantity, other.DownloadBytes = 400, 400
+	send(control.Disposition_QUARANTINE)
+	other.Quantity, other.DownloadBytes = 1, 1
+	send(control.Disposition_STORED)
+	send(control.Disposition_DUPLICATE)
+	var batches, lines, charged uint64
+	must(t, f.db.QueryRow("SELECT (SELECT COUNT(*) FROM usage_batches),(SELECT COUNT(*) FROM usage_lines),(SELECT consumed FROM quota_grants)").Scan(&batches, &lines, &charged))
+	if batches != 1 || lines != 2 || charged != 2 {
+		t.Fatalf("batches=%d lines=%d charged=%d", batches, lines, charged)
+	}
+}
+
+func TestConcurrentAssignmentsLockReversedCDNMetricsOnce(t *testing.T) {
+	f := newFixture(t)
+	other := f.otherAssignment()
+	f.exec("UPDATE assignments SET module=3")
+	site := random(16)
+	batches := make([]*control.UsageBatch, 2)
+	for i, assignment := range [][]byte{f.assignment, other} {
+		op := random(16)
+		machine := f.machine
+		if i == 1 {
+			machine = other
+		}
+		f.exec(`INSERT INTO cdn_releases(operation_id,machine_id,assignment_id,revision,artifact_id,instruction,expires_at,first_epoch)
+ VALUES(?,?,?,1,?,X'01',UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,1)`, op, machine, assignment, random(16))
+		f.exec("INSERT INTO cdn_release_sites(operation_id,site_id,project_id,entitlement_id) VALUES(?,?,?,?)", op, site, f.project, f.entitlement)
+		lines := []*control.UsageLine{
+			{EntitlementId: f.entitlement, ResourceId: site, Metric: "cdn_request", Quantity: 3},
+			{EntitlementId: f.entitlement, ResourceId: site, Metric: "cdn_delivery", Quantity: 7, DownloadBytes: 7},
+		}
+		if i == 1 {
+			lines[0], lines[1] = lines[1], lines[0]
+		}
+		raw, err := proto.Marshal(&control.UsageLines{Lines: lines})
+		must(t, err)
+		digest := sha256.Sum256(raw)
+		now := time.Now().UnixMilli()
+		batches[i] = &control.UsageBatch{BatchId: random(16), AssignmentId: assignment, MeterEpoch: assignment, Sequence: 1, FromUnixMs: now - 1, ToUnixMs: now, Payload: raw, PayloadSha256: digest[:], PolicyRevision: 1}
+	}
+	wait := make(chan error, 2)
+	for i, machine := range [][]byte{f.machine, other} {
+		go func() {
+			ack, err := New(f.db).Ingest(f.ctx, machine, batches[i])
+			if err == nil && ack.Disposition != control.Disposition_STORED {
+				err = ErrConflict
+			}
+			wait <- err
+		}()
+	}
+	for range 2 {
+		must(t, <-wait)
+	}
+	var n uint64
+	must(t, f.db.QueryRow("SELECT SUM(consumed) FROM quota_periods").Scan(&n))
+	if n != 20 {
+		t.Fatalf("concurrent charges %d", n)
+	}
+	service := New(f.db)
+	var after string
+	seen := map[string]bool{}
+	for range 4 {
+		page, err := service.AdminUsage(f.ctx, "cdn_", after, 1)
+		must(t, err)
+		if len(page) != 1 || seen[page[0].Cursor] {
+			t.Fatalf("unstable admin page %+v", page)
+		}
+		after = page[0].Cursor
+		seen[after] = true
 	}
 }
