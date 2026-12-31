@@ -50,3 +50,27 @@ export function siteActions(site: Site, csrf: string, expired: () => void) {
 }
 
 export type Challenge = { claim_id: string; domain: string; record_name: string; value?: string; expires_at: string }
+
+export type ClusterMember = {
+  machine_id: string; listeners: string[]; weight: number; priority: number
+  site_limit: number; enabled: boolean; drain: boolean
+}
+export type Cluster = {
+  id: string; name: string; region: string; revision: string; site_count: number; members: ClusterMember[]
+}
+export type DistributionInput = {
+  pools: string[]; certificate_sha256: string; public_cache_ttl_seconds: number; denied_paths: string[]
+  min_ready: number; min_domains: number; auto_fill: boolean; adopt: string[]
+}
+export type DistributionTarget = {
+  machine_id: string; name: string; fault_domain: string; action: string; detail?: string
+  manual: boolean; sources: string[]; listeners: string[] | null; ready: boolean
+}
+export type Distribution = {
+  revision: string; phase: string; detail: string; input: DistributionInput; targets: DistributionTarget[]
+  await_machine?: string; await_revision?: number
+}
+export type DistributionPlan = {
+  targets: DistributionTarget[]; digest: string; replicas: number; fault_domains: number
+  blockers: string[]; site_revision: string; hosts: string[]
+}

@@ -6,6 +6,7 @@ import type { WAFBinding, WAFPolicy } from '../../../packages/ui/waf'
 import WAFRuleList from '../../../packages/ui/WAFRuleList.vue'
 import CDNChallenge from './CDNChallenge.vue'
 import CDNCacheJobs from './CDNCacheJobs.vue'
+import CDNDistribution from './CDNDistribution.vue'
 import CDNDeployment from './CDNDeployment.vue'
 import CDNInsights from './CDNInsights.vue'
 import CDNVersions from './CDNVersions.vue'
@@ -14,7 +15,7 @@ import { cdnBase, siteActions, type Challenge, type Origin, type Site } from './
 const props = defineProps<{ site: Site; csrf: string; notice: string }>()
 const emit = defineEmits<{ expired: []; changed: [notice: string]; close: [] }>()
 const { base, signal, busy, error, write, failure } = siteActions(props.site, props.csrf, () => emit('expired'))
-const tabs = { settings: '基本配置', origins: '回源设置', waf: '站点防护', cache: '缓存任务', versions: '版本管理', deployment: '节点部署', insights: '统计与日志' }
+const tabs = { settings: '基本配置', origins: '回源设置', waf: '站点防护', cache: '缓存任务', versions: '版本管理', distribution: '集群部署', deployment: '节点部署', insights: '统计与日志' }
 const tab = ref<keyof typeof tabs>('settings')
 const title = computed(() => props.site.label || props.site.domain || props.site.id)
 const label = ref('')
@@ -222,6 +223,7 @@ async function save() {
     </section>
     <CDNCacheJobs v-else-if="tab === 'cache'" :site :csrf @expired="emit('expired')"/>
     <CDNVersions v-else-if="tab === 'versions'" :key="site.revision" :site :csrf @expired="emit('expired')" @changed="emit('changed', $event)"/>
+    <CDNDistribution v-else-if="tab === 'distribution'" :site :csrf @expired="emit('expired')"/>
     <CDNDeployment v-else-if="tab === 'deployment'" :site-id="site.id" :site-label="title" :csrf @expired="emit('expired')" @refreshed="emit('changed', '')"/>
     <CDNInsights v-else-if="tab === 'insights'" :site-id="site.id" :site-label="title" @expired="emit('expired')"/>
     <dialog ref="modal" class="ops-dialog" aria-labelledby="site-confirm" @cancel.prevent="!busy && modal?.close()" @close="confirming = false">
