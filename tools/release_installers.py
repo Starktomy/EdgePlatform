@@ -8,7 +8,8 @@ import zipfile
 DEPLOY = Path(__file__).resolve().parents[1] / 'deploy'
 PANEL = DEPLOY / 'docker' / '1panel'
 PANEL_FILES = ('.env.example', 'docker-compose.yml', 'docker-compose.socket.yml', 'prepare.py',
-               'upgrade.py', 'init-db.sh', 'staff.sh', 'README.md')
+               'upgrade.py', 'init-db.sh', 'staff.sh', 'README.md',
+               'openresty-portal.conf.example', 'openresty-console.conf.example')
 
 
 def replace_one(text, pattern, replacement):
@@ -52,13 +53,16 @@ def unified_installer(tag, release, repo):
     return text.encode()
 
 
-def build(tag, release, repo):
+def pinned_scripts(tag, release, repo):
     if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?', tag):
         raise ValueError('Invalid release tag')
     if not re.fullmatch(r'[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+', repo):
         raise ValueError('Invalid release repository')
-    script = installer(tag, release, repo)
-    unified = unified_installer(tag, release, repo)
+    return installer(tag, release, repo), unified_installer(tag, release, repo)
+
+
+def build(tag, release, repo):
+    script, unified = pinned_scripts(tag, release, repo)
     (release / 'install-node-alpine.sh').write_bytes(script)
     (release / 'install-node.sh').write_bytes(unified)
     files = {name: (PANEL / name).read_bytes() for name in PANEL_FILES}

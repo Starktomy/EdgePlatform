@@ -1,11 +1,17 @@
 """Assemble a native Linux EdgeAPI artifact from an explicit file list."""
 from hashlib import sha256
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
+
+if __package__:
+    from .release_installers import pinned_scripts
+else:
+    from release_installers import pinned_scripts
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,6 +27,16 @@ def install_mode(info):
 
 
 def build():
+    archives = os.environ.get('EDGE_NODE_ARCHIVES')
+    tag = os.environ.get('EDGE_RELEASE_TAG')
+    if tag and not archives:
+        raise ValueError('a release requires EDGE_NODE_ARCHIVES with all node archives')
+    if archives:
+        version = re.search(r'const Version = "([^"]+)"', (ROOT / 'contracts/release/version.go').read_text())
+        if not version or (tag and tag != 'v' + version[1]):
+            raise ValueError('release tag must match the version advertised to the node wizard')
+        repo = os.environ.get('GITHUB_REPOSITORY', 'Starktomy/EdgePlatform')
+        alpine, unified = pinned_scripts('v' + version[1], Path(archives), repo)
     env = dict(os.environ, CGO_ENABLED='0', GOOS='linux')
     arch = subprocess.check_output(['go', 'env', 'GOARCH'], text=True, env=env).strip()
     if arch not in ('amd64', 'arm64'):
@@ -49,6 +65,11 @@ def build():
                          'install-node.sh', 'install-node-alpine.sh',
                          'upgrade.sh', 'auto-update.sh', 'edge-update@.service', 'edge-update@.timer', 'updates.md', 'rotate-keys.sh', 'setup-systemd.py'):
             shutil.copy(ROOT / 'deploy' / filename, output / filename)
+        # Published API archives and images must serve the exact scripts in the
+        # release. Source-only builds can still use --archive for offline tests.
+        if archives:
+            (output / 'install-node.sh').write_bytes(unified)
+            (output / 'install-node-alpine.sh').write_bytes(alpine)
         shutil.copyfile(output / 'setup-systemd.py', output / 'setup-openrc.py')
         compose = Path('docker/edge-api')
         (output / compose).mkdir(parents=True)

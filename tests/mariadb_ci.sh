@@ -35,4 +35,11 @@ for i in {1..300}; do
     sleep 0.1
 done
 [[ $(cat "$dir/db.pid") == "$pid" ]]
-make schema api-db-test backup-smoke
+if [[ $# == 1 && $1 == --api-package ]]; then
+    EDGE_NODE_ARCHIVES="$PWD/dist" python3 tests/api_bundle_smoke.py
+elif [[ $# == 0 ]]; then
+    make schema api-db-test backup-smoke
+else
+    echo "usage: bash tests/mariadb_ci.sh [--api-package]" >&2
+    exit 2
+fi

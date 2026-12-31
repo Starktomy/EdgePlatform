@@ -129,7 +129,7 @@ assert cfg['console']['listen'] == '0.0.0.0:8081' and cfg['console']['tls'] is F
 assert cfg['control']['managed'] and cfg['control']['listen'] == '0.0.0.0:7443'
 for key in ('portal','console','control'):
     assert not {'cert_file','key_file','origin','endpoints'}.intersection(cfg[key])
-assert 'DEFAULT_ENDPOINTS = ""' in Path('state/api/install-node-alpine.sh').read_text()
+assert 'DEFAULT_ENDPOINTS=""' in Path('state/api/install-node-alpine.sh').read_text()
 PYTHON
   if [[ $mode == tcp ]]; then
     [[ ! -e db-socket ]]
