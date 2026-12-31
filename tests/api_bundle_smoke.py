@@ -1,5 +1,7 @@
 """Install the local Linux archive twice using its templates and device CA tools."""
 from contextlib import ExitStack
+import hashlib
+from http.client import HTTPSConnection
 import json
 import os
 from pathlib import Path
@@ -21,7 +23,7 @@ def unpack(work):
             path = Path(entry.name)
             assert path.parts[0] == name and '..' not in path.parts
             assert entry.isdir() or entry.isfile()
-            assert entry.mode == (0o755 if entry.isdir() or path.name in {'edge-api', 'keys.sh', 'install.sh', 'upgrade.sh', 'auto-update.sh', 'rotate-keys.sh', 'setup-systemd.py', 'setup-openrc.py', 'openrc-launch.py'} else 0o644)
+            assert entry.mode == (0o755 if entry.isdir() or path.name in {'edge-api', 'keys.sh', 'install.sh', 'install-node.sh', 'install-node-alpine.sh', 'upgrade.sh', 'auto-update.sh', 'rotate-keys.sh', 'setup-systemd.py', 'setup-openrc.py', 'openrc-launch.py'} else 0o644)
             assert path.suffix not in {'.pem', '.key', '.cnf', '.env', '.token'}
         package.extractall(work, filter='data')
     release = work / name
@@ -35,6 +37,32 @@ def unpack(work):
         relative = Path('docker/edge-api') / name
         assert (release / relative).read_bytes() == (ROOT / 'deploy' / relative).read_bytes()
     return release
+
+
+def check_installer(site, cfg, release):
+    console = cfg['console']
+    host, port = console['listen'].split(':')
+    conn = HTTPSConnection(host, int(port), context=site.context, timeout=12)
+    try:
+        conn.request('GET', '/api/v1/public/node-installer', headers={'Host': console['origin'].removeprefix('https://')})
+        response = conn.getresponse()
+        assert response.status == 200 and response.getheader('Content-Type').startswith('text/x-shellscript')
+        script = response.read().decode()
+    finally:
+        conn.close()
+    control = cfg['control']
+    endpoints = ','.join(control['endpoints'])
+    ca = Path(control['ca_file']).read_text().strip()
+    expected = (release / 'install-node.sh').read_text().replace('__EDGE_CA_PLACEHOLDER__', ca, 1)
+    expected = expected.replace('DEFAULT_ENDPOINTS=""', f'DEFAULT_ENDPOINTS="{endpoints}"', 1)
+    assert 'PRIVATE KEY-----' not in script and script == expected
+    subprocess.run(['sh', '-n'], input=script, text=True, check=True)
+    if root := os.environ.get('EDGE_NODE_ARCHIVES'):
+        for target in ['linux', 'alpine']:
+            for arch in ['amd64', 'arm64']:
+                with (Path(root) / f'edge-node-{target}-{arch}.tar.gz').open('rb') as stream:
+                    digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+                assert f'SHA_{target.upper()}_{arch.upper()}="{digest}"' in script
 
 
 def exercise(stack, work):
@@ -76,6 +104,7 @@ def exercise(stack, work):
             assert source.stat().st_mode & 0o777 == 0o600
             (dest / 'cluster' / source.name).write_bytes(source.read_bytes())
         control = cfg['control']
+        control['node_installer'] = str(release / 'install-node.sh')
         hostname = control['endpoints'][i].split(':')[0]
         control['listen'] = local['control']['listen']
         command(script, 'issue', cluster, hostname, dest / 'control')
@@ -103,6 +132,7 @@ def exercise(stack, work):
         command(api, 'ready', '--config', path, reject=True)
         serve(stack, api, env, path, cfg, sites, control_host=hostname)
         command(api, 'ready', '--config', path)
+        check_installer(sites[1], cfg, release)
         invalid = dict(cfg, console=dict(cfg['console'], origin='https://wrong.example.test'))
         command(api, 'ready', '--config', write(dest / 'bad-host.json', invalid), reject=True)
         command(api, 'check-config', '--config', dest / 'bad-host.json', reject=True)

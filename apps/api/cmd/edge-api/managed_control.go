@@ -87,10 +87,23 @@ func newManagedControl(store *platformsettings.Service, ca *caBundle, nodeInstal
 }
 
 func renderInstallerTemplate(template string, cfg platformsettings.ControlDomain) string {
-	if cfg.Domain == "" || template == "" {
+	if cfg.Domain == "" {
 		return ""
 	}
-	endpoint, _ := json.Marshal(cfg.Endpoints()[0])
+	return renderInstallerEndpoints(template, cfg.Endpoints())
+}
+
+func renderInstallerEndpoints(template string, endpoints []string) string {
+	if template == "" || len(endpoints) == 0 {
+		return ""
+	}
+	// Only canonical host:port values may be inserted in the shell template.
+	for _, address := range endpoints {
+		if _, err := endpointHost(address); err != nil {
+			return ""
+		}
+	}
+	endpoint, _ := json.Marshal(strings.Join(endpoints, ","))
 	if strings.Contains(template, `DEFAULT_ENDPOINTS=""`) {
 		return strings.Replace(template, `DEFAULT_ENDPOINTS=""`, "DEFAULT_ENDPOINTS="+string(endpoint), 1)
 	}

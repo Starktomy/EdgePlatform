@@ -196,6 +196,7 @@ def prepare_api(args, release, work, stage, config, prefix, owner):
                     section[key] = str(directory / rel)
         for site in ('portal', 'console'):
             result[site]['static_dir'] = str(static / site)
+        result['control']['node_installer'] = str(static / 'install-node.sh')
         return json.dumps(result, indent=2).encode() + b'\n'
 
     preview = work / 'verify.json'

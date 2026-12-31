@@ -28,7 +28,8 @@ def exercise(stack, work):
         del cfg['smtp']
         cfg['cluster_id'] = cluster
         cfg['control'] = dict(managed=True, listen=f'127.220.0.{i+1}:7443', ca_file=cert['ca_file'],
-                              ca_key_file=cert['ca_key_file'], alpine_installer=str(ROOT / 'deploy/install-node-alpine.sh'))
+                              ca_key_file=cert['ca_key_file'], node_installer=str(ROOT / 'deploy/install-node.sh'),
+                              alpine_installer=str(ROOT / 'deploy/install-node-alpine.sh'))
         for name in ('console', 'portal'):
             site = cfg[name]
             cfg[name] = dict(tls=False, trusted_proxy_ips=['127.0.0.1'], listen=site['listen'], static_dir=site['static_dir'])
@@ -79,6 +80,9 @@ def exercise(stack, work):
             assert res.status == want, (method, url, res.status, want)
             if want != 200 or not raw:
                 return
+            if url == '/api/v1/public/node-installer':
+                assert res.getheader('Content-Type').startswith('text/x-shellscript')
+                return raw.decode()
             data = json.loads(raw)
             if url == path:
                 assert res.getheader('ETag') == f'"{data["revision"]}"'
@@ -119,7 +123,11 @@ def exercise(stack, work):
     created = call(a, body=dict(domain=domain), user=superadmin, revision=0)
     assert created['endpoints'] == [domain+':7443'] and created['revision'] == 1
     assert 'BEGIN CERTIFICATE' in created['alpine_installer'] and 'PRIVATE KEY-----' not in created['alpine_installer']
-    assert 'DEFAULT_ENDPOINTS = "control.example.test:7443"' in created['alpine_installer']
+    for kind in ('node_installer', 'alpine_installer'):
+        assert 'DEFAULT_ENDPOINTS="control.example.test:7443"' in created[kind]
+        assert Path(cert['ca_file']).read_text().strip() in created[kind]
+        assert 'PRIVATE KEY-----' not in created[kind]
+    assert call(a, '/api/v1/public/node-installer') == created['node_installer']
     call(a, body=dict(domain='other.example.test'), user=superadmin, revision=0, want=412)
     print('OK  Site access, trusted headers, password login, SMTP setup, permission checks, CSRF and version guards')
 

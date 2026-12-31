@@ -314,6 +314,11 @@ func (c serviceConfig) prepareWithKeys(keys *loadedKeySet, roots *x509.CertPool,
 		return nil, err
 	}
 	r.endpoints = c.Control.Endpoints
+	template, err := loadInstallerTemplate(c.Control.NodeInstaller, "/opt/edge-api/current/install-node.sh", keys.CA)
+	if err != nil {
+		return nil, err
+	}
+	r.installer = renderInstallerEndpoints(template, r.endpoints)
 	return r, nil
 }
 

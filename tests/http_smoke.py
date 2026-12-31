@@ -8,7 +8,7 @@ import re
 import secrets
 import ssl
 import sys
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from urllib.parse import urlsplit
 
 from jsonschema import Draft4Validator
@@ -80,7 +80,7 @@ class Browser:
         self.staff = origin == console
         self.name = '__Host-console' if self.staff else '__Host-portal'
 
-    def request(self, path, body=None, *, want=200, key=None, headers=None, method=None):
+    def request(self, path, body=None, *, want=200, key=None, headers=None, method=None, retry_throttle=True):
         method = method or ('POST' if body is not None else 'GET')
         head = {'Origin': self.origin, 'Content-Type': 'application/json'}
         if self.cookie:
@@ -96,7 +96,20 @@ class Browser:
             res = conn.getresponse()
             self.owner = res.getheader('X-Edge-Dev-Owner')
             assert self.owner and re.fullmatch('[0-9a-f]{32}', self.owner)
+            # Many independent staff sign-ins share one loopback IP. Retry
+            # only explicit throttles, once after the next minute boundary.
+            if res.status == 429 and want == 200 and retry_throttle and path in ('/admin/auth/sessions', '/admin/auth/mfa'):
+                assert json.load(res)['code'] == 'rate_limited'
+                conn.close()
+                sleep(60.1 - time() % 60)
+                return self.request(path, body, want=want, key=key, headers=headers, method=method, retry_throttle=False)
             assert res.status == want, (method, path, res.status, want)
+            if res.status == 200 and path in ('/public/node-installer', '/public/control-ca.pem'):
+                data = res.read().decode()
+                kind = verify_contract(method, path, data, res.status)
+                assert res.getheader('Content-Type').split(';')[0] == kind
+                assert 'no-store' in res.getheader('Cache-Control')
+                return data
             data = json.load(res)
             kind = verify_contract(method, path, data, res.status)
             assert res.getheader('Content-Type') == kind
@@ -356,6 +369,10 @@ machine_login = machine.request('/admin/auth/sessions', {
 machine.request('/admin/auth/mfa', {
     'challenge_id': machine_login['challenge_id'], 'code': code(machine_email, 'staff_mfa')})
 assert machine.profile()['roles'] == ['machine']
+ca = machine.request('/public/control-ca.pem')
+assert ca == (directory / 'machine-ca.pem').read_text()
+installer = machine.request('/public/node-installer')
+assert installer.startswith('#!/bin/sh') and ca in installer and 'PRIVATE KEY-----' not in installer
 endpoints = [(directory / f'control-{index}.addr').read_text().strip() for index in (1, 2)]
 exercise_forward(directory, machine, a, b, grants, endpoints)
 cdn_staff = Browser(console)

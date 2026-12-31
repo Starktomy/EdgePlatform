@@ -62,6 +62,7 @@ type replica struct {
 	keys               *loadedKeySet
 	keyRefresh         func(context.Context, keyState) error
 	endpoints          []string
+	installer          string
 	controlKey, webKey []byte
 	send               func(context.Context, string, string, string) error
 	development        bool
@@ -298,7 +299,26 @@ func (r *replica) siteHandler(db *sql.DB, audience string, ep site, services *re
 		}
 		nodeInstaller = func() string { return r.managed.NodeInstaller(r.managed.Current()) }
 		publicCA = r.managed.PublicCA
+	} else if r.development && len(r.ca.Certificate) > 0 && len(r.endpoints) > 0 {
+		// The local stack already verifies loopback addresses. Render the same
+		// public bootstrap material as a managed replica, without a control domain.
+		cert, err := x509.ParseCertificate(r.ca.Certificate[0])
+		if err != nil {
+			return nil, err
+		}
+		path, err := filepath.Abs("deploy/install-node.sh")
+		if err != nil {
+			return nil, err
+		}
+		template, err := loadInstallerTemplate(path, "", &caBundle{Active: cert})
+		if err != nil {
+			return nil, err
+		}
+		script := renderInstallerEndpoints(template, r.endpoints)
+		nodeInstaller = func() string { return script }
+		publicCA = func() string { return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})) }
 	} else if r.keys != nil && r.keys.CA != nil && r.keys.CA.Active != nil {
+		nodeInstaller = func() string { return r.installer }
 		rawCert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: r.keys.CA.Active.Raw})
 		publicCA = func() string { return string(rawCert) }
 	}
