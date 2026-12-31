@@ -49,7 +49,7 @@ trap 'exit 130' INT TERM
 test -f apps/portal/dist/index.html && test -f apps/console/dist/index.html || { echo "Build both frontends with make web first" >&2; exit 1; }
 go build -o "$dir/edge-api" ./apps/api/cmd/edge-api
 go build -o "$dir/edge-node" ./apps/node/cmd/edge-node
-go build -o "$dir/edge-proxy" ./apps/proxy/cmd/edge-proxy
+go build -tags=with_utls,badlinkname -ldflags=-checklinkname=0 -o "$dir/edge-proxy" ./apps/proxy/cmd/edge-proxy
 openssl rand -hex 18 > "$dir/staff-password"
 openssl rand -hex 18 > "$dir/machine-password"
 openssl req -new -x509 -newkey ed25519 -nodes -days 3 -subj '/CN=Edge Local Machine CA' \

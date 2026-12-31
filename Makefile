@@ -8,10 +8,10 @@ proto:
 	bash tools/proto.sh
 check:
 	python3 tools/check.py
-	go vet $(MODULES)
-	go test $(MODULES)
+	go vet -tags=with_utls,badlinkname $(MODULES)
+	go test -tags=with_utls,badlinkname -ldflags=-checklinkname=0 $(MODULES)
 test:
-	go test -race $(MODULES)
+	go test -race -tags=with_utls,badlinkname -ldflags=-checklinkname=0 $(MODULES)
 schema:
 	bash tests/schema.sh
 docs:

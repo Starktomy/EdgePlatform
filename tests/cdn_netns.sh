@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 : "${EDGE_CDN_BIN:?set EDGE_CDN_BIN}"
 python3 -c 'import os, aioquic; assert hasattr(os, "setns"), "CDN integration requires Python 3.12+"'
 # Populate the Go cache before leaving the build network.
-go build ./apps/api/cmd/edge-api ./apps/node/cmd/edge-node ./apps/proxy/cmd/edge-proxy
+go build -tags=with_utls,badlinkname -ldflags=-checklinkname=0 ./apps/api/cmd/edge-api ./apps/node/cmd/edge-node ./apps/proxy/cmd/edge-proxy
 unshare --net -- bash -es <<'INNER'
 set -euo pipefail
 ip link set lo up

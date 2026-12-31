@@ -34,9 +34,12 @@ def build(alpine_cdn=None):
         output = Path(stage) / name
         output.mkdir()
         for name_go, module in (("edge-node", "node"), ("edge-router", "node"), ("edge-proxy", "proxy")):
+            # The pinned sing-box kTLS adapter needs the upstream linker flag.
+            tags = ["-tags=with_utls,badlinkname"] if module == "proxy" else []
+            ldflags = "-s -w -checklinkname=0" if module == "proxy" else "-s -w"
             subprocess.run(
                 # A controller-only commit must not change worker bytes through VCS metadata.
-                ["go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", output / name_go, f"./apps/{module}/cmd/{name_go}"],
+                ["go", "build", *tags, "-trimpath", "-buildvcs=false", f"-ldflags={ldflags}", "-o", output / name_go, f"./apps/{module}/cmd/{name_go}"],
                 cwd=ROOT, env=env, check=True,
             )
         if alpine_cdn:
