@@ -9,7 +9,7 @@ const expired = () => emit('expired')
 const { busy, notice, error, mutate } = proxyActions(() => props.csrf, expired)
 const filter = ref('')
 const query = ref('')
-const machines = proxyOptions<ProxyMachine>(() => '/machines', expired)
+const machines = proxyOptions<ProxyMachine>(() => '/machines', expired, 12000)
 const services = proxyOptions<ProxyService>(() => '/services', expired)
 const groups = proxyOptions<ProxyGroup>(() => '/groups', expired)
 const machine = computed(() => props.machineId || filter.value)
@@ -19,6 +19,8 @@ const loading = computed(() => lists.some(item => item.loading.value))
 const failed = computed(() => lists.find(item => item.error.value)?.error.value)
 const managed = computed(() => machines.items.value.filter(m => m.mode === 'subscription'))
 const byId = computed(() => new Map(managed.value.map(m => [m.id, m])))
+const pools = proxyOptions<{ id: string; name: string }>(() => managed.value.some(m => m.pool_id) ? '/egress-pools' : '', expired)
+const poolNames = computed(() => new Map(pools.items.value.map(p => [p.id, p.name])))
 const templates = computed(() => new Map(services.items.value.map(s => [s.id, s])))
 const memberships = computed(() => {
   const map = new Map<string, string[]>()
@@ -69,6 +71,16 @@ const conflict = computed(() => {
   return nodes.items.value.some(n => n.machine_id === owner.value && n.listen_port === listen.value && (creating.value || n.id !== selected.value?.id))
 })
 function machineName(id: string) { return byId.value.get(id)?.name ?? id }
+function egress(id: string) {
+  const m = byId.value.get(id)
+  if (!m) return '出口未知'
+  return m.pool_id ? '出口池 ' + (poolNames.value.get(m.pool_id) ?? m.pool_id) : '本机默认出口'
+}
+function deployment(id: string) {
+  const m = byId.value.get(id)
+  if (!m || m.desired_revision === '0') return ''
+  return '生效 v' + m.active_revision + ' / 期望 v' + m.desired_revision
+}
 function close() {
   dialog.value?.close()
   error.value = ''
@@ -97,7 +109,7 @@ function open(mode: Action, node?: ProxyNode) {
   dialog.value?.showModal()
 }
 async function reload() {
-  await Promise.all(lists.map(item => item.reload()))
+  await Promise.all([...lists, pools].map(item => item.reload()))
 }
 async function done(text: string) {
   close()
@@ -173,10 +185,11 @@ function submit() {
             <td data-label="节点与机器"><div><b>{{ n.name }}</b><small>{{ machineName(n.machine_id) }}</small>
               <small>{{ memberships.get(n.endpoint_id)?.join('、') || '未分组' }}</small></div></td>
             <td data-label="服务与监听"><div>{{ templates.get(n.service_id)?.name }} · {{ templates.get(n.service_id)?.protocol }}
-              <small>{{ n.transport.toUpperCase() }} · 127.0.0.1:{{ n.listen_port }}</small><small>权重 {{ n.weight }}</small></div></td>
+              <small>{{ n.transport.toUpperCase() }} · 127.0.0.1:{{ n.listen_port }}</small><small>权重 {{ n.weight }} · {{ egress(n.machine_id) }}</small></div></td>
             <td data-label="订阅入口"><div><code>{{ nodeAddress(n) }}</code>
               <small v-for="alias in n.aliases" :key="nodeAddress(alias)">{{ nodeAddress(alias) }}</small></div></td>
             <td data-label="状态"><div><span :class="['tag', n.ready ? 'active' : 'pending']">{{ !n.enabled ? '已停用' : n.ready ? '就绪' : '待验证' }}</span>
+              <small v-if="deployment(n.machine_id)">{{ deployment(n.machine_id) }}</small>
               <small v-if="n.migration">{{ machineName(n.migration.source_machine_id) }} → {{ machineName(n.migration.target_machine_id) }}</small>
               <small v-if="n.migration">v{{ n.migration.prepared_revision }} · {{ n.migration.switched ? '等待排空' : n.migration.target_ready ? '目标已验证' : '等待回执' }}</small>
               <small v-else-if="byId.get(n.machine_id)?.rejected">机器拒绝配置</small>
