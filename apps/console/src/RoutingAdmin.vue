@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, onMounted, reactive, ref } from 'vue'
+import { computed, onScopeDispose, onMounted, reactive, ref, watch } from 'vue'
+import RoutingDelivery, { type Delivery } from './RoutingDelivery.vue'
 import AnycastPlanner from './AnycastPlanner.vue'
 import BackbonePlanner from './BackbonePlanner.vue'
 import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
@@ -12,6 +13,7 @@ type SummaryPeer = {
   password_set?: boolean; import_full_table?: boolean; import_prefixes?: string[]; export_prefixes?: string[]; bfd?: boolean
 }
 type PlanSummary = {
+  host_network?: boolean; host_addresses?: Delivery[]
   enabled: boolean; bgp_enabled: boolean; local_asn: number; router_id: string; fib_mode: string
   ecmp?: boolean; ecmp_max_paths?: number; rpki_enabled?: boolean; rpki_servers?: string[]
   origin_prefixes?: string[]; peers?: SummaryPeer[]
@@ -40,11 +42,11 @@ type LinkLeg = {
   plan_id: string; machine_id: string; change_id: string; change_state: string; digest: string; revision: string
   endpoint_ip: string; endpoint_port: number; tunnel_address: string; allowed_prefixes: string[]
 }
-type Link = { id: string; generation: string; mtu: number; left: LinkLeg; right: LinkLeg }
+type Link = { service?: boolean; id: string; generation: string; mtu: number; left: LinkLeg; right: LinkLeg }
 type LinkResponse = { links: Link[] }
 type Announcement = { machine_id: string; plan_id: string; change_id: string; state: string; origin_asn: number; prefixes: string[] }
 type RouteResponse = { authorizations: Authorization[]; announcements: Announcement[] }
-type RouterMachine = { id: string; name: string; lifecycle: string; fault_domain: string; routing_enabled: boolean }
+type RouterMachine = { id: string; name: string; lifecycle: string; fault_domain: string; routing_enabled: boolean; host_only: boolean }
 type PeerDraft = {
   peer_asn: number; local_ip: string; peer_ip: string; multihop: number; max_prefixes: number; password: string
   bfd: boolean; import_full_table: boolean; import_prefixes: string; export_prefixes: string
@@ -61,7 +63,7 @@ const sections = {
   wireguard: { title: 'WireGuard 链路', description: '绑定两端的路由计划，核对端点、隧道地址与允许前缀。' },
   prefixes: { title: '宣告前缀', description: '管理前缀授权，核对已批准的宣告和来源 ASN。' }
 }
-const props = defineProps<{ page: keyof typeof sections; csrf: string; actor: string }>()
+const props = defineProps<{ page: keyof typeof sections; csrf: string; actor: string; machineId?: string }>()
 const emit = defineEmits<{ expired: [] }>()
 const base = '/api/v1/admin/bgp'
 const controller = new AbortController()
@@ -75,11 +77,13 @@ const showHealth = computed(() => props.page === 'network')
 const showPlans = computed(() => props.page === 'bgp' || props.page === 'wireguard')
 const health = collection<Health>(() => showHealth.value ? base + '/health' : '', expired)
 const peers = collection<Peer>(() => showHealth.value ? base + '/peers' : '', expired)
-const changes = collection<Change>(() => showPlans.value ? base + '/changes' : '', expired)
+const changes = collection<Change>(() => showPlans.value ? base + '/changes' + (props.machineId && props.page === 'bgp' ? '?machine=' + props.machineId : '') : '', expired)
 const authorizations = collection<Authorization>(() => props.page === 'prefixes' ? base + '/authorizations' : '', expired)
 const machines = collection<RouterMachine>(() => base + '/machines', expired)
 
+const grants = ref<Authorization[]>([])
 const topology = ref<Link[]>([])
+const visibleLinks = computed(() => topology.value.filter(t => !props.machineId || [t.left.machine_id, t.right.machine_id].includes(props.machineId)))
 const announcements = ref<Announcement[]>([])
 const busy = ref(false)
 const error = ref('')
@@ -92,21 +96,33 @@ function emptyPeer(): PeerDraft {
     bfd: true, import_full_table: false, import_prefixes: '', export_prefixes: '' }
 }
 const plan = reactive({
-  machine_id: '', enabled: true, bgp_enabled: true, local_asn: 64512, router_id: '', fib_mode: 'filtered',
+  machine_id: props.machineId || '', host_network: false, host_addresses: [] as Delivery[], enabled: true, bgp_enabled: true, local_asn: 64512, router_id: '', fib_mode: 'filtered',
   ecmp: false, ecmp_max_paths: 8, rpki_enabled: false, rpki_servers: '', origin_prefixes: '',
   peers: [emptyPeer()]
 })
 const link = reactive({
-  left_plan: '', right_plan: '', left_endpoint_ip: '', right_endpoint_ip: '', left_port: 51820, right_port: 51821,
+  service: false, left_plan: '', right_plan: '', left_endpoint_ip: '', right_endpoint_ip: '', left_port: 51820, right_port: 51821,
   left_tunnel: '', right_tunnel: '', left_allowed: '', right_allowed: '', mtu: 1400
 })
+const hostOnly = computed(() => machines.items.find(m => m.id === plan.machine_id)?.host_only === true)
+const kernelOnly = computed(() => plan.host_network && (!plan.enabled || !plan.bgp_enabled))
+watch(hostOnly, (restricted, previous) => {
+  if (restricted) {
+    plan.host_network = true
+    plan.bgp_enabled = plan.ecmp = plan.rpki_enabled = false
+    link.service = true
+  } else if (previous) {
+    plan.bgp_enabled = true
+  }
+}, { immediate: true })
 const authorization = reactive({ prefix: '', origin_asn: 64512, max_len: 48, purpose: 'production', expires_days: 30 })
 
 const readyNodes = computed(() => health.items.filter(item => item.worker_ready).length)
 const mismatchedNodes = computed(() => health.items.filter(item => item.fib_mismatch).length)
 const multipathRoutes = computed(() => health.items.reduce((total, item) => total + item.multipath_route_count, 0))
 const linkableChanges = computed(() => changes.items.filter(item => item.state === 'planned' &&
-  !item.approval_count && (item.author_id === props.actor || policy.value?.can_manage) && item.config.enabled && item.config.bgp_enabled))
+  !item.approval_count && (item.author_id === props.actor || policy.value?.can_manage) && item.config.enabled && (link.service ? item.config.host_network : item.config.bgp_enabled)))
+const leftCandidates = computed(() => linkableChanges.value.filter(c => !props.machineId || c.machine_id === props.machineId))
 
 function canPublish(change: Change) {
   if (!policy.value) return false
@@ -178,6 +194,7 @@ async function loadAuxiliary() {
     ])
     topology.value = linkData.links ?? []
     announcements.value = routeData.announcements ?? []
+    grants.value = routeData.authorizations ?? []
     policy.value = current
     pendingReview.value = current.required
     return true
@@ -220,10 +237,11 @@ function buildPlan() {
     export_prefixes: lines(item.export_prefixes)
   })) : []
   return {
-    enabled: plan.enabled, bgp_enabled: bgp, local_asn: Number(plan.local_asn), router_id: plan.router_id.trim(),
-    fib_mode: plan.fib_mode, ecmp: bgp && plan.ecmp, ecmp_max_paths: bgp && plan.ecmp ? Number(plan.ecmp_max_paths) : 0,
+    enabled: plan.enabled, bgp_enabled: bgp, local_asn: Number(plan.local_asn), router_id: kernelOnly.value ? '192.0.2.1' : plan.router_id.trim(),
+    host_network: plan.host_network, host_addresses: plan.host_network && plan.enabled ? plan.host_addresses : [],
+    fib_mode: plan.host_network && !bgp ? 'none' : plan.fib_mode, ecmp: bgp && plan.ecmp, ecmp_max_paths: bgp && plan.ecmp ? Number(plan.ecmp_max_paths) : 0,
     rpki_enabled: bgp && plan.rpki_enabled, rpki_servers: bgp && plan.rpki_enabled ? lines(plan.rpki_servers) : [],
-    origin_prefixes: lines(plan.origin_prefixes), peers: peerItems
+    origin_prefixes: plan.host_network && !bgp ? [] : lines(plan.origin_prefixes), peers: peerItems
   }
 }
 
@@ -235,6 +253,7 @@ async function createPlan() {
       body: { machine_id: plan.machine_id, config: buildPlan(), expires_in_seconds: 86400 }
     })
     plan.origin_prefixes = ''
+    plan.host_addresses = []
     plan.peers = [emptyPeer()]
     return `已创建计划 ${created.id.slice(0, 12)}，${nextStep.value}`
   })
@@ -324,11 +343,11 @@ async function createLink() {
     if (!link.left_plan || !link.right_plan || link.left_plan === link.right_plan) throw new Error('请选择两个不同的计划。')
     const created = await request<Link>(base + '/links', {
       method: 'POST', csrf: props.csrf, key: crypto.randomUUID(), signal: controller.signal,
-      body: { left_plan: link.left_plan, right_plan: link.right_plan,
+      body: { service: link.service, left_plan: link.left_plan, right_plan: link.right_plan,
         left_endpoint_ip: link.left_endpoint_ip.trim(), right_endpoint_ip: link.right_endpoint_ip.trim(),
         left_port: Number(link.left_port), right_port: Number(link.right_port),
         left_tunnel: link.left_tunnel.trim(), right_tunnel: link.right_tunnel.trim(),
-        left_allowed_prefixes: lines(link.left_allowed), right_allowed_prefixes: lines(link.right_allowed), mtu: Number(link.mtu) }
+        left_allowed_prefixes: link.service ? [link.right_tunnel] : lines(link.left_allowed), right_allowed_prefixes: link.service ? [link.left_tunnel] : lines(link.right_allowed), mtu: Number(link.mtu) }
     })
     Object.assign(link, { left_plan: '', right_plan: '', left_endpoint_ip: '', right_endpoint_ip: '', left_tunnel: '', right_tunnel: '', left_allowed: '', right_allowed: '' })
     return `已创建 WireGuard 链路 ${created.id.slice(0, 12)}，两端摘要已刷新。${nextStep.value}`
@@ -400,27 +419,30 @@ async function authorizePrefix() {
     </RecordsPanel>
 
     <section v-if="page === 'bgp'" class="panel form-panel" aria-label="创建 BGP 计划">
-      <div class="row between"><div><h2>创建 BGP 路由计划</h2><p class="muted">提交后生成完整候选配置。{{ nextStep }}</p></div><span class="tag">{{ plan.ecmp ? 'ECMP 已启用' : '单路径' }}</span></div>
+      <div class="row between"><div><h2>{{ hostOnly ? '创建主机网络计划' : '创建 BGP 路由计划' }}</h2><p class="muted">提交后生成完整候选配置。{{ nextStep }}</p></div><span class="tag">{{ plan.ecmp ? 'ECMP 已启用' : '单路径' }}</span></div>
       <form class="plan-form" @submit.prevent="createPlan">
         <div class="form-grid four">
-          <label>目标机器<select v-model="plan.machine_id" required :disabled="busy || !machines.items.length">
-            <option value="" disabled>选择机器</option><option v-for="item in machines.items" :key="item.id" :value="item.id">{{ item.name }} · {{ item.lifecycle }}</option>
+          <label>目标机器<select v-model="plan.machine_id" required :disabled="busy || !machines.items.length || !!machineId">
+            <option value="" disabled>选择机器</option><option v-for="item in machines.items" :key="item.id" :value="item.id">{{ item.name }} · {{ item.lifecycle }}{{ item.host_only ? ' · 仅接入' : '' }}</option>
           </select></label>
           <label>本机 ASN<input v-model.number="plan.local_asn" type="number" min="1" max="4294967295" required :disabled="busy"/></label>
-          <label>Router ID<input v-model.trim="plan.router_id" required placeholder="192.0.2.1" autocomplete="off" :disabled="busy"/></label>
-          <label>内核 FIB<select v-model="plan.fib_mode" :disabled="busy"><option value="full">全表</option><option value="filtered">仅本地静态起源</option><option value="default">默认路由与本地起源</option><option value="none">不安装内核路由</option></select></label>
+          <label v-if="!kernelOnly">Router ID<input v-model.trim="plan.router_id" required placeholder="192.0.2.1" autocomplete="off" :disabled="busy"/></label>
+          <label v-if="!kernelOnly">内核 FIB<select v-model="plan.fib_mode" :disabled="busy"><option value="full">全表</option><option value="filtered">仅本地静态起源</option><option value="default">默认路由与本地起源</option><option value="none">不安装内核路由</option></select></label>
         </div>
         <div class="switch-row">
           <label class="check"><input v-model="plan.enabled" type="checkbox" :disabled="busy"/>启用路由工作进程</label>
-          <label class="check"><input v-model="plan.bgp_enabled" type="checkbox" :disabled="busy || !plan.enabled"/>启用 BGP</label>
-          <label class="check"><input v-model="plan.ecmp" type="checkbox" :disabled="busy || !plan.bgp_enabled"/>等价多路径 ECMP</label>
-          <label class="check"><input v-model="plan.rpki_enabled" type="checkbox" :disabled="busy || !plan.bgp_enabled"/>校验 RPKI ROA</label>
+          <label v-if="!hostOnly" class="check"><input v-model="plan.bgp_enabled" type="checkbox" :disabled="busy || !plan.enabled"/>启用 BGP</label>
+          <label v-if="!hostOnly" class="check"><input v-model="plan.host_network" type="checkbox" :disabled="busy"/>托管业务 IP 与独立 WG</label>
+          <label v-if="!hostOnly" class="check"><input v-model="plan.ecmp" type="checkbox" :disabled="busy || !plan.bgp_enabled"/>等价多路径 ECMP</label>
+          <label v-if="!hostOnly" class="check"><input v-model="plan.rpki_enabled" type="checkbox" :disabled="busy || !plan.bgp_enabled"/>校验 RPKI ROA</label>
         </div>
-        <div v-if="plan.ecmp || plan.rpki_enabled" class="form-grid two">
+        <p v-if="plan.host_network && !plan.bgp_enabled" class="muted">仅执行主机网络配置，不启用 BGP 或 BIRD 内核路由。独立 WG 接入需要两端均开启托管，并在 WireGuard 链路页绑定两份计划。</p>
+        <RoutingDelivery v-if="plan.enabled && plan.host_network" v-model="plan.host_addresses" :machines="machines.items" :grants="grants" :selected="plan.machine_id" :asn="plan.local_asn" :busy="busy"/>
+        <div v-if="plan.bgp_enabled && (plan.ecmp || plan.rpki_enabled)" class="form-grid two">
           <label v-if="plan.ecmp">每条路由最大下一跳数<input v-model.number="plan.ecmp_max_paths" type="number" min="2" max="16" required :disabled="busy"/></label>
           <label v-if="plan.rpki_enabled">RTR 缓存服务器<textarea v-model="plan.rpki_servers" rows="2" placeholder="192.0.2.10:3323，每行一个 IP:端口" spellcheck="false" required :disabled="busy"/></label>
         </div>
-        <label>宣告前缀<textarea v-model="plan.origin_prefixes" rows="3" placeholder="仅为已授权前缀，每行一个，例如 2a0f:6284:8010::/48" spellcheck="false" :disabled="busy"/></label>
+        <label v-if="!plan.host_network || plan.bgp_enabled">宣告前缀<textarea v-model="plan.origin_prefixes" rows="3" placeholder="仅为已授权前缀，每行一个，例如 2a0f:6284:8010::/48" spellcheck="false" :disabled="busy"/></label>
 
         <div v-if="plan.bgp_enabled" class="peer-editor">
           <div class="row between"><h3>BGP 邻居</h3><button class="quiet" type="button" :disabled="busy || plan.peers.length >= 64" @click="plan.peers.push(emptyPeer())">新增邻居</button></div>
@@ -451,7 +473,8 @@ async function authorizePrefix() {
       <table><thead><tr><th>计划</th><th>机器与配置</th><th>状态</th><th>摘要</th><th>操作</th></tr></thead>
         <tbody><tr v-for="change in changes.items" :key="change.id">
           <td data-label="计划"><code>{{ change.id.slice(0, 12) }}</code><small>版本 {{ change.revision }} · 到期 {{ localTime(change.expires_at) }}</small></td>
-          <td data-label="机器与配置"><b>{{ machineName(change.machine_id) }}</b><small>AS {{ change.config.local_asn }} · {{ change.config.router_id }} · {{ change.config.fib_mode }}</small><span class="config-tags"><span v-if="change.config.ecmp" class="tag">ECMP {{ change.config.ecmp_max_paths }}</span><span v-if="change.config.rpki_enabled" class="tag">RPKI</span><span v-if="linksForPlan(change.plan_id).length" class="tag">WG {{ linksForPlan(change.plan_id).length }}</span></span></td>
+          <td data-label="机器与配置"><b>{{ machineName(change.machine_id) }}</b><small>AS {{ change.config.local_asn }}<template v-if="!change.config.host_network || change.config.bgp_enabled"> · {{ change.config.router_id }} · {{ change.config.fib_mode }}</template><template v-else> · 仅接入</template></small><span class="config-tags"><span v-if="change.config.host_network" class="tag">主机网络 · {{ change.config.host_addresses?.length || 0 }} 个 IP</span><span v-if="change.config.ecmp" class="tag">ECMP {{ change.config.ecmp_max_paths }}</span><span v-if="change.config.rpki_enabled" class="tag">RPKI</span><span v-if="linksForPlan(change.plan_id).length" class="tag">WG {{ linksForPlan(change.plan_id).length }}</span></span>
+            <small v-for="a in change.config.host_addresses" :key="a.address">{{ a.address }} · {{ a.device || (a.mode === 'dummy' ? 'edgevip0' : '已有地址') }} {{ a.next_hop || '' }} · {{ a.anycast_group || '单播' }}</small></td>
           <td data-label="状态"><span class="tag" :class="change.state">{{ stateName(change.state) }}</span><small v-if="policy?.required && ['planned','approved'].includes(change.state)">批准 {{ change.approval_count }}/2</small><small v-if="change.author_id === actor">由我提交</small></td>
           <td data-label="摘要"><code class="digest">{{ change.digest.slice(0, 16) }}</code></td>
           <td data-label="操作" class="actions">
@@ -486,10 +509,12 @@ async function authorizePrefix() {
     </KeepAlive>
 
     <section v-if="page === 'wireguard'" class="panel form-panel" aria-label="创建 WireGuard 链路">
-      <div class="row between"><div><h2>创建 WireGuard 骨干链路</h2><p class="muted">选择两份尚未审批的计划。绑定后会同时更新两端的计划摘要。</p></div><span class="tag">{{ linkableChanges.length }} 份候选计划</span></div>
+      <div class="row between"><div><h2>创建 WireGuard 链路</h2><p class="muted">选择两份尚未审批的计划。绑定后会同时更新两端的计划摘要。</p></div><span class="tag">{{ linkableChanges.length }} 份候选计划</span></div>
       <form class="link-form" @submit.prevent="createLink">
+        <label class="check"><input v-model="link.service" type="checkbox" :disabled="busy || hostOnly" @change="link.left_plan = link.right_plan = ''"/>独立业务接入</label>
+        <p v-if="link.service" class="muted">两端均须开启主机网络托管，允许关闭 BGP。限同一组织的私网主机对接，自动绑定对端 /32 或 /128。使用设备生成的公钥，监听端口须大于 1023。</p>
         <div class="form-grid two">
-          <label>左端计划<select v-model="link.left_plan" required :disabled="busy"><option value="" disabled>选择计划</option><option v-for="item in linkableChanges" :key="item.id" :value="item.plan_id">{{ machineName(item.machine_id) }} · v{{ item.revision }} · {{ item.id.slice(0, 8) }}</option></select></label>
+          <label>左端计划<select v-model="link.left_plan" required :disabled="busy"><option value="" disabled>选择计划</option><option v-for="item in leftCandidates" :key="item.id" :value="item.plan_id">{{ machineName(item.machine_id) }} · v{{ item.revision }} · {{ item.id.slice(0, 8) }}</option></select></label>
           <label>右端计划<select v-model="link.right_plan" required :disabled="busy"><option value="" disabled>选择计划</option><option v-for="item in linkableChanges" :key="item.id" :value="item.plan_id">{{ machineName(item.machine_id) }} · v{{ item.revision }} · {{ item.id.slice(0, 8) }}</option></select></label>
           <label>左端公网 IP<input v-model.trim="link.left_endpoint_ip" required placeholder="198.51.100.1" :disabled="busy"/></label>
           <label>右端公网 IP<input v-model.trim="link.right_endpoint_ip" required placeholder="198.51.100.2" :disabled="busy"/></label>
@@ -497,8 +522,8 @@ async function authorizePrefix() {
           <label>右端监听端口<input v-model.number="link.right_port" type="number" min="1" max="65535" required :disabled="busy"/></label>
           <label>左端隧道地址<input v-model.trim="link.left_tunnel" required placeholder="10.20.0.1/32" :disabled="busy"/></label>
           <label>右端隧道地址<input v-model.trim="link.right_tunnel" required placeholder="10.20.0.2/32" :disabled="busy"/></label>
-          <label>左端允许前缀<textarea v-model="link.left_allowed" rows="2" required placeholder="通过隧道允许访问的前缀" :disabled="busy"/></label>
-          <label>右端允许前缀<textarea v-model="link.right_allowed" rows="2" required placeholder="通过隧道允许访问的前缀" :disabled="busy"/></label>
+          <label v-if="!link.service">左端允许前缀<textarea v-model="link.left_allowed" rows="2" required placeholder="通过隧道允许访问的前缀" :disabled="busy"/></label>
+          <label v-if="!link.service">右端允许前缀<textarea v-model="link.right_allowed" rows="2" required placeholder="通过隧道允许访问的前缀" :disabled="busy"/></label>
           <label>MTU<input v-model.number="link.mtu" type="number" min="1280" max="9000" required :disabled="busy"/></label>
         </div>
         <div class="form-actions"><button type="submit" :disabled="busy || !link.left_plan || !link.right_plan || link.left_plan === link.right_plan">绑定并刷新计划摘要</button></div>
@@ -507,8 +532,8 @@ async function authorizePrefix() {
 
     <section v-if="page === 'wireguard'" class="records panel" aria-label="WireGuard 链路拓扑">
       <div class="row between"><h2>WireGuard 链路拓扑</h2><button class="quiet" type="button" :disabled="busy" @click="loadAuxiliary">刷新拓扑</button></div>
-      <table v-if="topology.length"><thead><tr><th>链路</th><th>端点与隧道</th><th>左端计划</th><th>右端计划</th><th>MTU</th></tr></thead><tbody>
-        <tr v-for="item in topology" :key="item.id"><td data-label="链路"><code>{{ item.id.slice(0, 12) }}</code><small>代次 {{ item.generation }}</small></td><td data-label="端点与隧道"><span>{{ item.left.endpoint_ip }}:{{ item.left.endpoint_port }} ↔ {{ item.right.endpoint_ip }}:{{ item.right.endpoint_port }}</span><small>{{ item.left.tunnel_address }} ↔ {{ item.right.tunnel_address }}</small></td><td data-label="左端计划"><code>{{ item.left.change_id.slice(0, 10) }}</code><small>v{{ item.left.revision }} · {{ stateName(item.left.change_state) }}</small></td><td data-label="右端计划"><code>{{ item.right.change_id.slice(0, 10) }}</code><small>v{{ item.right.revision }} · {{ stateName(item.right.change_state) }}</small></td><td data-label="MTU">{{ item.mtu }}</td></tr>
+      <table v-if="visibleLinks.length"><thead><tr><th>链路</th><th>端点与隧道</th><th>左端计划</th><th>右端计划</th><th>MTU</th></tr></thead><tbody>
+        <tr v-for="item in visibleLinks" :key="item.id"><td data-label="链路"><code>{{ item.id.slice(0, 12) }}</code><small>{{ item.service ? '业务接入' : 'BGP 骨干' }} · 代次 {{ item.generation }}</small></td><td data-label="端点与隧道"><span>{{ item.left.endpoint_ip }}:{{ item.left.endpoint_port }} ↔ {{ item.right.endpoint_ip }}:{{ item.right.endpoint_port }}</span><small>{{ item.left.tunnel_address }} ↔ {{ item.right.tunnel_address }}</small></td><td data-label="左端计划"><code>{{ item.left.change_id.slice(0, 10) }}</code><small>v{{ item.left.revision }} · {{ stateName(item.left.change_state) }}</small></td><td data-label="右端计划"><code>{{ item.right.change_id.slice(0, 10) }}</code><small>v{{ item.right.revision }} · {{ stateName(item.right.change_state) }}</small></td><td data-label="MTU">{{ item.mtu }}</td></tr>
       </tbody></table>
       <p v-else class="empty">暂无 WireGuard 链路。</p>
     </section>

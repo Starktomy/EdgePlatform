@@ -48,19 +48,29 @@ export function upgradeCommand(version: string) {
 
 export type InstallOptions = {
   docker: boolean; endpoints: string[]; origin: string; version: string
-  router: boolean; routerId: string; proxy: boolean; egress: boolean
+  access?: boolean; router: boolean; routerId: string; proxy: boolean; egress: boolean
   cdn: boolean; listen: string; allowOrigin: string; http3: boolean
 }
 
 export function installCommand(o: InstallOptions) {
   const modules: string[] = []
+  if (o.access && !o.docker) {
+    if (o.router) return ''
+    modules.push('access')
+  }
   if (o.router && !o.docker) {
     if (!address(o.routerId, false)) return ''
     modules.push('router')
   }
   if (o.proxy) modules.push('proxy')
   if (o.cdn) {
-    if (o.listen && !address(o.listen, true, true)) return ''
+    if (o.listen) {
+      const listeners = o.listen.split(',')
+      if (listeners.length > 8 || !listeners.every(value => address(value, true, listeners.length === 1))) return ''
+      const ports = listeners.map(value => Number(value.slice(value.lastIndexOf(':') + 1)))
+      const hosts = listeners.map(value => new URL('https://' + value).hostname)
+      if (new Set(ports).size !== 1 || new Set(hosts).size !== listeners.length) return ''
+    }
     if (!o.docker && o.allowOrigin && !address(o.allowOrigin)) return ''
     modules.push('cdn')
   }

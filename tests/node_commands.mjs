@@ -38,6 +38,13 @@ for (const docker of [false, true]) {
     assert.equal(installCommand({ ...options, docker, listen }), '')
   }
 }
+const access = installCommand({ ...options, access: true })
+assert.ok(access.includes("'access,proxy,cdn'") && !access.includes('--router-id'))
+assert.equal(installCommand({ ...options, router: true, routerId: '192.0.2.1', access: true }), '')
+assert.ok(installCommand({ ...options, listen: '192.0.2.1:443,[2001:db8::1]:443' }))
+for (const listen of ['0.0.0.0:443,127.0.0.1:443', '127.0.0.1:443,127.0.0.1:443', '127.0.0.1:443,127.0.0.2:8443']) {
+  assert.equal(installCommand({ ...options, listen }), '')
+}
 assert.equal(installCommand({ ...options, router: true, routerId: '$(hostname)' }), '')
 assert.equal(installCommand({ ...options, allowOrigin: 'example.test:443 || true' }), '')
 assert.equal(installCommand({ ...options, origin: 'http://console.example.test' }), '')
