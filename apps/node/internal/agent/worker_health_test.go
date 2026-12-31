@@ -279,3 +279,13 @@ func TestProxyExtensionNegotiation(t *testing.T) {
 		}
 	}
 }
+
+func TestCDNBindingFeatures(t *testing.T) {
+	all := []string{"cdn_bind_0.0.0.0:443", "cdn_bind_[2001:db8::1]:8443", "cdn_bind_[::]:443", "cdn_bind_[fe80::1%eth0]:443", "cdn_bind_127.0.0.1:0", "cdn_bind_[::ffff:127.0.0.1]:443", "cdn_bind_224.0.0.1:443", "cdn_bind_nope:443", "cdn_bind_0.0.0.0:443"}
+	if got := probeFeatures(pb.Module_CDN, all); !slices.Equal(got, all[:3]) {
+		t.Fatal(got)
+	}
+	if got := probeFeatures(pb.Module_PROXY, all); len(got) != 0 {
+		t.Fatal(got)
+	}
+}

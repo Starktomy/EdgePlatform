@@ -12,9 +12,11 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"strings"
 
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	control "edge.local/platform/contracts/gen/control/v1"
+	"edge.local/platform/contracts/policy"
 )
 
 var ErrConflict = errors.New("machine role disabled or listener occupied")
@@ -43,7 +45,7 @@ func CheckPort(ctx context.Context, tx *sql.Tx, machineID, ip, transport string,
 	if len(machine) != 16 || err != nil || addrErr != nil || addr.Zone() != "" || transport != "tcp" && transport != "udp" || port < 1 || port > 65535 {
 		return ErrConflict
 	}
-	return check(ctx, tx, machine, nil, module, 0, []binding{{addr.Unmap(), transport, port, false}})
+	return check(ctx, tx, machine, nil, module, 0, []binding{{addr.Unmap(), transport, port, false}}, false)
 }
 
 func ReserveProxy(ctx context.Context, tx *sql.Tx, machine []byte, revision uint64, plan *artifact.ProxyPlan) error {
@@ -55,6 +57,10 @@ func ReserveProxy(ctx context.Context, tx *sql.Tx, machine []byte, revision uint
 }
 
 func Reserve(ctx context.Context, tx *sql.Tx, machine, assignment []byte, module int, revision uint64, list []*artifact.Listener) error {
+	return reserve(ctx, tx, machine, assignment, module, revision, list, false)
+}
+
+func reserve(ctx context.Context, tx *sql.Tx, machine, assignment []byte, module int, revision uint64, list []*artifact.Listener, prebound bool) error {
 	if len(machine) != 16 || len(assignment) != 16 || revision == 0 {
 		return ErrConflict
 	}
@@ -72,12 +78,12 @@ func Reserve(ctx context.Context, tx *sql.Tx, machine, assignment []byte, module
 		}
 		items = append(items, binding{ip, transport, int(l.Port), l.Ipv6Only})
 	}
-	return check(ctx, tx, machine, assignment, module, revision, items)
+	return check(ctx, tx, machine, assignment, module, revision, items, prebound)
 }
 
 // The machine row is always locked before reading observations and reserving
 // listeners. Existing active claims survive an unverified replacement.
-func check(ctx context.Context, tx *sql.Tx, machine, assignment []byte, module int, revision uint64, items []binding) error {
+func check(ctx context.Context, tx *sql.Tx, machine, assignment []byte, module int, revision uint64, items []binding, prebound bool) error {
 	var routing, cdn, proxy, legacy bool
 	var sample []byte
 	err := tx.QueryRowContext(ctx, `SELECT COALESCE(p.allow_routing,1),COALESCE(p.allow_cdn,1),COALESCE(p.allow_proxy,1),n.snapshot,
@@ -123,7 +129,7 @@ func check(ctx context.Context, tx *sql.Tx, machine, assignment []byte, module i
 		}
 		// Old releases have no listener ledger. Their first refresh adopts the
 		// assignment after cross-module checks. Local workers still verify bind().
-		if !owned && !(legacy && assignment != nil) {
+		if !prebound && !owned && !(legacy && assignment != nil) {
 			for _, s := range observed.Sockets {
 				if s == nil || s.Transport != b.transport || int(s.Port) != b.port {
 					continue
@@ -201,18 +207,57 @@ func Settle(ctx context.Context, tx *sql.Tx, v *control.Version, verified bool) 
 }
 
 func ReserveCDN(ctx context.Context, tx *sql.Tx, machine, assignment []byte, revision uint64, plan *artifact.CDNPlan) error {
-	var h3 bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM machine_worker_health WHERE machine_id=? AND module=3 AND JSON_CONTAINS(features,JSON_QUOTE('http3')))`, machine).Scan(&h3)
-	if err != nil {
+	// The worker binds sockets at startup, before the first signed site plan.
+	// Prove the complete listener set before treating a socket as our own.
+	var raw []byte
+	err := tx.QueryRowContext(ctx, `SELECT features FROM machine_worker_health WHERE machine_id=? AND module=3 AND reachable
+ AND updated_at>UTC_TIMESTAMP(6)-INTERVAL 90 SECOND AND last_probe_unix_ms BETWEEN
+ UNIX_TIMESTAMP(UTC_TIMESTAMP(3)-INTERVAL 90 SECOND)*1000 AND UNIX_TIMESTAMP(UTC_TIMESTAMP(3)+INTERVAL 10 SECOND)*1000`, machine).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	listeners := slices.Clone(plan.Listeners)
-	if h3 {
-		for _, l := range plan.Listeners {
-			listeners = append(listeners, &artifact.Listener{Address: l.Address, Port: l.Port, Ipv6Only: l.Ipv6Only, Transport: artifact.Listener_UDP})
+	var features []string
+	if raw != nil && json.Unmarshal(raw, &features) != nil {
+		return ErrConflict
+	}
+	var bound []netip.AddrPort
+	for _, f := range features {
+		if strings.HasPrefix(f, policy.CDNBindPrefix) {
+			ap, ok := policy.CDNBinding(f)
+			if !ok || slices.Contains(bound, ap) || len(bound) == 8 {
+				return ErrConflict
+			}
+			bound = append(bound, ap)
 		}
 	}
-	return Reserve(ctx, tx, machine, assignment, 3, revision, listeners)
+	listeners := slices.Clone(plan.GetListeners())
+	prebound := len(bound) > 0
+	if prebound {
+		if len(bound) != len(listeners) {
+			return ErrConflict
+		}
+		for i, l := range listeners {
+			ip, ok := netip.AddrFromSlice(l.GetAddress())
+			if !ok || ip.Is4In6() || l.Transport != artifact.Listener_TCP || l.Ipv6Only {
+				return ErrConflict
+			}
+			match := slices.IndexFunc(bound, func(ap netip.AddrPort) bool {
+				b := ap.Addr()
+				return uint32(ap.Port()) == l.Port && (b == ip || len(listeners) == 1 && b.IsUnspecified() && (b.Is6() || ip.Is4()))
+			})
+			if match < 0 {
+				return ErrConflict
+			}
+			listeners[i] = &artifact.Listener{Address: bound[match].Addr().AsSlice(), Port: l.Port, Transport: artifact.Listener_TCP}
+			bound = slices.Delete(bound, match, match+1)
+		}
+	}
+	if slices.Contains(features, "http3") {
+		for _, l := range listeners {
+			listeners = append(listeners, &artifact.Listener{Address: l.GetAddress(), Port: l.GetPort(), Ipv6Only: l.GetIpv6Only(), Transport: artifact.Listener_UDP})
+		}
+	}
+	return reserve(ctx, tx, machine, assignment, 3, revision, listeners, prebound)
 }
 
 func ReserveRouting(ctx context.Context, tx *sql.Tx, machine, assignment []byte, revision uint64, plan *artifact.RouterPlan) error {

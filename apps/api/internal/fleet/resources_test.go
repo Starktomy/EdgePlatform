@@ -117,3 +117,53 @@ func TestCrossModuleListenerClaims(t *testing.T) {
 	}
 	check(8080, "udp", machineresources.ErrConflict)
 }
+
+func TestCDNPreboundSockets(t *testing.T) {
+	db, ctx := fleetTestDB(t), t.Context()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	machine, cdn := fleetRandom(16), fleetRandom(16)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO machines(id,org_id,name,fault_domain,lifecycle,auth_epoch,capabilities) VALUES(?,UNHEX(?),'edge','hk','online',1,'[]')", machine, scope)
+	exec("INSERT INTO assignments(id,org_id,machine_id,module,resource_id,desired_rev,state) VALUES(?,UNHEX(?),?,3,?,1,'preparing')", cdn, scope, machine, cdn)
+	exec(`INSERT INTO machine_network_inventory VALUES(?,0,'{"sockets":[{"address":"::","port":443,"transport":"tcp"},{"address":"::","port":443,"transport":"udp"}]}',UTC_TIMESTAMP(6))`, machine)
+	exec(`INSERT INTO machine_worker_health(machine_id,module,reachable,ready,build_id,features,reason_code,last_probe_unix_ms,updated_at)
+	 VALUES(?,3,TRUE,FALSE,'test','["cdn_https_v1","http3","cdn_bind_[::]:443"]','not_ready',UNIX_TIMESTAMP(UTC_TIMESTAMP(3))*1000,UTC_TIMESTAMP(6))`, machine)
+	l := &artifact.Listener{Address: netip.MustParseAddr("192.0.2.1").AsSlice(), Transport: artifact.Listener_TCP, Port: 8443}
+	plan := &artifact.CDNPlan{Listeners: []*artifact.Listener{l}}
+	reserve := func(want error) {
+		t.Helper()
+		if err := machineresources.ReserveCDN(ctx, tx, machine, cdn, 1, plan); !errors.Is(err, want) {
+			t.Fatalf("reserve: got %v want %v", err, want)
+		}
+	}
+	reserve(machineresources.ErrConflict)
+	l.Port = 443
+	exec("UPDATE machine_worker_health SET reachable=FALSE WHERE machine_id=?", machine)
+	reserve(machineresources.ErrConflict)
+	exec("UPDATE machine_worker_health SET reachable=TRUE WHERE machine_id=?", machine)
+	reserve(nil)
+	if ip, ok := netip.AddrFromSlice(l.Address); !ok || ip.String() != "192.0.2.1" {
+		t.Fatal("CDN plan was modified")
+	}
+	exec("DELETE FROM machine_network_inventory WHERE machine_id=?", machine)
+	for _, proto := range []string{"tcp", "udp"} {
+		if err := machineresources.CheckPort(ctx, tx, hex.EncodeToString(machine), "127.0.0.1", proto, 443, 4); !errors.Is(err, machineresources.ErrConflict) {
+			t.Fatal(proto, err)
+		}
+	}
+	exec("DELETE FROM listener_claims WHERE assignment_id=?", cdn)
+	exec("INSERT INTO assignments(id,org_id,machine_id,module,resource_id,desired_rev,state) VALUES(?,UNHEX(?),?,4,?,1,'preparing')", machine, scope, machine, machine)
+	if err := machineresources.Reserve(ctx, tx, machine, machine, 4, 1, plan.Listeners); err != nil {
+		t.Fatal(err)
+	}
+	reserve(machineresources.ErrConflict)
+}

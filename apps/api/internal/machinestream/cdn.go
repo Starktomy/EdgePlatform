@@ -5,10 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"edge.local/platform/apps/api/internal/machineresources"
 	"errors"
 	"time"
 
+	"edge.local/platform/apps/api/internal/machineresources"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	pb "edge.local/platform/contracts/gen/control/v1"
 	"edge.local/platform/contracts/policy"

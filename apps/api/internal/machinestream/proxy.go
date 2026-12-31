@@ -8,10 +8,10 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"database/sql"
-	"edge.local/platform/apps/api/internal/machineresources"
 	"errors"
 	"time"
 
+	"edge.local/platform/apps/api/internal/machineresources"
 	"edge.local/platform/apps/api/internal/commerce"
 	"edge.local/platform/apps/api/internal/metering"
 	"edge.local/platform/apps/api/internal/proxycontrol"

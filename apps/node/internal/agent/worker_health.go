@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"net"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 
 	pb "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
+	"edge.local/platform/contracts/netpolicy"
 	"edge.local/platform/contracts/policy"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -32,11 +34,11 @@ var workerFeatureAllowlist = map[pb.Module]map[string]bool{
 		"singbox_v1": true, policy.SingBox114Capability: true,
 	},
 	pb.Module_CDN: {
-		"cdn_https_v1": true, "http2": true, "http3": true, "tls": true,
+		"cdn_multi_listener": true, "cdn_https_v1": true, "http2": true, "http3": true, "tls": true,
 		"cache_memory": true, "cache_disk": true, "websocket": true, "origin_http3": true,
 	},
 	pb.Module_ROUTING: {
-		"bird": true, "wireguard_kernel": true, "routing_v1": true,
+		"bird": true, "wireguard_kernel": true, "routing_v1": true, netpolicy.HostCapability: true,
 		"ecmp": true, "rpki": true, "kernel_fib": true,
 	},
 }
@@ -123,7 +125,15 @@ func probeFeatures(module pb.Module, reported []string) []string {
 	seen := make(map[string]bool)
 	out := make([]string, 0, min(len(reported), maxWorkerFeatures))
 	for _, feature := range reported {
-		if !allowed[feature] || seen[feature] {
+		valid := allowed[feature]
+		if !valid && module == pb.Module_CDN {
+			_, valid = policy.CDNBinding(feature)
+		}
+		if raw, ok := strings.CutPrefix(feature, netpolicy.PublicKeyFeature); ok && module == pb.Module_ROUTING && len(raw) == 43 {
+			public, err := base64.RawURLEncoding.Strict().DecodeString(raw)
+			valid = err == nil && len(public) == 32
+		}
+		if !valid || seen[feature] {
 			continue
 		}
 		seen[feature] = true
