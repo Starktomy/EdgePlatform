@@ -296,39 +296,48 @@ type revocationAggregate struct {
 	deadline   int64
 }
 
-func loadRevocationsTx(ctx context.Context, tx *sql.Tx) ([]revocationAggregate, map[string]uint64, error) {
+// Indexed snapshots name the exact credentials a worker may still use. For
+// releases predating that index, keep a conservative upper bound derived
+// from grants issued to this assignment until the signed snapshots expire.
+// The permanent central revocation check also applies to every new binding.
+func loadRevocationsTx(ctx context.Context, tx *sql.Tx, machine []byte, now time.Time) ([]revocationAggregate, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT ar.credential_id,MAX(ar.through_generation),MAX(ar.force_close),
  MIN(TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',ar.deadline) DIV 1000)
- FROM access_revocations ar
- WHERE EXISTS (SELECT 1 FROM credential_versions v JOIN proxy_principals p ON p.id=v.principal_id
- WHERE v.credential_id=ar.credential_id AND p.kind='subscription' AND p.realm_id=UNHEX(?))
- GROUP BY ar.credential_id ORDER BY ar.credential_id`, SubscriptionRealmID)
+ FROM (
+ SELECT b.credential_id,b.generation FROM proxy_release_bindings b
+ WHERE b.assignment_id=? AND b.valid_until>?
+ UNION
+ SELECT v.credential_id,v.generation FROM quota_grants g
+ JOIN proxy_principals p ON p.entitlement_id=g.entitlement_id AND p.project_id=g.project_id
+ JOIN credential_versions v ON v.principal_id=p.id
+ WHERE g.assignment_id=? AND p.kind='subscription' AND p.realm_id=UNHEX(?)
+ AND EXISTS (SELECT 1 FROM singbox_releases r WHERE r.machine_id=? AND r.bindings_indexed=FALSE AND r.expires_at>?)
+ ) issued
+ STRAIGHT_JOIN access_revocations ar ON ar.credential_id=issued.credential_id AND ar.through_generation>=issued.generation
+ GROUP BY ar.credential_id ORDER BY ar.credential_id LIMIT ?`, machine, now, machine, SubscriptionRealmID, machine, now, maxPlanRevocations+1)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer rows.Close()
 	out := make([]revocationAggregate, 0)
-	watermark := make(map[string]uint64)
 	for rows.Next() {
 		var item revocationAggregate
 		if err := rows.Scan(&item.credential, &item.through, &item.forceClose, &item.deadline); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if len(item.credential) != 16 || item.through == 0 {
-			return nil, nil, ErrInvalid
+			return nil, ErrInvalid
 		}
 		out = append(out, item)
-		watermark[hex.EncodeToString(item.credential)] = item.through
 		if len(out) > maxPlanRevocations {
-			return nil, nil, ruleError("too_many_revocations", "单节点撤销水位数量超过上限", ErrConflict)
+			return nil, ruleError("too_many_revocations", "单节点撤销水位数量超过上限", ErrConflict)
 		}
 	}
-	return out, watermark, rows.Err()
+	return out, rows.Err()
 }
 
 func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expires time.Time,
-	secret []byte, endpointProtocol map[string]string, endpointMethod map[string]string,
-	watermarks map[string]uint64) ([]*access.Binding, error) {
+	secret []byte, endpointProtocol map[string]string, endpointMethod map[string]string) ([]*access.Binding, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(p.id)),LOWER(HEX(p.entitlement_id)),v.generation,e.revision,
  TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',v.valid_until) DIV 1000,
  TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',c.valid_until) DIV 1000,
@@ -349,6 +358,7 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
  JOIN endpoint_realms er ON er.endpoint_id=ep.id AND er.realm_id=UNHEX(?)
  WHERE p.kind='subscription' AND p.realm_id=UNHEX(?)
  AND v.revoked_at IS NULL AND v.valid_until>?
+ AND NOT EXISTS(SELECT 1 FROM access_revocations ar WHERE ar.credential_id=v.credential_id AND ar.through_generation>=v.generation)
  AND e.state='active' AND c.state='active' AND c.valid_until>?
  AND er.realm_id=UNHEX(?)
  GROUP BY p.id,p.entitlement_id,v.generation,e.revision,v.valid_until,c.valid_until,ep.id,s.protocol`,
@@ -373,7 +383,7 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
 		if len(policyID) != 0 && len(policyID) != 16 {
 			return nil, ErrInvalid
 		}
-		if generation == 0 || generation <= watermarks[principal] || !subscriptionProtocols[protocol] {
+		if generation == 0 || !subscriptionProtocols[protocol] {
 			continue
 		}
 		until := min(credentialUntil, contractUntil, rightUntil, expiresMs)
@@ -488,7 +498,7 @@ func BuildPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 	if len(machine) != 16 || revision == 0 || len(secret) < 32 || !expires.After(now) {
 		return nil, ErrInvalid
 	}
-	revocations, watermarks, err := loadRevocationsTx(ctx, tx)
+	revocations, err := loadRevocationsTx(ctx, tx, machine, now)
 	if err != nil {
 		return nil, err
 	}
@@ -511,7 +521,7 @@ func BuildPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 		endpointMethod[key] = item.Options.Method
 	}
 	bindings, err := buildBindingsTx(ctx, tx, machine, now, expires, secret,
-		endpointProtocol, endpointMethod, watermarks)
+		endpointProtocol, endpointMethod)
 	if err != nil {
 		return nil, err
 	}

@@ -280,8 +280,8 @@ func StageReleaseTx(ctx context.Context, tx *sql.Tx, input StageInput) (StagedRe
 		return StagedRelease{}, ErrInvalid
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO singbox_releases
- (operation_id,machine_id,revision,cert_digest,artifact_id,instruction,sealed_artifact,expires_at,first_epoch,last_dispatch_epoch)
- VALUES(?,?,?,?,?,?,?,?,?,?)`, operationID, input.Machine, input.Revision, certDigest, artifactID,
+ (operation_id,machine_id,revision,cert_digest,artifact_id,instruction,sealed_artifact,expires_at,first_epoch,last_dispatch_epoch,bindings_indexed)
+ VALUES(?,?,?,?,?,?,?,?,?,?,TRUE)`, operationID, input.Machine, input.Revision, certDigest, artifactID,
 		encoded, sealed, expires, input.Epoch, input.Epoch)
 	if err != nil {
 		return StagedRelease{}, err

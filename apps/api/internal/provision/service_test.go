@@ -314,6 +314,35 @@ func TestVLESSProvisioningPublishesEncryptedPlanAndReadyTarget(t *testing.T) {
 			t.Fatalf("inbound = %+v", in)
 		}
 	}
+	f.count(2, "SELECT COUNT(*) FROM proxy_release_bindings WHERE assignment_id=UNHEX(?) AND generation=1", f.machine)
+	f.exec(`INSERT INTO access_revocations(id,credential_id,through_generation,force_close,deadline,created_at)
+ VALUES(RANDOM_BYTES(16),UNHEX(?),1,TRUE,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`, f.principal)
+	check := func(want int) {
+		t.Helper()
+		tx, err := f.db.BeginTx(f.ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		now := time.Now().UTC()
+		next, err := BuildPlanTx(f.ctx, tx, mustDecode(f.machine), 2, now, now.Add(time.Minute), f.secret)
+		if err != nil || len(next.Access.Revoke) != want || len(next.Access.Upsert) != 0 {
+			t.Fatalf("reissued revoked credential or wrong scoped set: %+v %v", next, err)
+		}
+		other, err := loadRevocationsTx(f.ctx, tx, testOpaqueID(t), now)
+		if err != nil || len(other) != 0 {
+			t.Fatalf("unrelated machine got revocations: %v %v", other, err)
+		}
+	}
+	check(1)
+	f.exec("UPDATE proxy_release_bindings SET valid_until=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND")
+	check(0)
+	f.exec("UPDATE singbox_releases SET bindings_indexed=FALSE")
+	check(1)
+	f.exec("UPDATE singbox_releases SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND")
+	check(0)
+	f.count(1, "SELECT COUNT(*) FROM access_revocations")
+
 }
 
 func TestProvisioningRequiresProxyRoleAndValidGrant(t *testing.T) {
@@ -436,5 +465,21 @@ func TestServiceAndEndpointValidation(t *testing.T) {
 		ServiceID: otherService.ID, Host: "public.example.test", Port: 443, MachineID: f.machine, ListenPort: 18444,
 	}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("public plaintext endpoint error = %v", err)
+	}
+}
+
+func TestUnrelatedHistoricalRevocationsDoNotBlockPlans(t *testing.T) {
+	f := newProvisionFixture(t)
+	f.exec("INSERT INTO proxy_principals(id,project_id,entitlement_id,kind,realm_id,policy) SELECT UNHEX(LPAD(HEX(seq),32,'0')),UNHEX(?),UNHEX(?),'subscription',UNHEX(?),'{}' FROM seq_1_to_4097", f.project, f.entitlement, SubscriptionRealmID)
+	f.exec("INSERT INTO credential_versions(credential_id,generation,principal_id,material_ref,valid_until,revoked_at) SELECT UNHEX(LPAD(HEX(seq),32,'0')),1,UNHEX(LPAD(HEX(seq),32,'0')),'singbox-derived-v1',UTC_TIMESTAMP()-INTERVAL 1 DAY,UTC_TIMESTAMP()-INTERVAL 2 DAY FROM seq_1_to_4097")
+	f.exec("INSERT INTO access_revocations(id,credential_id,through_generation,force_close,deadline,created_at) SELECT RANDOM_BYTES(16),credential_id,1,1,UTC_TIMESTAMP()-INTERVAL 2 DAY,UTC_TIMESTAMP()-INTERVAL 2 DAY FROM credential_versions WHERE revoked_at IS NOT NULL LIMIT 4097")
+	tx, err := f.db.BeginTx(f.ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	history, err := loadRevocationsTx(f.ctx, tx, mustDecode(f.machine), time.Now())
+	if err != nil || len(history) != 0 {
+		t.Fatalf("unrelated history loaded: %d %v", len(history), err)
 	}
 }
