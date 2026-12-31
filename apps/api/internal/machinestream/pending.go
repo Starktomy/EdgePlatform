@@ -13,7 +13,7 @@ type pendingWork struct {
 
 // A reconnect may need an existing verified release. A failed receipt must
 // wait for its retry window unless the key changed or the lease needs renewal.
-const proxyDue = ` AND (r.operation_id IS NULL OR r.cert_digest<>?
+const proxyDue = ` AND (r.operation_id IS NULL OR r.cert_digest<>? OR r.bindings_indexed=FALSE
  OR (f.revision>? AND (r.verified IS NULL OR r.verified=1))
  OR (r.verified=0 AND r.received_at<=UTC_TIMESTAMP(6)-INTERVAL 5 SECOND)
  OR r.expires_at<=UTC_TIMESTAMP(6)+INTERVAL `

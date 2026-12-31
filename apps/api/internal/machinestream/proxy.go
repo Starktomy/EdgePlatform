@@ -69,9 +69,9 @@ func selectProxyRelease(ctx context.Context, tx *sql.Tx, c *session, revision ui
 	var refresh, retry bool
 	var verified sql.NullBool
 	err := tx.QueryRowContext(ctx, `SELECT instruction,cert_digest,
- (expires_at<=UTC_TIMESTAMP(6)+INTERVAL 30 SECOND OR NOT EXISTS(SELECT 1 FROM proxy_release_bindings WHERE assignment_id=? AND revision=?)),
+ (expires_at<=UTC_TIMESTAMP(6)+INTERVAL 30 SECOND OR bindings_indexed=FALSE),
  verified,COALESCE(received_at<=UTC_TIMESTAMP(6)-INTERVAL 5 SECOND,FALSE)
- FROM forward_releases WHERE machine_id=? AND revision=? FOR UPDATE`, c.machine, revision, c.machine, revision).
+ FROM forward_releases WHERE machine_id=? AND revision=? FOR UPDATE`, c.machine, revision).
 		Scan(&encoded, &recipient, &refresh, &verified, &retry)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -173,8 +173,8 @@ func compileProxyRelease(ctx context.Context, tx *sql.Tx, c *session, revision u
 		return nil, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO forward_releases
- (operation_id,machine_id,revision,cert_digest,artifact_id,instruction,sealed_artifact,expires_at,first_epoch,last_dispatch_epoch)
- VALUES (?,?,?,?,?,?,?,?,?,?)`, instruction.OperationId, c.machine, revision, c.cert, instruction.ArtifactId,
+ (operation_id,machine_id,revision,cert_digest,artifact_id,instruction,sealed_artifact,expires_at,first_epoch,last_dispatch_epoch,bindings_indexed)
+ VALUES (?,?,?,?,?,?,?,?,?,?,TRUE)`, instruction.OperationId, c.machine, revision, c.cert, instruction.ArtifactId,
 		encoded, sealed, expires, c.wire.Epoch, c.wire.Epoch)
 	if err != nil {
 		return nil, err

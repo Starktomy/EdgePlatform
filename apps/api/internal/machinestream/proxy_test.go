@@ -129,6 +129,19 @@ func TestProxyReleaseRecovery(t *testing.T) {
 	}
 	_, err = device.OpenProxy(cipher, replacement.private, f.machine)
 	must(t, err)
+
+	// A migrated release lacks the indexing marker even when still fresh.
+	// Refresh it once, then keep the new empty release stable across failover.
+	ack(s3, c3, verifiedProxyTestResult(rotated, c3.wire.Epoch), pb.Disposition_STORED)
+	f.exec("UPDATE forward_releases SET bindings_indexed=FALSE WHERE operation_id=?", rotated.OperationId)
+	refreshed := dispatch(s3, c3)
+	if refreshed.Desired.Revision != rotated.Desired.Revision+1 {
+		t.Fatal("legacy release did not refresh its binding index")
+	}
+	s4, c4 := replica()
+	if !proto.Equal(refreshed, dispatch(s4, c4)) {
+		t.Fatal("indexed empty release was unnecessarily refreshed")
+	}
 }
 
 type proxyCertificateFixture struct {
