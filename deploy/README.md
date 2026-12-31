@@ -67,7 +67,7 @@ package/setup-systemd.py single "$ARCHIVE" "$VERSION" "$INPUT"
 cat "$INPUT/initial-admin.json"
 ~~~
 
-默认生成 `superadmin`，登录凭据保存在首台主机输入目录的 `initial-admin.json`，权限为 `0400`。密码登录后请修改密码，验证成功再删除该文件。也可在安装时指定 `--admin-email` 并提供 `admin-password`，此时没有自动生成的凭据。超级管理员可管理网络审批并直接发布网络计划。设备管理等职责仍需分配相应角色。单机模式没有副本接管能力。
+默认生成 `superadmin`，登录凭据保存在首台主机输入目录的 `initial-admin.json`，权限为 `0400`。密码登录后请修改密码，验证成功再删除该文件。也可在安装时指定 `--admin-email` 并提供 `admin-password`，此时没有自动生成的凭据。超级管理员可操作全部后台模块，包括管理机器、查看收款、处理退款和直接发布网络计划。单机模式没有副本接管能力。
 
 ### 多副本
 
@@ -221,7 +221,11 @@ edge-api restore --config /etc/edge-restore/server.json \
 
 **1Panel 的 HTTP 回源模式**省略两个网站的 `origin`，由 OpenResty 挑选网站并保留公网 Host。两站均需配置 `tls: false` 和可信代理地址，所有副本共享安装时生成的 `cluster_id` 作为数据库绑定标识。网站域名无需写入部署文件。新安装使用 `control.managed: true`，保留控制监听地址及设备 CA 材料，省略静态控制地址与证书。管理员在「平台设置 → 节点控制」保存域名后，副本签发自己的控制证书，端口固定为 7443。未配置时网站可以正常启动，节点注册不可用。固定地址及独立控制证书的多副本部署在设置页只读。详见[1Panel 手册](https://github.com/Starktomy/EdgePlatform/tree/main/deploy/docker/1panel)。
 
-在一台机器上为每位操作员单独创建员工账号。可选角色为 `machine`、`network`、`superadmin`、`cdn`、`proxy`、`finance`、`catalog`、`customers`、`support`。默认由三名不同员工提交和审批网络计划。通过 `create-staff --role superadmin` 创建的超级管理员可直接发布 BGP 和 WireGuard 计划，并在员工站的「BGP 与 WireGuard → 网络变更审批」切换双人审批。关闭后 `network` 也能直接发布，重新开启会立即约束尚未发布的计划。此特权不授予财务等其他业务角色。使用安装程序自动生成的管理员时，跳过手动创建。独立运行 `edge-api migrate` 时，可加 `--initial-admin-file /root/edge-bootstrap/initial-admin.json`，该路径须位于迁移账号可写的私有目录中。手动执行 `create-staff` 默认关闭邮箱二次验证，已配置邮件的部署可显式指定 `--email-mfa`。下例先将本次员工密码通过受控方式写入 `/run/edge-staff/password`，目录归 `edge-api` 且权限为 `0700`，文件归该账号且权限为 `0400`。密码至少 12 个字符且不超过 72 个 UTF-8 字节。创建后清理该文件。
+在一台机器上为每位操作员单独创建员工账号。可选角色为 `machine`、`network`、`superadmin`、`cdn`、`proxy`、`finance`、`catalog`、`customers`、`support`。默认由三名不同员工提交和审批网络计划。通过 `create-staff --role superadmin` 创建的账号拥有全部后台权限，可直接发布 BGP 和 WireGuard 计划，并在员工站的「网络管理 → 网络变更审批」切换双人审批。关闭后 `network` 也能直接发布，重新开启会立即约束尚未发布的计划。其他业务角色不具备网络发布权限。
+
+**从旧版升级前**，请先核对已有的全局 `superadmin` 账号。所有有效的超级管理员都将获得[全部后台权限](../apps/console/README.md)，包括财务和客户数据访问。仅负责网络的员工请使用 `network`。升级所有 EdgeAPI 副本并刷新管理站即可，无需重新建号或写入额外角色。
+
+使用安装程序自动生成的管理员时，跳过手动创建。独立运行 `edge-api migrate` 时，可加 `--initial-admin-file /root/edge-bootstrap/initial-admin.json`，该路径须位于迁移账号可写的私有目录中。手动执行 `create-staff` 默认关闭邮箱二次验证，已配置邮件的部署可显式指定 `--email-mfa`。下例先将本次员工密码通过受控方式写入 `/run/edge-staff/password`，目录归 `edge-api` 且权限为 `0700`，文件归该账号且权限为 `0400`。密码至少 12 个字符且不超过 72 个 UTF-8 字节。创建后清理该文件。
 
 ~~~bash
 runuser -u edge-api -- /opt/edge-api/current/edge-api create-staff \

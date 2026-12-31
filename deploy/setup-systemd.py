@@ -265,7 +265,7 @@ def arguments(argv):
     parser.add_argument('input', type=Path, help='root-only bootstrap directory')
     parser.add_argument('--control-host', help='local advertised control DNS name for init or join')
     parser.add_argument('--migrator', default='edge_migrator', help='TLS database migration user')
-    parser.add_argument('--admin-email', help='create a network superadmin using input/admin-password')
+    parser.add_argument('--admin-email', help='create a full-access platform superadmin using input/admin-password')
     parser.add_argument('--endpoints', help='comma-separated control addresses for node enrollment')
     parser.add_argument('--modules', default='', help='comma-separated node workers: router,proxy,cdn')
     parser.add_argument('--router-id', help='initial IPv4 router ID')

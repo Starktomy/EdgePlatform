@@ -34,7 +34,7 @@ make dev
 3. 选中自动生成的个人组织和默认项目，选择套餐和数量，获取报价并确认下单。刷新后订单仍为待付款。示例月价为订阅代理 29 元、HTTP / SOCKS5 代理 49 元、CDN 69 元。它们只是开发测试数据。
 4. 点击订单记录中的“去支付”，选择“本地模拟支付”，核对金额后点击“确认模拟付款”。订单完成后核对合同、项目权益和交易流水。核对凭据为订单编号与合同编号。刷新页面后数据应当保留。模拟支付不会操作真实账户。
 5. 在员工站用 `finance@example.test` 和本次 `staff-password` 登录。使用信箱中 `staff_mfa` 对应的验证码。核对客户和员工界面的订单号、金额、状态及入账时间。两站分别退出后刷新，均应要求重新登录。
-6. 验证网络审批时，使用 `superadmin@example.test` 和 `staff-password` 登录。进入「BGP 与 WireGuard → 网络变更审批」，取消一次关闭操作，再确认关闭并刷新。换用 `network@example.test` 确认能直接发布且无权切换审批。用超级管理员恢复双人审批，核对未发布计划重新受限。两名测试审核人为 `reviewer-one@example.test` 与 `reviewer-two@example.test`。
+6. 验证网络审批时，使用 `superadmin@example.test` 和 `staff-password` 登录。进入「网络管理 → 网络变更审批」，取消一次关闭操作，再确认关闭并刷新。换用 `network@example.test` 确认能直接发布且无权切换审批。用超级管理员恢复双人审批，核对未发布计划重新受限。两名测试审核人为 `reviewer-one@example.test` 与 `reviewer-two@example.test`。
 7. 如需验证设备，请先完成下节操作。最后在服务终端执行 Ctrl+C，启动脚本会删除本次 `edge_dev_<随机十六进制串>` 数据库以及临时目录。强制杀死脚本或机器异常退出会绕过清理。请根据本次启动记录核实残留资源，避免批量删除相似名称的数据库。
 
 ## 本地接入一个 EdgeNode
