@@ -176,7 +176,6 @@ onScopeDispose(() => {
   forgetEnrollment()
   document.removeEventListener('visibilitychange', onVisibility)
   window.removeEventListener('pagehide', forgetEnrollment)
-  window.removeEventListener('blur', onBlur)
 })
 let issuance = 0
 function forgetEnrollment() {
@@ -189,11 +188,6 @@ function forgetEnrollment() {
 function onVisibility() {
   if (document.hidden) forgetEnrollment()
 }
-function onBlur() {
-  // A file chooser can take focus after download. Only public metadata remains then.
-  if (!activeOnboarding.value || downloadable.value) forgetEnrollment()
-}
-window.addEventListener('blur', onBlur)
 document.addEventListener('visibilitychange', onVisibility)
 window.addEventListener('pagehide', forgetEnrollment)
 function rememberEnrollment(seq: number, metadata: Enrollment, value: string) {
@@ -284,10 +278,45 @@ const onboardingCommand = computed(() => installCommand({
   router: wizRouter.value, routerId: wizRouterId.value, proxy: wizProxy.value, egress: wizPublicEgress.value,
   cdn: wizCdn.value, listen: wizCdnListen.value, allowOrigin: wizAllowOrigin.value, http3: wizHttp3.value
 }))
+function parseSemver(raw: string) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(raw.trim())
+  if (!m) return undefined
+  return {
+    core: [Number(m[1]), Number(m[2]), Number(m[3])] as const,
+    pre: m[4] ? m[4].split('.') : []
+  }
+}
+
+function compareSemver(aRaw: string, bRaw: string) {
+  const a = parseSemver(aRaw)
+  const b = parseSemver(bRaw)
+  if (!a || !b) return aRaw.localeCompare(bRaw, 'en', { numeric: true })
+  for (let i = 0; i < 3; i++) {
+    if (a.core[i] !== b.core[i]) return a.core[i] - b.core[i]
+  }
+  if (!a.pre.length && !b.pre.length) return 0
+  if (!a.pre.length) return 1
+  if (!b.pre.length) return -1
+  for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
+    const x = a.pre[i]
+    const y = b.pre[i]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    if (x === y) continue
+    const xNum = /^\d+$/.test(x)
+    const yNum = /^\d+$/.test(y)
+    if (xNum && yNum) return Number(x) - Number(y)
+    if (xNum) return -1
+    if (yNum) return 1
+    return x < y ? -1 : 1
+  }
+  return 0
+}
+
 function isOutdated(m: Machine) {
   const version = m.inventory?.agent_version.replace(/^edge-node\//, '')
   if (!version || !releaseTag(version) || !controlVersion.value) return false
-  return version.localeCompare(controlVersion.value, 'en', { numeric: true }) < 0
+  return compareSemver(version, controlVersion.value) < 0
 }
 async function copyText(text: string, msg: string) {
   try {

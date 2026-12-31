@@ -146,10 +146,18 @@ func normalizeAddrPort(v string) (string, error) {
 	return ap.String(), nil
 }
 
+func normalizeCDNListen(v string) (string, error) {
+	ap, err := netip.ParseAddrPort(v)
+	if err != nil || ap.Addr().Zone() != "" || ap.Addr().Is4In6() || ap.Addr().IsMulticast() || ap.Port() == 0 {
+		return "", fmt.Errorf("expected IP:port or [IPv6]:port, got %q", v)
+	}
+	return ap.String(), nil
+}
+
 // Probe before consuming an enrollment token. The worker's own bind is
 // still authoritative if another process takes the port after this check.
 func checkCDNListen(address string, http3 bool) error {
-	addr, err := normalizeAddrPort(address)
+	addr, err := normalizeCDNListen(address)
 	if err != nil {
 		return err
 	}
@@ -375,7 +383,7 @@ func runInstall(ctx context.Context, args []string) error {
 	fs.StringVar(&tokenFile, "token-file", "", "enrollment token file")
 	fs.StringVar(&modulesRaw, "modules", "", "comma-separated modules: router,proxy,cdn")
 	fs.StringVar(&routerID, "router-id", "", "IPv4 router ID")
-	fs.StringVar(&cdnListen, "cdn-listen", "127.0.0.1:18443", "CDN listen IP:port")
+	fs.StringVar(&cdnListen, "cdn-listen", "0.0.0.0:443", "CDN listen IP:port")
 	fs.Var(&allowOrigins, "allow-origin", "optional allowed public origin IP:port")
 	fs.BoolVar(&http3, "http3", false, "enable HTTP/3")
 	fs.BoolVar(&publicEgress, "public-egress", false, "enable public egress for proxy")
@@ -425,13 +433,8 @@ func runInstall(ctx context.Context, args []string) error {
 	if publicEgress && !seenMod["proxy"] {
 		return errors.New("--public-egress needs the proxy module")
 	}
-	if (cdnListen != "127.0.0.1:18443" || len(allowOrigins) > 0 || http3) && !seenMod["cdn"] {
+	if (cdnListen != "0.0.0.0:443" || len(allowOrigins) > 0 || http3) && !seenMod["cdn"] {
 		return errors.New("CDN flags need the cdn module")
-	}
-	if seenMod["cdn"] {
-		if err := checkCDNListen(cdnListen, http3); err != nil {
-			return err
-		}
 	}
 	var updateRequested bool
 	fs.Visit(func(f *flag.Flag) {
@@ -475,6 +478,12 @@ func runInstall(ctx context.Context, args []string) error {
 	for _, p := range []string{configDir, filepath.Join(prefix, "current"), filepath.Join(prefix, "releases", version)} {
 		if _, err := os.Lstat(p); err == nil {
 			return fmt.Errorf("existing installation at %s", p)
+		}
+	}
+
+	if seenMod["cdn"] {
+		if err := checkCDNListen(cdnListen, http3); err != nil {
+			return err
 		}
 	}
 

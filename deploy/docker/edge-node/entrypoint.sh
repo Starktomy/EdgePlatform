@@ -14,8 +14,8 @@ case "$MODULES" in
 esac
 IFS=, read -r -a modules <<< "$MODULES"
 # Worker flags are whitespace-separated argv. Never evaluate shell expressions.
-read -r -a cdn_args <<< "${EDGE_CDN_ARGS:-}"
-read -r -a proxy_args <<< "${EDGE_PROXY_ARGS:---allow-target 127.0.0.1:18082}"
+IFS=$' \t\n' read -r -d '' -a cdn_args <<< "${EDGE_CDN_ARGS:-}" || true
+IFS=$' \t\n' read -r -d '' -a proxy_args <<< "${EDGE_PROXY_ARGS:---allow-target 127.0.0.1:18082}" || true
 
 if [ ! -f "$STATE/state.json" ]; then
     if [ -n "${EDGE_CA_FILE:-}" ] && [ -f "$EDGE_CA_FILE" ]; then
@@ -36,16 +36,32 @@ if [ ! -f "$STATE/state.json" ]; then
     enroll_flags=()
     if [[ ,$MODULES, == *,cdn,* ]]; then
         listen=
+        http3=0
+        skip_next=0
         for i in "${!cdn_args[@]}"; do
+            if [ "$skip_next" -eq 1 ]; then
+                skip_next=0
+                continue
+            fi
             case "${cdn_args[i]}" in
                 --listen)
                     [[ -z $listen ]] || { echo 'Duplicate CDN listener' >&2; exit 1; }
                     listen=${cdn_args[i+1]:?Missing CDN listener}
+                    skip_next=1
                     ;;
-                --http3) enroll_flags+=(--http3) ;;
+                --listen=*)
+                    [[ -z $listen ]] || { echo 'Duplicate CDN listener' >&2; exit 1; }
+                    listen=${cdn_args[i]#--listen=}
+                    [[ -n $listen ]] || { echo 'Missing CDN listener' >&2; exit 1; }
+                    ;;
+                --http3)
+                    [[ $http3 -eq 0 ]] || { echo 'Duplicate --http3' >&2; exit 1; }
+                    http3=1
+                    enroll_flags+=(--http3)
+                    ;;
             esac
         done
-        enroll_flags+=(--cdn-listen "${listen:-127.0.0.1:18443}")
+        enroll_flags+=(--cdn-listen "${listen:-0.0.0.0:443}")
     fi
     "$BIN_DIR/edge-node" enroll \
         --endpoints "$EDGE_ENDPOINTS" \

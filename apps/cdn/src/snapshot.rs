@@ -160,6 +160,19 @@ pub fn valid_path(path: &str) -> bool {
         && !path.contains("//")
         && !path.split('/').any(|s| s == "." || s == "..")
 }
+fn listener_matches(bound: SocketAddr, published: SocketAddr) -> bool {
+    if bound == published {
+        return true;
+    }
+    if bound.port() != published.port() || !bound.ip().is_unspecified() {
+        return false;
+    }
+    match bound.ip() {
+        IpAddr::V4(_) => published.is_ipv4(),
+        IpAddr::V6(_) => true,
+    }
+}
+
 fn addr(raw: &[u8], port: u32) -> Result<SocketAddr> {
     let ip = match raw.len() {
         4 => IpAddr::from(<[u8; 4]>::try_from(raw)?),
@@ -966,7 +979,7 @@ impl Runtime {
         ensure!(
             l.transport == artifact::listener::Transport::Tcp as i32
                 && !l.ipv6_only
-                && addr(&l.address, l.port)? == cfg.listen
+                && listener_matches(cfg.listen, addr(&l.address, l.port)?)
                 && plan.sites.len() <= 128,
             "unallocated listener"
         );
@@ -1383,6 +1396,21 @@ mod tests {
         );
         site.serve_until_ms = now_ms() - 1;
         assert!(load_route(&cfg, &HashSet::new(), site, None, None).is_err());
+    }
+
+    #[test]
+    fn wildcard_listener_matches_published_port_and_family() {
+        let v4_pub: SocketAddr = "198.51.100.10:443".parse().unwrap();
+        let v6_pub: SocketAddr = "[2001:db8::10]:443".parse().unwrap();
+        let wrong_port: SocketAddr = "198.51.100.10:8443".parse().unwrap();
+        let v4_wild: SocketAddr = "0.0.0.0:443".parse().unwrap();
+        let v6_wild: SocketAddr = "[::]:443".parse().unwrap();
+        assert!(listener_matches(v4_wild, v4_pub));
+        assert!(!listener_matches(v4_wild, v6_pub));
+        assert!(!listener_matches(v4_wild, wrong_port));
+        assert!(listener_matches(v6_wild, v4_pub));
+        assert!(listener_matches(v6_wild, v6_pub));
+        assert!(!listener_matches(v6_wild, wrong_port));
     }
 
     #[test]

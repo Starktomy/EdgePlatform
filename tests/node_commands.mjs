@@ -27,10 +27,14 @@ for (const docker of [false, true]) {
   assert.equal(spawnSync('/bin/sh', ['-n', '-c', cmd]).status, 0)
   if (docker) {
     assert.match(cmd, /EDGE_MODULES=proxy,cdn/)
-    assert.match(cmd, /EDGE_CDN_ARGS=--listen 127\.0\.0\.1:18443 --http3/)
+    assert.match(cmd, /EDGE_CDN_ARGS=--listen 0\.0\.0\.0:443 --http3/)
     assert.match(cmd, /EDGE_PROXY_ARGS=--public-egress/)
   }
-  for (const listen of ['0.0.0.0:443', '[::]:443', '127.0.0.1:0', '127.0.0.1:443; true']) {
+  for (const listen of ['0.0.0.0:443', '[::]:443']) {
+    const ok = installCommand({ ...options, docker, listen })
+    assert.ok(ok, listen)
+  }
+  for (const listen of ['0.0.0.0:0', '[::]:0', '127.0.0.1:0', '127.0.0.1:443; true']) {
     assert.equal(installCommand({ ...options, docker, listen }), '')
   }
 }

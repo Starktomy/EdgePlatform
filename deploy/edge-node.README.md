@@ -33,7 +33,7 @@ tmp=$(mktemp) && \
 | `--modules LIST` | 空（仅控制器） | 逗号分隔启用模块，如 `router,proxy,cdn` |
 | `--router-id IPv4` | — | 启用 `router` 时指定本机 BGP Router ID |
 | `--public-egress` | 关闭 | 允许 `edge-proxy` 对校验通过的公网目标出站 |
-| `--cdn-listen IP:PORT` | `127.0.0.1:18443` | `edge-cdn` 监听地址与端口 |
+| `--cdn-listen IP:PORT` | `0.0.0.0:443` | `edge-cdn` 监听地址与端口 |
 | `--allow-origin IP:PORT` | 可选（不限制公网源站） | 可重复指定；设置后仅允许白名单源站，未设置时仍强制拦截私网/回环与保留地址 |
 | `--http3` | 关闭 | 为 `edge-cdn` 启用 HTTP/3（需放行同端口 UDP） |
 | `--archive FILE` | 自动下载同版本归档 | 指定本地 `edge-node-{linux,alpine}-<arch>.tar.gz` 离线安装 |
@@ -63,7 +63,7 @@ Alpine 节点需使用**持久化磁盘安装**（不支持仅内存的 diskless
 | --- | --- | --- |
 | `router` | `router.env` | 设置 `EDGE_ROUTER_ARGS=--router-id <IPv4>`；通过 BIRD 2 与内核 WireGuard 管理 BGP/RPKI/BFD/ECMP |
 | `proxy` | `proxy.env` | 默认仅允许回环测试源站（`127.0.0.1:18082`）；加 `--public-egress` 后允许校验通过的全球单播公网目标并禁止混合私网 DNS 解析 |
-| `cdn` | `cdn.env` | 默认 `EDGE_CDN_ARGS=--machine <MACHINE_HEX> --listen 127.0.0.1:18443`；`--allow-origin` 为可选白名单，未设置时允许所有公网源站但始终拒绝私网、回环与保留地址 |
+| `cdn` | `cdn.env` | 默认 `EDGE_CDN_ARGS=--machine <MACHINE_HEX> --listen 0.0.0.0:443`；`--allow-origin` 为可选白名单，未设置时允许所有公网源站但始终拒绝私网、回环与保留地址 |
 
 ### CDN 专项说明
 

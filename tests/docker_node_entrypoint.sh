@@ -33,8 +33,18 @@ diff -u <(printf '%s\n' --state "$state/proxy" --allow-target 127.0.0.1:18082) "
 
 # A failed listener check must stop before worker startup and retain the token.
 rm "$state/state.json"
-export EDGE_CA=test EDGE_ENDPOINTS=one.example:7443 EDGE_CDN_ARGS='--http3 --listen 127.0.0.1:19000'
+export EDGE_CA=test EDGE_ENDPOINTS=one.example:7443 EDGE_CDN_ARGS=$'--http3\n--listen=127.0.0.1:19000'
 printf 'fixture' > "$state/enrollment.token"
 if timeout 10 bash "$root/start"; then exit 1; else [[ $? == 31 ]]; fi
 diff -u <(printf '%s\n' enroll --endpoints "$EDGE_ENDPOINTS" --ca "$state/machine-ca.pem" --token-file "$state/enrollment.token" --state "$state" --http3 --cdn-listen 127.0.0.1:19000) "$state/edge-node.args"
 [[ -s $state/enrollment.token ]]
+
+# Default CDN listen restores 0.0.0.0:443 and duplicate --listen / --http3 fail preflight.
+export EDGE_CDN_ARGS=''
+if timeout 10 bash "$root/start"; then exit 1; else [[ $? == 31 ]]; fi
+diff -u <(printf '%s\n' enroll --endpoints "$EDGE_ENDPOINTS" --ca "$state/machine-ca.pem" --token-file "$state/enrollment.token" --state "$state" --cdn-listen 0.0.0.0:443) "$state/edge-node.args"
+
+for bad in '--listen 127.0.0.1:19000 --listen=127.0.0.1:19001' '--http3 --http3'; do
+    export EDGE_CDN_ARGS="$bad"
+    if timeout 10 bash "$root/start"; then exit 1; fi
+done

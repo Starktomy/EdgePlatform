@@ -7,19 +7,20 @@ function quote(value: string) {
   return "'" + value.replaceAll("'", "'\\''") + "'"
 }
 
-export function address(value: string, withPort = true) {
+export function address(value: string, withPort = true, allowUnspecified = false) {
   const match = (withPort ? /^(\[[0-9a-fA-F:]+\]|[0-9.]+):([0-9]{1,5})$/ : /^([0-9.]+)$/).exec(value)
   if (!match || (withPort && (+match[2] < 1 || +match[2] > 65535))) return false
   const ip = match[1]
   if (ip.startsWith('[')) {
     try {
       const host = new URL('https://' + ip).hostname
-      return host !== '[::]' && !host.startsWith('[ff') && !host.startsWith('[::ffff:')
+      return (allowUnspecified || host !== '[::]') && !host.startsWith('[ff') && !host.startsWith('[::ffff:')
     } catch { return false }
   }
   const parts = ip.split('.')
-  return parts.length === 4 && parts.every(n => String(Number(n)) === n && Number(n) <= 255) &&
-    Number(parts[0]) < 224 && Number(parts[0]) > 0
+  if (!(parts.length === 4 && parts.every(n => String(Number(n)) === n && Number(n) <= 255))) return false
+  if (allowUnspecified && ip === '0.0.0.0') return true
+  return Number(parts[0]) < 224 && Number(parts[0]) > 0
 }
 
 export function upgradeCommand(version: string) {
@@ -59,7 +60,7 @@ export function installCommand(o: InstallOptions) {
   }
   if (o.proxy) modules.push('proxy')
   if (o.cdn) {
-    if (o.listen && !address(o.listen)) return ''
+    if (o.listen && !address(o.listen, true, true)) return ''
     if (!o.docker && o.allowOrigin && !address(o.allowOrigin)) return ''
     modules.push('cdn')
   }
@@ -74,7 +75,7 @@ export function installCommand(o: InstallOptions) {
       'EDGE_CA_URL=' + o.origin + '/api/v1/public/control-ca.pem',
       'EDGE_MODULES=' + modules.join(',')
     ]
-    if (o.cdn) flags.push('EDGE_CDN_ARGS=--listen ' + (o.listen || '127.0.0.1:18443') + (o.http3 ? ' --http3' : ''))
+    if (o.cdn) flags.push('EDGE_CDN_ARGS=--listen ' + (o.listen || '0.0.0.0:443') + (o.http3 ? ' --http3' : ''))
     if (o.proxy && o.egress) flags.push('EDGE_PROXY_ARGS=--public-egress')
     const volume = '-v edge_node_state:/var/lib/edge-node'
     return [

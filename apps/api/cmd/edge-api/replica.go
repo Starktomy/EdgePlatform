@@ -306,7 +306,7 @@ func (r *replica) siteHandler(db *sql.DB, audience string, ep site, services *re
 		if err != nil {
 			return nil, err
 		}
-		path, err := filepath.Abs("deploy/install-node.sh")
+		path, err := findRepoFile("deploy/install-node.sh")
 		if err != nil {
 			return nil, err
 		}
@@ -334,6 +334,31 @@ func (r *replica) siteHandler(db *sql.DB, audience string, ep site, services *re
 		Routing: services.routing, Metering: metering.New(db), ControlEndpoints: r.endpoints,
 		Support: services.support, Tenancy: services.tenancy, Settings: services.settings,
 	})
+}
+
+func findRepoFile(rel string) (string, error) {
+	var starts []string
+	if wd, err := os.Getwd(); err == nil {
+		starts = append(starts, wd)
+	}
+	if exe, err := os.Executable(); err == nil {
+		starts = append(starts, filepath.Dir(exe))
+	}
+	for _, start := range starts {
+		dir := start
+		for {
+			candidate := filepath.Join(dir, rel)
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+				return candidate, nil
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+	}
+	return filepath.Abs(rel)
 }
 
 // Validate every handler before a first replica writes cluster identity.

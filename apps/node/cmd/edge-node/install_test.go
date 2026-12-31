@@ -138,10 +138,20 @@ test -r "$1" && test ! -w "$1" && test -r "$2" && test ! -w "$0" && test ! -w "$
 	}
 }
 
-func TestRejectUnspecifiedListen(t *testing.T) {
+func TestWildcardListenAndAllowOriginValidation(t *testing.T) {
 	for _, addr := range []string{"0.0.0.0:443", "[::]:443", "[::ffff:0.0.0.0]:443"} {
 		if _, err := normalizeAddrPort(addr); err == nil {
-			t.Fatalf("accepted %s", addr)
+			t.Fatalf("accepted unspecified allow-origin %s", addr)
+		}
+	}
+	for _, addr := range []string{"0.0.0.0:443", "[::]:443", "127.0.0.1:18443"} {
+		if _, err := normalizeCDNListen(addr); err != nil {
+			t.Fatalf("rejected valid CDN listen %s: %v", addr, err)
+		}
+	}
+	for _, bad := range []string{"0.0.0.0:0", "[::ffff:0.0.0.0]:443", "224.0.0.1:443"} {
+		if _, err := normalizeCDNListen(bad); err == nil {
+			t.Fatalf("accepted invalid CDN listen %s", bad)
 		}
 	}
 }
