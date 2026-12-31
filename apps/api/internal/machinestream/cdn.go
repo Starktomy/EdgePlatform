@@ -196,6 +196,10 @@ func validStoredCDN(data []byte) bool {
 }
 
 func (s *Service) nextCDNRelease(ctx context.Context, c *session) (*pb.Instruction, error) {
+	c.expirePending(time.Now().Unix())
+	if c.cdnPending != nil {
+		return nil, nil
+	}
 	var i pb.Instruction
 	err := s.active(ctx, c, false, func(tx *sql.Tx) error {
 		var raw, data, assignment, operation []byte

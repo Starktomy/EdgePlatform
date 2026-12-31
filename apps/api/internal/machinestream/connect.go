@@ -215,15 +215,20 @@ func (s *Service) step(ctx context.Context, p *transport, c *session, tick <-cha
 	}
 }
 
+// An instruction deadline belongs to one module, not to the machine lease.
+// Keep revision watermarks to prevent an expired instruction from replaying.
+func (c *session) expirePending(now int64) {
+	for _, slot := range []**pb.Instruction{&c.proxyPending, &c.routingPending, &c.cdnPending} {
+		if op := *slot; op != nil && op.ExecuteBeforeUnix <= now {
+			*slot = nil
+		}
+	}
+}
+
 func (s *Service) nextTask(ctx context.Context, c *session) (*pb.ControlFrame, error) {
 	// Only one release per module can be outstanding. A slow CDN deployment
 	// must not delay proxy credential revocation on the same machine.
-	now := time.Now().Unix()
-	for _, pending := range []*pb.Instruction{c.proxyPending, c.routingPending, c.cdnPending} {
-		if pending != nil && pending.ExecuteBeforeUnix <= now {
-			return nil, errExpired
-		}
-	}
+	c.expirePending(time.Now().Unix())
 	work, err := s.pendingTasks(ctx, c)
 	if err != nil {
 		return nil, err

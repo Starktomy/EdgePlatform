@@ -37,10 +37,8 @@ func proxyTarget(machine []byte) *pb.Target {
 // same row. Holding it during compilation gives each published version one
 // immutable view of the account store.
 func (s *Service) nextProxyRelease(ctx context.Context, c *session) (*pb.Instruction, error) {
+	c.expirePending(time.Now().Unix())
 	if c.proxyPending != nil {
-		if c.proxyPending.ExecuteBeforeUnix <= time.Now().Unix() {
-			return nil, errExpired
-		}
 		return nil, nil
 	}
 	var instruction *pb.Instruction

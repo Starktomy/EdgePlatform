@@ -24,10 +24,8 @@ const routingCandidate = ` FROM routing_releases rr
 // current device certificate. A renewed certificate must never receive an
 // envelope addressed to its retired key.
 func (s *Service) nextRoutingRelease(ctx context.Context, c *session) (*pb.Instruction, error) {
+	c.expirePending(time.Now().Unix())
 	if c.routingPending != nil {
-		if c.routingPending.ExecuteBeforeUnix <= time.Now().Unix() {
-			return nil, errExpired
-		}
 		return nil, nil
 	}
 	if s.routing == nil {

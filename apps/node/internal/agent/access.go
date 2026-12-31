@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"edge.local/platform/contracts/spool"
+
 	control "edge.local/platform/contracts/gen/control/v1"
 	"edge.local/platform/contracts/wafevidence"
 	"google.golang.org/grpc/codes"
@@ -28,12 +30,12 @@ const (
 	maxAccessBatchSize  = 512
 	maxAccessBatchBytes = 4 << 20
 	maxAccessPath       = 2048
-	maxPendingAccess    = 4096
 )
 
 type accessQueue struct {
-	mu  sync.Mutex
-	dir string
+	mu    sync.Mutex
+	dir   string
+	index *spool.Index
 }
 
 func newAccessQueue(stateDir string) (*accessQueue, error) {
@@ -44,6 +46,11 @@ func newAccessQueue(stateDir string) (*accessQueue, error) {
 	if err := prepareUsageDir(filepath.Join(q.dir, accessQuarantine)); err != nil {
 		return nil, err
 	}
+	index, err := spool.Open(q.dir)
+	if err != nil {
+		return nil, err
+	}
+	q.index = index
 	return q, nil
 }
 
@@ -62,38 +69,22 @@ func (q *accessQueue) store(batch *control.CDNAccessBatch) (control.Disposition,
 	if _, err = os.Lstat(path); err == nil {
 		prior, readErr := readAccessFile(path)
 		if readErr != nil {
-			return control.Disposition_QUARANTINE, nil
+			if errors.Is(readErr, errWorkerPath) {
+				_ = q.index.Retire(name, true)
+			}
+			return control.Disposition_RETRY, readErr
 		}
 		if bytes.Equal(prior, raw) {
+			if err := spool.SyncDir(q.dir); err != nil {
+				return control.Disposition_RETRY, err
+			}
 			return control.Disposition_DUPLICATE, nil
 		}
 		return control.Disposition_QUARANTINE, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return control.Disposition_RETRY, err
 	}
-	entries, err := os.ReadDir(q.dir)
-	if err != nil {
-		return control.Disposition_RETRY, err
-	}
-	pending := 0
-	for _, entry := range entries {
-		if !entry.IsDir() && filepath.Ext(entry.Name()) == ".batch" {
-			pending++
-		}
-	}
-	if pending >= maxPendingAccess {
-		return control.Disposition_RETRY, errDisconnected
-	}
-	dir, err := os.Open(q.dir)
-	if err != nil {
-		return control.Disposition_RETRY, err
-	}
-	err = atomicWrite(dir, name, raw)
-	_ = dir.Close()
-	if err != nil {
-		return control.Disposition_RETRY, err
-	}
-	return control.Disposition_STORED, nil
+	return storeQueued(q.dir, name, raw, q.index)
 }
 
 func accessFileName(id []byte) string {
@@ -116,18 +107,7 @@ func readAccessFile(path string) ([]byte, error) {
 // Snapshot filenames only. The API accepts independent sequences out of
 // order, so a disconnected node can drain its backlog one payload at a time.
 func (q *accessQueue) pending() ([]string, error) {
-	entries, err := os.ReadDir(q.dir)
-	if err != nil {
-		return nil, err
-	}
-	var names []string
-	for _, entry := range entries {
-		name := entry.Name()
-		if !entry.IsDir() && len(name) == 32+len(".batch") && filepath.Ext(name) == ".batch" {
-			names = append(names, name)
-		}
-	}
-	return names, nil
+	return q.index.Page(), nil
 }
 
 func (q *accessQueue) load(name string) (*control.CDNAccessBatch, error) {
@@ -149,16 +129,11 @@ func (q *accessQueue) complete(batch *control.CDNAccessBatch, disposition contro
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	name := accessFileName(batch.BatchId)
-	source := filepath.Join(q.dir, name)
 	switch disposition {
 	case control.Disposition_STORED, control.Disposition_DUPLICATE:
-		err := os.Remove(source)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
+		return q.index.Retire(name, false)
 	case control.Disposition_QUARANTINE, control.Disposition_SUPERSEDED:
-		return os.Rename(source, filepath.Join(q.dir, accessQuarantine, name))
+		return q.index.Retire(name, true)
 	default:
 		return errDisconnected
 	}
@@ -249,19 +224,7 @@ func (s *usageIngestServer) SubmitCDNAccess(ctx context.Context, batch *control.
 }
 
 func uploadAccess(ctx context.Context, client control.MachineControlClient, queue *accessQueue) {
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		if err := uploadAccessOnce(ctx, client, queue); err != nil && ctx.Err() == nil {
-			// Pending files remain durable until the next authenticated session.
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
+	uploadQueued(ctx, func() error { return uploadAccessOnce(ctx, client, queue) })
 }
 
 func uploadAccessOnce(ctx context.Context, client control.MachineControlClient, queue *accessQueue) error {
@@ -289,7 +252,11 @@ func uploadAccessOnce(ctx context.Context, client control.MachineControlClient, 
 		}
 		batch, err := queue.load(name)
 		if err != nil {
-			// Keep the unreadable file for diagnosis and drain healthy ones.
+			if errors.Is(err, errWorkerPath) || errors.Is(err, errWorker) {
+				if retireErr := queue.index.Retire(name, true); retireErr != nil {
+					return retireErr
+				}
+			}
 			readErr = err
 			continue
 		}

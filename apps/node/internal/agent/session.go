@@ -119,11 +119,14 @@ func RunWithModules(ctx context.Context, dir, proxyDir, cdnDir, routingDir strin
 		if worker.dir == "" {
 			continue
 		}
+		s.ingestReady.Store(worker.dir, false)
+		attempted := make(chan struct{})
 		ingest.Add(1)
 		go func() {
 			defer ingest.Done()
-			logUsageIngest(serveUsageIngest(ingestCtx, worker.dir, usage, worker.access, worker.broker))
+			s.superviseIngest(ingestCtx, worker.dir, worker.access, worker.broker, attempted)
 		}()
+		<-attempted
 	}
 	defer func() {
 		stopIngest()
@@ -347,6 +350,7 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 	// One background Fetch / Execute per module. The control loop owns
 	// all writes to state.json and the authenticated stream.
 	current := make(map[pb.Module]*pb.Instruction)
+	successors := make(map[pb.Module]*pb.Instruction)
 	completed := make(chan workerOutcome, 3)
 	defer func() {
 		cancel()
@@ -370,13 +374,34 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 		case out := <-completed:
 			delete(current, out.module)
 			if out.err != nil {
-				return out.err
+				if errors.Is(out.err, errWrite) {
+					return out.err
+				}
+				// No definitive receipt. The controller may issue a new
+				// release when the current operation's deadline is reached.
+				if ctx.Err() == nil {
+					log.Printf("worker %s outcome unresolved", out.module)
+				}
+			} else {
+				if err := s.queueWorkerResult(out.result); err != nil {
+					return err
+				}
+				if err := sendResult(out.result); err != nil {
+					return err
+				}
 			}
-			if err := s.queueWorkerResult(out.result); err != nil {
-				return err
-			}
-			if err := sendResult(out.result); err != nil {
-				return err
+			if next := successors[out.module]; next != nil && ctx.Err() == nil {
+				delete(successors, out.module)
+				if next.ExecuteBeforeUnix <= time.Now().Unix() {
+					continue
+				}
+				started, err := s.startWorker(ctx, client, w.Session, next, completed)
+				if err != nil {
+					return err
+				}
+				if started {
+					current[out.module] = next
+				}
 			}
 		case <-tick.C:
 			if !time.Now().Before(until) {
@@ -424,9 +449,20 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 				return errDisconnected
 			case *pb.ControlFrame_Instruction:
 				module := body.Instruction.GetDesired().GetTarget().GetModule()
+				if validCommand(body.Instruction, s.MachineID) && body.Instruction.ExecuteBeforeUnix <= time.Now().Unix() {
+					continue
+				}
 				if prev := current[module]; prev != nil {
 					if !proto.Equal(body.Instruction, prev) {
-						return errRejected
+						if !validCommand(body.Instruction, s.MachineID) || !proto.Equal(body.Instruction.Desired.Target, prev.Desired.Target) ||
+							body.Instruction.Desired.Revision <= prev.Desired.Revision || bytes.Equal(prev.OperationId, body.Instruction.OperationId) {
+							return errRejected
+						}
+						// A full successor may arrive before the local deadline due
+						// to clock skew. Run only the newest after its predecessor.
+						if old := successors[module]; old == nil || old.Desired.Revision < body.Instruction.Desired.Revision {
+							successors[module] = body.Instruction
+						}
 					}
 					continue
 				}

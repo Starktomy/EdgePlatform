@@ -223,6 +223,18 @@ func (s *store) probeWorkerHealth(ctx context.Context, module pb.Module, dir str
 	if !health.Ready && health.ReasonCode == "" {
 		health.ReasonCode = "not_ready"
 	}
+	if (module == pb.Module_PROXY || module == pb.Module_CDN) && s.usage != nil && s.usage.index != nil && s.usage.index.Check(maxUsageBatchBytes) != nil {
+		health.Ready = false
+		health.ReasonCode = "usage_backlog"
+	}
+	if module == pb.Module_CDN && s.access != nil && s.access.index != nil && s.access.index.Check(maxAccessBatchBytes) != nil {
+		health.Ready = false
+		health.ReasonCode = "access_backlog"
+	}
+	if ready, ok := s.ingestReady.Load(dir); ok && ready == false {
+		health.Ready = false
+		health.ReasonCode = "ingest_unavailable"
+	}
 	now := time.Now()
 	health.LastProbeUnixMs = now.UnixMilli()
 	if module == pb.Module_ROUTING && workerHealth.LastProbeUnixMs != 0 {

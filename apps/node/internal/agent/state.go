@@ -55,6 +55,7 @@ type store struct {
 	routingDir        string
 	telemetrySequence atomic.Uint64
 	healthMu          sync.RWMutex
+	ingestReady       sync.Map // worker directory -> bool, only for configured ingestion sockets
 	workerTargets     map[pb.Module]*pb.Target
 	usage             *usageQueue
 	access            *accessQueue

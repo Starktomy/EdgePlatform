@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"edge.local/platform/contracts/spool"
+
 	control "edge.local/platform/contracts/gen/control/v1"
 	local "edge.local/platform/contracts/gen/local/v1"
 	"google.golang.org/grpc"
@@ -26,13 +28,12 @@ const (
 	usageDirName       = "usage"
 	usageQuarantine    = "quarantine"
 	maxUsageBatchBytes = 4 << 20
-	maxPendingUsage    = 4096
-	maxQuarantineUsage = 256
 )
 
 type usageQueue struct {
-	mu  sync.Mutex
-	dir string
+	mu    sync.Mutex
+	dir   string
+	index *spool.Index
 }
 
 func newUsageQueue(stateDir string) (*usageQueue, error) {
@@ -43,6 +44,11 @@ func newUsageQueue(stateDir string) (*usageQueue, error) {
 	if err := prepareUsageDir(filepath.Join(q.dir, usageQuarantine)); err != nil {
 		return nil, err
 	}
+	index, err := spool.Open(q.dir)
+	if err != nil {
+		return nil, err
+	}
+	q.index = index
 	return q, nil
 }
 
@@ -72,36 +78,22 @@ func (q *usageQueue) store(batch *control.UsageBatch) (control.Disposition, erro
 	if _, err = os.Lstat(path); err == nil {
 		prior, readErr := readUsageFile(path)
 		if readErr != nil {
-			return control.Disposition_QUARANTINE, nil
+			if errors.Is(readErr, errWorkerPath) {
+				_ = q.index.Retire(name, true)
+			}
+			return control.Disposition_RETRY, readErr
 		}
 		if bytes.Equal(prior, raw) {
+			if err := spool.SyncDir(q.dir); err != nil {
+				return control.Disposition_RETRY, err
+			}
 			return control.Disposition_DUPLICATE, nil
 		}
 		return control.Disposition_QUARANTINE, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return control.Disposition_RETRY, err
 	}
-	if entries, listErr := os.ReadDir(q.dir); listErr == nil {
-		pendingCount := 0
-		for _, entry := range entries {
-			if !entry.IsDir() && filepath.Ext(entry.Name()) == ".batch" {
-				pendingCount++
-			}
-		}
-		if pendingCount >= maxPendingUsage {
-			return control.Disposition_RETRY, errWorkerPath
-		}
-	}
-	dir, err := os.Open(q.dir)
-	if err != nil {
-		return control.Disposition_RETRY, err
-	}
-	err = atomicWrite(dir, name, raw)
-	_ = dir.Close()
-	if err != nil {
-		return control.Disposition_RETRY, err
-	}
-	return control.Disposition_STORED, nil
+	return storeQueued(q.dir, name, raw, q.index)
 }
 
 func readUsageFile(path string) ([]byte, error) {
@@ -116,21 +108,7 @@ func readUsageFile(path string) ([]byte, error) {
 }
 
 func (q *usageQueue) pendingFiles() ([]string, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	entries, err := os.ReadDir(q.dir)
-	if err != nil {
-		return nil, err
-	}
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || entry.Name() == usageQuarantine || len(entry.Name()) != 32+len(".batch") || filepath.Ext(entry.Name()) != ".batch" {
-			continue
-		}
-		names = append(names, entry.Name())
-	}
-	sort.Strings(names)
-	return names, nil
+	return q.index.Page(), nil
 }
 
 func (q *usageQueue) readBatchFile(name string) (*control.UsageBatch, bool) {
@@ -139,12 +117,14 @@ func (q *usageQueue) readBatchFile(name string) (*control.UsageBatch, bool) {
 	path := filepath.Join(q.dir, name)
 	raw, err := readUsageFile(path)
 	if err != nil {
-		q.quarantineName(name)
+		if errors.Is(err, errWorkerPath) {
+			_ = q.index.Retire(name, true)
+		}
 		return nil, false
 	}
 	batch := new(control.UsageBatch)
 	if proto.Unmarshal(raw, batch) != nil || hex.EncodeToString(batch.BatchId) != name[:32] || !validUsageBatch(batch) {
-		q.quarantineName(name)
+		_ = q.index.Retire(name, true)
 		return nil, false
 	}
 	return batch, true
@@ -170,31 +150,15 @@ func (q *usageQueue) pending() ([]*control.UsageBatch, error) {
 	return batches, nil
 }
 
-func (q *usageQueue) quarantineName(name string) {
-	qDir := filepath.Join(q.dir, usageQuarantine)
-	if entries, err := os.ReadDir(qDir); err == nil && len(entries) >= maxQuarantineUsage {
-		for _, e := range entries[:len(entries)-maxQuarantineUsage+1] {
-			_ = os.Remove(filepath.Join(qDir, e.Name()))
-		}
-	}
-	_ = os.Rename(filepath.Join(q.dir, name), filepath.Join(qDir, name))
-}
-
 func (q *usageQueue) complete(batch *control.UsageBatch, disposition control.Disposition) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	name := hex.EncodeToString(batch.BatchId) + ".batch"
-	source := filepath.Join(q.dir, name)
 	switch disposition {
 	case control.Disposition_STORED, control.Disposition_DUPLICATE:
-		err := os.Remove(source)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
+		return q.index.Retire(name, false)
 	case control.Disposition_QUARANTINE, control.Disposition_SUPERSEDED:
-		q.quarantineName(name)
-		return nil
+		return q.index.Retire(name, true)
 	default:
 		return errDisconnected
 	}
@@ -292,6 +256,31 @@ func (l privateIngestListener) Accept() (net.Conn, error) {
 }
 
 func serveUsageIngest(ctx context.Context, workerDir string, queue *usageQueue, access *accessQueue, lease *leaseBroker) error {
+	return serveIngest(ctx, workerDir, queue, access, lease, func() {})
+}
+
+func (s *store) superviseIngest(ctx context.Context, dir string, access *accessQueue, lease *leaseBroker, attempted chan struct{}) {
+	first := sync.OnceFunc(func() { close(attempted) })
+	defer first()
+	failures := 0
+	for ctx.Err() == nil {
+		err := serveIngest(ctx, dir, s.usage, access, lease, func() {
+			s.ingestReady.Store(dir, true)
+			failures = 0
+			first()
+		})
+		s.ingestReady.Store(dir, false)
+		first()
+		if ctx.Err() != nil {
+			return
+		}
+		logUsageIngest(err)
+		wait(ctx, failures)
+		failures++
+	}
+}
+
+func serveIngest(ctx context.Context, workerDir string, queue *usageQueue, access *accessQueue, lease *leaseBroker, ready func()) error {
 	socket := filepath.Join(workerDir, "ingest.sock")
 	if info, err := os.Lstat(socket); err == nil {
 		if info.Mode()&os.ModeSocket == 0 || !privateSocket(info) {
@@ -307,10 +296,24 @@ func serveUsageIngest(ctx context.Context, workerDir string, queue *usageQueue, 
 	if err != nil {
 		return err
 	}
+	listener.SetUnlinkOnClose(false)
 	defer listener.Close()
 	if err = os.Chmod(socket, 0600); err != nil {
 		return err
 	}
+	original, err := os.Lstat(socket)
+	if err != nil || !privateSocket(original) || original.Mode()&os.ModeSocket == 0 {
+		return errWorkerPath
+	}
+	alive := func() bool {
+		current, err := os.Lstat(socket)
+		return err == nil && os.SameFile(original, current) && current.Mode().Perm() == 0600
+	}
+	defer func() {
+		if alive() {
+			_ = os.Remove(socket)
+		}
+	}()
 	server := grpc.NewServer(
 		grpc.MaxRecvMsgSize(8<<20),
 		grpc.MaxSendMsgSize(1<<20),
@@ -319,7 +322,24 @@ func serveUsageIngest(ctx context.Context, workerDir string, queue *usageQueue, 
 	local.RegisterAgentIngestServer(server, &usageIngestServer{queue: queue, access: access, lease: lease})
 	stop := context.AfterFunc(ctx, server.Stop)
 	defer stop()
-	err = server.Serve(privateIngestListener{listener})
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(privateIngestListener{listener}) }()
+	ready()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+serving:
+	for {
+		select {
+		case err = <-done:
+			break serving
+		case <-tick.C:
+			if !alive() {
+				server.Stop()
+				<-done
+				return errWorkerPath
+			}
+		}
+	}
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -332,19 +352,7 @@ func privateSocket(info os.FileInfo) bool {
 }
 
 func uploadUsage(ctx context.Context, client control.MachineControlClient, queue *usageQueue) {
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		if err := uploadUsageOnce(ctx, client, queue); err != nil && ctx.Err() == nil {
-			// Keep durable batches for the next authenticated session.
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
+	uploadQueued(ctx, func() error { return uploadUsageOnce(ctx, client, queue) })
 }
 
 func uploadUsageOnce(ctx context.Context, client control.MachineControlClient, queue *usageQueue) error {
@@ -387,5 +395,42 @@ func uploadUsageOnce(ctx context.Context, client control.MachineControlClient, q
 func logUsageIngest(err error) {
 	if err != nil {
 		log.Print("usage ingest unavailable: ", err)
+	}
+}
+
+func storeQueued(dir, name string, raw []byte, index *spool.Index) (control.Disposition, error) {
+	if err := index.Check(int64(len(raw))); err != nil {
+		return control.Disposition_RETRY, err
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		return control.Disposition_RETRY, err
+	}
+	defer f.Close()
+	err = atomicWrite(f, name, raw)
+	if err != nil {
+		// A directory sync can fail after the rename. Keep the visible
+		// batch in the index and require a durable sync on duplicate retry.
+		if info, statErr := os.Lstat(filepath.Join(dir, name)); statErr == nil {
+			index.Add(name, info.Size())
+		}
+		return control.Disposition_RETRY, err
+	}
+	index.Add(name, int64(len(raw)))
+	return control.Disposition_STORED, nil
+}
+
+func uploadQueued(ctx context.Context, upload func() error) {
+	failures := 0
+	for ctx.Err() == nil {
+		if err := upload(); err != nil && ctx.Err() == nil {
+			if failures == 0 || failures%10 == 0 {
+				log.Print("node batch upload deferred, retaining unacknowledged files")
+			}
+			failures++
+		} else {
+			failures = 0
+		}
+		wait(ctx, failures)
 	}
 }

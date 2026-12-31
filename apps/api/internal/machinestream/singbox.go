@@ -19,10 +19,8 @@ import (
 // for a machine. A machine has at most one PROXY assignment, so forward proxy
 // and sing-box controls are mutually exclusive at publication time.
 func (s *Service) nextSingboxRelease(ctx context.Context, c *session) (*pb.Instruction, error) {
+	c.expirePending(time.Now().Unix())
 	if c.proxyPending != nil {
-		if c.proxyPending.ExecuteBeforeUnix <= time.Now().Unix() {
-			return nil, errExpired
-		}
 		return nil, nil
 	}
 	if len(s.secret) < 32 {

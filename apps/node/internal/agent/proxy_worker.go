@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -23,7 +24,9 @@ import (
 	"edge.local/platform/contracts/policy"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -303,18 +306,34 @@ func executeWorker(ctx context.Context, dir string, i *pb.Instruction, epoch uin
 	}
 	defer conn.Close()
 	req := &local.ExecuteRequest{Instruction: i, SessionEpoch: epoch, SchemaVersion: 1, LocalHandle: i.ArtifactSha256}
-	// A local restart may briefly leave the socket unavailable. Transport
-	// errors have an unknown outcome. Reconcile on a fresh session instead
-	// of recording them as a definitive failed deployment.
-	r, err := local.NewWorkloadClient(conn).Execute(ctx, req, grpc.MaxCallRecvMsgSize(maxResult),
-		grpc.WaitForReady(i.Desired.Target.Module == pb.Module_CDN))
-	if err != nil {
-		return nil, errWorker
+	client := local.NewWorkloadClient(conn)
+	// A lost Execute reply has an unknown outcome. Reconcile by operation ID
+	// on this authenticated socket before retrying the immutable instruction.
+	// Only this module waits. Its deadline cannot cancel other deployments.
+	for failures := 0; ctx.Err() == nil; failures++ {
+		if failures > 0 {
+			wait(ctx, failures-1)
+			probe, cancel := context.WithTimeout(ctx, workerProbeTimeout)
+			state, err := client.Status(probe, &local.StatusRequest{Target: i.Desired.Target}, grpc.MaxCallRecvMsgSize(1<<20))
+			cancel()
+			if err != nil && status.Code(err) != codes.Unimplemented && status.Code(err) != codes.NotFound {
+				continue
+			}
+			for _, saved := range state.GetRecoveryResults() {
+				if validWorkerResult(saved, i, epoch) && proto.Size(saved) <= maxResult {
+					return saved, nil
+				}
+			}
+		}
+		r, err := client.Execute(ctx, req, grpc.MaxCallRecvMsgSize(maxResult))
+		if err == nil && validWorkerResult(r, i, epoch) {
+			return r, nil
+		}
+		if failures == 0 && ctx.Err() == nil {
+			log.Printf("worker %s execution outcome unknown, reconciling", i.GetDesired().GetTarget().GetModule())
+		}
 	}
-	if !validWorkerResult(r, i, epoch) {
-		return nil, errFrame
-	}
-	return r, nil
+	return nil, errWorker
 }
 
 func fetchWorker(ctx context.Context, client pb.MachineControlClient, session *pb.Session, i *pb.Instruction) ([]byte, error) {
@@ -404,6 +423,13 @@ func applyWorker(ctx context.Context, client pb.MachineControlClient, job worker
 	deadline, cancel := context.WithDeadline(ctx, until)
 	defer cancel()
 	data, err := fetchWorker(deadline, client, job.session, i)
+	for retries := 0; errors.Is(err, errDisconnected) && deadline.Err() == nil; retries++ {
+		wait(deadline, retries)
+		if deadline.Err() != nil {
+			break
+		}
+		data, err = fetchWorker(deadline, client, job.session, i)
+	}
 	if err != nil {
 		return nil, err
 	}
