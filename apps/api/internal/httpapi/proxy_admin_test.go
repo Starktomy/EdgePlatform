@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -193,7 +194,9 @@ func TestProxyProvisioningAdminHTTP(t *testing.T) {
 
 	financeID := proxyHTTPID(t)
 	financeToken := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x71}, 32))
-	financeDigest := sha256.Sum256([]byte(financeToken))
+	mac := hmac.New(sha256.New, bytes.Repeat([]byte{0x21}, 32))
+	mac.Write([]byte("login-session\x00staff\x00" + financeToken))
+	financeDigest := mac.Sum(nil)
 	proxyHTTPExec(t, ctx, db, `INSERT INTO identities(id,audience,email_key,auth_epoch,state)
  VALUES(UNHEX(?),'staff',?,1,'active')`, financeID, financeID+"@example.test")
 	proxyHTTPExec(t, ctx, db, `INSERT INTO staff_roles(id,identity_id,audience,role_key,scope_id)

@@ -123,6 +123,8 @@ func TestIdentityFlow(t *testing.T) {
 	}
 	login, err := s.Login(ctx, customer, email, password)
 	check(t, err)
+	_, err = New(db, randomBytes(32), nil).Authenticate(ctx, customer, login.Token)
+	denied(t, err)
 	p, err := s.Authenticate(ctx, customer, login.Token)
 	check(t, err)
 	if p.Email != email || p.CSRFToken != login.CSRFToken || len(p.ID) != 32 || len(p.SessionID) != 32 || len(p.Roles) != 1 || p.Roles[0] != "owner" {
@@ -153,6 +155,8 @@ func TestIdentityFlow(t *testing.T) {
 	_, err = s.VerifyStaff(ctx, first.ChallengeID, code)
 	denied(t, err)
 	_, err = s.Authenticate(ctx, customer, result.Token)
+	denied(t, err)
+	_, err = New(db, randomBytes(32), nil).Authenticate(ctx, staff, result.Token)
 	denied(t, err)
 	p, err = s.Authenticate(ctx, staff, result.Token)
 	check(t, err)

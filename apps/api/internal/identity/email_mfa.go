@@ -2,7 +2,7 @@ package identity
 
 import (
 	"context"
-	"crypto/sha256"
+
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -30,14 +30,14 @@ func (s *Service) confirmSession(ctx context.Context, audience, token, password 
 	if !validAudience(audience) || !validPassword(password) || len(token) != 43 {
 		return confirmedSession{}, ErrDenied
 	}
-	digest := sha256.Sum256([]byte(token))
-	result := confirmedSession{digest: digest[:]}
+	digest := s.mac("login-session", audience, token)
+	result := confirmedSession{digest: digest}
 	var hash []byte
 	const lookup = `SELECT i.id,i.auth_epoch,i.password_hash,i.email_key,LOWER(HEX(l.id)),` + hasEmailFactor + `
  FROM identities i JOIN login_sessions l ON l.identity_id=i.id AND l.audience=i.audience AND l.auth_epoch=i.auth_epoch
  WHERE l.token_digest=? AND l.revoked_at IS NULL AND l.expires_at>UTC_TIMESTAMP(6)
  AND i.audience=? AND i.state='active'`
-	err := s.db.QueryRowContext(ctx, lookup, digest[:], audience).Scan(&result.id, &result.epoch, &hash, &result.email, &result.sessionID, &result.mfa)
+	err := s.db.QueryRowContext(ctx, lookup, digest, audience).Scan(&result.id, &result.epoch, &hash, &result.email, &result.sessionID, &result.mfa)
 	if errors.Is(err, sql.ErrNoRows) {
 		return confirmedSession{}, ErrDenied
 	}
@@ -128,8 +128,8 @@ func (s *Service) SetMFA(ctx context.Context, audience, token, sessionID, action
 	if err != nil {
 		return err
 	}
-	digest := sha256.Sum256([]byte(token))
-	active, err := lockSession(ctx, tx, audience, user, digest[:])
+	digest := s.mac("login-session", audience, token)
+	active, err := lockSession(ctx, tx, audience, user, digest)
 	if err != nil {
 		return err
 	}

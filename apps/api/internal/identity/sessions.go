@@ -2,7 +2,7 @@ package identity
 
 import (
 	"context"
-	"crypto/sha256"
+
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -85,12 +85,12 @@ func (s *Service) startSession(ctx context.Context, tx *sql.Tx, audience string,
 	}
 	ttlSeconds := int64(lifetime.Seconds())
 	token := base64.RawURLEncoding.EncodeToString(randomBytes(32))
-	digest := sha256.Sum256([]byte(token))
+	digest := s.mac("login-session", audience, token)
 	sessionID := randomBytes(16)
 	// Re-check both identity state and revocation generation after bcrypt or MFA.
 	result, err := tx.ExecContext(ctx, `INSERT INTO login_sessions(id,identity_id,audience,token_digest,auth_epoch,last_seen_at,expires_at)
  SELECT ?,id,audience,?,auth_epoch,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)+INTERVAL ? SECOND FROM identities
- WHERE id=? AND audience=? AND auth_epoch=? AND state='active'`, sessionID, digest[:], ttlSeconds, user.id, audience, user.epoch)
+ WHERE id=? AND audience=? AND auth_epoch=? AND state='active'`, sessionID, digest, ttlSeconds, user.id, audience, user.epoch)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -118,7 +118,7 @@ func (s *Service) Authenticate(ctx context.Context, audience, token string) (Pri
 	if !validAudience(audience) || len(token) != 43 {
 		return Principal{}, ErrDenied
 	}
-	digest := sha256.Sum256([]byte(token))
+	digest := s.mac("login-session", audience, token)
 	var identityID, sessionID []byte
 	var email, name, locale string
 	var revision uint64
@@ -126,7 +126,7 @@ func (s *Service) Authenticate(ctx context.Context, audience, token string) (Pri
 	err := s.db.QueryRowContext(ctx, `SELECT i.id,i.email_key,s.id,COALESCE(i.display_name,''),i.locale,i.profile_version,`+hasEmailFactor+` FROM login_sessions s
  JOIN identities i ON i.id=s.identity_id AND i.audience=s.audience AND i.auth_epoch=s.auth_epoch
  WHERE s.token_digest=? AND s.audience=? AND s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(6)
- AND i.state='active'`, digest[:], audience).Scan(&identityID, &email, &sessionID, &name, &locale, &revision, &mfa)
+ AND i.state='active'`, digest, audience).Scan(&identityID, &email, &sessionID, &name, &locale, &revision, &mfa)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, ErrDenied
 	}
@@ -178,8 +178,8 @@ func (s *Service) Logout(ctx context.Context, audience, token string) error {
 	if !validAudience(audience) || len(token) != 43 {
 		return ErrDenied
 	}
-	digest := sha256.Sum256([]byte(token))
+	digest := s.mac("login-session", audience, token)
 	_, err := s.db.ExecContext(ctx, `UPDATE login_sessions SET revoked_at=UTC_TIMESTAMP(6)
- WHERE audience=? AND token_digest=? AND revoked_at IS NULL`, audience, digest[:])
+ WHERE audience=? AND token_digest=? AND revoked_at IS NULL`, audience, digest)
 	return err
 }

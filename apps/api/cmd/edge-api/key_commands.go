@@ -374,6 +374,13 @@ func commitKeyVersion(ctx context.Context, conn *sql.Conn, files keyFiles, state
 			return fmt.Errorf("rotate platform settings: %w", err)
 		}
 	}
+	if options.purpose == purposeWeb || options.purpose == purposeControl {
+		// Revoke existing sessions atomically, including on replicas draining the previous key.
+		if _, err = tx.ExecContext(ctx, `UPDATE login_sessions SET revoked_at=UTC_TIMESTAMP(6)
+ WHERE revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(6)`); err != nil {
+			return fmt.Errorf("revoke login sessions: %w", err)
+		}
+	}
 	active := state.active[options.purpose]
 	result, err := tx.ExecContext(ctx, `UPDATE platform_key_versions SET state='retiring' WHERE id=? AND state='active'`, active.ID)
 	if err != nil {
