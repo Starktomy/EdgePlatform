@@ -122,7 +122,7 @@ async function loadWAF() {
         if (err instanceof RequestError && err.status === 404) return undefined
         throw err
       }),
-      request<CacheSummary>(base + '/cache-summary', { signal }).catch(() => undefined)
+      request<CacheSummary>(base + '/cache-summary', { signal })
     ])
     if (signal.aborted) return
     policies.value = policyList

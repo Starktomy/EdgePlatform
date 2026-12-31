@@ -21101,7 +21101,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/SiteCacheSummary"
                 }
               }
             }
@@ -31494,6 +31494,54 @@
           "challenge_id",
           "code"
         ]
+      },
+      "SiteCacheSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "total_requests",
+          "total_bytes",
+          "hit_requests",
+          "hit_bytes",
+          "miss_requests",
+          "miss_bytes",
+          "bypass_requests",
+          "bypass_bytes"
+        ],
+        "properties": {
+          "total_requests": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "total_bytes": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "hit_requests": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "hit_bytes": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "miss_requests": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "miss_bytes": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "bypass_requests": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "bypass_bytes": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          }
+        }
       }
     },
     "securitySchemes": {

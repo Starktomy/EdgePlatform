@@ -352,6 +352,9 @@ func TestSiteAnalyticsAndAccessRecordsUseProjectScope(t *testing.T) {
 	if _, err = f.svc.AdminSiteAnalytics(f.ctx, finance, site.Site.ID, 0, 10); !errors.Is(err, ErrDenied) {
 		t.Fatalf("finance analytics = %v", err)
 	}
+	if empty, err := f.svc.AdminSiteCacheSummary(f.ctx, f.staff, site.Site.ID); err != nil || empty != (SiteCacheSummary{}) {
+		t.Fatalf("empty cache summary %+v %v", empty, err)
+	}
 	accessBatch := mustID(t)
 	accessNow := time.Now().UTC()
 	f.exec(`INSERT INTO cdn_access_batches
@@ -364,6 +367,17 @@ func TestSiteAnalyticsAndAccessRecordsUseProjectScope(t *testing.T) {
  VALUES(UNHEX(?),?,UNHEX(?),?,200,'GET',?,123,'HIT',9)`, accessBatch, index, mustID(t), accessNow, []byte(path))
 	}
 
+	summary, err := f.svc.AdminSiteCacheSummary(f.ctx, f.staff, site.Site.ID)
+	if err != nil || summary != (SiteCacheSummary{TotalRequests: 2, HitRequests: 2, TotalBytes: 246, HitBytes: 246}) {
+		t.Fatalf("cache counts %+v %v", summary, err)
+	}
+	f.exec(`INSERT INTO cdn_access_hours(site_id,hour_start,cache_state,requests,delivered_bytes)
+VALUES (UNHEX(?), DATE_FORMAT(UTC_TIMESTAMP()-INTERVAL 1 HOUR,'%Y-%m-%d %H:00:00'),'MISS',2,201),
+(UNHEX(?),DATE_FORMAT(UTC_TIMESTAMP()-INTERVAL 2 HOUR,'%Y-%m-%d %H:00:00'),'BYPASS',1,10)`, site.Site.ID, site.Site.ID)
+	summary, err = f.svc.AdminSiteCacheSummary(f.ctx, f.staff, site.Site.ID)
+	if err != nil || summary != (SiteCacheSummary{TotalRequests: 5, HitRequests: 2, MissRequests: 2, BypassRequests: 1, TotalBytes: 457, HitBytes: 246, MissBytes: 201, BypassBytes: 10}) {
+		t.Fatalf("all cache states %+v %v", summary, err)
+	}
 	records, err := f.svc.SiteAccessLogs(f.ctx, f.actor, f.project, site.Site.ID, 0, 10)
 	if err != nil || len(records) != 2 || records[0].Status != 200 || records[0].RequestID == "" ||
 		!strings.HasPrefix(records[0].Path, "/asset") || records[0].Cache != "HIT" {

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"edge.local/platform/apps/api/internal/cdnlogs"
 	"edge.local/platform/apps/api/internal/challengemail"
 	"edge.local/platform/apps/api/internal/dbwriter"
 	"edge.local/platform/apps/api/internal/fleet"
@@ -34,16 +35,20 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	path := flags.String("config", "", "service configuration file")
+	var retentionDays, batchLimit int
+	var prune bool
+	var restoreBatch string
 	var schema, role, email, password, output, kind, input, checksum, initialAdmin string
 	var apiDir, migrationsDir, staticRoot string
 	var keyOperation, keyPurposeText, keyMaterialFile, keyMaterialKeyFile string
 	var keyRevision uint64
 	var join, empty, emailMFA, bootstrap bool
-	var expires, timeout time.Duration
+	var expires time.Duration
+	timeout := 2 * time.Minute
 	if command == "keys" {
 		keyOperation, args = args[0], args[1:]
 	}
-	if command == "backup" || command == "restore" {
+	if command == "backup" || command == "restore" || command == "migrate" || command == "archive-cdn" {
 		flags.DurationVar(&timeout, "timeout", time.Hour, "time limit for the complete database operation")
 	}
 	switch command {
@@ -63,6 +68,12 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		flags.StringVar(&staticRoot, "static-root", "/opt/edge-api/current", "bundled static and installer root when --bootstrap is set")
 		flags.StringVar(&initialAdmin, "initial-admin-file", "", "write the generated superadmin login to a new private file on first installation")
 		flags.StringVar(&schema, "schema", "", "pinned db/schema.sql")
+	case "archive-cdn":
+		flags.StringVar(&output, "output", "", "private CDN archive directory")
+		flags.IntVar(&retentionDays, "retention-days", 30, "minimum days since both sampling and receipt (2-36500)")
+		flags.IntVar(&batchLimit, "batch-limit", 64, "maximum batches per operation (1-512)")
+		flags.BoolVar(&prune, "prune", false, "remove old non-WAF details only after verifying a previous export")
+		flags.StringVar(&restoreBatch, "restore-batch", "", "restore one archived batch by hex id")
 	case "backup":
 		flags.StringVar(&output, "output", "", "private backup output")
 		flags.StringVar(&kind, "kind", "logical", "logical backup kind")
@@ -92,6 +103,9 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		}
 		return errors.New("invalid command arguments")
 	}
+	if timeout <= 0 {
+		return errors.New("database operation timeout must be positive")
+	}
 	if command == "bootstrap" {
 		return bootstrapDeployment(apiDir, migrationsDir, staticRoot)
 	}
@@ -107,9 +121,6 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		if parsePurposeErr != nil {
 			return parsePurposeErr
 		}
-	}
-	if (command == "backup" || command == "restore") && timeout <= 0 {
-		return errors.New("database operation timeout must be positive")
 	}
 	cfg, err := readConfig(*path)
 	if err != nil {
@@ -144,6 +155,11 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 			return nil
 		}
 	}
+	// Backfilling totals and rebuilding indexes can take longer than a
+	// normal request. Bound these jobs by their own operation deadline.
+	if command == "migrate" || command == "archive-cdn" {
+		options.ReadTimeout = timeout
+	}
 	db, err := openDatabase(ctx, options)
 	if err != nil {
 		return err
@@ -157,7 +173,7 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		}
 		return runRestore(operation, db, options, cfg.Database.CAFile, input, checksum)
 	}
-	startup, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	startup, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if command == "check-config" && empty {
 		var tables int
@@ -180,6 +196,18 @@ func runServiceCommand(ctx context.Context, command string, args []string) error
 		return fleet.New(db).EnsureDefaultPool(startup)
 	}
 	if err = migrations.Check(startup, db); err != nil {
+		return err
+	}
+	if command == "archive-cdn" {
+		service := cdnlogs.New(db)
+		if restoreBatch != "" {
+			if prune {
+				return errors.New("cannot combine --prune and --restore-batch")
+			}
+			return service.RestoreArchive(startup, output, restoreBatch)
+		}
+		n, err := service.Archive(startup, output, retentionDays, batchLimit, prune)
+		fmt.Printf("CDN archive processed %d batches, pruning=%t\n", n, prune)
 		return err
 	}
 	if command == "import-1panel" {

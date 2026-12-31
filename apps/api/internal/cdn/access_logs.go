@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
+
+	"edge.local/platform/apps/api/internal/cdnlogs"
 )
 
 type AccessLog struct {
@@ -46,6 +49,7 @@ func accessLogsTx(ctx context.Context, tx *sql.Tx, orgID, siteID string, offset,
 			&item.Cache, &item.DurationMillis, &item.SampledAt); err != nil {
 			return nil, err
 		}
+		item.Path = cdnlogs.RedactPath(item.Path)
 		out = append(out, item)
 	}
 	return out, rows.Err()
@@ -132,19 +136,57 @@ func (s *Service) AdminSiteCacheSummary(ctx context.Context, actor, siteID strin
 	if err != nil {
 		return SiteCacheSummary{}, err
 	}
+	return cacheSummaryTx(ctx, tx, siteID)
+}
+
+// Complete hours are materialized in the ingest transaction. The two
+// partial hours and pre-migration batches use their exact sampling times.
+func cacheSummaryTx(ctx context.Context, tx *sql.Tx, siteID string) (SiteCacheSummary, error) {
+	var now time.Time
+	if err := tx.QueryRowContext(ctx, "SELECT UTC_TIMESTAMP(6)").Scan(&now); err != nil {
+		return SiteCacheSummary{}, err
+	}
+	start := now.Add(-24 * time.Hour)
+	first := start.Truncate(time.Hour).Add(time.Hour)
+	last := now.Truncate(time.Hour)
+	rows, err := tx.QueryContext(ctx, `SELECT cache_state,SUM(requests),SUM(bytes) FROM (
+ SELECT cache_state,requests,delivered_bytes AS bytes FROM cdn_access_hours
+ WHERE site_id=UNHEX(?) AND hour_start>=? AND hour_start<?
+ UNION ALL
+ SELECT l.cache_state,COUNT(*),SUM(l.delivered_bytes) FROM cdn_access_batches b
+ JOIN cdn_access_logs l ON l.batch_id=b.batch_id
+ WHERE b.site_id=UNHEX(?) AND b.range_to>=? AND b.range_from<=?
+ AND (b.summarized=FALSE OR b.range_from<? OR b.range_to>=?)
+ AND l.sampled_at>=? AND l.sampled_at<=?
+ AND (b.summarized=FALSE OR l.sampled_at<? OR l.sampled_at>=?)
+ GROUP BY l.cache_state
+ ) AS combined GROUP BY cache_state`, siteID, first, last, siteID, start, now, first, last, start, now, first, last)
+	if err != nil {
+		return SiteCacheSummary{}, err
+	}
+	defer rows.Close()
 	var out SiteCacheSummary
-	err = tx.QueryRowContext(ctx, `SELECT
- COUNT(*),
- COALESCE(SUM(CASE WHEN l.cache_state='hit' THEN 1 ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN l.cache_state='miss' THEN 1 ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN l.cache_state='bypass' THEN 1 ELSE 0 END),0),
- COALESCE(SUM(l.delivered_bytes),0),
- COALESCE(SUM(CASE WHEN l.cache_state='hit' THEN l.delivered_bytes ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN l.cache_state='miss' THEN l.delivered_bytes ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN l.cache_state='bypass' THEN l.delivered_bytes ELSE 0 END),0)
- FROM cdn_access_logs l JOIN cdn_access_batches b ON b.batch_id=l.batch_id
- WHERE b.site_id=UNHEX(?) AND l.sampled_at>=UTC_TIMESTAMP(6)-INTERVAL 1 DAY`, siteID).
-		Scan(&out.TotalRequests, &out.HitRequests, &out.MissRequests, &out.BypassRequests,
-			&out.TotalBytes, &out.HitBytes, &out.MissBytes, &out.BypassBytes)
-	return out, err
+	for rows.Next() {
+		var state string
+		var n, size uint64
+		if err = rows.Scan(&state, &n, &size); err != nil {
+			return SiteCacheSummary{}, err
+		}
+		switch state {
+		case cdnlogs.CacheHit:
+			out.HitRequests, out.HitBytes = n, size
+		case cdnlogs.CacheMiss:
+			out.MissRequests, out.MissBytes = n, size
+		case cdnlogs.CacheBypass:
+			out.BypassRequests, out.BypassBytes = n, size
+		default:
+			return SiteCacheSummary{}, errors.New("invalid CDN cache state")
+		}
+		if n > ^uint64(0)-out.TotalRequests || size > ^uint64(0)-out.TotalBytes {
+			return SiteCacheSummary{}, errors.New("CDN access totals overflow")
+		}
+		out.TotalRequests += n
+		out.TotalBytes += size
+	}
+	return out, rows.Err()
 }

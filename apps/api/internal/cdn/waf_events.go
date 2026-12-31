@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"edge.local/platform/apps/api/internal/cdnlogs"
 )
 
 type WAFEvent struct {
@@ -72,6 +74,7 @@ func (s *Service) WAFEvents(ctx context.Context, actor, project, site string, of
 		if err := rows.Scan(&item.RequestID, &item.PolicyID, &item.Priority, &item.Decision, &item.Status, &item.Method, &item.Path, &item.SampledAt); err != nil {
 			return nil, err
 		}
+		item.Path = cdnlogs.RedactPath(item.Path)
 		out = append(out, item)
 	}
 	return out, rows.Err()

@@ -77,6 +77,9 @@ def exercise_site_controls(a, operator, site):
     root = '/projects/' + a.project + '/cdn'
     base = root + '/sites/' + site
     admin = '/admin/cdn/sites/' + site
+    summary = operator.request(admin + '/cache-summary')
+    for unit in ('requests', 'bytes'):
+        assert int(summary['total_' + unit]) == sum(int(summary[k + '_' + unit]) for k in ('hit', 'miss', 'bypass'))
     a.request(root + '/waf-policies')
     operator.request('/admin/cdn/waf-templates')
     for client, prefix in [(a, base), (operator, admin)]:

@@ -94,7 +94,9 @@ func databasePool(cfg *mysql.Config, digest []byte) (*sql.DB, error) {
 	cfg.ParseTime = true
 	cfg.Params = map[string]string{"time_zone": "'+00:00'"}
 	cfg.Timeout = 5 * time.Second
-	cfg.ReadTimeout = 30 * time.Second
+	if cfg.ReadTimeout == 0 {
+		cfg.ReadTimeout = 30 * time.Second
+	}
 	cfg.WriteTimeout = 15 * time.Second
 	connector, err := mysql.NewConnector(cfg)
 	if err != nil {

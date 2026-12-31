@@ -137,6 +137,11 @@ func TestIngestStoresDeduplicatesAndRejectsConflicts(t *testing.T) {
 	if count != 2 {
 		t.Fatalf("stored access lines = %d", count)
 	}
+	var n, size int
+	must(t, f.db.QueryRowContext(f.ctx, "SELECT SUM(requests),SUM(delivered_bytes) FROM cdn_access_hours WHERE cache_state=?", CacheMiss).Scan(&n, &size))
+	if n != 2 || size != 201 {
+		t.Fatalf("duplicate cache totals %d / %d", n, size)
+	}
 }
 
 func TestIngestRejectsInvalidPayloadAndWrongRelease(t *testing.T) {
@@ -264,5 +269,65 @@ func TestWAFEvidenceRequiresTheDispatchedRevisionAndDeduplicates(t *testing.T) {
 	must(t, f.db.QueryRowContext(f.ctx, "SELECT COUNT(*) FROM cdn_waf_events WHERE policy_id=? AND request_id=?", p, l.RequestId).Scan(&n))
 	if n != 2 {
 		t.Fatal(n)
+	}
+	// Offline retention operations may touch ordinary lines only. A review
+	// must survive pruning, replay, restore and attempted parent deletions.
+	run("INSERT INTO security_reviews(request_id,priority,actor_id,reason,recorded_at) VALUES(?,1,?,'review',UTC_TIMESTAMP(6))", l.RequestId, random(16))
+	run("UPDATE cdn_access_batches SET range_from=range_from-INTERVAL 32 DAY,range_to=range_to-INTERVAL 32 DAY,received_at=received_at-INTERVAL 32 DAY")
+	run("UPDATE cdn_access_logs SET sampled_at=sampled_at-INTERVAL 32 DAY")
+	service := New(f.db)
+	dir := t.TempDir()
+	must(t, os.Chmod(dir, 0700))
+	archive := func(prune bool, want int) {
+		t.Helper()
+		n, err := service.Archive(f.ctx, dir, 30, 4, prune)
+		if err != nil || n != want {
+			t.Fatalf("prune=%t count=%d, %v", prune, n, err)
+		}
+	}
+	count := func(want int) {
+		t.Helper()
+		var logs, reviews, hits int
+		must(t, f.db.QueryRowContext(f.ctx, `SELECT COUNT(*),(SELECT COUNT(*) FROM security_reviews),(SELECT COUNT(*) FROM cdn_waf_events) FROM cdn_access_logs`).Scan(&logs, &reviews, &hits))
+		if logs != want || reviews != 1 || hits != 2 {
+			t.Fatalf("logs=%d reviews=%d events=%d", logs, reviews, hits)
+		}
+	}
+	archive(true, 0)
+	archive(false, 1)
+	count(2)
+	path := archivePath(dir, batch.BatchId)
+	saved, err := os.ReadFile(path)
+	must(t, err)
+	must(t, os.WriteFile(path, []byte("damaged"), 0600))
+	if _, err = service.Archive(f.ctx, dir, 30, 4, true); err == nil {
+		t.Fatal("pruned an unverified archive")
+	}
+	count(2)
+	must(t, os.WriteFile(path, saved, 0600))
+	archive(true, 1)
+	archive(true, 0)
+	count(1)
+	if _, err = f.db.ExecContext(f.ctx, "DELETE FROM cdn_access_logs WHERE request_id=?", l.RequestId); err == nil {
+		t.Fatal("removed WAF evidence")
+	}
+	if _, err = f.db.ExecContext(f.ctx, "DELETE FROM cdn_waf_events WHERE request_id=? AND priority=1", l.RequestId); err == nil {
+		t.Fatal("removed security review")
+	}
+	must(t, service.RestoreArchive(f.ctx, dir, hex.EncodeToString(batch.BatchId)))
+	count(2)
+
+}
+
+func TestRedactSubscriptionPaths(t *testing.T) {
+	for _, path := range []string{"/s/example", "//s/example", "/%73%2fexample", "/a/../s/example"} {
+		if RedactPath(path) != "/s/[redacted]" {
+			t.Errorf("unredacted path %q", path)
+		}
+	}
+	for _, path := range []string{"/styles/example", "/assets/s/image.png", "/sitemap.xml"} {
+		if RedactPath(path) != path {
+			t.Errorf("unexpected redaction for %q", path)
+		}
 	}
 }

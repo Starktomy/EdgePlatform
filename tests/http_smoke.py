@@ -136,6 +136,7 @@ class Browser:
 
 
 def public_get(path, want=200):
+    route = "/s/{token}" if path.startswith("/s/") else path.split("?")[0]
     url = urlsplit(portal)
     conn = HTTPSConnection(url.hostname, url.port, context=tls, timeout=10)
     try:
@@ -145,8 +146,8 @@ def public_get(path, want=200):
         try:
             data = json.loads(raw)
         except ValueError:
-            raise AssertionError((path, res.status, want, raw[:512]))
-        assert res.status == want, (path, res.status, want, data)
+            raise AssertionError((route, res.status, want, "invalid JSON")) from None
+        assert res.status == want, (route, res.status, want)
         kind = verify_contract("GET", path, data, res.status)
         assert res.getheader("Content-Type") == kind
         assert "no-store" in res.getheader("Cache-Control")

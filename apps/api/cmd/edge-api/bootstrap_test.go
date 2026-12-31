@@ -91,3 +91,15 @@ func TestBootstrapDeploymentIdempotent(t *testing.T) {
 		t.Fatalf("expected db-password sync, got %q err=%v", string(pwBytes), err)
 	}
 }
+
+func TestMaintenanceDeadlineValidatedBeforeBootstrap(t *testing.T) {
+	for _, operation := range []string{"migrate", "archive-cdn"} {
+		args := []string{"--config", "unused", "--timeout", "0"}
+		if operation == "migrate" {
+			args = append(args, "--schema", "unused", "--bootstrap", "--api-dir", t.TempDir(), "--migrations-dir", t.TempDir())
+		}
+		if err := runServiceCommand(t.Context(), operation, args); err == nil || err.Error() != "database operation timeout must be positive" {
+			t.Fatalf("%s with zero timeout: %v", operation, err)
+		}
+	}
+}
