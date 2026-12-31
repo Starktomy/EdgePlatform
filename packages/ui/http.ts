@@ -42,19 +42,25 @@ export async function request<T>(path: string, options: Options = {}): Promise<T
   return response.status === 204 ? undefined as T : response.json()
 }
 
+export function fetchPage<T>(path: string, cursor: string, signal: AbortSignal): Promise<Page<T>> {
+  const params = new URLSearchParams({ limit: '100' })
+  if (cursor) params.set('cursor', cursor)
+  return request(path + (path.includes('?') ? '&' : '?') + params, { signal })
+}
+
+// Complete sets are needed for cross-referenced selectors and validation.
+// Interactive lists use incremental() or collection() and commit one page at a time.
 export async function pages<T>(path: string, signal: AbortSignal): Promise<T[]> {
   const items: T[] = []
   let cursor = ''
   const seen = new Set<string>()
-  const maxPages = 50
-  const sep = path.includes('?') ? '&' : '?'
   do {
+    signal.throwIfAborted()
     if (seen.has(cursor)) throw new RequestError(500, '无法继续读取列表，请刷新。')
-    if (seen.size >= maxPages) throw new RequestError(500, '列表页数过多，请缩小查询范围。')
     seen.add(cursor)
-    const params = new URLSearchParams({ limit: '100' })
-    if (cursor) params.set('cursor', cursor)
-    const page: Page<T> = await request(`${path}${sep}${params}`, { signal })
+    const page = await fetchPage<T>(path, cursor, signal)
+    signal.throwIfAborted()
+    if (page.next_cursor && !page.items?.length) throw new RequestError(500, '列表游标没有前进。')
     items.push(...(page.items ?? []))
     cursor = page.next_cursor ?? ''
   } while (cursor)

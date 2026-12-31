@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import OrganizationLedger from './OrganizationLedger.vue'
 import OrganizationManagement from './OrganizationManagement.vue'
 import SupportTickets from './SupportTickets.vue'
-import { request, pages, message, RequestError } from '../../../packages/ui/http'
+import { incremental } from '../../../packages/ui/pager'
+import { request, message, RequestError } from '../../../packages/ui/http'
 import { money } from '../../../packages/ui/format'
 
 type Scope = { id: string; name: string }
@@ -15,25 +16,32 @@ const periods: Record<string, string> = { month: '月', quarter: '季度', year:
 const categories: Record<string, string> = { subscription: '订阅', forward: '正向代理', cdn: '内容分发' }
 const props = defineProps<{ csrf: string }>()
 const emit = defineEmits<{ expired: [] }>()
-const organizations = ref<Organization[]>([])
+const expired = () => emit('expired')
+const orgList = incremental<Organization>(expired)
+const projectList = incremental<Scope>(expired)
+const catalog = incremental<Plan>(expired)
+const orgSearch = ref('')
+const projectSearch = ref('')
+const catalogSearch = ref('')
+const organizations = computed(() => orgList.items)
 const orgRole = computed(() => organizations.value.find(item => item.id === org.value)?.role_key)
 const canManage = computed(() => orgRole.value === 'owner' || orgRole.value === 'admin')
 const canBill = computed(() => canManage.value || orgRole.value === 'finance')
-const projects = ref<Scope[]>([])
+const projects = computed(() => projectList.items)
 const projectNames = computed(() => Object.fromEntries(projects.value.map(p => [p.id, p.name])))
 const org = ref('')
 const project = ref('')
-const offers = ref<{ name: string; summary?: string; category: string; price: Price }[]>([])
+const offers = computed(() => catalog.items.flatMap(plan => plan.prices.map(price => ({
+  name: plan.name, summary: plan.summary, category: plan.products.map(p => categories[p] ?? p).join(' · '), price
+}))))
 const priceID = ref('')
 const quantity = ref(1)
 const offer = computed(() => offers.value.find(v => v.price.id === priceID.value))
 const ledger = ref<InstanceType<typeof OrganizationLedger>>()
-const planNames = ref<Record<string, string>>({})
+const planNames = computed(() => Object.fromEntries(catalog.items.map(p => [p.id, p.name])))
 const quote = ref<Quote>()
 const created = ref('')
 const busy = ref(false)
-const initializing = ref(true)
-const initError = ref('')
 const error = ref('')
 const base = '/api/v1/organizations'
 const prefix = computed(() => base + '/' + encodeURIComponent(org.value))
@@ -47,44 +55,38 @@ function handle(err: unknown) {
   return ''
 }
 
-async function init() {
-  initializing.value = true
-  initError.value = ''
-  try {
-    const [orgs, plans] = await Promise.all([
-      pages<Organization>(base, signal), pages<Plan>('/api/v1/public/catalog', signal)
-    ])
-    organizations.value = orgs
-    planNames.value = Object.fromEntries(plans.map(p => [p.id, p.name]))
-    offers.value = plans.flatMap(plan => plan.prices.map(price => ({
-      name: plan.name, summary: plan.summary, category: plan.products.map(p => categories[p] ?? p).join(' · '), price
-    })))
-    priceID.value = offers.value[0]?.price.id ?? ''
-    org.value = orgs[0]?.id ?? ''
-  } catch (err) { if (!signal.aborted) initError.value = handle(err) }
-  finally { initializing.value = false }
+function searchPath(path: string, text: string) {
+  return path + (text.trim() ? '?search=' + encodeURIComponent(text.trim()) : '')
 }
-onMounted(init)
-
-watch(org, async (id, _, cleanup) => {
-  const scoped = new AbortController()
-  cleanup(() => scoped.abort())
-  projects.value = []
-  project.value = created.value = error.value = ''
-  if (!id) return
-  try {
-    const list = await pages<Scope>(prefix.value + '/projects', scoped.signal)
-    if (scoped.signal.aborted) return
-    projects.value = list
-    project.value = list[0]?.id ?? ''
-  } catch (err) { if (!scoped.signal.aborted) error.value = handle(err) }
+async function loadOrganizations() {
+  if (busy.value) return
+  org.value = ''
+  await orgList.start(searchPath(base, orgSearch.value))
+  if (!org.value) org.value = organizations.value[0]?.id ?? ''
+}
+async function loadPlans() {
+  if (busy.value) return
+  priceID.value = ''
+  await catalog.start(searchPath('/api/v1/public/catalog', catalogSearch.value))
+  if (!priceID.value) priceID.value = offers.value[0]?.price.id ?? ''
+}
+async function loadProjects() {
+  if (busy.value) return
+  project.value = ''
+  const current = org.value
+  await projectList.start(current ? searchPath(prefix.value + '/projects', projectSearch.value) : '')
+  if (current === org.value && !project.value) project.value = projects.value[0]?.id ?? ''
+}
+watch(org, () => {
+  projectSearch.value = ''
+  void loadProjects()
 })
+void loadOrganizations()
+void loadPlans()
 
-async function projectCreated(id: string) {
-  try {
-    projects.value = await pages<Scope>(prefix.value + '/projects', signal)
-    project.value = id
-  } catch (err) { error.value = handle(err) }
+function projectCreated(id: string, name: string) {
+  projectList.items = [{ id, name }, ...projects.value.filter(p => p.id !== id)]
+  project.value = id
 }
 
 watch([org, project, priceID, quantity], () => {
@@ -126,28 +128,43 @@ async function submit() {
   <main class="wrap dashboard">
     <div class="row between">
       <div><div class="eyebrow">客户工作台</div><h1>选购服务</h1></div>
-      <div class="row scopes" v-if="organizations.length">
-        <label>组织
-          <select v-model="org" :disabled="busy">
-            <option v-for="o in organizations" :key="o.id" :value="o.id">{{ o.name }}</option>
-          </select>
-        </label>
-        <label>项目
-          <select v-model="project" :disabled="busy || !projects.length">
-            <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option>
-          </select>
-        </label>
+      <div class="row scopes">
+        <form class="row" @submit.prevent="loadOrganizations">
+          <input aria-label="按名称查找组织" v-model="orgSearch" maxlength="128" placeholder="组织名称" :disabled="busy"/>
+          <button class="quiet" :disabled="busy || orgList.loading">查找组织</button>
+          <label v-if="organizations.length">组织
+            <select v-model="org" :disabled="busy">
+              <option v-for="o in organizations" :key="o.id" :value="o.id">{{ o.name }}</option>
+            </select>
+          </label>
+          <button v-if="orgList.hasNext" type="button" class="quiet" :disabled="orgList.loading" @click="orgList.more">更多组织</button>
+        </form>
+        <form v-if="org" class="row" @submit.prevent="loadProjects">
+          <input aria-label="按名称查找项目" v-model="projectSearch" maxlength="128" placeholder="项目名称" :disabled="busy"/>
+          <button class="quiet" :disabled="busy || projectList.loading">查找项目</button>
+          <label>项目
+            <select v-model="project" :disabled="busy || !projects.length">
+              <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option>
+            </select>
+          </label>
+          <button v-if="projectList.hasNext" class="quiet" type="button" :disabled="projectList.loading" @click="projectList.more">更多项目</button>
+        </form>
       </div>
     </div>
-    <p v-if="initializing" class="empty" role="status">正在读取服务目录…</p>
-    <div v-else-if="initError" class="row error" role="alert">
-      {{ initError }} <button class="quiet" @click="init">重试</button>
-    </div>
-    <p v-else-if="!org" class="empty">当前没有可用组织。</p>
+    <p v-if="orgList.error || projectList.error" class="error" role="alert">{{ orgList.error || projectList.error }}</p>
+    <p v-if="orgList.loading && !org" class="empty" role="status">正在读取组织…</p>
+    <p v-else-if="!org" class="empty">没有找到可用组织。</p>
     <template v-else>
       <OrganizationManagement v-if="canManage" :key="org" :owner="orgRole === 'owner'" :org :projects :csrf @expired="emit('expired')" @projects-changed="projectCreated"/>
       <template v-if="canBill">
-      <p v-if="!offers.length" class="empty">暂无在售套餐。</p>
+      <form class="row" @submit.prevent="loadPlans">
+        <input aria-label="按名称查找套餐" v-model="catalogSearch" maxlength="128" placeholder="套餐名称" :disabled="busy"/>
+        <button class="quiet" :disabled="busy || catalog.loading">查找套餐</button>
+        <button v-if="catalog.hasNext" type="button" class="quiet" :disabled="catalog.loading" @click="catalog.more">更多套餐</button>
+      </form>
+      <p v-if="catalog.error" class="error" role="alert">{{ catalog.error }}</p>
+      <p v-if="catalog.loading && !offers.length" class="empty" role="status">正在读取服务目录…</p>
+      <p v-else-if="!offers.length" class="empty">没有找到在售套餐。</p>
       <form v-else @submit.prevent="submit">
         <div class="offers" role="radiogroup" aria-label="服务套餐">
           <label v-for="{ name, summary, category, price } in offers" :key="price.id"
@@ -190,3 +207,14 @@ async function submit() {
     </template>
   </main>
 </template>
+
+<style scoped>
+.scopes { display: grid; gap: 10px; min-width: 0; width: min(100%, 620px); }
+form.row { flex-wrap: wrap; min-width: 0; margin-block: 10px; }
+form.row input { flex: 1 1 9rem; max-width: 18rem; }
+.scopes label { flex: 1 1 12rem; }
+@media (max-width: 540px) {
+  .scopes label { flex-basis: 100%; }
+  .scopes form.row { margin: 0; }
+}
+</style>

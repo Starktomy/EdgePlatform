@@ -1,5 +1,5 @@
 import { computed, onScopeDispose, ref, shallowRef, proxyRefs, watch } from 'vue'
-import { request, message, RequestError, type Page } from './http'
+import { fetchPage, request, message, RequestError, type Page } from './http'
 
 // Only committed pages advance the cursor. A stale response never replaces a new scope.
 export function pager<T>(fetchPage: (cursor: string, signal: AbortSignal) => Promise<Page<T>>, expired: () => void) {
@@ -74,3 +74,61 @@ export function collection<T>(path: () => string, expired: () => void) {
 }
 
 export type Collection<T> = ReturnType<typeof collection<T>>
+
+// Append only on demand. Keep the last committed page available on retry.
+// Local additions, e.g. a newly created project, may reappear on later pages.
+export function incremental<T extends { id: string }>(expired: () => void) {
+  const items = shallowRef<T[]>([])
+  const loading = ref(false)
+  const error = ref('')
+  const cursor = ref('')
+  const hasNext = computed(() => !!cursor.value)
+  const seen = new Set<string>()
+  let path = ''
+  let pending: AbortController | undefined
+  onScopeDispose(() => pending?.abort())
+
+  async function load(reset: boolean) {
+    if (!path || (!reset && (loading.value || !cursor.value))) return
+    pending?.abort()
+    const controller = new AbortController()
+    pending = controller
+    loading.value = true
+    error.value = ''
+    const after = reset ? '' : cursor.value
+    try {
+      const result = await fetchPage<T>(path, after, controller.signal)
+      if (controller.signal.aborted) return
+      const next = result.next_cursor ?? ''
+      if (next && (!result.items?.length || next === after || (!reset && seen.has(next)))) {
+        throw new RequestError(500, '列表游标没有前进，请刷新。')
+      }
+      const rows = new Map((reset ? [] : items.value).map(row => [row.id, row]))
+      for (const row of result.items ?? []) rows.set(row.id, row)
+      if (reset) seen.clear()
+      seen.add(after)
+      items.value = [...rows.values()]
+      cursor.value = next
+    } catch (err) {
+      if (controller.signal.aborted) return
+      if (err instanceof RequestError && err.status === 401) expired()
+      else error.value = message(err)
+    } finally {
+      if (pending === controller) {
+        pending = undefined
+        loading.value = false
+      }
+    }
+  }
+
+  function start(url: string) {
+    pending?.abort()
+    items.value = []
+    error.value = cursor.value = ''
+    loading.value = false
+    path = url
+    seen.clear()
+    return load(true)
+  }
+  return proxyRefs({ items, loading, hasNext, error, start, refresh: () => load(true), more: () => load(false) })
+}

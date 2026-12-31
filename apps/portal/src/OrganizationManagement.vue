@@ -8,7 +8,7 @@ type ProjectRole = { id: string; email: string; role_key: string }
 type Receipt = { resource_id: string }
 
 const props = defineProps<{ owner: boolean; org: string; projects: Project[]; csrf: string }>()
-const emit = defineEmits<{ expired: []; projectsChanged: [id: string] }>()
+const emit = defineEmits<{ expired: []; projectsChanged: [id: string, name: string] }>()
 const base = computed(() => '/api/v1/organizations/' + encodeURIComponent(props.org))
 const members = ref<Member[]>([])
 const roles = ref<ProjectRole[]>([])
@@ -50,15 +50,22 @@ async function loadMembers() {
   finally { if (!controller.signal.aborted) loading.value = false }
 }
 
+let roleRequest: AbortController | undefined
+onScopeDispose(() => roleRequest?.abort())
 async function loadRoles() {
+  roleRequest?.abort()
+  roleRequest = new AbortController()
+  const { signal } = roleRequest
+  rolesLoading.value = false
+  roles.value = []
   if (!props.org || !selectedProject.value) { roles.value = []; return }
   rolesLoading.value = true
   error.value = ''
   try {
-    const result = await pages<ProjectRole>(base.value + '/projects/' + selectedProject.value + '/roles', controller.signal)
-    if (!controller.signal.aborted) roles.value = result
-  } catch (err) { if (!controller.signal.aborted) handle(err) }
-  finally { if (!controller.signal.aborted) rolesLoading.value = false }
+    const result = await pages<ProjectRole>(base.value + '/projects/' + selectedProject.value + '/roles', signal)
+    if (!signal.aborted) roles.value = result
+  } catch (err) { if (!signal.aborted) handle(err) }
+  finally { if (!signal.aborted) rolesLoading.value = false }
 }
 
 watch(() => props.org, () => {
@@ -124,10 +131,11 @@ async function createProject() {
   busy.value = true
   error.value = notice.value = ''
   try {
-    const result = await request<Receipt>(base.value + '/projects', { method: 'POST', csrf: props.csrf, body: { name: newProject.value.trim() } })
+    const name = newProject.value.trim()
+    const result = await request<Receipt>(base.value + '/projects', { method: 'POST', csrf: props.csrf, body: { name } })
     newProject.value = ''
     selectedProject.value = result.resource_id
-    emit('projectsChanged', result.resource_id)
+    emit('projectsChanged', result.resource_id, name)
     succeed('项目已创建，您已成为项目所有者。')
   } catch (err) { handle(err) }
   finally { busy.value = false }
