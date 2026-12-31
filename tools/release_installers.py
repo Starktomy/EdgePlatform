@@ -9,7 +9,8 @@ DEPLOY = Path(__file__).resolve().parents[1] / 'deploy'
 PANEL = DEPLOY / 'docker' / '1panel'
 PANEL_FILES = ('.env.example', 'docker-compose.yml', 'docker-compose.socket.yml', 'prepare.py',
                'upgrade.py', 'init-db.sh', 'staff.sh', 'README.md',
-               'openresty-portal.conf.example', 'openresty-console.conf.example')
+               'openresty-portal.conf.example', 'openresty-console.conf.example',
+               'openresty-subscription.conf.example')
 
 
 def replace_one(text, pattern, replacement):
