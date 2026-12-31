@@ -64,17 +64,19 @@ type PeerConfig struct {
 }
 
 type Config struct {
-	Enabled        bool         `json:"enabled"`
-	BGPEnabled     bool         `json:"bgp_enabled"`
-	LocalASN       uint32       `json:"local_asn"`
-	RouterID       string       `json:"router_id"`
-	FIBMode        string       `json:"fib_mode"`
-	ECMP           bool         `json:"ecmp"`
-	ECMPMaxPaths   uint32       `json:"ecmp_max_paths,omitempty"`
-	RPKIEnabled    bool         `json:"rpki_enabled"`
-	RPKIServers    []string     `json:"rpki_servers,omitempty"`
-	OriginPrefixes []string     `json:"origin_prefixes"`
-	Peers          []PeerConfig `json:"peers"`
+	HostNetwork    bool          `json:"host_network,omitempty"`
+	HostAddresses  []HostAddress `json:"host_addresses,omitempty"`
+	Enabled        bool          `json:"enabled"`
+	BGPEnabled     bool          `json:"bgp_enabled"`
+	LocalASN       uint32        `json:"local_asn"`
+	RouterID       string        `json:"router_id"`
+	FIBMode        string        `json:"fib_mode"`
+	ECMP           bool          `json:"ecmp"`
+	ECMPMaxPaths   uint32        `json:"ecmp_max_paths,omitempty"`
+	RPKIEnabled    bool          `json:"rpki_enabled"`
+	RPKIServers    []string      `json:"rpki_servers,omitempty"`
+	OriginPrefixes []string      `json:"origin_prefixes"`
+	Peers          []PeerConfig  `json:"peers"`
 }
 
 type peerSummary struct {
@@ -92,6 +94,8 @@ type peerSummary struct {
 }
 
 type PlanSummary struct {
+	HostNetwork    bool          `json:"host_network,omitempty"`
+	HostAddresses  []HostAddress `json:"host_addresses,omitempty"`
 	Enabled        bool          `json:"enabled"`
 	BGPEnabled     bool          `json:"bgp_enabled"`
 	LocalASN       uint32        `json:"local_asn"`
@@ -110,6 +114,11 @@ func normalizeConfig(input Config) (Config, PlanSummary, [32]byte, error) {
 	var emptySummary PlanSummary
 	var zero [32]byte
 	input.RouterID = strings.TrimSpace(input.RouterID)
+	if input.HostNetwork && !input.BGPEnabled && input.RouterID == "" {
+		// The legacy envelope requires a router ID even on BIRD-free machines.
+		// This identifier is never assigned to an interface.
+		input.RouterID = "192.0.2.1"
+	}
 	routerID, err := netip.ParseAddr(input.RouterID)
 	if err != nil || !routerID.Is4() || routerID.IsUnspecified() || routerID.IsMulticast() {
 		return empty, emptySummary, zero, ErrInvalid
@@ -159,7 +168,7 @@ func normalizeConfig(input Config) (Config, PlanSummary, [32]byte, error) {
 		!input.BGPEnabled && len(input.Peers) != 0 || len(input.Peers) > maxPlanPeers {
 		return empty, emptySummary, zero, ErrInvalid
 	}
-	summary := PlanSummary{Enabled: input.Enabled, BGPEnabled: input.BGPEnabled, LocalASN: input.LocalASN,
+	summary := PlanSummary{HostNetwork: input.HostNetwork, HostAddresses: slices.Clone(input.HostAddresses), Enabled: input.Enabled, BGPEnabled: input.BGPEnabled, LocalASN: input.LocalASN,
 		RouterID: input.RouterID, FIBMode: input.FIBMode, ECMP: input.ECMP, ECMPMaxPaths: input.ECMPMaxPaths,
 		RPKIEnabled: input.RPKIEnabled, RPKIServers: append([]string{}, input.RPKIServers...),
 		Peers: []peerSummary{}, OriginPrefixes: append([]string{}, input.OriginPrefixes...)}
@@ -224,6 +233,9 @@ func normalizeConfig(input Config) (Config, PlanSummary, [32]byte, error) {
 		}
 		return summary.Peers[i].PeerIP < summary.Peers[j].PeerIP
 	})
+	if err := validateHostConfig(input); err != nil {
+		return empty, emptySummary, zero, err
+	}
 	raw, err := json.Marshal(input)
 	if err != nil {
 		return empty, emptySummary, zero, ErrInvalid

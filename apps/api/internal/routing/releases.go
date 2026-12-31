@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"time"
 
+	"edge.local/platform/apps/api/internal/machineresources"
 	"edge.local/platform/contracts/device"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	control "edge.local/platform/contracts/gen/control/v1"
@@ -153,7 +154,7 @@ func (s *Service) publishReleaseTx(ctx context.Context, tx *sql.Tx, actor, key, 
 	if err != nil {
 		return ReleaseStatus{}, err
 	}
-	if len(plan.Links) > 0 && !coordinated {
+	if (len(plan.Links) > 0 || len(plan.ServiceTunnels) > 0) && !coordinated {
 		return ReleaseStatus{}, ErrConflict
 	}
 	// Every member also passes its own digest, lifecycle and policy check
@@ -177,6 +178,9 @@ func (s *Service) publishReleaseTx(ctx context.Context, tx *sql.Tx, actor, key, 
 	if err != nil || !bytes.Equal(approved, digest) {
 		return ReleaseStatus{}, ErrConflict
 	}
+	if err = guardHostRelease(ctx, tx, machine, changeID, plan); err != nil {
+		return ReleaseStatus{}, err
+	}
 	now := time.Now().UTC().Truncate(time.Second)
 	releaseExpires := now.Add(ttl)
 	operationID, _ := randomID()
@@ -198,6 +202,12 @@ func (s *Service) publishReleaseTx(ctx context.Context, tx *sql.Tx, actor, key, 
 	_, err = tx.ExecContext(ctx, `UPDATE routing_releases SET sealed_artifact=NULL
  WHERE machine_id=? AND revision<? AND sealed_artifact IS NOT NULL`, machine, revision)
 	if err != nil {
+		return ReleaseStatus{}, err
+	}
+	if err = machineresources.ReserveRouting(ctx, tx, machine, assignment, revision, plan); err != nil {
+		if errors.Is(err, machineresources.ErrConflict) {
+			return ReleaseStatus{}, ErrConflict
+		}
 		return ReleaseStatus{}, err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE assignments SET desired_rev=?,state=IF(active_rev=0,'preparing',state)
@@ -360,8 +370,9 @@ func (s *Service) buildPlanTx(ctx context.Context, tx *sql.Tx, planID []byte) (*
 			return nil, err
 		}
 	}
-	_ = machine
-	_ = revision
+	if err = hostPlanTx(ctx, tx, planID, machine, config, plan); err != nil {
+		return nil, err
+	}
 	return plan, nil
 }
 
@@ -573,7 +584,7 @@ func (s *Service) Rollback(ctx context.Context, actor, key, changeID, targetRevi
 	var machine, targetChange, targetSealed []byte
 	var linked bool
 	err = tx.QueryRowContext(ctx, `SELECT src.machine_id,dst.change_id,dst.config_ref,
- EXISTS(SELECT 1 FROM wireguard_ends w JOIN router_plans rp ON rp.id=w.plan_id
+ EXISTS(SELECT 1 FROM (SELECT plan_id FROM wireguard_ends UNION ALL SELECT plan_id FROM routing_service_ends) w JOIN router_plans rp ON rp.id=w.plan_id
  WHERE rp.assignment_id=a.id AND (rp.id IN (src.plan_id,dst.plan_id) OR rp.revision=a.active_rev))
  FROM routing_plan_specs src JOIN router_plans current_plan ON current_plan.id=src.plan_id
  JOIN assignments a ON a.id=current_plan.assignment_id AND a.retired_at IS NULL
@@ -594,6 +605,9 @@ func (s *Service) Rollback(ctx context.Context, actor, key, changeID, targetRevi
 	}
 	var config Config
 	if err = s.openConfig(targetChange, targetSealed, &config); err != nil {
+		return Change{}, err
+	}
+	if err = preserveHostRollback(ctx, tx, machine, &config); err != nil {
 		return Change{}, err
 	}
 	machineText := hex.EncodeToString(machine)

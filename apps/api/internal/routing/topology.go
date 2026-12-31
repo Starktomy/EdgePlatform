@@ -111,6 +111,7 @@ func (s *Service) ListPrefixAuthorizations(ctx context.Context, actor string) ([
 }
 
 type LinkInput struct {
+	Service                         bool
 	LeftPlan, RightPlan             string
 	LeftEndpointIP, RightEndpointIP string
 	LeftPort, RightPort             uint32
@@ -134,6 +135,7 @@ type LinkLeg struct {
 }
 
 type Link struct {
+	Service    bool    `json:"service,omitempty"`
 	ID         string  `json:"id"`
 	Generation string  `json:"generation"`
 	MTU        uint32  `json:"mtu"`
@@ -204,11 +206,11 @@ func (s *Service) CreateLink(ctx context.Context, actor string, input LinkInput)
 	if err != nil {
 		return Link{}, err
 	}
-	leftMachine, err := draftLinkPlan(ctx, tx, leftPlan, actor, admin)
+	leftMachine, err := draftLinkPlan(ctx, tx, leftPlan, actor, admin, input.Service)
 	if err != nil {
 		return Link{}, err
 	}
-	rightMachine, err := draftLinkPlan(ctx, tx, rightPlan, actor, admin)
+	rightMachine, err := draftLinkPlan(ctx, tx, rightPlan, actor, admin, input.Service)
 	if err != nil {
 		return Link{}, err
 	}
@@ -216,7 +218,7 @@ func (s *Service) CreateLink(ctx context.Context, actor string, input LinkInput)
 		return Link{}, ErrConflict
 	}
 	var exists int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM backbone_links WHERE left_plan=? AND right_plan=? FOR UPDATE`, leftPlan, rightPlan).Scan(&exists)
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM (SELECT left_plan,right_plan FROM backbone_links UNION ALL SELECT left_plan,right_plan FROM routing_service_links) b WHERE left_plan=? AND right_plan=? FOR UPDATE`, leftPlan, rightPlan).Scan(&exists)
 	if err == nil {
 		return Link{}, ErrConflict
 	}
@@ -232,7 +234,7 @@ func (s *Service) CreateLink(ctx context.Context, actor string, input LinkInput)
 	} {
 		var count, conflicts int
 		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(l.port=? OR l.tunnel_ip=? OR r.tunnel_ip=?),0)
- FROM wireguard_ends l JOIN wireguard_ends r ON r.link_id=l.link_id AND r.plan_id<>l.plan_id WHERE l.plan_id=?`, end.port, end.local.AsSlice(), end.remote.AsSlice(), end.plan).Scan(&count, &conflicts); err != nil {
+ FROM (`+allEnds+`) l JOIN (`+allEnds+`) r ON r.link_id=l.link_id AND r.plan_id<>l.plan_id WHERE l.plan_id=?`, end.port, end.local.AsSlice(), end.remote.AsSlice(), end.plan).Scan(&count, &conflicts); err != nil {
 			return Link{}, err
 		}
 		if count >= 16 || conflicts != 0 {
@@ -244,18 +246,32 @@ func (s *Service) CreateLink(ctx context.Context, actor string, input LinkInput)
 		return Link{}, err
 	}
 	generation := uint64(1)
-	_, err = tx.ExecContext(ctx, `INSERT INTO backbone_links(id,left_plan,right_plan,enabled,bgp_enabled,mtu,cost,key_generation)
+	var leftPublic, rightPublic []byte
+	endTable := "wireguard_ends"
+	if input.Service {
+		endTable = "routing_service_ends"
+		leftPublic, rightPublic, err = prepareServiceLink(ctx, tx, leftMachine, rightMachine, input)
+		if err != nil {
+			return Link{}, err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO routing_service_links(id,left_plan,right_plan,mtu,key_generation) VALUES(?,?,?,?,?)`, linkID, leftPlan, rightPlan, input.MTU, generation)
+		if err != nil {
+			return Link{}, err
+		}
+	} else {
+		_, err = tx.ExecContext(ctx, `INSERT INTO backbone_links(id,left_plan,right_plan,enabled,bgp_enabled,mtu,cost,key_generation)
  VALUES(?,?,?,1,1,?,100,?)`, linkID, leftPlan, rightPlan, input.MTU, generation)
-	if err != nil {
-		return Link{}, err
-	}
-	_, leftPublic, err := s.wireGuardPrivate(linkID, leftPlan, generation)
-	if err != nil {
-		return Link{}, err
-	}
-	_, rightPublic, err := s.wireGuardPrivate(linkID, rightPlan, generation)
-	if err != nil {
-		return Link{}, err
+		if err != nil {
+			return Link{}, err
+		}
+		_, leftPublic, err = s.wireGuardPrivate(linkID, leftPlan, generation)
+		if err != nil {
+			return Link{}, err
+		}
+		_, rightPublic, err = s.wireGuardPrivate(linkID, rightPlan, generation)
+		if err != nil {
+			return Link{}, err
+		}
 	}
 	leftAllowedRaw, _ := json.Marshal(input.LeftAllowed)
 	rightAllowedRaw, _ := json.Marshal(input.RightAllowed)
@@ -271,7 +287,7 @@ func (s *Service) CreateLink(ctx context.Context, actor string, input LinkInput)
 	} {
 		endpoint := netip.MustParseAddr(end.ip)
 		tunnel := netip.MustParsePrefix(end.tunnel).Addr().AsSlice()
-		_, err = tx.ExecContext(ctx, `INSERT INTO wireguard_ends(id,link_id,plan_id,public_key,endpoint_ip,port,tunnel_ip,allowed_prefixes,left_plan,right_plan)
+		_, err = tx.ExecContext(ctx, `INSERT INTO `+endTable+`(id,link_id,plan_id,public_key,endpoint_ip,port,tunnel_ip,allowed_prefixes,left_plan,right_plan)
  VALUES(?,?,?,?,?,?,?,?,?,?)`, mustRandomID(), linkID, end.plan, end.public, endpoint.AsSlice(), end.port, tunnel, end.allowed, leftPlan, rightPlan)
 		if err != nil {
 			return Link{}, err
@@ -310,7 +326,7 @@ func parseLinkAddr(raw string) (netip.Addr, error) {
 	return addr, nil
 }
 
-func draftLinkPlan(ctx context.Context, tx *sql.Tx, plan []byte, actor string, admin bool) ([]byte, error) {
+func draftLinkPlan(ctx context.Context, tx *sql.Tx, plan []byte, actor string, admin, service bool) ([]byte, error) {
 	var machine []byte
 	var enabled, bgp bool
 	var state string
@@ -325,7 +341,7 @@ func draftLinkPlan(ctx context.Context, tx *sql.Tx, plan []byte, actor string, a
 	if err != nil {
 		return nil, err
 	}
-	if !enabled || !bgp || state != "planned" || approvals != 0 {
+	if !enabled || !bgp && !service || state != "planned" || approvals != 0 {
 		return nil, ErrConflict
 	}
 	return machine, nil
@@ -347,11 +363,11 @@ func (s *Service) ListTopology(ctx context.Context, actor string) ([]Link, error
 }
 
 func topologyTx(ctx context.Context, tx *sql.Tx, linkID []byte) ([]Link, error) {
-	query := `SELECT LOWER(HEX(b.id)),b.key_generation,b.mtu,
+	query := `SELECT LOWER(HEX(b.id)),b.key_generation,b.mtu,b.service,
 	l.plan_id,lps.machine_id,lps.change_id,lc.state,lc.plan_digest,lr.revision,l.endpoint_ip,l.port,l.tunnel_ip,l.allowed_prefixes,l.public_key,
  r.plan_id,rps.machine_id,rps.change_id,rc.state,rc.plan_digest,rr.revision,r.endpoint_ip,r.port,r.tunnel_ip,r.allowed_prefixes,r.public_key
- FROM backbone_links b JOIN wireguard_ends l ON l.link_id=b.id AND l.plan_id=b.left_plan
- JOIN wireguard_ends r ON r.link_id=b.id AND r.plan_id=b.right_plan
+ FROM (` + allLinks + `) b JOIN (` + allEnds + `) l ON l.link_id=b.id AND l.plan_id=b.left_plan
+ JOIN (` + allEnds + `) r ON r.link_id=b.id AND r.plan_id=b.right_plan
  JOIN routing_plan_specs lps ON lps.plan_id=l.plan_id JOIN change_sets lc ON lc.id=lps.change_id
  JOIN router_plans lr ON lr.id=lps.plan_id
  JOIN routing_plan_specs rps ON rps.plan_id=r.plan_id JOIN change_sets rc ON rc.id=rps.change_id
@@ -376,7 +392,7 @@ func topologyTx(ctx context.Context, tx *sql.Tx, linkID []byte) ([]Link, error) 
 			revision                                                     uint64
 			port                                                         uint32
 		}
-		if err := rows.Scan(&link.ID, &generation, &link.MTU,
+		if err := rows.Scan(&link.ID, &generation, &link.MTU, &link.Service,
 			&legs[0].plan, &legs[0].machine, &legs[0].change, &legs[0].state, &legs[0].digest, &legs[0].revision,
 			&legs[0].ip, &legs[0].port, &legs[0].tunnel, &legs[0].prefixRaw, &legs[0].public,
 			&legs[1].plan, &legs[1].machine, &legs[1].change, &legs[1].state, &legs[1].digest, &legs[1].revision,

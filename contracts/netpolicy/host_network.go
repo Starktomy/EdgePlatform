@@ -28,7 +28,7 @@ func ValidateHostAddress(a *artifact.HostAddress) bool {
 	if err != nil || prefix.Bits() == 0 || prefix.String() != a.Prefix || prefix != prefix.Masked() || !prefix.Contains(ip) {
 		return false
 	}
-	device := interfaceName.MatchString(a.Device) && !strings.HasPrefix(a.Device, "edgewg") && !strings.HasPrefix(a.Device, "ega") && a.Device != "edgevip0"
+	device := interfaceName.MatchString(a.Device) && !strings.HasPrefix(a.Device, "edgewg") && !strings.HasPrefix(a.Device, "ega") && !strings.HasPrefix(a.Device, "egs") && a.Device != "edgevip0"
 	if a.Mode == "forward" {
 		hop, err := netip.ParseAddr(a.NextHop)
 		return err == nil && ServiceIP(hop) && hop.BitLen() == ip.BitLen() && hop.String() == a.NextHop && device && a.Device != "lo" &&

@@ -208,6 +208,7 @@ func (s *server) bgpAuthorizePrefix(r *request) (any, error) {
 
 func (s *server) bgpCreateLink(r *request) (any, error) {
 	var body struct {
+		Service         bool     `json:"service"`
 		LeftPlan        string   `json:"left_plan"`
 		RightPlan       string   `json:"right_plan"`
 		LeftEndpointIP  string   `json:"left_endpoint_ip"`
@@ -224,7 +225,7 @@ func (s *server) bgpCreateLink(r *request) (any, error) {
 		return nil, err
 	}
 	return s.Routing.CreateLink(routing.WithRequestID(r.Context(), r.requestID), r.principal.ID, routing.LinkInput{
-		LeftPlan: body.LeftPlan, RightPlan: body.RightPlan,
+		Service: body.Service, LeftPlan: body.LeftPlan, RightPlan: body.RightPlan,
 		LeftEndpointIP: body.LeftEndpointIP, RightEndpointIP: body.RightEndpointIP,
 		LeftPort: body.LeftPort, RightPort: body.RightPort, LeftTunnel: body.LeftTunnel,
 		RightTunnel: body.RightTunnel, LeftAllowed: body.LeftAllowed, RightAllowed: body.RightAllowed, MTU: body.MTU,

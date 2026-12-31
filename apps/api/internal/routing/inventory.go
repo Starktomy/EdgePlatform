@@ -73,6 +73,7 @@ type RouterMachine struct {
 	Lifecycle   string `json:"lifecycle"`
 	FaultDomain string `json:"fault_domain"`
 	Routing     bool   `json:"routing_enabled"`
+	HostOnly    bool   `json:"host_only"`
 }
 
 func (s *Service) ListRouterMachines(ctx context.Context, actor string) ([]RouterMachine, error) {
@@ -88,7 +89,9 @@ func (s *Service) ListRouterMachines(ctx context.Context, actor string) ([]Route
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(m.id)),m.name,m.lifecycle,m.fault_domain,
- EXISTS(SELECT 1 FROM assignments a WHERE a.machine_id=m.id AND a.module=2 AND a.retired_at IS NULL)
+ EXISTS(SELECT 1 FROM assignments a WHERE a.machine_id=m.id AND a.module=2 AND a.retired_at IS NULL),
+ COALESCE(JSON_CONTAINS(m.capabilities,JSON_QUOTE('host_network_v1')) AND
+ NOT JSON_CONTAINS(m.capabilities,JSON_QUOTE('routing_bird_v1')),0)
  FROM machines m ORDER BY m.name,m.id LIMIT 5000`)
 	if err != nil {
 		return nil, err
@@ -97,7 +100,7 @@ func (s *Service) ListRouterMachines(ctx context.Context, actor string) ([]Route
 	items := make([]RouterMachine, 0)
 	for rows.Next() {
 		var item RouterMachine
-		if err = rows.Scan(&item.ID, &item.Name, &item.Lifecycle, &item.FaultDomain, &item.Routing); err != nil {
+		if err = rows.Scan(&item.ID, &item.Name, &item.Lifecycle, &item.FaultDomain, &item.Routing, &item.HostOnly); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
@@ -354,12 +357,20 @@ func (s *Service) PreviewChange(ctx context.Context, actor, changeID, baseRevisi
 	if err != nil {
 		return Preview{}, err
 	}
-	return Preview{Digest: change.Digest, Warnings: []string{}, Changes: []string{
-		"BIRD engine: " + fmt.Sprintf("%t", plan.Intent.Enabled),
+	preview := Preview{Digest: change.Digest, Warnings: []string{}, Changes: []string{
+		"BIRD engine: " + fmt.Sprintf("%t", plan.Intent.Enabled && (!change.Config.HostNetwork || change.Config.BGPEnabled)),
 		fmt.Sprintf("BGP neighbors: %d", len(plan.Peers)),
 		fmt.Sprintf("Origin prefixes: %d", len(plan.OriginPrefixes)),
 		fmt.Sprintf("Kernel WireGuard links: %d", len(plan.Links)),
 		fmt.Sprintf("ECMP: %t (%d paths)", plan.Ecmp, plan.EcmpMaxPaths),
 		fmt.Sprintf("RPKI servers: %d", len(plan.RpkiServers)),
-	}}, nil
+	}}
+	if change.Config.HostNetwork {
+		preview.Changes = append(preview.Changes, fmt.Sprintf("业务 IP %d 个，业务隧道 %d 条", len(plan.HostAddresses), len(plan.ServiceTunnels)))
+		for _, a := range plan.HostAddresses {
+			preview.Changes = append(preview.Changes, fmt.Sprintf("%s %s %s %s，探测端口 %d，入口组 %s", a.Address, a.Mode, a.Device, a.NextHop, a.ProbePort, a.AnycastGroup))
+		}
+		preview.Warnings = append(preview.Warnings, "这是整机网络快照，未保留的受管地址与隧道会在切换时移除")
+	}
+	return preview, nil
 }

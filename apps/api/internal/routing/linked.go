@@ -56,10 +56,8 @@ func (s *Service) PublishLinkedRelease(ctx context.Context, actor, key, changeID
 	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE connected(plan_id) AS (
  SELECT plan_id FROM routing_plan_specs WHERE change_id=UNHEX(?)
  UNION DISTINCT
- SELECT other.plan_id FROM connected
- JOIN wireguard_ends src ON src.plan_id=connected.plan_id
- JOIN backbone_links link ON link.id=src.link_id AND link.enabled=1 AND link.bgp_enabled=1
- JOIN wireguard_ends other ON other.link_id=link.id AND other.plan_id<>src.plan_id
+ SELECT IF(link.left_plan=connected.plan_id,link.right_plan,link.left_plan) FROM connected
+ JOIN (`+allLinks+`) link ON link.left_plan=connected.plan_id OR link.right_plan=connected.plan_id
  )
  SELECT LOWER(HEX(ps.change_id)) FROM connected JOIN routing_plan_specs ps ON ps.plan_id=connected.plan_id
  WHERE ps.change_id<>UNHEX(?) LIMIT 65`, changeID, changeID)
@@ -161,6 +159,9 @@ func (s *Service) RollbackLinked(ctx context.Context, actor, key, changeID, targ
 		if err = s.openConfig(result.change, result.configRaw, &result.config); err != nil {
 			return target{}, err
 		}
+		if err = preserveHostRollback(ctx, tx, result.machine, &result.config); err != nil {
+			return target{}, err
+		}
 		return result, nil
 	}
 	var leftTarget, rightTarget target
@@ -188,7 +189,7 @@ func (s *Service) RollbackLinked(ctx context.Context, actor, key, changeID, targ
 	}
 	// A pair-only rollback cannot safely reconstruct additional WireGuard legs.
 	var ends int
-	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM wireguard_ends
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+allEnds+`) w
  WHERE plan_id IN (?,?)`, leftTarget.plan, rightTarget.plan).Scan(&ends); err != nil {
 		return LinkedRollback{}, err
 	}
@@ -200,16 +201,16 @@ func (s *Service) RollbackLinked(ctx context.Context, actor, key, changeID, targ
 		port                      uint32
 	}
 	var mtu uint32
+	var service bool
 	var leftLeg, rightLeg linkLeg
-	err = tx.QueryRowContext(ctx, `SELECT b.mtu,
+	err = tx.QueryRowContext(ctx, `SELECT b.mtu,b.service,
  l.endpoint_ip,l.port,l.tunnel_ip,l.allowed_prefixes,
  r.endpoint_ip,r.port,r.tunnel_ip,r.allowed_prefixes
- FROM backbone_links b
- JOIN wireguard_ends l ON l.link_id=b.id AND l.plan_id=?
- JOIN wireguard_ends r ON r.link_id=b.id AND r.plan_id=?
- WHERE b.enabled=1 AND b.bgp_enabled=1 LIMIT 1 FOR UPDATE`,
+ FROM (`+allLinks+`) b
+ JOIN (`+allEnds+`) l ON l.link_id=b.id AND l.plan_id=?
+ JOIN (`+allEnds+`) r ON r.link_id=b.id AND r.plan_id=? LIMIT 1 FOR UPDATE`,
 		leftTarget.plan, rightTarget.plan).
-		Scan(&mtu, &leftLeg.endpoint, &leftLeg.port, &leftLeg.tunnel, &leftLeg.allowed,
+		Scan(&mtu, &service, &leftLeg.endpoint, &leftLeg.port, &leftLeg.tunnel, &leftLeg.allowed,
 			&rightLeg.endpoint, &rightLeg.port, &rightLeg.tunnel, &rightLeg.allowed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return LinkedRollback{}, ErrLinkedRollback
@@ -230,30 +231,47 @@ func (s *Service) RollbackLinked(ctx context.Context, actor, key, changeID, targ
 	if bytes.Compare(newLeftPlan, newRightPlan) > 0 {
 		newLeftPlan, newRightPlan = newRightPlan, newLeftPlan
 		leftLeg, rightLeg = rightLeg, leftLeg
+		leftTarget, rightTarget = rightTarget, leftTarget
 	}
 	// A retried idempotent call reaches existing drafts and skips duplicate link
 	// creation only when the replacement pair is already bound.
+	linkTable, endTable := "backbone_links", "wireguard_ends"
+	if service {
+		linkTable, endTable = "routing_service_links", "routing_service_ends"
+	}
 	var boundLinkID string
-	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)) FROM backbone_links WHERE left_plan=? AND right_plan=? FOR UPDATE`,
+	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)) FROM `+linkTable+` WHERE left_plan=? AND right_plan=? FOR UPDATE`,
 		newLeftPlan, newRightPlan).Scan(&boundLinkID)
 	if errors.Is(err, sql.ErrNoRows) {
 		linkID, randomErr := randomID()
 		if randomErr != nil {
 			return LinkedRollback{}, randomErr
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO backbone_links
+		if service {
+			_, err = tx.ExecContext(ctx, `INSERT INTO routing_service_links(id,left_plan,right_plan,mtu,key_generation)
+ VALUES(?,?,?,?,1)`, linkID, newLeftPlan, newRightPlan, mtu)
+			if err != nil {
+				return LinkedRollback{}, err
+			}
+		} else if _, err = tx.ExecContext(ctx, `INSERT INTO backbone_links
  (id,left_plan,right_plan,enabled,bgp_enabled,mtu,cost,key_generation) VALUES(?,?,?,1,1,?,100,1)`,
 			linkID, newLeftPlan, newRightPlan, mtu); err != nil {
 			return LinkedRollback{}, err
 		}
 		for _, leg := range []struct {
-			plan, endpoint, tunnel, allowed []byte
-			port                            uint32
+			plan, machine, endpoint, tunnel, allowed []byte
+			port                                     uint32
 		}{
-			{newLeftPlan, leftLeg.endpoint, leftLeg.tunnel, leftLeg.allowed, leftLeg.port},
-			{newRightPlan, rightLeg.endpoint, rightLeg.tunnel, rightLeg.allowed, rightLeg.port},
+			{newLeftPlan, leftTarget.machine, leftLeg.endpoint, leftLeg.tunnel, leftLeg.allowed, leftLeg.port},
+			{newRightPlan, rightTarget.machine, rightLeg.endpoint, rightLeg.tunnel, rightLeg.allowed, rightLeg.port},
 		} {
-			_, public, keyErr := s.wireGuardPrivate(linkID, leg.plan, 1)
+			var public []byte
+			var keyErr error
+			if service {
+				public, keyErr = hostWorkerKey(ctx, tx, leg.machine)
+			} else {
+				_, public, keyErr = s.wireGuardPrivate(linkID, leg.plan, 1)
+			}
 			if keyErr != nil {
 				return LinkedRollback{}, keyErr
 			}
@@ -262,7 +280,7 @@ func (s *Service) RollbackLinked(ctx context.Context, actor, key, changeID, targ
 			if !ok || !tunnelOK {
 				return LinkedRollback{}, ErrInvalid
 			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO wireguard_ends
+			if _, err = tx.ExecContext(ctx, `INSERT INTO `+endTable+`
  (id,link_id,plan_id,public_key,endpoint_ip,port,tunnel_ip,allowed_prefixes,left_plan,right_plan)
  VALUES(?,?,?,?,?,?,?,?,?,?)`, mustRandomID(), linkID, leg.plan, public, endpoint.AsSlice(), leg.port,
 				tunnel.AsSlice(), leg.allowed, newLeftPlan, newRightPlan); err != nil {
