@@ -17,6 +17,13 @@ binary="$CARGO_TARGET_DIR/$target/release/edge-cdn"
 readelf -l "$binary" | grep 'interpreter: /lib/ld-musl-'
 ldd "$binary"
 readelf -d "$binary" | grep -F '[libssl.so.3]'
-if "$binary" > /tmp/cdn-usage 2>&1; then exit 1; fi
-grep -F 'missing --listen' /tmp/cdn-usage
+# The listener has a default. Check that the binary reaches argument validation.
+if usage=$("$binary" 2>&1); then
+    echo "edge-cdn unexpectedly succeeded without arguments" >&2
+    exit 1
+fi
+printf '%s\n' "$usage" | grep -F 'missing --machine' || {
+    printf 'Unexpected edge-cdn startup error: %s\n' "$usage" >&2
+    exit 1
+}
 install -Dm755 "$binary" dist/edge-cdn-musl
