@@ -39,7 +39,7 @@ func (s *workService) Status(ctx context.Context, req *local.StatusRequest) (*lo
 	response := &local.StatusResponse{Health: health}
 	if s.worker.mu.TryLock() {
 		defer s.worker.mu.Unlock()
-		if result := s.worker.result; health.Ready && len(result.GetReceiptId()) == 16 && proto.Equal(result.Active, health.Active) {
+		if result := s.worker.result; len(result.GetReceiptId()) == 16 && proto.Equal(result.Active, health.Active) {
 			response.RecoveryResults = []*control.Result{result}
 		}
 	}

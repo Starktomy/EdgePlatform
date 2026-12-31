@@ -215,15 +215,48 @@ func TestRouterProbePreservesCachedObservationAge(t *testing.T) {
 		}
 		sampled := time.Now().Add(-age).UnixMilli()
 		stop := startHealthWorker(t, dir, &healthWorkload{module: pb.Module_ROUTING, buildID: "edge-router-test",
-			status: &pb.Health{Active: activeVersion(pb.Module_ROUTING), Ready: true, LastProbeUnixMs: sampled}})
+			features: []string{"bird"},
+			status:   &pb.Health{Active: activeVersion(pb.Module_ROUTING), Ready: true, LastProbeUnixMs: sampled}})
 		h := (&store{}).probeWorkerHealth(t.Context(), pb.Module_ROUTING, dir)
 		stop()
 		if age == time.Minute {
-			if h.Ready || h.ReasonCode != "stale_routing_sample" {
-				t.Fatalf("stale observation was published: %v", h)
+			if h.Ready || h.ReasonCode != "stale_routing_sample" || h.Active == nil || len(h.Features) == 0 {
+				t.Fatalf("stale observation lost features/active or was ready: %v", h)
 			}
 		} else if !h.Ready || h.LastProbeUnixMs != sampled {
 			t.Fatalf("lost time of observation: %v", h)
 		}
+	}
+}
+
+func TestRouterProbeToleratesSmallForwardSkewAndPreservesMetadata(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	active := activeVersion(pb.Module_ROUTING)
+	sampled := time.Now().Add(2 * time.Second).UnixMilli()
+	stop := startHealthWorker(t, dir, &healthWorkload{
+		module: pb.Module_ROUTING, buildID: "edge-router-test", features: []string{"bird", "kernel_fib"},
+		status: &pb.Health{Active: active, Ready: true, LastProbeUnixMs: sampled},
+	})
+	h := (&store{}).probeWorkerHealth(t.Context(), pb.Module_ROUTING, dir)
+	stop()
+	if !h.Ready || h.ReasonCode != "" || h.LastProbeUnixMs != sampled {
+		t.Fatalf("expected small NTP skew tolerance, got %+v", h)
+	}
+}
+
+func TestHasWorkerOutboxRoom(t *testing.T) {
+	s := &store{Proxy: &workerState{Outbox: make([][]byte, maxWorkerReceipts)}}
+	if s.hasWorkerOutboxRoom(pb.Module_PROXY) {
+		t.Fatal("expected full proxy outbox")
+	}
+	if !s.hasWorkerOutboxRoom(pb.Module_CDN) {
+		t.Fatal("expected empty cdn outbox to have room")
+	}
+	s.Proxy.Outbox = s.Proxy.Outbox[:maxWorkerReceipts-1]
+	if !s.hasWorkerOutboxRoom(pb.Module_PROXY) {
+		t.Fatal("expected room after ack")
 	}
 }

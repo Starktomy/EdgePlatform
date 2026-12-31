@@ -232,6 +232,12 @@ func stageLinks(k Kernel, active, desired []*WireGuardLink) (func() error, strin
 }
 
 func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*control.Result, error) {
+	sampleAfter := false
+	defer func() {
+		if sampleAfter {
+			w.requestSample()
+		}
+	}()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	i := req.GetInstruction()
@@ -332,7 +338,7 @@ func (w *Worker) Execute(ctx context.Context, req *local.ExecuteRequest) (*contr
 	}
 	w.pending = plan
 	w.health = nil
-	defer w.requestSample()
+	sampleAfter = true
 	rollbackLinks, linkFailure := stageLinks(w.kernel, w.active, applied)
 	fail := func(code string, restoreBird bool) (*control.Result, error) {
 		result.ErrorCode = code

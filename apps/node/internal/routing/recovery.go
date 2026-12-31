@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"time"
 
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
@@ -81,9 +82,15 @@ func (w *Worker) reconcileLocked(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		activeByName := make(map[string]*WireGuardLink, len(w.active))
+		for _, link := range w.active {
+			activeByName[link.Name] = link
+		}
 		for _, link := range links {
-			if err = w.kernel.Remove(link.Name); err != nil {
-				return err
+			if cur := activeByName[link.Name]; cur == nil || !reflect.DeepEqual(*cur, link) {
+				if err = w.kernel.Remove(link.Name); err != nil {
+					return err
+				}
 			}
 		}
 		fallback, err = Render(Config{RouterID: cfg.RouterID, LocalASN: cfg.LocalASN, FibMode: "none"})
@@ -121,11 +128,13 @@ func (w *Worker) reconcileLocked(ctx context.Context) error {
 			return errors.New("routing configuration changed during recovery")
 		}
 	}
-	if err := w.speaker.Activate(ctx, rendered); err != nil {
-		return err
-	}
-	if err := w.speaker.Status(ctx); err != nil {
-		return err
+	if !matchesConfiguration(w.speaker.ConfigPath, sha256.Sum256(rendered)) || w.speaker.Status(ctx) != nil {
+		if err := w.speaker.Activate(ctx, rendered); err != nil {
+			return err
+		}
+		if err := w.speaker.Status(ctx); err != nil {
+			return err
+		}
 	}
 	_, expected, err := w.speaker.observeWithKernel(ctx, w.peers)
 	if err != nil {
@@ -215,7 +224,7 @@ func (w *Worker) Status(ctx context.Context) *control.Health {
 		return &control.Health{Active: active, ReasonCode: "routing_unavailable"}
 	}
 	age := time.Since(w.sampled)
-	if w.health == nil || age > 30*time.Second {
+	if w.health == nil || age < 0 || age > 30*time.Second {
 		w.mu.Unlock()
 		w.requestSample()
 		return &control.Health{Active: active, ReasonCode: "routing_sample_pending"}
@@ -279,7 +288,7 @@ func (w *Worker) sampleHealth(ctx context.Context) *control.Health {
 		return &control.Health{ReasonCode: "routing_transition"}
 	}
 	defer w.mu.Unlock()
-	if ctx.Err() != nil || result != w.result || w.degraded || w.draining {
+	if (ctx.Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded)) || result != w.result || w.degraded || w.draining {
 		return &control.Health{Active: w.result.GetActive(), ReasonCode: "routing_transition"}
 	}
 	if w.sampling {

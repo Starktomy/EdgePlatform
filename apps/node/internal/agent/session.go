@@ -391,16 +391,17 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 				}
 			}
 			if next := successors[out.module]; next != nil && ctx.Err() == nil {
-				delete(successors, out.module)
 				if next.ExecuteBeforeUnix <= time.Now().Unix() {
-					continue
-				}
-				started, err := s.startWorker(ctx, client, w.Session, next, completed)
-				if err != nil {
-					return err
-				}
-				if started {
-					current[out.module] = next
+					delete(successors, out.module)
+				} else if s.hasWorkerOutboxRoom(out.module) {
+					delete(successors, out.module)
+					started, err := s.startWorker(ctx, client, w.Session, next, completed)
+					if err != nil {
+						return err
+					}
+					if started {
+						current[out.module] = next
+					}
 				}
 			}
 		case <-tick.C:
@@ -444,6 +445,22 @@ func (s *store) serve(parent context.Context, client pb.MachineControlClient, bo
 			case *pb.ControlFrame_ReceiptAck:
 				if err = s.ack(body.ReceiptAck); err != nil {
 					return err
+				}
+				for module, next := range successors {
+					if current[module] != nil || !s.hasWorkerOutboxRoom(module) {
+						continue
+					}
+					delete(successors, module)
+					if next.ExecuteBeforeUnix <= time.Now().Unix() {
+						continue
+					}
+					started, err := s.startWorker(ctx, client, w.Session, next, completed)
+					if err != nil {
+						return err
+					}
+					if started {
+						current[module] = next
+					}
 				}
 			case *pb.ControlFrame_Drain:
 				return errDisconnected
@@ -500,6 +517,16 @@ func (s *store) probe(p *pb.LinkProbe) (receipt, error) {
 	r := receipt{Job: p.JobId, Nonce: p.Nonce, ID: random(16), Epoch: s.Epoch}
 	s.Receipts = append(s.Receipts, r)
 	return r, s.save()
+}
+
+func (s *store) hasWorkerOutboxRoom(module pb.Module) bool {
+	slot := s.Proxy
+	if module == pb.Module_CDN {
+		slot = s.CDN
+	} else if module == pb.Module_ROUTING {
+		slot = s.Routing
+	}
+	return slot == nil || len(slot.Outbox) < maxWorkerReceipts
 }
 
 func (s *store) ack(a *pb.ReceiptAck) error {

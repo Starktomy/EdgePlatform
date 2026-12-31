@@ -239,8 +239,16 @@ func (s *store) probeWorkerHealth(ctx context.Context, module pb.Module, dir str
 	health.LastProbeUnixMs = now.UnixMilli()
 	if module == pb.Module_ROUTING && workerHealth.LastProbeUnixMs != 0 {
 		sampled := time.UnixMilli(workerHealth.LastProbeUnixMs)
-		if sampled.After(now) || now.Sub(sampled) > 30*time.Second+workerProbeTimeout {
-			return &pb.Health{Module: module, LastProbeUnixMs: now.UnixMilli(), Reachable: true, BuildId: buildID, ReasonCode: "stale_routing_sample"}
+		if sampled.Sub(now) > 5*time.Second || now.Sub(sampled) > 30*time.Second+workerProbeTimeout {
+			return &pb.Health{
+				Module:          module,
+				LastProbeUnixMs: now.UnixMilli(),
+				Reachable:       true,
+				BuildId:         buildID,
+				Features:        health.Features,
+				Active:          health.Active,
+				ReasonCode:      "stale_routing_sample",
+			}
 		}
 		health.LastProbeUnixMs = workerHealth.LastProbeUnixMs
 	}

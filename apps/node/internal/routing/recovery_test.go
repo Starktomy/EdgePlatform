@@ -181,4 +181,39 @@ func TestRouterStatusPreservesSampleTimeAndCoalescesRefresh(t *testing.T) {
 	if h := w.Status(t.Context()); h.Ready || h.ReasonCode != "routing_sample_pending" || len(w.refresh) != 1 {
 		t.Fatal("stale observation reported as current")
 	}
+	<-w.refresh
+	w.sampled = time.Now().Add(time.Minute)
+	if h := w.Status(t.Context()); h.Ready || h.ReasonCode != "routing_sample_pending" || len(w.refresh) != 1 {
+		t.Fatal("future-skewed observation reported as current")
+	}
+}
+
+func TestSampleHealthStoresDegradedOnDeadlineExceeded(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	speaker := mockSpeaker(dir)
+	active, rendered := routerCheckpoint(t, speaker, 1)
+	if err := writePrivate(filepath.Join(dir, "active.bin"), active); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivate(speaker.ConfigPath, rendered); err != nil {
+		t.Fatal(err)
+	}
+	w, err := Open(dir, speaker, &blockingFIB{started: make(chan struct{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.sampling = true
+	ctx, cancel := context.WithTimeout(t.Context(), time.Nanosecond)
+	defer cancel()
+	<-ctx.Done()
+	h := w.sampleHealth(ctx)
+	if h.Ready || h.ReasonCode != "kernel_fib_unavailable" {
+		t.Fatalf("expected degraded FIB error, got %+v", h)
+	}
+	if w.health == nil || w.health.ReasonCode != "kernel_fib_unavailable" {
+		t.Fatalf("degraded sample was not cached: %+v", w.health)
+	}
 }

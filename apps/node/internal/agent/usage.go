@@ -296,7 +296,6 @@ func serveIngest(ctx context.Context, workerDir string, queue *usageQueue, acces
 	if err != nil {
 		return err
 	}
-	listener.SetUnlinkOnClose(false)
 	defer listener.Close()
 	if err = os.Chmod(socket, 0600); err != nil {
 		return err
@@ -305,6 +304,7 @@ func serveIngest(ctx context.Context, workerDir string, queue *usageQueue, acces
 	if err != nil || !privateSocket(original) || original.Mode()&os.ModeSocket == 0 {
 		return errWorkerPath
 	}
+	listener.SetUnlinkOnClose(false)
 	alive := func() bool {
 		current, err := os.Lstat(socket)
 		return err == nil && os.SameFile(original, current) && current.Mode().Perm() == 0600

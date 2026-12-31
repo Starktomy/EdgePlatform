@@ -101,6 +101,7 @@ func (i *Index) sort() {
 // or zero for a corrupt batch. An I/O failure never discards a valid batch.
 func (i *Index) Recover(order func(string) (uint64, error)) error {
 	retained := i.pending[:0]
+	isolatedAny := false
 	for _, e := range i.pending {
 		seq, err := order(e.name)
 		if err != nil {
@@ -110,10 +111,19 @@ func (i *Index) Recover(order func(string) (uint64, error)) error {
 			if err = i.isolate(e.name); err != nil {
 				return err
 			}
+			isolatedAny = true
 			continue
 		}
 		e.order = seq
 		retained = append(retained, e)
+	}
+	if isolatedAny {
+		if err := SyncDir(filepath.Join(i.dir, Quarantine)); err != nil {
+			return err
+		}
+		if err := SyncDir(i.dir); err != nil {
+			return err
+		}
 	}
 	i.pending = retained
 	i.sort()
