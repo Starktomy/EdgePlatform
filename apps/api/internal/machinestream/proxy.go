@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"database/sql"
+	"edge.local/platform/apps/api/internal/machineresources"
 	"errors"
 	"time"
 
@@ -140,6 +141,9 @@ func compileProxyRelease(ctx context.Context, tx *sql.Tx, c *session, revision u
 	}
 	plan, err := forwardPlan(ctx, tx, c.machine, revision, httpPort, socksPort, now, expires)
 	if err != nil {
+		return nil, err
+	}
+	if err = machineresources.ReserveProxy(ctx, tx, c.machine, revision, plan); err != nil {
 		return nil, err
 	}
 	if err = proxycontrol.StageLeaseBindingsTx(ctx, tx, plan.Access); err != nil {
@@ -433,6 +437,9 @@ func recordProxyReceipt(ctx context.Context, tx *sql.Tx, c *session, r *pb.Resul
 		_, err = tx.ExecContext(ctx, "UPDATE forward_control SET ready_until=NULL WHERE id=1 AND active_revision=?", revision)
 	}
 	if err != nil {
+		return pb.Disposition_RETRY, err
+	}
+	if err = machineresources.Settle(ctx, tx, instruction.Desired, verified); err != nil {
 		return pb.Disposition_RETRY, err
 	}
 	return pb.Disposition_STORED, nil

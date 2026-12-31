@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"edge.local/platform/apps/api/internal/machineresources"
 	"errors"
 	"time"
 
@@ -288,6 +289,9 @@ func recordSingboxReceipt(ctx context.Context, tx *sql.Tx, c *session, r *pb.Res
 		}
 	}
 	if err != nil {
+		return pb.Disposition_RETRY, err
+	}
+	if err = machineresources.Settle(ctx, tx, instruction.Desired, verified); err != nil {
 		return pb.Disposition_RETRY, err
 	}
 	return pb.Disposition_STORED, nil

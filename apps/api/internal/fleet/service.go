@@ -61,18 +61,21 @@ func (s *Service) SeedDevelopmentPool(ctx context.Context) error {
 type Action string
 
 const (
-	Edit    Action = "machine.update"
-	Create  Action = "machine.create"
-	Issue   Action = "machine.issue"
-	Drain   Action = "machine.drain"
-	Undrain Action = "machine.undrain"
-	Revoke  Action = "machine.revoke"
-	Probe   Action = "machine.probe"
+	Configure Action = "machine.configure"
+	Edit      Action = "machine.update"
+	Create    Action = "machine.create"
+	Issue     Action = "machine.issue"
+	Drain     Action = "machine.drain"
+	Undrain   Action = "machine.undrain"
+	Revoke    Action = "machine.revoke"
+	Probe     Action = "machine.probe"
 )
 
 type Command struct {
 	Action                    Action
-	Revision                  uint64 `json:",omitempty"`
+	Policy                    *Budget `json:",omitempty"`
+	Confirmation              string  `json:",omitempty"`
+	Revision                  uint64  `json:",omitempty"`
 	MachineID                 string
 	Name, FaultDomain, PoolID string
 	ExpiresAt                 time.Time
@@ -232,6 +235,8 @@ func (c Command) apply(ctx context.Context, tx *sql.Tx, actor, key string, diges
 		return Result{}, err
 	}
 	switch c.Action {
+	case Configure:
+		return c.configure(ctx, tx, state)
 	case Edit:
 		if !validText(c.Name, 96) || !validText(c.FaultDomain, 96) || c.Revision == 0 {
 			return Result{}, ErrInvalid
@@ -280,10 +285,14 @@ func (c Command) apply(ctx context.Context, tx *sql.Tx, actor, key string, diges
 		if !lifecycle.Allowed("machines", state, "draining") {
 			return Result{}, ErrConflict
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE machines SET lifecycle='draining' WHERE id=UNHEX(?)", c.MachineID); err != nil {
+		impact, err := previewImpact(ctx, tx, c.MachineID)
+		if err != nil {
 			return Result{}, err
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE pool_members SET drain=1 WHERE machine_id=UNHEX(?)", c.MachineID); err != nil {
+		if impact.Confirmation != c.Confirmation {
+			return Result{}, ErrPrecondition
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE machines SET lifecycle='draining' WHERE id=UNHEX(?)", c.MachineID); err != nil {
 			return Result{}, err
 		}
 		return Result{ID: c.MachineID}, nil
@@ -305,9 +314,6 @@ func (c Command) apply(ctx context.Context, tx *sql.Tx, actor, key string, diges
 			return Result{}, ErrConflict
 		}
 		if _, err = tx.ExecContext(ctx, "UPDATE machines SET lifecycle=? WHERE id=UNHEX(?)", nextState, c.MachineID); err != nil {
-			return Result{}, err
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE pool_members SET drain=0 WHERE machine_id=UNHEX(?)", c.MachineID); err != nil {
 			return Result{}, err
 		}
 		return Result{ID: c.MachineID, State: nextState}, nil

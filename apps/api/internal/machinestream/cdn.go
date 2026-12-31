@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"edge.local/platform/apps/api/internal/machineresources"
 	"errors"
 	"time"
 
@@ -103,6 +104,13 @@ func PublishCDNPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, base uint
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE assignments SET desired_rev=?,state=IF(active_rev=0,'preparing',state) WHERE id=?`, revision, assignment)
 	if err != nil {
+		return PublishedCDN{}, err
+	}
+
+	if err = machineresources.ReserveCDN(ctx, tx, machine, assignment, revision, plan); err != nil {
+		if errors.Is(err, machineresources.ErrConflict) {
+			return PublishedCDN{}, ErrCDNConflict
+		}
 		return PublishedCDN{}, err
 	}
 	wire := proto.MarshalOptions{Deterministic: true}
@@ -339,6 +347,9 @@ func (s *Service) cdnReceipt(ctx context.Context, c *session, r *pb.Result) (*pb
             WHERE id=? AND machine_id=? AND desired_rev=? AND retired_at IS NULL`,
 			ok, ok, v.Revision, ok, v.ContentSha256, v.Target.AssignmentId, c.machine, v.Revision)
 		if err != nil {
+			return err
+		}
+		if err = machineresources.Settle(ctx, tx, v, ok); err != nil {
 			return err
 		}
 		if err = settleCacheJobs(ctx, tx, v.Target.AssignmentId, v.Revision, ok); err != nil {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"edge.local/platform/apps/api/internal/machineresources"
 	"errors"
 	"time"
 
@@ -160,6 +161,9 @@ func (s *Service) routingReceipt(ctx context.Context, c *session, r *pb.Result) 
 			verified, verified, revision, verified, instruction.Desired.ContentSha256,
 			instruction.Desired.Target.AssignmentId, c.machine, revision)
 		if err != nil {
+			return err
+		}
+		if err = machineresources.Settle(ctx, tx, instruction.Desired, verified); err != nil {
 			return err
 		}
 		if verified {

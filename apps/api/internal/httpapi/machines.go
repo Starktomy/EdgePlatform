@@ -82,11 +82,31 @@ func (s *server) revokeMachine(r *request) (any, error) {
 	return receipt(r, result.ID, "revoked"), err
 }
 
-func (s *server) drainMachine(r *request) (any, error) {
-	if err := decode(r, &struct{}{}); err != nil {
+func (s *server) machineResources(r *request) (any, error) {
+	return s.Fleet.Resources(r.Context(), r.PathValue("id"))
+}
+
+func (s *server) configureMachine(r *request) (any, error) {
+	version, err := requiredRevision(r, fleet.ErrPrecondition)
+	if err != nil {
 		return nil, err
 	}
-	result, err := s.command(r, fleet.Command{Action: fleet.Drain, MachineID: r.PathValue("id")})
+	var body fleet.Budget
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	result, err := s.command(r, fleet.Command{Action: fleet.Configure, MachineID: r.PathValue("id"), Revision: version, Policy: &body})
+	return receipt(r, result.ID, "updated"), err
+}
+
+func (s *server) drainMachine(r *request) (any, error) {
+	var body struct {
+		Confirmation string `json:"confirmation"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	result, err := s.command(r, fleet.Command{Action: fleet.Drain, MachineID: r.PathValue("id"), Confirmation: body.Confirmation})
 	return receipt(r, result.ID, "draining"), err
 }
 
