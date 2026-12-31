@@ -1,7 +1,6 @@
 package machinestream
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/hmac"
@@ -11,11 +10,21 @@ import (
 	"net/netip"
 	"time"
 
+	"edge.local/platform/apps/api/internal/platformsettings"
 	pb "edge.local/platform/contracts/gen/control/v1"
 	sec "edge.local/platform/contracts/security"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+func eventDigest(key, machine, raw []byte) []byte {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("security-event-v1"))
+	mac.Write(machine)
+	mac.Write(raw)
+	return mac.Sum(nil)
+}
 
 // SyncSecurity commits the bounded report before acknowledging it. Reports
 // never create rules, including when sent by a compromised enrolled machine.
@@ -43,6 +52,15 @@ func (s *Service) SyncSecurity(ctx context.Context, machine, cert []byte, in *pb
 	if report.Revision > plan.Revision {
 		return nil, status.Error(codes.FailedPrecondition, "security revision regressed")
 	}
+	var eventKey []byte
+	if len(report.Events) > 0 {
+		eventKey, err = platformsettings.SecurityEventKey(ctx, tx, s.secret)
+		if err != nil {
+			return nil, err
+		}
+		defer clear(eventKey)
+	}
+	conflicts := new(errdetails.PreconditionFailure)
 	for _, e := range report.Events {
 		ip := netip.MustParseAddr(e.Source)
 		bits := 48
@@ -53,11 +71,7 @@ func (s *Service) SyncSecurity(ctx context.Context, machine, cert []byte, in *pb
 		// storing the host IP or an enumerable unsalted hash of it.
 		network := netip.PrefixFrom(ip, bits).Masked().String()
 		raw, _ := json.Marshal(e)
-		mac := hmac.New(sha256.New, s.secret)
-		mac.Write([]byte("security-event-v1"))
-		mac.Write(machine)
-		mac.Write(raw)
-		digest := mac.Sum(nil)
+		digest := eventDigest(eventKey, machine, raw)
 		_, err = tx.ExecContext(ctx, `INSERT INTO security_events(machine_id,event_id,sampled_unix,kind,source_network,occurrences,action,until_unix,digest)
   VALUES(?,UNHEX(?),?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE event_id=event_id`, machine, e.ID, e.Time, e.Kind, network, e.Count, e.Action, e.Until, digest)
 		if err != nil {
@@ -67,9 +81,25 @@ func (s *Service) SyncSecurity(ctx context.Context, machine, cert []byte, in *pb
 		if err = tx.QueryRowContext(ctx, `SELECT digest FROM security_events WHERE machine_id=? AND event_id=UNHEX(?)`, machine, e.ID).Scan(&stored); err != nil {
 			return nil, err
 		}
-		if !bytes.Equal(stored, digest) {
-			return nil, status.Error(codes.AlreadyExists, "security event conflict")
+		if !hmac.Equal(stored, digest) {
+			// Migrate a legacy digest only when the original full report matches.
+			if !hmac.Equal(stored, eventDigest(s.secret, machine, raw)) {
+				conflicts.Violations = append(conflicts.Violations, &errdetails.PreconditionFailure_Violation{Type: "SECURITY_EVENT_CONFLICT", Subject: e.ID})
+				continue
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE security_events SET digest=? WHERE machine_id=? AND event_id=UNHEX(?)`, digest, machine, e.ID); err != nil {
+				return nil, err
+			}
 		}
+	}
+	if len(conflicts.Violations) != 0 {
+		// Roll back the entire transaction. Return only IDs from the authenticated
+		// report so the node can retry unrelated events and fetch a signed policy.
+		st := status.New(codes.AlreadyExists, "security event conflict")
+		if detailed, err := st.WithDetails(conflicts); err == nil {
+			return nil, detailed.Err()
+		}
+		return nil, st.Err()
 	}
 	report.Events = nil
 	data, _ := json.Marshal(report)

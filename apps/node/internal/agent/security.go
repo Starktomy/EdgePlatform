@@ -19,6 +19,9 @@ import (
 	pb "edge.local/platform/contracts/gen/control/v1"
 	sec "edge.local/platform/contracts/security"
 	"golang.org/x/sys/unix"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // localSecurity owns its own timer so journal ingestion and kernel
@@ -231,6 +234,45 @@ func publishFilter(dir, service string, p sec.Plan) string {
 	}
 	return "pending"
 }
+
+// The caller acknowledges only the events in the final, successful report
+// and only after normal policy signature and helper verification.
+func syncSecurityReport(ctx context.Context, client pb.MachineControlClient, session *pb.Session, r *sec.Report) (*pb.SecuritySnapshot, error) {
+	for attempt := 0; ; attempt++ {
+		raw, err := json.Marshal(r)
+		if err != nil {
+			return nil, err
+		}
+		reply, err := client.SyncSecurity(ctx, &pb.SecurityReport{Session: session, ReportJson: raw})
+		if status.Code(err) != codes.AlreadyExists || len(r.Events) == 0 {
+			return reply, err
+		}
+		// New servers name conflicting IDs. Retain these in the local journal and
+		// drain the rest. For legacy servers or a second conflict request policy alone.
+		var unaffected []sec.Event
+		if attempt == 0 {
+			conflicts := map[string]bool{}
+			for _, detail := range status.Convert(err).Details() {
+				if failure, ok := detail.(*errdetails.PreconditionFailure); ok {
+					for _, v := range failure.Violations {
+						if v.Type == "SECURITY_EVENT_CONFLICT" {
+							conflicts[v.Subject] = true
+						}
+					}
+				}
+			}
+			if len(conflicts) > 0 {
+				for _, event := range r.Events {
+					if !conflicts[event.ID] {
+						unaffected = append(unaffected, event)
+					}
+				}
+			}
+		}
+		r.Events = unaffected
+	}
+}
+
 func (g *localSecurity) sync(ctx context.Context, client pb.MachineControlClient, session *pb.Session) {
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
@@ -238,9 +280,8 @@ func (g *localSecurity) sync(ctx context.Context, client pb.MachineControlClient
 		g.mu.Lock()
 		r := g.last
 		g.mu.Unlock()
-		raw, _ := json.Marshal(r)
 		call, cancel := context.WithTimeout(ctx, 4*time.Second)
-		reply, err := client.SyncSecurity(call, &pb.SecurityReport{Session: session, ReportJson: raw})
+		reply, err := syncSecurityReport(call, client, session, &r)
 		cancel()
 		if err == nil && reply != nil {
 			e := sec.Envelope{Data: reply.PlanJson, Signature: reply.Signature}

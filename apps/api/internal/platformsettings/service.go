@@ -23,6 +23,7 @@ import (
 )
 
 const smtpKey = "smtp"
+const eventKey = "security_event_dedupe"
 
 var (
 	ErrNotConfigured = errors.New("platform SMTP settings are not configured")
@@ -233,13 +234,58 @@ func (s *Service) beginWrite(ctx context.Context) (*sql.Tx, error) {
 	return tx, nil
 }
 
+// SecurityEventKey returns an independent, stable key for deduplicating
+// redacted reports. Activation takes the same lock and re-wraps this key.
+func SecurityEventKey(ctx context.Context, tx *sql.Tx, control []byte) ([]byte, error) {
+	var active []byte
+	err := tx.QueryRowContext(ctx, `SELECT digest FROM platform_key_versions WHERE purpose='control' AND state='active' LOCK IN SHARE MODE`).Scan(&active)
+	digest := sha256.Sum256(control)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if err == nil && !bytes.Equal(active, digest[:]) {
+		return nil, errors.New("control key changed during event write")
+	}
+	const load = `SELECT ciphertext FROM platform_settings WHERE setting_key=?`
+	var ciphertext []byte
+	err = tx.QueryRowContext(ctx, load, eventKey).Scan(&ciphertext)
+	svc := &Service{key: control}
+	if errors.Is(err, sql.ErrNoRows) {
+		id, seed := make([]byte, 16), make([]byte, 32)
+		rand.Read(id)
+		rand.Read(seed)
+		sealed, err := svc.seal(eventKey, seed)
+		clear(seed)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO platform_settings (id,setting_key,revision,ciphertext,updated_by,updated_at)
+ VALUES(?,?,1,?,UNHEX(REPEAT('00',16)),UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE setting_key=setting_key`, id, eventKey, sealed); err != nil {
+			return nil, err
+		}
+		if err = tx.QueryRowContext(ctx, load+" LOCK IN SHARE MODE", eventKey).Scan(&ciphertext); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
+	}
+	var key []byte
+	if err = svc.open(eventKey, ciphertext, &key); err != nil {
+		return nil, err
+	}
+	if len(key) != 32 {
+		return nil, errors.New("invalid event key")
+	}
+	return key, nil
+}
+
 // RotateSettings runs under the key ledger lock in the activation transaction.
 // Preserve the operator, timestamp and revision of every managed setting.
 func RotateSettings(ctx context.Context, tx *sql.Tx, current, next []byte) error {
 	if len(current) < 32 || len(next) < 32 {
 		return errors.New("invalid control key")
 	}
-	for _, name := range []string{smtpKey, controlDomainKey} {
+	for _, name := range []string{smtpKey, controlDomainKey, eventKey} {
 		var ciphertext []byte
 		err := tx.QueryRowContext(ctx, `SELECT ciphertext FROM platform_settings WHERE setting_key=? FOR UPDATE`, name).Scan(&ciphertext)
 		if errors.Is(err, sql.ErrNoRows) {

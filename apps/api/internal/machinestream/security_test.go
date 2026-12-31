@@ -6,8 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"edge.local/platform/apps/api/internal/platformsettings"
 	pb "edge.local/platform/contracts/gen/control/v1"
 	sec "edge.local/platform/contracts/security"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -32,6 +34,15 @@ func TestSecurityReplayAndOwnership(t *testing.T) {
 	}
 	must(t, send())
 	must(t, send())
+	next := random(32)
+	tx, err := f.db.BeginTx(f.ctx, nil)
+	must(t, err)
+	must(t, platformsettings.RotateSettings(f.ctx, tx, secret, next))
+	must(t, tx.Commit())
+	service = NewWithSecret(f.db, random(16), nil, time.Second, 20*time.Second, next)
+	lease, err = service.acquire(f.ctx, f.machine, f.cert)
+	must(t, err)
+	must(t, send())
 	var n int
 	var source string
 	must(t, f.db.QueryRow("SELECT COUNT(*),MIN(source_network) FROM security_events").Scan(&n, &source))
@@ -39,7 +50,8 @@ func TestSecurityReplayAndOwnership(t *testing.T) {
 		t.Fatal("replayed event or exposed source")
 	}
 	report.Events[0].Count++
-	if status.Code(send()) != codes.AlreadyExists {
+	conflict := status.Convert(send())
+	if conflict.Code() != codes.AlreadyExists || len(conflict.Details()) != 1 || conflict.Details()[0].(*errdetails.PreconditionFailure).Violations[0].Subject != report.Events[0].ID {
 		t.Fatal("changed replay was accepted")
 	}
 	report.Events = nil
