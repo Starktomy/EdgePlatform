@@ -19,7 +19,7 @@ import (
 // its own numbered, embedded migration and preserves the complete ledger.
 const (
 	baselineVersion   = 1
-	latestVersion     = 29
+	latestVersion     = 30
 	baselineSHA256    = "c7c90e805c7b6c811a9309f3b87c054e5494faf054e2ee9df5ec53de8c1fc17a"
 	baselineTables    = 170
 	migration2SHA256  = "4ca3fa3a3ff48115050459be7e6933fe324af7dac8eb5121514b1a7ce1de236d"
@@ -49,8 +49,11 @@ const (
 	migration26SHA256 = "7ddc340edf1e0ede5690b8d917d7b964c93a8dc52b1d581590236c1884ed28af"
 	migration27SHA256 = "dbcdeb10bd2415f2237afd3e822965623af8f1a44f3dbad797fbcef0cd40ac4e"
 	migration28SHA256 = "3ba5a739a7b3805908df0648b071233bb6122225867ba220bb337c097de3ef94"
-	migration29SHA256 = "0bd2a4739ff44a7fb5421c1c618ead1fee8a7f7897f428141ce2aafa81a91a73"
+	migration29SHA256 = "0a6b17e00ac5164391d0fa3359255bdefaa07dcfe9bd539668ea4504a6e78282"
+	migration30SHA256 = "7c27a32b2e0bca19e1be8b6a677cdc623c11ae65d95d2bfce0ce94b7fcc835c7"
 )
+
+const migration29OriginalSHA256 = "0bd2a4739ff44a7fb5421c1c618ead1fee8a7f7897f428141ce2aafa81a91a73"
 
 //go:embed sql/002_operational_controls.sql
 var migration2 []byte
@@ -136,6 +139,9 @@ var migration28 []byte
 //go:embed sql/029_usage_and_release_bindings.sql
 var migration29 []byte
 
+//go:embed sql/030_singbox_features.sql
+var migration30 []byte
+
 // The lock is scoped to the selected database on a single writable primary.
 const acquireLock = `SELECT GET_LOCK(CONCAT('edge:schema:', LEFT(SHA2(DATABASE(),256),48)),30)`
 
@@ -211,6 +217,7 @@ func pendingMigrations() []migration {
 		{version: 27, sha256: migration27SHA256, script: string(migration27)},
 		{version: 28, sha256: migration28SHA256, script: string(migration28)},
 		{version: 29, sha256: migration29SHA256, script: string(migration29)},
+		{version: 30, sha256: migration30SHA256, script: string(migration30)},
 	}
 }
 
@@ -441,7 +448,10 @@ func validateLedger(ctx context.Context, conn *sql.Conn, requireLatest bool) err
 		if err := rows.Scan(&version, &source, &structure, &applied); err != nil {
 			return err
 		}
-		if version != expected || version > latestVersion || !applied.Valid || !structure.Valid || sources[version] != source {
+		// The original v29 grouped by unit_key during backfill. Its DDL
+		// and the resulting structure fingerprint are unchanged.
+		original29 := version == 29 && source == migration29OriginalSHA256
+		if version != expected || version > latestVersion || !applied.Valid || !structure.Valid || (sources[version] != source && !original29) {
 			return errors.New("schema version or migration checksum does not match this EdgeAPI release")
 		}
 		expected++

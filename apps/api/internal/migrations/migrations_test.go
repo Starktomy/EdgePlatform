@@ -304,3 +304,68 @@ func TestUpgradeRejectsDriftAndUnknownLedgerEntriesBeforeDDL(t *testing.T) {
 		t.Fatal("accepted newer version")
 	}
 }
+
+func TestSingBoxProfileUpgrade(t *testing.T) {
+	ctx, db := t.Context(), database(t)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := conn.ExecContext(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script, err := baseline(schemaFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(createLedger)
+	if err := applyOne(ctx, conn, baselineVersion, baselineSHA256, script); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range pendingMigrations() {
+		if m.version >= 30 {
+			break
+		}
+		if err := applyOne(ctx, conn, m.version, m.sha256, m.script); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The original and corrected v29 differ only in the usage backfill.
+	exec("UPDATE edge_schema_migrations SET source_sha256=? WHERE version=29", migration29OriginalSHA256)
+	exec(`INSERT INTO proxy_realms(id,name,allowed_protocols,revision) VALUES
+ (UNHEX('a7f2e0b1c3d44e5f8a9b0c1d2e3f4a5b'),'edge-subscription-singbox','["vless"]',7),
+ ('private','private','["vless"]',1)`)
+	const insert = `INSERT INTO proxy_services(id,org_id,name,protocol,template_ref,min_ready,link_transport,security_mode,flow_key)
+ VALUES(?,'ops',?,?,'ref',1,?,?,?)`
+	exec(insert, "old", "old", "vless", "tcp", "reality", "xtls-rprx-vision")
+	if err := Apply(ctx, db, schemaFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(ctx, db, schemaFile); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM proxy_realms WHERE
+ (name='edge-subscription-singbox' AND revision=8 AND JSON_LENGTH(allowed_protocols)=2
+ AND JSON_CONTAINS(allowed_protocols,'"shadowtls"') AND JSON_CONTAINS(allowed_protocols,'"vless"'))
+ OR (name='private' AND revision=1 AND JSON_LENGTH(allowed_protocols)=1)`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("unexpected realm changes: %d, %v", count, err)
+	}
+	for i, p := range [][3]string{{"naive", "quic", "tls"}, {"shadowtls", "tcp", "native"}, {"trojan", "grpc", "reality"}, {"vless", "http", "reality"}} {
+		name := fmt.Sprintf("new-%d", i)
+		exec(insert, name, name, p[0], p[1], p[2], "")
+	}
+	for _, p := range [][4]string{{"shadowtls", "udp", "native", ""}, {"naive", "tcp", "none", ""}, {"vmess", "tcp", "reality", ""}, {"vless", "grpc", "reality", "xtls-rprx-vision"}} {
+		if _, err := db.Exec(insert, "bad", "bad", p[0], p[1], p[2], p[3]); err == nil {
+			t.Fatalf("accepted invalid combination %v", p)
+		}
+	}
+	exec("UPDATE edge_schema_migrations SET source_sha256=REPEAT('0',64) WHERE version=29")
+	if err := Check(ctx, db); err == nil {
+		t.Fatal("accepted an unknown migration 29 checksum")
+	}
+}
