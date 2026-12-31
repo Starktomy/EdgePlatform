@@ -58,18 +58,20 @@ ENDPOINTS=$DEFAULT_ENDPOINTS
 CA_FILE=""
 MODULES=""
 ROUTER_ID=""
-CDN_LISTEN="0.0.0.0:443"
+CDN_LISTEN="127.0.0.1:18443"
 ALLOW_ORIGINS=""
 HTTP3=0
 PUBLIC_EGRESS=0
 ARCHIVE_ARG=""
 TOKEN_FILE=""
+AUTO_UPDATE_REQUESTED=0
 AUTO_UPDATE_URL=""
 AUTO_UPDATE_KEY=""
 AUTO_UPDATE_CHANNEL="stable"
 AUTO_UPDATE_MIN_SERIAL="1"
 
 while [ $# -gt 0 ]; do
+    case "$1" in --auto-update-*) AUTO_UPDATE_REQUESTED=1 ;; esac
     case "$1" in
         -h|--help) usage; exit 0 ;;
         --endpoints) [ $# -ge 2 ] || fail "Missing value for $1"; ENDPOINTS=$2; shift 2 ;;
@@ -90,6 +92,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+if [ "$AUTO_UPDATE_REQUESTED" = 1 ]; then
+    [ -n "$AUTO_UPDATE_URL" ] && [ -n "$AUTO_UPDATE_KEY" ] ||
+        fail 'Automatic updates require both --auto-update-url and --auto-update-key.'
+fi
 [ -n "$ENDPOINTS" ] || fail 'Supply --endpoints control.example.net:7443'
 for file in /etc/edge-node /opt/edge-node/current /etc/init.d/edge-node /etc/systemd/system/edge-node.service; do
     if [ -e "$file" ] || [ -L "$file" ]; then
@@ -106,11 +112,13 @@ ensure_host_tools() {
         case ",$MODULES," in
             *,router,*) pkgs="$pkgs bird2 iproute2 wireguard-tools-wg" ;;
         esac
+        [ -z "$AUTO_UPDATE_URL" ] || pkgs="$pkgs openssl"
         # shellcheck disable=SC2086
         apk add --no-cache $pkgs
         return
     fi
     missing=""
+    [ -z "$AUTO_UPDATE_URL" ] || command -v openssl >/dev/null 2>&1 || missing="$missing openssl"
     command -v curl >/dev/null 2>&1 || missing="$missing curl"
     command -v tar >/dev/null 2>&1 || missing="$missing tar"
     command -v flock >/dev/null 2>&1 || missing="$missing util-linux"

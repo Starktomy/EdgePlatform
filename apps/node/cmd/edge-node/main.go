@@ -26,7 +26,7 @@ func command(ctx context.Context, args []string) error {
 	if len(args) >= 1 && args[0] == "install" {
 		return runInstall(ctx, args[1:])
 	}
-	const usage = "usage: edge-node enroll --endpoints host:port[,host:port] --ca FILE --token-file FILE --state DIR | edge-node run --state DIR [--proxy-state PROXY_DIR] [--cdn-state CDN_DIR] [--routing-state ROUTING_DIR] | edge-node renew --state DIR | edge-node trust --ca FILE --state DIR | edge-node machine-id --state DIR"
+	const usage = "usage: edge-node enroll --endpoints host:port[,host:port] --ca FILE --token-file FILE --state DIR [--cdn-listen IP:PORT [--http3]] | edge-node run --state DIR [--proxy-state PROXY_DIR] [--cdn-state CDN_DIR] [--routing-state ROUTING_DIR] | edge-node renew --state DIR | edge-node trust --ca FILE --state DIR | edge-node machine-id --state DIR"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -34,6 +34,8 @@ func command(ctx context.Context, args []string) error {
 	flags.SetOutput(io.Discard)
 	dir := flags.String("state", "", "private state directory")
 	var targets, ca, token, proxy, cdn, routing string
+	var cdnListen string
+	var http3 bool
 	if args[0] == "run" {
 		flags.StringVar(&cdn, "cdn-state", "", "private edge-cdn worker directory")
 		flags.StringVar(&proxy, "proxy-state", "", "private edge-proxy worker directory")
@@ -43,6 +45,8 @@ func command(ctx context.Context, args []string) error {
 		flags.StringVar(&targets, "endpoints", "", "control endpoints")
 		flags.StringVar(&ca, "ca", "", "CA certificate bundle")
 		flags.StringVar(&token, "token-file", "", "one-time token file")
+		flags.StringVar(&cdnListen, "cdn-listen", "", "check the CDN listener before enrollment")
+		flags.BoolVar(&http3, "http3", false, "also check the CDN UDP port")
 	}
 	if args[0] == "trust" {
 		flags.StringVar(&ca, "ca", "", "CA certificate bundle")
@@ -54,8 +58,13 @@ func command(ctx context.Context, args []string) error {
 	var err error
 	switch args[0] {
 	case "enroll":
-		if targets == "" || ca == "" || token == "" {
+		if targets == "" || ca == "" || token == "" || http3 && cdnListen == "" {
 			return errors.New(usage)
+		}
+		if cdnListen != "" {
+			if err = checkCDNListen(cdnListen, http3); err != nil {
+				return err
+			}
 		}
 		id, err = agent.Enroll(ctx, *dir, strings.Split(targets, ","), ca, token)
 	case "renew":

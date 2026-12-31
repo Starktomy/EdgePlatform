@@ -19,7 +19,8 @@ usage() {
 Usage: sh install-node-alpine.sh [--endpoints HOST:7443[,HOST:7443]] [--ca FILE]
   [--modules router,proxy,cdn] [--router-id IPv4]
   [--public-egress] [--cdn-listen IP:PORT] [--allow-origin IP:PORT ...] [--http3]
-  [--archive FILE]
+  [--archive FILE] [--token-file FILE]
+  [--auto-update-url URL --auto-update-key FILE [--auto-update-channel NAME] [--auto-update-min-serial N]]
 Default: controller only. Place the public machine-ca.pem and optional
 enrollment.token in /root/edge-enroll, or use the personalized script and
 enter the one-time token at the hidden prompt. Do not put tokens in argv.
@@ -40,13 +41,20 @@ ENDPOINTS=$DEFAULT_ENDPOINTS
 CA_FILE=""
 MODULES=""
 ROUTER_ID=""
-CDN_LISTEN="0.0.0.0:443"
+CDN_LISTEN="127.0.0.1:18443"
 ALLOW_ORIGINS=""
 HTTP3=0
 PUBLIC_EGRESS=0
 ARCHIVE_ARG=""
+TOKEN_FILE=""
+AUTO_UPDATE_REQUESTED=0
+AUTO_UPDATE_URL=""
+AUTO_UPDATE_KEY=""
+AUTO_UPDATE_CHANNEL="stable"
+AUTO_UPDATE_MIN_SERIAL="1"
 
 while [ $# -gt 0 ]; do
+    case "$1" in --auto-update-*) AUTO_UPDATE_REQUESTED=1 ;; esac
     case "$1" in
         -h|--help) usage; exit 0 ;;
         --endpoints) [ $# -ge 2 ] || fail "Missing value for $1"; ENDPOINTS=$2; shift 2 ;;
@@ -58,10 +66,19 @@ while [ $# -gt 0 ]; do
         --http3) HTTP3=1; shift ;;
         --public-egress) PUBLIC_EGRESS=1; shift ;;
         --archive) [ $# -ge 2 ] || fail "Missing value for $1"; ARCHIVE_ARG=$2; shift 2 ;;
+        --token-file) [ $# -ge 2 ] || fail "Missing value for $1"; TOKEN_FILE=$2; shift 2 ;;
+        --auto-update-url) [ $# -ge 2 ] || fail "Missing value for $1"; AUTO_UPDATE_URL=$2; shift 2 ;;
+        --auto-update-key) [ $# -ge 2 ] || fail "Missing value for $1"; AUTO_UPDATE_KEY=$2; shift 2 ;;
+        --auto-update-channel) [ $# -ge 2 ] || fail "Missing value for $1"; AUTO_UPDATE_CHANNEL=$2; shift 2 ;;
+        --auto-update-min-serial) [ $# -ge 2 ] || fail "Missing value for $1"; AUTO_UPDATE_MIN_SERIAL=$2; shift 2 ;;
         *) fail "Unknown option: $1" ;;
     esac
 done
 
+if [ "$AUTO_UPDATE_REQUESTED" = 1 ]; then
+    [ -n "$AUTO_UPDATE_URL" ] && [ -n "$AUTO_UPDATE_KEY" ] ||
+        fail 'Automatic updates require both --auto-update-url and --auto-update-key.'
+fi
 [ -n "$ENDPOINTS" ] || fail 'Supply --endpoints control.example.net:7443'
 for file in /etc/edge-node /opt/edge-node/current /etc/init.d/edge-node; do
     if [ -e "$file" ] || [ -L "$file" ]; then
@@ -76,6 +93,7 @@ esac
 case ",$MODULES," in
     *,router,*) pkgs="$pkgs bird2 iproute2 wireguard-tools-wg" ;;
 esac
+[ -z "$AUTO_UPDATE_URL" ] || pkgs="$pkgs openssl"
 # shellcheck disable=SC2086
 apk add --no-cache $pkgs
 
@@ -127,9 +145,14 @@ set -- --archive "$ARCHIVE" --archive-sha256 "$DIGEST" --version "$VERSION" \
 [ -z "$ROUTER_ID" ] || set -- "$@" --router-id "$ROUTER_ID"
 [ "$HTTP3" = 0 ] || set -- "$@" --http3
 [ "$PUBLIC_EGRESS" = 0 ] || set -- "$@" --public-egress
+[ -z "$TOKEN_FILE" ] || set -- "$@" --token-file "$TOKEN_FILE"
 for origin in $ALLOW_ORIGINS; do
     set -- "$@" --allow-origin "$origin"
 done
+if [ -n "$AUTO_UPDATE_URL" ]; then
+    set -- "$@" --auto-update-url "$AUTO_UPDATE_URL" --auto-update-key "$AUTO_UPDATE_KEY" \
+        --auto-update-channel "$AUTO_UPDATE_CHANNEL" --auto-update-min-serial "$AUTO_UPDATE_MIN_SERIAL"
+fi
 
 "$TMPDIR/${NAME}/edge-node" install "$@"
 rc-service edge-node ready

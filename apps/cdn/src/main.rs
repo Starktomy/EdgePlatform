@@ -123,10 +123,13 @@ fn config() -> Result<Config> {
             _ => bail!("invalid or duplicate option"),
         }
     }
-    let listen = listen.unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 443)));
+    let listen = listen.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 18443)));
     let machine = machine.context("missing --machine")?;
     ensure!(
-        machine.len() == 16 && listen.port() > 0 && !listen.ip().is_multicast(),
+        machine.len() == 16
+            && listen.port() > 0
+            && !listen.ip().is_unspecified()
+            && !listen.ip().is_multicast(),
         "invalid machine or listener"
     );
     let local = origin::local_addresses()?;

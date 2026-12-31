@@ -8,6 +8,12 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"math/big"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -54,9 +60,101 @@ func TestValidatePublicOriginAddr(t *testing.T) {
 	if err := validatePublicOriginAddr("93.184.216.34:443"); err != nil {
 		t.Fatalf("public origin rejected: %v", err)
 	}
-	for _, bad := range []string{"127.0.0.1:443", "10.0.0.1:80", "169.254.169.254:80", "[fd00::1]:443"} {
+	for _, bad := range []string{"127.0.0.1:443", "10.0.0.1:80", "169.254.169.254:80", "[fd00::1]:443",
+		"192.0.2.1:443", "100.64.0.1:80", "[2001:db8::1]:443", "93.184.216.34:0"} {
 		if err := validatePublicOriginAddr(bad); err == nil {
 			t.Fatalf("private/reserved origin accepted: %s", bad)
+		}
+	}
+}
+
+func TestCDNBindBeforeEnrollment(t *testing.T) {
+	tcp, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+	address := tcp.Addr().String()
+	args := []string{"enroll", "--state", t.TempDir(), "--endpoints", "unused", "--ca", "unused",
+		"--token-file", "unused", "--cdn-listen", address}
+	if err := command(t.Context(), args); err == nil || !strings.Contains(err.Error(), "CDN TCP") {
+		t.Fatalf("occupied TCP listener not detected before enrollment: %v", err)
+	}
+	if err := tcp.Close(); err != nil {
+		t.Fatal(err)
+	}
+	udp, err := net.ListenPacket("udp4", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	if err := checkCDNListen(address, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := command(t.Context(), append(args, "--http3")); err == nil || !strings.Contains(err.Error(), "HTTP/3 UDP") {
+		t.Fatalf("occupied UDP listener not detected before enrollment: %v", err)
+	}
+}
+
+func TestEnrollAccessAfterDroppingPrivileges(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("setuid requires root")
+	}
+	root, err := os.MkdirTemp("/tmp", "edge-grant-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	if err := os.Chmod(root, 0711); err != nil {
+		t.Fatal(err)
+	}
+	work, parent := filepath.Join(root, "work"), filepath.Join(root, "etc")
+	release, stage := filepath.Join(work, "release"), filepath.Join(parent, "config")
+	for _, dir := range []string{stage, release} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const id = 65534
+	bin, ca, token := filepath.Join(release, "edge-node"), filepath.Join(stage, "ca"), filepath.Join(work, "token")
+	if err := os.WriteFile(bin, []byte(`#!/bin/sh
+test -r "$1" && test ! -w "$1" && test -r "$2" && test ! -w "$0" && test ! -w "$3"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := grantEnrollAccess(work, parent, stage, release, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateOwned(ca, []byte("CA"), 0, id, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateOwned(token, []byte("token"), id, id, 0400); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, ca, token, stage)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: id, Gid: id}}
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRejectUnspecifiedListen(t *testing.T) {
+	for _, addr := range []string{"0.0.0.0:443", "[::]:443", "[::ffff:0.0.0.0]:443"} {
+		if _, err := normalizeAddrPort(addr); err == nil {
+			t.Fatalf("accepted %s", addr)
+		}
+	}
+}
+
+func TestInstallRequiresBothAutoUpdateInputs(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("install requires root")
+	}
+	for _, flag := range []string{"--auto-update-key", "--auto-update-url", "--auto-update-channel", "--auto-update-min-serial"} {
+		args := []string{"--archive", "unused", "--version", "v1", "--endpoints", "unused", "--root", t.TempDir(),
+			"--archive-sha256", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", flag, "1"}
+		if err := runInstall(t.Context(), args); err == nil || err.Error() != "invalid auto-update arguments" {
+			t.Fatalf("accepted incomplete auto-update inputs for %s: %v", flag, err)
 		}
 	}
 }

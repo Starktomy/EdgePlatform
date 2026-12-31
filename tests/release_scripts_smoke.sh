@@ -109,7 +109,7 @@ echo 'EDGE_PROXY_ARGS=example' >"$config/proxy.env"
 python3 - "$EDGE_SYSTEM_ROOT" <<'PY' &
 import pathlib, signal, socket, sys
 listeners = []
-for f in ["run/edge-bird/bird.ctl", *["var/lib/edge-node/"+d+"/worker.sock" for d in ("router","proxy","cdn")]]:
+for f in ["run/edge-bird/bird.ctl", "var/lib/edge-node/cdn/ingest.sock", "var/lib/edge-node/proxy/ingest.sock", *["var/lib/edge-node/"+d+"/worker.sock" for d in ("router","proxy","cdn")]]:
     p=pathlib.Path(sys.argv[1])/f
     p.parent.mkdir(parents=True, exist_ok=True)
     listener = socket.socket(socket.AF_UNIX)
@@ -121,8 +121,13 @@ PY
 listener_pid=$!
 if EDGE_NODE_MODULES=router,unknown "$work/$root/install.sh" node "$archive" first "$prefix" 2>/dev/null; then exit 1; fi
 [[ ! -e $config/node.env ]]
+touch "$config/update.env"
+touch "$work/fail-edge-node.service"
+if EDGE_NODE_MODULES=proxy "$work/$root/install.sh" node "$archive" interrupted "$prefix" 2>/dev/null; then exit 1; fi
+[[ ! -e $units/edge-update@.service && ! -e $units/edge-update@.timer && ! -e $config/node.env ]]
 EDGE_NODE_MODULES=router,proxy,cdn EDGE_ROUTER_ID=192.0.2.5 "$work/$root/install.sh" node "$archive" first "$prefix"
 grep -q -- '--routing-state /var/lib/edge-node/router --proxy-state /var/lib/edge-node/proxy --cdn-state /var/lib/edge-node/cdn' "$config/node.env"
+for unit in edge-update@.service edge-update@.timer; do cmp "$prefix/current/$unit" "$units/$unit"; done
 grep -q 'router id 192.0.2.5' "$state/bird/edge.conf"
 for unit in edge-node edge-router edge-bird edge-proxy edge-cdn; do
     [[ -f $units/$unit.service && -e $work/$unit.service.enabled && -e $work/$unit.service.running ]]
@@ -136,6 +141,13 @@ if upgrade "$archive" bad-controller 2>/dev/null; then exit 1; fi
 [[ $(readlink "$prefix/current") == "$prefix/releases/controller" ]]
 if grep -Eq '^(start|stop|restart) edge-(bird|router|proxy|cdn).service' "$work/actions"; then exit 1; fi
 echo 'OK  Controller upgrade and rollback leave all healthy, identical workers running'
+for module in cdn proxy; do
+    mv "$state/$module/ingest.sock" "$state/$module/ingest.offline"
+    if upgrade "$archive" "missing-$module-ingest" 2>/dev/null; then exit 1; fi
+    [[ $(readlink "$prefix/current") == "$prefix/releases/controller" ]]
+    mv "$state/$module/ingest.offline" "$state/$module/ingest.sock"
+done
+echo 'OK  Missing local ingest prevents readiness with worker sockets still active'
 echo '# preserve me' >>"$units/edge-proxy.service"
 : >"$work/actions"
 if "$prefix/current/upgrade.sh" --controller-only node "$archive" changed "$prefix" 2>/dev/null; then exit 1; fi

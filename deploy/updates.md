@@ -70,7 +70,12 @@ instance template explicitly.
 
 ## Configure an Alpine node
 
-Install the same pinned public key at `/etc/edge-node/update.pub`. Alpine's
+When using the installer's automatic update flags, verify that OpenSSL 3 is
+available and that crond runs `/etc/periodic/daily/edge-node-update`. The
+installer reads the pinned public key and writes the settings to
+`/etc/edge-node/update.env`. Keep only one update schedule per component.
+
+For manual setup, install the same pinned public key at `/etc/edge-node/update.pub`. Alpine's
 periodic jobs can invoke the signed updater. Set the channel, serial floor
 and HTTPS origin in a root-owned mode 0700 file named
 `/etc/periodic/15min/edge-node-update`. Verify that crond runs this directory.

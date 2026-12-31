@@ -30,7 +30,7 @@ nsenter --net="$EDGE_TEST_ORIGIN_NS" ip link set cdn-origin up
 for host in '127.0.0.1' '10.1.2.3' '[::1]' '169.254.169.254' '93.184.216.1'; do
     if output=$("$EDGE_CDN_BIN" --state /nonexistent --machine 01010101010101010101010101010101 \
         --listen 127.0.0.1:18443 --allow-origin "$host:80" 2>&1) ||
-        [[ $output != *"non-local public origin"* ]]; then
+        [[ $output != *"non-local public IPs and ports"* ]]; then
         echo "Unexpected origin policy result for $host" >&2
         exit 1
     fi

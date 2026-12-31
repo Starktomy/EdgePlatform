@@ -2,18 +2,22 @@
 
 每台边缘节点由低权限 `edge-node` 控制器管理，向 EdgeAPI 主动建立双向 mTLS gRPC 控制流（默认 `7443` 端口），并按需启用 `router`（BIRD 2 + 内核 WireGuard）、`proxy`（sing-box + 正向代理）、`cdn`（Rust/Pingora + WAF）与 `security`（eBPF/XDP + nftables）工作模块。
 
-- **Linux 宿主机安装**：使用统一安装脚本 `install-node.sh`，支持 Debian/Ubuntu/RHEL（systemd）与 Alpine Linux（OpenRC），**零 Python、零宿主机 OpenSSL CLI 依赖**。
+- **Linux 宿主机安装**：使用统一安装脚本 `install-node.sh`，支持 Debian/Ubuntu/RHEL（systemd）与 Alpine Linux（OpenRC），基础安装无需 Python 或 OpenSSL CLI。启用签名自动更新时需要支持 Ed25519 和 `pkeyutl -rawin` 的 OpenSSL 3。
 - **Docker 容器安装**：适用于无需 BGP/WireGuard 与宿主机 XDP 的纯 `cdn` / `proxy` 节点，见 [Docker EdgeNode 手册](docker/edge-node/README.md)。
 
 ## 宿主机一键安装
 
 ### 方式 A：通过管理站向导安装（推荐）
 
-在员工管理台「**边缘节点**」打开接入向导，选择单机一次性令牌或批量发现令牌（Discovery Token）并勾选需要启用的模块，控制台会自动生成可执行命令（内置控制端地址与集群设备 CA，运行后在终端隐藏输入令牌）：
+在管理台「边缘节点」签发单机一次性令牌或受限批量发现令牌。向导的命令只引用文件路径，控制端地址和集群设备 CA 由管理站脚本提供。
+
+1. 在节点用 root 创建 `/root/edge-enroll`，目录权限 `0700`。单独下载令牌，通过受保护的文件传输通道放到 `/root/edge-enroll/enrollment.token`，属主 root，权限 `0600`。不要把文件内容粘进终端、聊天、剪贴板管理器或录屏。下载、窗口失焦、切页、到期或十分钟后，页面会清除可下载的值。丢失时须重新签发，批量令牌应先撤销旧值。
+2. 勾选需要运行的模块，在目标节点执行向导命令。基础脚本也可在未提供文件时提示隐藏输入。下例安装 CDN，使用本机回环端口。要对外服务，传入 `--cdn-listen` 和本机实际拥有的单播 IP 与端口。
+3. 核对机器 ID、探针和发布回执，删除下载目录、传输中转目录及节点上的令牌副本，撤销未用完的批量令牌。
 
 ```bash
 tmp=$(mktemp) && \
-  curl -fsSL https://console.example.net/api/v1/public/node-installer -o "$tmp" && \
+  curl -q -fsSL --proto =https --proto-redir =https https://console.example.net/api/v1/public/node-installer -o "$tmp" && \
   sudo sh "$tmp" --modules cdn && \
   rm -f "$tmp"
 ```
@@ -29,7 +33,7 @@ tmp=$(mktemp) && \
 | `--modules LIST` | 空（仅控制器） | 逗号分隔启用模块，如 `router,proxy,cdn` |
 | `--router-id IPv4` | — | 启用 `router` 时指定本机 BGP Router ID |
 | `--public-egress` | 关闭 | 允许 `edge-proxy` 对校验通过的公网目标出站 |
-| `--cdn-listen IP:PORT` | `0.0.0.0:443` | `edge-cdn` 监听地址与端口 |
+| `--cdn-listen IP:PORT` | `127.0.0.1:18443` | `edge-cdn` 监听地址与端口 |
 | `--allow-origin IP:PORT` | 可选（不限制公网源站） | 可重复指定；设置后仅允许白名单源站，未设置时仍强制拦截私网/回环与保留地址 |
 | `--http3` | 关闭 | 为 `edge-cdn` 启用 HTTP/3（需放行同端口 UDP） |
 | `--archive FILE` | 自动下载同版本归档 | 指定本地 `edge-node-{linux,alpine}-<arch>.tar.gz` 离线安装 |
@@ -42,7 +46,7 @@ tmp=$(mktemp) && \
 
 Alpine 节点需使用**持久化磁盘安装**（不支持仅内存的 diskless 模式），确保 `/opt/edge-node`、`/etc/edge-node` 与 `/var/lib/edge-node` 跨重启保留。
 
-- **零 Python 依赖**：`install-node.sh` 在 Alpine 上仅安装必要的 POSIX/系统包（如 `bash`、`ca-certificates`、`coreutils`、`curl`、`flock`、`runuser`、`setpriv`、`shadow`、`tar`、`util-linux-misc`，按模块追加 `iproute2-ss`、`libgcc`、`bird2`、`wireguard-tools-wg`），**不安装 `python3` 与宿主机 `openssl`**。
+- **零 Python 依赖**：`install-node.sh` 在 Alpine 上仅安装必要的 POSIX/系统包（如 `bash`、`ca-certificates`、`coreutils`、`curl`、`flock`、`runuser`、`setpriv`、`shadow`、`tar`、`util-linux-misc`，按模块追加 `iproute2-ss`、`libgcc`、`bird2`、`wireguard-tools-wg`），无需安装 `python3`。选择自动更新时额外安装 `openssl`。
 - **挂载命名空间隔离**：OpenRC 服务模板通过 `/usr/bin/unshare -m -i --propagation private`（由 `util-linux-misc` 提供）拉起 `edge-node launch <unit>`，在纯 Go 中挂载私有 `/tmp` 与只读 `/var/lib/edge-node` 视图，仅将当前工作进程自己的状态目录绑定回可写路径，并通过 `FD_CLOEXEC` 防止文件描述符泄漏。
 
 | 操作 | systemd (Debian / Ubuntu / RHEL) | OpenRC (Alpine Linux) |
@@ -58,10 +62,12 @@ Alpine 节点需使用**持久化磁盘安装**（不支持仅内存的 diskless
 | 模块 | 环境文件 | 核心参数与行为 |
 | --- | --- | --- |
 | `router` | `router.env` | 设置 `EDGE_ROUTER_ARGS=--router-id <IPv4>`；通过 BIRD 2 与内核 WireGuard 管理 BGP/RPKI/BFD/ECMP |
-| `proxy` | `proxy.env` | 默认仅允许回环测试源站（`127.0.0.1:18080`）；加 `--public-egress` 后允许校验通过的全球单播公网目标并禁止混合私网 DNS 解析 |
-| `cdn` | `cdn.env` | 默认 `EDGE_CDN_ARGS=--machine <MACHINE_HEX> --listen 0.0.0.0:443`；`--allow-origin` 为可选白名单，未设置时允许所有公网源站但始终拒绝私网、回环与保留地址 |
+| `proxy` | `proxy.env` | 默认仅允许回环测试源站（`127.0.0.1:18082`）；加 `--public-egress` 后允许校验通过的全球单播公网目标并禁止混合私网 DNS 解析 |
+| `cdn` | `cdn.env` | 默认 `EDGE_CDN_ARGS=--machine <MACHINE_HEX> --listen 127.0.0.1:18443`；`--allow-origin` 为可选白名单，未设置时允许所有公网源站但始终拒绝私网、回环与保留地址 |
 
 ### CDN 专项说明
+
+初装时，安装器在注册前尝试绑定配置的 TCP 地址，启用 `--http3` 时同时检查同端口 UDP。预检失败会保留接入令牌。预检结束即释放端口，请用实际启动结果确认就绪。默认地址仅供本机访问。对外服务时在节点和控制台填写同一可绑定的具体地址，避开已配置的代理端口。
 
 - **HTTP/3 监听与回源**：追加 `--http3` 后重启 `edge-cdn` 即可开启访客侧 QUIC/HTTP3（需在防火墙放行同端口 TCP 与 UDP）。站点回源协议在控制台独立选择 `http` / `https` / `h3`。
 - **两级缓存与磁盘目录**：内存与磁盘缓存上限在管理站「CDN 机器发布」中配置（未设置时默认 32 MiB 内存、无磁盘缓存；单机上限受 `--memory-cache-bytes` ≤ 4 GiB 与 `--disk-cache-bytes` ≤ 16 GiB 约束）。默认磁盘路径为 `/var/lib/edge-node/cdn/cache`。在 Alpine 上如需外挂独立磁盘，请挂载到隔离目录之外（如 `/var/cache/edge-cdn/objects`，属主 `edge-node`，权限 `0700`）并通过 `--cache-dir` 指定；systemd 主机需同步在 drop-in 中添加 `ReadWritePaths=`。
@@ -103,7 +109,8 @@ EDGE_RELEASE_SHA256=替换为可信摘要 \
 
 - **仅升级控制器热修复**：使用新包的 `upgrade.sh --controller-only node ...`。若检测到活跃工作进程或服务单元需要变更，脚本会安全中止并提示执行全量升级。
 - **保持 BIRD 运行**：常规控制器或完整节点升级均尽量保持既有 BIRD 进程不断流；更新服务单元后的新挂载限制将在 BIRD 下次计划重启时生效。若重启或健康检查失败，脚本会自动回退符号链接与单元文件。
-- **签名自动更新**：支持基于独立 Ed25519 公钥、带序号与期限的通道清单定时检查更新，见[签名自动升级](updates.md)。
+- **手动更新**应核对发布来源，检查同版 `SHA256SUMS` 中本系统与架构的唯一记录，并传入 `EDGE_RELEASE_SHA256`。向导在私有临时目录内完成上述步骤。代理和 CDN 就绪要求 `worker.sock` 和 `ingest.sock` 均在监听。
+- **签名自动更新**默认关闭。首次安装时同时提供 `--auto-update-url` 和可信的 `--auto-update-key`，使用独立 Ed25519 公钥，检查签名、序号与期限。systemd 下检查 `systemctl status edge-update@node.timer`。Alpine 安装器写入 `/etc/periodic/daily/edge-node-update`，需确认 `crond` 在运行并调度 daily。检查更新日志，升级回退后使用更高序号重试。详见[签名自动升级](updates.md)。
 
 ### 设备 CA 轮换
 

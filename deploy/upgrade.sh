@@ -132,6 +132,7 @@ stage=$(mktemp -d "$prefix/releases/.stage.XXXXXX")
 rollback=0
 touched=()
 activate=()
+new_templates=()
 declare -A active enabled
 switch_release() {
     ln -sfn "$1" "$stage/link"
@@ -155,6 +156,7 @@ cleanup() {
                 rm -f "$unitdir/$u$suffix"
             fi
         done
+        for u in "${new_templates[@]}"; do rm -f "$unitdir/$u"; done
         if (( new_env )); then rm -f "$config/node.env"; fi
         manage reload
         for u in "${touched[@]}"; do
@@ -289,8 +291,22 @@ if [[ -n ${EDGE_UPDATE_SERIAL:-} ]]; then
     printf '%s\n' "$EDGE_UPDATE_SERIAL" >"$stage/serial"
     mv -Tf "$stage/serial" "$prefix/.update-serial"
 fi
+# The update templates are shared with edge-api. Keep existing administrator
+# overrides, and remove only templates created by this transaction on rollback.
+if [[ $component == node && $manager == systemd && -f $config/update.env ]]; then
+    command -v openssl >/dev/null || die 'automatic updates require openssl'
+    for u in edge-update@.service edge-update@.timer; do
+        [[ ! -L $unitdir/$u && -s $stage/unpacked/$u ]] || die "unsafe or missing $u"
+        if [[ ! -e $unitdir/$u ]]; then
+            new_templates+=("$u")
+        else
+            [[ -f $unitdir/$u && -s $unitdir/$u ]] || die "invalid existing $u"
+        fi
+    done
+fi
 mv -T "$stage/unpacked" "$release"
 rollback=1
+for u in "${new_templates[@]}"; do install -m 0644 "$release/$u" "$unitdir/$u"; done
 if (( new_env )); then
     [[ -d $config ]] || install -d -m 0755 "$config"
     printf 'EDGE_MODULES="%s"\n' "${node_flags[*]}" >"$stage/node.env"
@@ -322,7 +338,10 @@ healthy() {
         case $u in
             edge-node-security) listening "$root/run/edge-node-security.sock" || return 1 ;;
             edge-bird) listening "$root/run/edge-bird/bird.ctl" || return 1 ;;
-            edge-router|edge-proxy|edge-cdn) listening "$state/${u#edge-}/worker.sock" || return 1 ;;
+            edge-router) listening "$state/router/worker.sock" || return 1 ;;
+            edge-proxy|edge-cdn)
+                listening "$state/${u#edge-}/worker.sock" || return 1
+                listening "$state/${u#edge-}/ingest.sock" || return 1 ;;
         esac
     done
     if [[ $component == api && -n ${EDGE_API_READY_CONFIG:-} ]]; then

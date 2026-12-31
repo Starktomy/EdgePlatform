@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -15,6 +16,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -26,6 +28,7 @@ import (
 	"strings"
 	"syscall"
 
+	"edge.local/platform/contracts/netpolicy"
 	"golang.org/x/sys/unix"
 )
 
@@ -137,26 +140,38 @@ func promptHiddenToken() ([]byte, error) {
 
 func normalizeAddrPort(v string) (string, error) {
 	ap, err := netip.ParseAddrPort(v)
-	if err != nil || ap.Addr().Zone() != "" || ap.Addr().IsMulticast() || ap.Port() == 0 {
+	if err != nil || ap.Addr().Zone() != "" || ap.Addr().Is4In6() || ap.Addr().IsUnspecified() || ap.Addr().IsMulticast() || ap.Port() == 0 {
 		return "", fmt.Errorf("expected IP:port or [IPv6]:port, got %q", v)
 	}
 	return ap.String(), nil
 }
 
+// Probe before consuming an enrollment token. The worker's own bind is
+// still authoritative if another process takes the port after this check.
+func checkCDNListen(address string, http3 bool) error {
+	addr, err := normalizeAddrPort(address)
+	if err != nil {
+		return err
+	}
+	tcp, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("CDN TCP listener unavailable: %w", err)
+	}
+	defer tcp.Close()
+	if http3 {
+		udp, err := net.ListenPacket("udp", addr)
+		if err != nil {
+			return fmt.Errorf("CDN HTTP/3 UDP listener unavailable: %w", err)
+		}
+		return udp.Close()
+	}
+	return nil
+}
+
 func validatePublicOriginAddr(v string) error {
 	ap, err := netip.ParseAddrPort(v)
-	if err != nil || ap.Addr().Is4In6() {
+	if err != nil || ap.Port() == 0 || !netpolicy.PublicIP(ap.Addr()) {
 		return errors.New("use a permitted public origin on a different machine")
-	}
-	ip := ap.Addr()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() {
-		return errors.New("use a permitted public origin on a different machine")
-	}
-	if ip.Is6() {
-		b := ip.As16()
-		if b[0]&0xe0 != 0x20 {
-			return errors.New("use a permitted public origin on a different machine")
-		}
 	}
 	return nil
 }
@@ -320,11 +335,31 @@ func writePrivateOwned(path string, data []byte, uid, gid int, mode os.FileMode)
 	return f.Close()
 }
 
+// Only the enrollment binary, CA and token must be accessible after setuid.
+// Mkdir and extraction are both subject to the bootstrap's private umask.
+func grantEnrollAccess(workDir, stageParent, stageDir, releaseDir string, gid int) error {
+	for _, item := range []struct {
+		path string
+		mode os.FileMode
+	}{
+		{workDir, 0710}, {stageParent, 0710}, {stageDir, 0750}, {releaseDir, 0710}, {filepath.Join(releaseDir, "edge-node"), 0750},
+	} {
+		if err := os.Chown(item.path, 0, gid); err != nil {
+			return err
+		}
+		if err := os.Chmod(item.path, item.mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func runInstall(ctx context.Context, args []string) error {
 	if os.Geteuid() != 0 {
 		return errors.New("run as root")
 	}
-	unix.Umask(0o077)
+	oldMask := unix.Umask(0o077)
+	defer unix.Umask(oldMask)
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var archive, archiveSHA, version, endpoints, caPath, tokenFile, modulesRaw, routerID, cdnListen, rootDir string
@@ -340,7 +375,7 @@ func runInstall(ctx context.Context, args []string) error {
 	fs.StringVar(&tokenFile, "token-file", "", "enrollment token file")
 	fs.StringVar(&modulesRaw, "modules", "", "comma-separated modules: router,proxy,cdn")
 	fs.StringVar(&routerID, "router-id", "", "IPv4 router ID")
-	fs.StringVar(&cdnListen, "cdn-listen", "0.0.0.0:443", "CDN listen IP:port")
+	fs.StringVar(&cdnListen, "cdn-listen", "127.0.0.1:18443", "CDN listen IP:port")
 	fs.Var(&allowOrigins, "allow-origin", "optional allowed public origin IP:port")
 	fs.BoolVar(&http3, "http3", false, "enable HTTP/3")
 	fs.BoolVar(&publicEgress, "public-egress", false, "enable public egress for proxy")
@@ -357,9 +392,6 @@ func runInstall(ctx context.Context, args []string) error {
 	}
 	if len(archiveSHA) != 64 {
 		return errors.New("expected 64-char --archive-sha256")
-	}
-	if _, err := normalizeAddrPort(cdnListen); err != nil {
-		return err
 	}
 	for _, o := range allowOrigins {
 		norm, err := normalizeAddrPort(o)
@@ -393,11 +425,22 @@ func runInstall(ctx context.Context, args []string) error {
 	if publicEgress && !seenMod["proxy"] {
 		return errors.New("--public-egress needs the proxy module")
 	}
-	if (cdnListen != "0.0.0.0:443" || len(allowOrigins) > 0 || http3) && !seenMod["cdn"] {
+	if (cdnListen != "127.0.0.1:18443" || len(allowOrigins) > 0 || http3) && !seenMod["cdn"] {
 		return errors.New("CDN flags need the cdn module")
 	}
-	if autoURL != "" || autoKey != "" {
-		if autoURL == "" || autoKey == "" || !updateURLPattern.MatchString(autoURL) || !updateChannelPattern.MatchString(autoChannel) || autoMinSerial < 1 {
+	if seenMod["cdn"] {
+		if err := checkCDNListen(cdnListen, http3); err != nil {
+			return err
+		}
+	}
+	var updateRequested bool
+	fs.Visit(func(f *flag.Flag) {
+		if strings.HasPrefix(f.Name, "auto-update-") {
+			updateRequested = true
+		}
+	})
+	if updateRequested {
+		if autoURL == "" || autoKey == "" || !updateURLPattern.MatchString(autoURL) || !updateChannelPattern.MatchString(autoChannel) || autoMinSerial < 1 || autoMinSerial > 99_999_999_999_999_999 {
 			return errors.New("invalid auto-update arguments")
 		}
 	}
@@ -496,12 +539,20 @@ func runInstall(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		block, _ := pem.Decode(updatePub)
-		if block == nil {
+		help, err := exec.CommandContext(ctx, "openssl", "pkeyutl", "-help").CombinedOutput()
+		if err != nil || !bytes.Contains(help, []byte("-rawin")) {
+			return errors.New("auto-update requires openssl pkeyutl with -rawin support")
+		}
+		block, rest := pem.Decode(updatePub)
+		if block == nil || block.Type != "PUBLIC KEY" || len(strings.TrimSpace(string(rest))) != 0 {
 			return errors.New("invalid --auto-update-key PEM")
 		}
-		if _, err := x509.ParsePKIXPublicKey(block.Bytes); err != nil {
+		key, err := x509.ParsePKIXPublicKey(block.Bytes)
+		if err != nil {
 			return fmt.Errorf("invalid --auto-update-key: %w", err)
+		}
+		if _, ok := key.(ed25519.PublicKey); !ok {
+			return errors.New("auto-update requires an Ed25519 public key")
 		}
 	}
 
@@ -530,16 +581,13 @@ func runInstall(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	_ = os.Chown(workDir, 0, gid)
-	_ = os.Chmod(workDir, 0o710)
-	_ = os.Chown(stageParent, 0, gid)
-	_ = os.Chmod(stageParent, 0o710)
-
 	stageDir := filepath.Join(stageParent, "edge-node")
 	if err := os.Mkdir(stageDir, 0o750); err != nil {
 		return err
 	}
-	_ = os.Chown(stageDir, 0, gid)
+	if err := grantEnrollAccess(workDir, stageParent, stageDir, releaseDir, gid); err != nil {
+		return err
+	}
 
 	caStage := filepath.Join(stageDir, "machine-ca.pem")
 	if err := writePrivateOwned(caStage, caData, 0, gid, 0o640); err != nil {
@@ -551,13 +599,17 @@ func runInstall(ctx context.Context, args []string) error {
 	}
 
 	stateDir := filepath.Join(rootDir, "var/lib/edge-node")
-	if _, err := os.Lstat(stateDir); errors.Is(err, os.ErrNotExist) {
+	if info, err := os.Lstat(stateDir); errors.Is(err, os.ErrNotExist) {
 		if err := os.MkdirAll(stateDir, 0o700); err != nil {
 			return err
 		}
 		if err := os.Chown(stateDir, uid, gid); err != nil {
 			return err
 		}
+	} else if err != nil {
+		return err
+	} else if !info.IsDir() || info.Mode().Perm()&0077 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(uid) {
+		return errors.New("existing state must be a private directory owned by edge-node")
 	}
 
 	enrollCmd := exec.CommandContext(ctx, filepath.Join(releaseDir, "edge-node"), "enroll",
@@ -575,7 +627,7 @@ func runInstall(ctx context.Context, args []string) error {
 	}
 
 	if seenMod["proxy"] {
-		flags := "--allow-target 127.0.0.1:18080"
+		flags := "--allow-target 127.0.0.1:18082"
 		if publicEgress {
 			flags = "--public-egress"
 		}
@@ -635,14 +687,16 @@ func runInstall(ctx context.Context, args []string) error {
 	if autoURL != "" {
 		if alpine {
 			periodic := filepath.Join(rootDir, "etc/periodic/daily")
-			_ = os.MkdirAll(periodic, 0o755)
-			hook := "#!/bin/sh\nset -a\n. /etc/edge-node/update.env\nset +a\nexec /opt/edge-node/current/auto-update.sh node\n"
+			if err := os.MkdirAll(periodic, 0o755); err != nil {
+				return err
+			}
+			hook := "#!/bin/sh\nset -eu\nexport PATH=/usr/sbin:/usr/bin:/sbin:/bin\nset -a\n. /etc/edge-node/update.env\nset +a\nexec /opt/edge-node/current/auto-update.sh node\n"
 			if err := os.WriteFile(filepath.Join(periodic, "edge-node-update"), []byte(hook), 0o700); err != nil {
 				return err
 			}
 		} else {
-			if err := exec.Command("systemctl", "enable", "--now", "edge-update@node.timer").Run(); err != nil {
-				return err
+			if out, err := exec.CommandContext(ctx, "systemctl", "enable", "--now", "edge-update@node.timer").CombinedOutput(); err != nil {
+				return fmt.Errorf("node installed but enabling edge-update@node.timer failed: %w: %s", err, bytes.TrimSpace(out))
 			}
 		}
 	}
