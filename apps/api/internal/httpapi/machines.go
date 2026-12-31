@@ -91,10 +91,23 @@ func (s *server) configureMachine(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var body fleet.Budget
-	if err := decode(r, &body); err != nil {
+	var input struct {
+		Region    *string `json:"region"`
+		Facility  *string `json:"facility"`
+		Routing   *bool   `json:"routing"`
+		CDN       *bool   `json:"cdn"`
+		Proxy     *bool   `json:"proxy"`
+		Capacity  *uint32 `json:"capacity_mbps"`
+		CDNRate   *uint32 `json:"cdn_mbps"`
+		ProxyRate *uint32 `json:"proxy_mbps"`
+	}
+	if err := decode(r, &input); err != nil {
 		return nil, err
 	}
+	if input.Region == nil || input.Facility == nil || input.Routing == nil || input.CDN == nil || input.Proxy == nil || input.Capacity == nil || input.CDNRate == nil || input.ProxyRate == nil {
+		return nil, invalid
+	}
+	body := fleet.Budget{Region: *input.Region, Facility: *input.Facility, Routing: *input.Routing, CDN: *input.CDN, Proxy: *input.Proxy, Capacity: *input.Capacity, CDNRate: *input.CDNRate, ProxyRate: *input.ProxyRate}
 	result, err := s.command(r, fleet.Command{Action: fleet.Configure, MachineID: r.PathValue("id"), Revision: version, Policy: &body})
 	return receipt(r, result.ID, "updated"), err
 }

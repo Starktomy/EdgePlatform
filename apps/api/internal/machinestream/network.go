@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 
+	"edge.local/platform/apps/api/internal/machineresources"
 	pb "edge.local/platform/contracts/gen/control/v1"
 	"google.golang.org/protobuf/proto"
 )
@@ -55,5 +56,8 @@ func persistNetwork(ctx context.Context, tx *sql.Tx, machine []byte, epoch uint6
 	_, err = tx.ExecContext(ctx, `INSERT INTO machine_network_inventory(machine_id,session_epoch,snapshot,received_at)
  VALUES(?,?,?,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE session_epoch=VALUES(session_epoch),
  snapshot=VALUES(snapshot),received_at=VALUES(received_at)`, machine, epoch, data)
-	return err
+	if err != nil || n.Incomplete {
+		return err
+	}
+	return machineresources.ReapStoppedProxy(ctx, tx, machine)
 }

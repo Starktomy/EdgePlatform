@@ -5,10 +5,27 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
+
+	"edge.local/platform/contracts/netpolicy"
+	"edge.local/platform/contracts/policy"
 )
 
+type Footprint struct {
+	Region    string `json:"region"`
+	Facility  string `json:"facility"`
+	Clusters  int    `json:"clusters"`
+	Nodes     int    `json:"proxy_nodes"`
+	FreeMbps  uint32 `json:"free_mbps"`
+	Budgeted  bool   `json:"budgeted"`
+	Peers     int    `json:"peers"`
+	Tunnels   int    `json:"tunnels"`
+	Addresses int    `json:"addresses"`
+}
+
 type Machine struct {
+	Footprint    *Footprint     `json:"footprint,omitempty"`
 	Revision     string         `json:"revision"`
 	ID           string         `json:"id"`
 	Name         string         `json:"name"`
@@ -175,6 +192,9 @@ func (s *Service) SearchMachines(ctx context.Context, after string, limit int, f
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if err := s.attachFootprints(ctx, items); err != nil {
+		return nil, err
+	}
 	return items, s.attachTelemetry(ctx, items)
 }
 
@@ -216,8 +236,51 @@ func (s *Service) Machine(ctx context.Context, id string) (Machine, error) {
 		return m, err
 	}
 	items := []Machine{m}
+	if err = s.attachFootprints(ctx, items); err != nil {
+		return m, err
+	}
 	err = s.attachTelemetry(ctx, items)
 	return items[0], err
+}
+
+// Keep internal membership and routing counts on the machine-staff endpoints.
+func (s *Service) attachFootprints(ctx context.Context, items []Machine) error {
+	if len(items) == 0 {
+		return nil
+	}
+	byID := make(map[string]*Machine, len(items))
+	args := []any{scope}
+	for i := range items {
+		byID[items[i].ID] = &items[i]
+		args = append(args, items[i].ID)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT LOWER(HEX(m.id)),COALESCE(p.region,''),COALESCE(p.facility,''),
+ COALESCE(p.capacity_mbps-p.cdn_mbps-p.proxy_mbps,0),COALESCE(p.capacity_mbps>0,0),
+ (SELECT COUNT(*) FROM pool_members pm JOIN cdn_cluster_members cm ON cm.member_id=pm.id WHERE pm.machine_id=m.id),
+ (SELECT COUNT(*) FROM proxy_nodes n WHERE n.machine_id=m.id),
+ (SELECT COUNT(*) FROM bgp_peers b WHERE b.plan_id=r.id AND b.enabled),
+ (SELECT COUNT(*) FROM wireguard_ends e WHERE e.plan_id=r.id)+(SELECT COUNT(*) FROM routing_service_ends e WHERE e.plan_id=r.id),
+ COALESCE(JSON_LENGTH(ps.summary,'$.host_addresses'),0)
+ FROM machines m LEFT JOIN machine_resource_policies p ON p.machine_id=m.id
+ LEFT JOIN assignments a ON a.machine_id=m.id AND a.module=2 AND a.retired_at IS NULL
+ LEFT JOIN router_plans r ON r.assignment_id=a.id AND r.revision=a.active_rev
+ LEFT JOIN routing_plan_specs ps ON ps.plan_id=r.id
+ WHERE m.org_id=UNHEX(?) AND m.id IN (`+strings.Repeat("UNHEX(?),", len(items)-1)+`UNHEX(?))`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var f Footprint
+		if err := rows.Scan(&id, &f.Region, &f.Facility, &f.FreeMbps, &f.Budgeted, &f.Clusters, &f.Nodes, &f.Peers, &f.Tunnels, &f.Addresses); err != nil {
+			return err
+		}
+		if m := byID[id]; m != nil {
+			m.Footprint = &f
+		}
+	}
+	return rows.Err()
 }
 
 // attachTelemetry fills bounded, newest-only host data from two indexed
@@ -317,6 +380,11 @@ func (s *Service) attachTelemetry(ctx context.Context, items []Machine) error {
 		if err := json.Unmarshal(featuresRaw, &features); err != nil {
 			return err
 		}
+		// Dynamic binding and WireGuard key evidence is consumed by the
+		// corresponding controllers and is not a general worker capability.
+		features = slices.DeleteFunc(features, func(f string) bool {
+			return strings.HasPrefix(f, policy.CDNBindPrefix) || strings.HasPrefix(f, netpolicy.PublicKeyFeature)
+		})
 		if features == nil {
 			features = []string{}
 		}
