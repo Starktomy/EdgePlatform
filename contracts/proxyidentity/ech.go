@@ -11,7 +11,7 @@ import (
 	"edge.local/platform/contracts/netpolicy"
 )
 
-// DeriveECH deterministically derives an RFC 9460 X25519 ECHConfigList and
+// DeriveECH deterministically derives an X25519 ECHConfigList and
 // matching server key PEM for a service and outer public SNI.
 func DeriveECH(secret, serviceID []byte, publicName string) (configPEM, keyPEM string, err error) {
 	name := strings.ToLower(strings.TrimSpace(publicName))
@@ -31,7 +31,7 @@ func DeriveECH(secret, serviceID []byte, publicName string) (configPEM, keyPEM s
 	}
 	pub := priv.PublicKey().Bytes()
 
-	// Build ECHConfig body matching RFC 9460 / sing-box ech_shared.go.
+	// Build ECHConfig body matching sing-box ech_shared.go.
 	// 1(config_id) + 2(kem_id) + 2(pub_len) + 32(pub) + 2(suites_len) + 12(3 suites) + 1(max_name_len) + 1(name_len) + len(name) + 2(ext_len)
 	bodyLen := 1 + 2 + 2 + len(pub) + 2 + 12 + 1 + 1 + len(name) + 2
 	echConfig := make([]byte, 0, 4+bodyLen)

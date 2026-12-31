@@ -23031,7 +23031,8 @@
               "httpupgrade",
               "quic",
               "udp"
-            ]
+            ],
+            "description": "NaiveProxy 允许 tcp 或 quic。ShadowTLS v3 使用 tcp。Hysteria、Hysteria2 和 TUIC 使用 quic。"
           },
           "security_mode": {
             "type": "string",
@@ -23040,16 +23041,18 @@
               "none",
               "reality",
               "native"
-            ]
+            ],
+            "description": "Reality 仅适用于 VLESS 或 Trojan 的 tcp、grpc、http 传输。ShadowTLS v3 使用 native。"
           },
           "flow_key": {
             "type": "string",
             "enum": [
               "xtls-rprx-vision"
-            ]
+            ],
+            "description": "仅限 VLESS 的 TCP + TLS 或 TCP + Reality。启用 Vision 时无法同时使用多路复用或 kTLS。"
           },
           "client_options": {
-            "type": "object"
+            "$ref": "#/components/schemas/ProxyClientOptions"
           }
         },
         "required": [
@@ -26458,7 +26461,8 @@
               "httpupgrade",
               "quic",
               "udp"
-            ]
+            ],
+            "description": "NaiveProxy 允许 tcp 或 quic。ShadowTLS v3 使用 tcp。Hysteria、Hysteria2 和 TUIC 使用 quic。"
           },
           "security_mode": {
             "type": "string",
@@ -26467,16 +26471,18 @@
               "none",
               "reality",
               "native"
-            ]
+            ],
+            "description": "Reality 仅适用于 VLESS 或 Trojan 的 tcp、grpc、http 传输。ShadowTLS v3 使用 native。"
           },
           "flow_key": {
             "type": "string",
             "enum": [
               "xtls-rprx-vision"
-            ]
+            ],
+            "description": "仅限 VLESS 的 TCP + TLS 或 TCP + Reality。启用 Vision 时无法同时使用多路复用或 kTLS。"
           },
           "client_options": {
-            "type": "object"
+            "$ref": "#/components/schemas/ProxyClientOptions"
           }
         },
         "required": [
@@ -28411,7 +28417,8 @@
           "host": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 253
+            "maxLength": 253,
+            "description": "启用 ECH 且未指定 server_name 时，入口主机必须为公网域名。"
           },
           "port": {
             "type": "integer",
@@ -28423,7 +28430,8 @@
             "enum": [
               "tcp",
               "udp"
-            ]
+            ],
+            "description": "省略时由服务的 link_transport 推断。quic 和 udp 对应 udp，其余对应 tcp。显式指定时必须一致。"
           },
           "machine_id": {
             "type": "string",
@@ -31888,6 +31896,278 @@
           "disable_portal_path",
           "silent_errors"
         ]
+      },
+      "ProxyClientOptions": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "服务的公开配置。按协议和传输方式选填，服务端拒绝未知字段和不适用的选项。密钥、口令由平台管理。涉及节点的选项仅供发布，订阅按协议选取客户端字段。",
+        "properties": {
+          "server_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "description": "TLS 服务器名称，省略时使用入口主机。Reality 必须填写公网握手域名。"
+          },
+          "ech_public_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "description": "仅限 TLS。填写 ECH 公共域名后由服务端生成密钥。server_name 或代替它的入口主机也必须是公网域名。"
+          },
+          "ws_path": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^/[^?#\\\\\\r\\n\\t]*$",
+            "description": "仅用于 ws 传输，必填。"
+          },
+          "grpc_service": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9._-]{1,128}$",
+            "description": "仅用于 grpc 传输，必填。"
+          },
+          "http_path": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^/[^?#\\\\\\r\\n\\t]*$",
+            "description": "仅用于 http 或 httpupgrade 传输，必填。"
+          },
+          "reality_public_key": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "readOnly": true,
+            "description": "服务端生成的 Reality 公钥，创建时省略。"
+          },
+          "reality_short_id": {
+            "type": "string",
+            "pattern": "^(?:[a-f0-9]{2}){1,8}$",
+            "description": "Reality 短 ID，省略时由服务端生成。"
+          },
+          "reality_max_time_difference": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 256,
+            "example": "60s",
+            "description": "Reality 最大时钟偏差，使用 Go 时长格式，允许 1 秒至 5 分钟。"
+          },
+          "kernel_tx": {
+            "type": "boolean",
+            "description": "启用 Linux kTLS 发送卸载。仅限 VLESS、VMess、Trojan 和 AnyTLS 的 TCP + TLS，不能与 Vision 或 smux 同用。"
+          },
+          "kernel_rx": {
+            "type": "boolean",
+            "description": "启用 Linux kTLS 接收卸载。适用条件同 kernel_tx，可独立启用。"
+          },
+          "multiplex_enabled": {
+            "type": "boolean",
+            "description": "启用 smux。适用于 VLESS、VMess、Trojan、Shadowsocks 和 ShadowTLS 的非 UDP 传输，不能与 Vision 或 kTLS 同用。"
+          },
+          "multiplex_padding": {
+            "type": "boolean",
+            "description": "启用 smux 填充，要求 multiplex_enabled 为 true。"
+          },
+          "brutal_enabled": {
+            "type": "boolean",
+            "description": "启用 TCP Brutal，要求启用 smux 并同时提供上行和下行速率。节点需支持 TCP Brutal。"
+          },
+          "brutal_up_mbps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000,
+            "description": "TCP Brutal 上行速率，单位为 Mbps。"
+          },
+          "brutal_down_mbps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000,
+            "description": "TCP Brutal 下行速率，单位为 Mbps。"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "2022-blake3-aes-128-gcm",
+              "2022-blake3-aes-256-gcm",
+              "aes-128-gcm",
+              "aes-256-gcm",
+              "chacha20-ietf-poly1305"
+            ],
+            "default": "2022-blake3-aes-128-gcm",
+            "description": "Shadowsocks 或 ShadowTLS v3 内层的加密方式。"
+          },
+          "shadowtls_handshake_server": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "description": "ShadowTLS v3 必填，指定公网握手域名。节点通过 TCP 443 访问该主机。"
+          },
+          "security": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "aes-128-gcm",
+              "chacha20-poly1305",
+              "none",
+              "zero"
+            ],
+            "default": "auto",
+            "description": "VMess 加密方式。"
+          },
+          "alter_id": {
+            "type": "integer",
+            "enum": [
+              0
+            ],
+            "description": "VMess 创建服务时仅允许 0。"
+          },
+          "up_mbps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000,
+            "description": "Hysteria 上行速率，必填，单位为 Mbps。"
+          },
+          "down_mbps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000,
+            "description": "Hysteria 下行速率，必填，单位为 Mbps。"
+          },
+          "obfs": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9._-]{1,64}$",
+            "description": "Hysteria 混淆参数。Hysteria2 仅支持 salamander，混淆密码由平台生成。启用后标准 HTTP/3 客户端无法访问回落内容。"
+          },
+          "masquerade_type": {
+            "type": "string",
+            "enum": [
+              "file",
+              "proxy",
+              "string"
+            ],
+            "description": "Hysteria2 的 HTTP/3 回落类型。file、proxy、string 分别使用站点目录名、代理地址或自定义响应。"
+          },
+          "masquerade_directory": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "description": "file 必填。使用节点状态目录下 masquerade/ 中的单层站点目录名。"
+          },
+          "masquerade_url": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 1024,
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[a-zA-Z0-9.-]+(?::443)?(?:/[^?#\\\\\\s]*)?$",
+            "description": "proxy 必填。HTTPS 公网域名，最多 1024 字节，仅允许 443 端口及可选路径，禁止用户信息、查询和片段。"
+          },
+          "masquerade_status": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 599,
+            "description": "string 响应状态码，至少提供状态码或正文中的一项。"
+          },
+          "masquerade_content_type": {
+            "type": "string",
+            "pattern": "^[ -~]{1,128}$",
+            "example": "text/html; charset=utf-8",
+            "description": "string 响应的 Content-Type，使用合法 MIME 媒体类型。"
+          },
+          "masquerade_content": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "string 响应正文，最多 4096 个 UTF-8 字节。"
+          },
+          "congestion_control": {
+            "type": "string",
+            "enum": [
+              "bbr",
+              "bbr2",
+              "cubic",
+              "new_reno",
+              "reno"
+            ],
+            "description": "仅限 QUIC 传输。TUIC 支持 bbr、cubic、new_reno。NaiveProxy 支持 bbr、bbr2、cubic、reno，选择 bbr2 时仅客户端使用 bbr2，节点使用 bbr。"
+          },
+          "udp_relay_mode": {
+            "type": "string",
+            "enum": [
+              "native",
+              "quic"
+            ],
+            "description": "TUIC 的 UDP 转发模式，启用 udp_over_stream 时须省略。"
+          },
+          "udp_over_stream": {
+            "type": "boolean",
+            "description": "TUIC 通过流传输 UDP，与 udp_relay_mode 互斥。"
+          },
+          "zero_rtt_handshake": {
+            "type": "boolean",
+            "description": "TUIC 启用 0-RTT 握手。早期数据可能被重放。"
+          },
+          "traffic_pattern": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Mieru 流量模式。"
+          },
+          "multiplexing": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Mieru 复用模式。"
+          }
+        },
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "udp_over_stream",
+                "udp_relay_mode"
+              ],
+              "properties": {
+                "udp_over_stream": {
+                  "enum": [
+                    true
+                  ]
+                }
+              }
+            },
+            {
+              "required": [
+                "multiplex_enabled"
+              ],
+              "properties": {
+                "multiplex_enabled": {
+                  "enum": [
+                    true
+                  ]
+                }
+              },
+              "anyOf": [
+                {
+                  "required": [
+                    "kernel_tx"
+                  ],
+                  "properties": {
+                    "kernel_tx": {
+                      "enum": [
+                        true
+                      ]
+                    }
+                  }
+                },
+                {
+                  "required": [
+                    "kernel_rx"
+                  ],
+                  "properties": {
+                    "kernel_rx": {
+                      "enum": [
+                        true
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
       }
     },
     "securitySchemes": {

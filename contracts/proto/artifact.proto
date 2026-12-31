@@ -241,4 +241,7 @@ message SingBoxOptions {
   string shadowtls_handshake_server = 33;
   bool zero_rtt_handshake = 34;
   string reality_max_time_difference = 35;
+  string masquerade_type = 36;
+  string masquerade_directory = 37;
+  string masquerade_url = 38;
 }

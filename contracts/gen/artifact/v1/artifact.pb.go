@@ -1879,6 +1879,9 @@ type SingBoxOptions struct {
 	ShadowtlsHandshakeServer string                 `protobuf:"bytes,33,opt,name=shadowtls_handshake_server,json=shadowtlsHandshakeServer,proto3" json:"shadowtls_handshake_server,omitempty"`
 	ZeroRttHandshake         bool                   `protobuf:"varint,34,opt,name=zero_rtt_handshake,json=zeroRttHandshake,proto3" json:"zero_rtt_handshake,omitempty"`
 	RealityMaxTimeDifference string                 `protobuf:"bytes,35,opt,name=reality_max_time_difference,json=realityMaxTimeDifference,proto3" json:"reality_max_time_difference,omitempty"`
+	MasqueradeType           string                 `protobuf:"bytes,36,opt,name=masquerade_type,json=masqueradeType,proto3" json:"masquerade_type,omitempty"`
+	MasqueradeDirectory      string                 `protobuf:"bytes,37,opt,name=masquerade_directory,json=masqueradeDirectory,proto3" json:"masquerade_directory,omitempty"`
+	MasqueradeUrl            string                 `protobuf:"bytes,38,opt,name=masquerade_url,json=masqueradeUrl,proto3" json:"masquerade_url,omitempty"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -2158,6 +2161,27 @@ func (x *SingBoxOptions) GetRealityMaxTimeDifference() string {
 	return ""
 }
 
+func (x *SingBoxOptions) GetMasqueradeType() string {
+	if x != nil {
+		return x.MasqueradeType
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetMasqueradeDirectory() string {
+	if x != nil {
+		return x.MasqueradeDirectory
+	}
+	return ""
+}
+
+func (x *SingBoxOptions) GetMasqueradeUrl() string {
+	if x != nil {
+		return x.MasqueradeUrl
+	}
+	return ""
+}
+
 var File_artifact_proto protoreflect.FileDescriptor
 
 const file_artifact_proto_rawDesc = "" +
@@ -2358,8 +2382,7 @@ const file_artifact_proto_rawDesc = "" +
 	"\x12require_accounting\x18\n" +
 	" \x01(\bR\x11requireAccounting\x124\n" +
 	"\x16sealed_certificate_ref\x18\v \x01(\fR\x14sealedCertificateRef\x12:\n" +
-	"\asingbox\x18\f \x01(\v2 .edge.artifact.v1.SingBoxOptionsR\asingbox\"\xea\n" +
-	"\n" +
+	"\asingbox\x18\f \x01(\v2 .edge.artifact.v1.SingBoxOptionsR\asingbox\"\xed\v\n" +
 	"\x0eSingBoxOptions\x12\x16\n" +
 	"\x06method\x18\x01 \x01(\tR\x06method\x12'\n" +
 	"\x0fserver_password\x18\x02 \x01(\tR\x0eserverPassword\x12\x19\n" +
@@ -2396,7 +2419,10 @@ const file_artifact_proto_rawDesc = "" +
 	"\x10brutal_down_mbps\x18  \x01(\rR\x0ebrutalDownMbps\x12<\n" +
 	"\x1ashadowtls_handshake_server\x18! \x01(\tR\x18shadowtlsHandshakeServer\x12,\n" +
 	"\x12zero_rtt_handshake\x18\" \x01(\bR\x10zeroRttHandshake\x12=\n" +
-	"\x1breality_max_time_difference\x18# \x01(\tR\x18realityMaxTimeDifferenceB:Z8edge.local/platform/contracts/gen/artifact/v1;artifactv1b\x06proto3"
+	"\x1breality_max_time_difference\x18# \x01(\tR\x18realityMaxTimeDifference\x12'\n" +
+	"\x0fmasquerade_type\x18$ \x01(\tR\x0emasqueradeType\x121\n" +
+	"\x14masquerade_directory\x18% \x01(\tR\x13masqueradeDirectory\x12%\n" +
+	"\x0emasquerade_url\x18& \x01(\tR\rmasqueradeUrlB:Z8edge.local/platform/contracts/gen/artifact/v1;artifactv1b\x06proto3"
 
 var (
 	file_artifact_proto_rawDescOnce sync.Once
