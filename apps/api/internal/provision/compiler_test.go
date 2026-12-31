@@ -43,7 +43,7 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 		{"tuic", "quic", "tls", "", `{"server_name":"tuic.example.test","congestion_control":"bbr","zero_rtt_handshake":true,"udp_over_stream":true}`},
 		{"naive", "quic", "tls", "", `{"server_name":"naive.example.test","congestion_control":"bbr2"}`},
 		{"anytls", "tcp", "tls", "", `{"server_name":"anytls.example.test","kernel_tx":true,"kernel_rx":true}`},
-		{"mieru", "udp", "native", "", `{"traffic_pattern":"LOW_ENTROPY","multiplexing":"MULTIPLEXING_LOW"}`},
+		{"mieru", "udp", "native", "", `{"traffic_pattern":"CAE=","multiplexing":"MULTIPLEXING_LOW"}`},
 	}
 	var endpointIDs []string
 	serviceIDs := make(map[string]string)
@@ -203,7 +203,7 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 				t.Fatal("missing AnyTLS kernel TLS flags")
 			}
 		case "mieru":
-			if options.MieruTransport != "UDP" || options.TrafficPattern != "LOW_ENTROPY" {
+			if options.MieruTransport != "UDP" || options.TrafficPattern != "CAE=" {
 				t.Fatalf("mieru options = %+v", options)
 			}
 		}
@@ -352,6 +352,11 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 		case "naive":
 			if outbound["quic"] != true || outbound["quic_congestion_control"] != "bbr2" || outbound["tls"].(map[string]any)["alpn"] != nil {
 				t.Fatal("Naive QUIC client options mismatch")
+			}
+		case "mieru":
+			if outbound["transport"] != "UDP" || outbound["multiplexing"] != "MULTIPLEXING_LOW" ||
+				outbound["traffic_pattern"] != byProtocol["mieru"].Singbox.TrafficPattern {
+				t.Fatal("Mieru client options mismatch")
 			}
 		}
 	}

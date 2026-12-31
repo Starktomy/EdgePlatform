@@ -46,6 +46,33 @@ func TestServiceProfilesAndSchemaSelection(t *testing.T) {
 	}
 }
 
+func TestMieruClientOptions(t *testing.T) {
+	for _, level := range []string{"DEFAULT", "OFF", "LOW", "MIDDLE", "HIGH"} {
+		raw := `{"traffic_pattern":"CAE=","multiplexing":"MULTIPLEXING_` + level + `"}`
+		if err := ValidateClientOptions("mieru", []byte(raw)); err != nil {
+			t.Errorf("valid Mieru level %s: %v", level, err)
+		}
+	}
+	for _, raw := range []string{`{}`, `{"traffic_pattern":"GgIQZA=="}`} {
+		if err := ValidateClientOptions("mieru", []byte(raw)); err != nil {
+			t.Errorf("valid Mieru options %s: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{
+		`{"traffic_pattern":"LOW_ENTROPY"}`,
+		`{"traffic_pattern":"CAF="}`, // noncanonical Base64
+		`{"traffic_pattern":"CA=="}`, // truncated seed
+		`{"traffic_pattern":"GgEQ"}`, // truncated nested field
+		`{"traffic_pattern":"GAA="}`, // wrong wire type for tcpFragment
+		`{"multiplexing":"low"}`,
+		`{"multiplexing":"MULTIPLEXING_MEDIUM"}`,
+	} {
+		if !errors.Is(ValidateClientOptions("mieru", []byte(raw)), ErrInvalid) {
+			t.Errorf("accepted invalid Mieru options %s", raw)
+		}
+	}
+}
+
 func TestServiceOptionsRejectIncompatibleAndSecretSettings(t *testing.T) {
 	for _, tc := range []struct {
 		protocol, link, security, flow, options string

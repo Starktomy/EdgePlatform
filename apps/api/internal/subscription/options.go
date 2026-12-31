@@ -11,6 +11,7 @@ import (
 	"edge.local/platform/apps/api/internal/strictjson"
 	"edge.local/platform/contracts/netpolicy"
 	"edge.local/platform/contracts/policy"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 const DefaultShadowsocksMethod = "2022-blake3-aes-128-gcm"
@@ -118,6 +119,43 @@ func validPath(value string) bool {
 	return validOptionString(value, 256) && strings.HasPrefix(value, "/") && !strings.ContainsAny(value, "?#\t\r\n\\")
 }
 
+// Validate the TrafficPattern envelope without linking the data plane into
+// the API. The worker checks field values with its pinned Mieru library.
+func validMieruTrafficPattern(encoded string) bool {
+	raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	for len(raw) > 0 {
+		field, kind, n := protowire.ConsumeTag(raw)
+		if n < 0 {
+			return false
+		}
+		raw = raw[n:]
+		switch {
+		case (field == 1 || field == 2) && kind == protowire.VarintType: // seed, unlockAll
+			_, n = protowire.ConsumeVarint(raw)
+		case field >= 3 && field <= 6 && kind == protowire.BytesType: // nested patterns
+			var nested []byte
+			nested, n = protowire.ConsumeBytes(raw)
+			for len(nested) > 0 {
+				_, _, size := protowire.ConsumeField(nested)
+				if size < 0 {
+					return false
+				}
+				nested = nested[size:]
+			}
+		default:
+			return false
+		}
+		if n < 0 {
+			return false
+		}
+		raw = raw[n:]
+	}
+	return true
+}
+
 func validHex(value string, limit int) bool {
 	if len(value) > limit || len(value)%2 != 0 {
 		return false
@@ -214,6 +252,15 @@ func parseClientOptions(protocol string, raw []byte) (ClientOptions, error) {
 		return o, ErrInvalid
 	}
 	switch protocol {
+	case "mieru":
+		if o.TrafficPattern != "" && !validMieruTrafficPattern(o.TrafficPattern) {
+			return o, ErrInvalid
+		}
+		switch o.Multiplexing {
+		case "", "MULTIPLEXING_DEFAULT", "MULTIPLEXING_OFF", "MULTIPLEXING_LOW", "MULTIPLEXING_MIDDLE", "MULTIPLEXING_HIGH":
+		default:
+			return o, ErrInvalid
+		}
 	case "shadowtls":
 		if !netpolicy.DNSName(strings.ToLower(o.ShadowTLSHandshakeServer)) {
 			return o, ErrInvalid
