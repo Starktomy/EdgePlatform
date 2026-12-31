@@ -62,7 +62,8 @@ function serviceName(id: string) { return services.value.find(s => s.id === id)?
 function address(ep: ProxyEndpoint) {
   return (ep.host.includes(':') ? '[' + ep.host + ']' : ep.host) + ':' + ep.port
 }
-function placements(machine: string) { return endpoints.value.filter(e => e.machine_id === machine) }
+const uniqueEndpoints = computed(() => [...new Map(endpoints.value.map(item => [item.id, item])).values()])
+function placements(machine: string) { return endpoints.value.filter(e => e.machine_id === machine && e.enabled) }
 
 function refresh() {
   notice.value = error.value = ''
@@ -196,13 +197,13 @@ watch(machines, list => {
     <form @submit.prevent="addGroup" v-if="endpoints.length">
       <table>
         <thead><tr><th>选择</th><th>协议服务</th><th>访问地址</th><th>节点与监听端口</th><th>权重</th><th>目录状态</th></tr></thead>
-        <tbody><tr v-for="ep in endpoints" :key="ep.id">
+        <tbody><tr v-for="ep in uniqueEndpoints" :key="ep.id">
           <td data-label="选择"><input type="checkbox" v-model="included" :aria-label="'加入 ' + address(ep)" :value="ep.id" :disabled="busy"/></td>
           <td data-label="协议服务">{{ serviceName(ep.service_id) }}</td>
           <td data-label="访问地址"><code>{{ address(ep) }} / {{ ep.transport }}</code></td>
           <td data-label="节点与监听端口"><span>{{ machineName(ep.machine_id) }} · {{ ep.listen_port }}</span></td>
           <td data-label="权重">{{ ep.weight }}</td>
-          <td data-label="目录状态">{{ ep.published_revision ? '已发布' : '待发布' }}</td>
+          <td data-label="目录状态">{{ !ep.enabled ? '已停用' : ep.published_revision ? '已发布' : '待发布' }}</td>
         </tr></tbody>
       </table>
       <div class="fields group">
@@ -215,7 +216,7 @@ watch(machines, list => {
     <p v-else class="empty">暂无已登记入口</p>
     <details v-for="g in groups" :key="g.id">
       <summary>{{ g.name }} · {{ g.region }} · {{ g.endpoint_ids.length }} 个入口</summary>
-      <p class="muted" v-for="ep in endpoints.filter(item => g.endpoint_ids.includes(item.id))" :key="ep.id">
+      <p class="muted" v-for="ep in endpoints.filter(item => g.endpoint_ids.includes(item.id))" :key="ep.node_id">
         {{ serviceName(ep.service_id) }} · {{ address(ep) }} · {{ machineName(ep.machine_id) }}
       </p>
     </details>

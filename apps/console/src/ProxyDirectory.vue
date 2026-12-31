@@ -37,8 +37,8 @@ const entries = computed(() => endpoints.items.value.map(ep => {
   const service = serviceMap.value.get(ep.service_id)
   const address = (ep.host.includes(':') ? '[' + ep.host + ']' : ep.host) + ':' + ep.port
   const membership = groupMap.value.get(ep.id) ?? []
-  const ready = !!(node?.online && node.ready && !node.rejected && node.desired_revision === node.active_revision && ep.published_revision)
-  const state = !node ? '节点不可用' : !node.online ? '节点离线' : !ep.published_revision ? '待发布' : releaseState(node)
+  const ready = !!(ep.enabled && node?.online && node.ready && !node.rejected && node.desired_revision === node.active_revision && ep.published_revision)
+  const state = !ep.enabled ? '已停用' : !node ? '节点不可用' : !node.online ? '节点离线' : !ep.published_revision ? '待发布' : releaseState(node)
   const words = [ep.id, address, ep.machine_id, node?.name, node?.fault_domain, service?.name, ...membership.map(g => g.name + ' ' + g.region)].join(' ').toLowerCase()
   return { ep, node, service, address, membership, ready, state, words }
 }))
@@ -85,7 +85,7 @@ const minimum = ref(1)
 const region = ref('')
 const chosen = ref<string[]>([])
 const memberFilter = ref('')
-const matches = computed(() => entries.value.filter(row => row.words.includes(memberFilter.value.toLowerCase())))
+const matches = computed(() => [...new Map(entries.value.filter(row => row.words.includes(memberFilter.value.toLowerCase())).map(row => [row.ep.id, row])).values()])
 const added = computed(() => chosen.value.filter(id => !group.value?.endpoint_ids.includes(id)))
 const removed = computed(() => group.value?.endpoint_ids.filter(id => !chosen.value.includes(id)) ?? [])
 function editService(row: ProxyService) {
@@ -157,8 +157,8 @@ function save() {
   <template v-else>
     <div class="ops-metrics">
       <div><span>协议服务数</span><b>{{ catalog.length }}</b></div>
-      <div><span>已登记入口</span><b>{{ entries.length }}</b></div>
-      <div><span>未分组入口</span><b>{{ entries.filter(e => !e.membership.length).length }}</b></div>
+      <div><span>已登记入口</span><b>{{ endpointMap.size }}</b></div>
+      <div><span>未分组入口</span><b>{{ [...endpointMap.values()].filter(e => !e.membership.length).length }}</b></div>
       <div><span>线路组数</span><b>{{ groups.items.value.length }}</b></div>
     </div>
     <section class="records panel" aria-label="线路资源">
@@ -192,7 +192,7 @@ function save() {
       <DirectoryPage v-else-if="tab === 'endpoints'" :items="endpointRows" :reset v-slot="{ rows }">
         <table class="ops-table">
           <thead><tr><th>访问地址</th><th>节点与本机端口</th><th>服务</th><th>线路组</th><th>节点状态</th><th>操作</th></tr></thead>
-          <tbody><tr v-for="row in rows" :key="row.ep.id">
+          <tbody><tr v-for="row in rows" :key="row.ep.node_id">
             <td data-label="访问地址"><div><code>{{ row.address }}</code><small>{{ row.ep.transport }} · 权重 {{ row.ep.weight }}</small></div></td>
             <td data-label="节点与端口">{{ row.node?.name ?? row.ep.machine_id }} · {{ row.ep.listen_port }}</td>
             <td data-label="服务">{{ row.service?.name ?? row.ep.service_id }}</td>

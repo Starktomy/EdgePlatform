@@ -8,6 +8,7 @@ export type ProxyService = {
   security_mode: string; flow_key?: string; client_options: Record<string, unknown>
 }
 export type ProxyEndpoint = {
+  node_id: string; enabled: boolean
   id: string; revision: string; service_id: string; host: string; port: number; transport: string
   machine_id: string; listen_port: number; weight: number; published_revision?: string
 }
@@ -127,4 +128,17 @@ export function proxyActions(csrf: () => string, expired: () => void) {
     } finally { busy.value = false }
   }
   return { busy, error, notice, mutate }
+}
+
+export type NodeAddress = { host: string; port: number }
+export type ProxyNode = NodeAddress & {
+  id: string; name: string; revision: string; machine_id: string; service_id: string
+  endpoint_id: string; endpoint_revision: string; listen_port: number; transport: string
+  tls_certificate_sha256?: string; weight: number; enabled: boolean; ready: boolean; aliases: NodeAddress[]
+  migration?: { source_machine_id: string; target_machine_id: string; listen_port: number
+    prepared_revision: string; target_ready: boolean; switched: boolean; quota_handoff: boolean }
+}
+
+export function nodeAddress(a: NodeAddress) {
+  return (a.host.includes(':') ? '[' + a.host + ']' : a.host) + ':' + a.port
 }
