@@ -165,11 +165,12 @@ impl Challenges {
                 until: Instant::now() + Duration::from_secs(120),
             },
         );
+        let css = include_str!("challenge.css");
         let page = format!(
             r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>访问验证</title>
-<style>body{{font:16px system-ui;background:#f4f7fb;color:#152c48}}main{{margin:12vh auto;padding:2rem;background:white;border:1px solid #dae3ee;border-radius:16px;max-width:22rem}}input,button{{font:inherit;padding:.6rem;border-radius:6px;border:1px solid #acbaca}}button{{background:#1854cb;color:white}}svg{{display:block;margin:1rem 0;max-width:100%}}</style>
-<main><h2>请完成访问验证</h2><p>输入图中的五位数字。验证码两分钟内有效。</p>{image}
-<form><input aria-label="验证码" required inputmode="numeric" maxlength="5" pattern="[0-9]{{5}}" autocomplete="off"> <button>验证</button></form>
+<style>{css}</style>
+<main><h1>请完成访问验证</h1><p>输入图中的五位数字。验证码两分钟内有效。</p>{image}
+<form><input aria-label="验证码" placeholder="五位验证码" required inputmode="numeric" maxlength="5" pattern="[0-9]{{5}}" autocomplete="off"> <button>验证</button></form>
 <p role="status"></p><a href="">换一张</a><noscript>请启用 JavaScript 后刷新。</noscript></main>
 <script nonce="{id}">document.querySelector('form').onsubmit=async e=>{{e.preventDefault();const f=e.target;f.querySelector('button').disabled=true;try{{const r=await fetch('{PATH}',{{method:'POST',body:'{id}='+f.querySelector('input').value,credentials:'same-origin',redirect:'error'}});if(r.status===204){{location.reload();return}}}}catch{{}}document.querySelector('[role=status]').textContent='验证失败，请刷新重试。'}}</script></html>"#
         );
