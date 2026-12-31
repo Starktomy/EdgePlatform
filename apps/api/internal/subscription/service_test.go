@@ -16,6 +16,8 @@ import (
 
 	"edge.local/platform/apps/api/internal/metering"
 	"edge.local/platform/apps/api/internal/migrations"
+	"edge.local/platform/contracts/policy"
+	"edge.local/platform/contracts/proxyidentity"
 	"github.com/go-sql-driver/mysql"
 )
 
@@ -170,8 +172,18 @@ func newSubscriptionFixture(t *testing.T) *subscriptionFixture {
 }
 
 func (f *subscriptionFixture) ensureRealm() {
-	f.exec(`INSERT IGNORE INTO proxy_realms(id,name,allowed_protocols,revision)
- VALUES(UNHEX(?),?,'["vless","shadowsocks","trojan","vmess","hysteria2","tuic","anytls","naive","mieru"]',1)`, SubscriptionRealmID, subscriptionRealmName)
+	f.t.Helper()
+	tx, err := f.db.BeginTx(f.ctx, nil)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := EnsureRealmTx(f.ctx, tx); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func (f *subscriptionFixture) addEndpoint(ent, group, protocol, linkTransport, security, flow, options string, published, ready bool) (endpoint, service string) {
@@ -401,9 +413,9 @@ func TestConcurrentCreateAndSecretDerivation(t *testing.T) {
 		t.Fatalf("successful concurrent creates = %d, want 1", success)
 	}
 	f.count(1, "SELECT COUNT(*) FROM subscription_tokens WHERE principal_id=(SELECT id FROM proxy_principals WHERE entitlement_id=UNHEX(?))", f.ent)
-	first := uuidIdentity(f.svc.secret, "vless", winner.ID, 1)
-	second := uuidIdentity(f.svc.secret, "vless", winner.ID, 2)
-	other := uuidIdentity(append([]byte(nil), f.svc.secret...), "vless", winner.ID, 1)
+	first, _ := proxyidentity.UUID(f.svc.secret, "vless", winner.ID, winner.ID, 1)
+	second, _ := proxyidentity.UUID(f.svc.secret, "vless", winner.ID, winner.ID, 2)
+	other, _ := proxyidentity.UUID(append([]byte(nil), f.svc.secret...), "vless", winner.ID, winner.ID, 1)
 	if first != other || first == second || len(mustHex(first)) != 16 {
 		t.Fatal("identity derivation is not stable or generation-isolated")
 	}
@@ -422,6 +434,8 @@ func jsonUnmarshal(data []byte, dst any) error {
 func TestRenderAllSupportedSingBoxProtocols(t *testing.T) {
 	f := newSubscriptionFixture(t)
 	issued := f.create("all-protocols")
+	f.exec(`UPDATE machines SET capabilities=JSON_ARRAY('singbox_v1',?) WHERE id=UNHEX(?)`, policy.SingBox114Capability, f.machine)
+	f.count(1, `SELECT COUNT(*) FROM proxy_realms WHERE id=UNHEX(?) AND JSON_CONTAINS(allowed_protocols,'"shadowtls"')`, SubscriptionRealmID)
 	type endpointSpec struct {
 		protocol, link, security, options, transport string
 	}
@@ -430,6 +444,7 @@ func TestRenderAllSupportedSingBoxProtocols(t *testing.T) {
 		{"vmess", "ws", "tls", `{"server_name":"vmess.example","ws_path":"/vm","security":"aes-128-gcm","alter_id":1}`, "tcp"},
 		{"trojan", "grpc", "tls", `{"server_name":"trojan.example","grpc_service":"svc"}`, "tcp"},
 		{"shadowsocks", "tcp", "native", `{"method":"2022-blake3-aes-128-gcm"}`, "tcp"},
+		{"shadowtls", "tcp", "native", `{"method":"aes-128-gcm","shadowtls_handshake_server":"cdn.example.org"}`, "tcp"},
 		{"hysteria", "quic", "tls", `{"server_name":"hy.example","up_mbps":10,"down_mbps":20}`, "udp"},
 		{"hysteria2", "quic", "tls", `{"server_name":"hy2.example"}`, "udp"},
 		{"tuic", "quic", "tls", `{"server_name":"tuic.example","congestion_control":"bbr"}`, "udp"},

@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"edge.local/platform/apps/api/internal/proxycontrol"
+	"edge.local/platform/contracts/policy"
 
 	"github.com/go-sql-driver/mysql"
 )
@@ -204,10 +206,15 @@ func contractUntil(ctx context.Context, tx *sql.Tx, entitlement, project string,
 	return until, nil
 }
 
-func (s *Service) ensureRealm(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `INSERT IGNORE INTO proxy_realms(id,name,allowed_protocols,revision)
- VALUES(UNHEX(?),?,'["vless","shadowsocks","trojan","vmess","hysteria","hysteria2","tuic","anytls","naive","mieru"]',1)`,
-		SubscriptionRealmID, subscriptionRealmName)
+// EnsureRealmTx initializes the shared realm regardless of whether a proxy
+// endpoint or a subscription is created first. Migrations upgrade older realms.
+func EnsureRealmTx(ctx context.Context, tx *sql.Tx) error {
+	allowed, err := json.Marshal(policy.ProxyProtocolsV1())
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT IGNORE INTO proxy_realms(id,name,allowed_protocols,revision)
+ VALUES(UNHEX(?),?,?,1)`, SubscriptionRealmID, subscriptionRealmName, allowed)
 	return err
 }
 

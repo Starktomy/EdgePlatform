@@ -20,6 +20,7 @@ import (
 	"edge.local/platform/contracts/device"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	pb "edge.local/platform/contracts/gen/control/v1"
+	"edge.local/platform/contracts/policy"
 	"github.com/go-sql-driver/mysql"
 	"google.golang.org/protobuf/proto"
 )
@@ -152,9 +153,12 @@ func newProvisionFixture(t *testing.T) *provisionFixture {
  VALUES(UNHEX(?),UNHEX(?),UNHEX(?),UNHEX(?),1,'subscription',1,'active')`, f.entitlement, project, contract, version)
 
 	f.principal = testOpaqueHex(t)
+	allowed, err := json.Marshal(policy.ProxyProtocolsV1())
+	if err != nil {
+		t.Fatal(err)
+	}
 	f.exec(`INSERT INTO proxy_realms(id,name,allowed_protocols,revision)
- VALUES(UNHEX(?),'edge-subscription-singbox','["vless","vmess","trojan","shadowsocks","hysteria","hysteria2","tuic","naive","anytls","mieru"]',1)`,
-		SubscriptionRealmID)
+ VALUES(UNHEX(?),'edge-subscription-singbox',?,1)`, SubscriptionRealmID, allowed)
 	f.exec(`INSERT INTO proxy_principals(id,project_id,entitlement_id,kind,realm_id,login_key,policy,label,format_key)
  VALUES(UNHEX(?),UNHEX(?),UNHEX(?),'subscription',UNHEX(?),NULL,'{}','test','sing-box')`,
 		f.principal, project, f.entitlement, SubscriptionRealmID)
@@ -296,6 +300,10 @@ func TestVLESSProvisioningPublishesEncryptedPlanAndReadyTarget(t *testing.T) {
 	if err := proto.Unmarshal(plain, &manifest); err != nil {
 		t.Fatal(err)
 	}
+	if manifest.SchemaVersion != 1 {
+		t.Fatalf("legacy service should keep schema 1, got %d", manifest.SchemaVersion)
+	}
+	f.count(1, "SELECT COUNT(*) FROM singbox_releases WHERE machine_id=UNHEX(?) AND requires_v114=FALSE", f.machine)
 	plan := manifest.GetProxy()
 	if plan == nil || len(plan.Inbounds) != 2 || plan.Access == nil || len(plan.Access.Upsert) != 1 {
 		t.Fatalf("manifest plan = %+v", plan)

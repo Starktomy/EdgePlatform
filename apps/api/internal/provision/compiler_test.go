@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"sort"
 	"strings"
 	"testing"
@@ -14,6 +15,8 @@ import (
 	"edge.local/platform/apps/api/internal/subscription"
 	"edge.local/platform/contracts/device"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
+	"edge.local/platform/contracts/policy"
+	"edge.local/platform/contracts/proxyidentity"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -30,18 +33,20 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 		options                             string
 	}
 	profiles := []profile{
-		{"vless", "tcp", "reality", "", `{"server_name":"reality.example.test"}`},
+		{"vless", "tcp", "reality", "xtls-rprx-vision", `{"server_name":"reality.example.test","reality_max_time_difference":"30s"}`},
 		{"vmess", "ws", "tls", "", `{"server_name":"vmess.example.test","ws_path":"/vmess","security":"auto","alter_id":0}`},
-		{"trojan", "grpc", "tls", "", `{"server_name":"trojan.example.test","grpc_service":"grpc-service"}`},
-		{"shadowsocks", "tcp", "native", "", `{"method":"2022-blake3-aes-256-gcm"}`},
+		{"trojan", "grpc", "reality", "", `{"server_name":"trojan.example.test","grpc_service":"grpc-service"}`},
+		{"shadowsocks", "tcp", "native", "", `{"method":"2022-blake3-aes-256-gcm","multiplex_enabled":true,"multiplex_padding":true,"brutal_enabled":true,"brutal_up_mbps":25,"brutal_down_mbps":100}`},
+		{"shadowtls", "tcp", "native", "", `{"shadowtls_handshake_server":"cdn.example.test"}`},
 		{"hysteria", "quic", "tls", "", `{"server_name":"hysteria.example.test","up_mbps":20,"down_mbps":50,"obfs":"salamander"}`},
-		{"hysteria2", "quic", "tls", "", `{"server_name":"hysteria2.example.test"}`},
-		{"tuic", "quic", "tls", "", `{"server_name":"tuic.example.test","congestion_control":"bbr","udp_relay_mode":"native"}`},
-		{"naive", "tcp", "tls", "", `{"server_name":"naive.example.test"}`},
-		{"anytls", "tcp", "tls", "", `{"server_name":"anytls.example.test"}`},
+		{"hysteria2", "quic", "tls", "", `{"server_name":"hysteria2.example.test","ech_public_name":"public.example.test","obfs":"salamander","masquerade_type":"string","masquerade_status":200,"masquerade_content_type":"text/plain","masquerade_content":"worker-only"}`},
+		{"tuic", "quic", "tls", "", `{"server_name":"tuic.example.test","congestion_control":"bbr","zero_rtt_handshake":true,"udp_over_stream":true}`},
+		{"naive", "quic", "tls", "", `{"server_name":"naive.example.test","congestion_control":"bbr2"}`},
+		{"anytls", "tcp", "tls", "", `{"server_name":"anytls.example.test","kernel_tx":true,"kernel_rx":true}`},
 		{"mieru", "udp", "native", "", `{"traffic_pattern":"LOW_ENTROPY","multiplexing":"MULTIPLEXING_LOW"}`},
 	}
 	var endpointIDs []string
+	serviceIDs := make(map[string]string)
 	for i, item := range profiles {
 		service, err := f.svc.CreateService(f.ctx, f.staff, "service-"+item.protocol, CreateServiceInput{
 			Name: "matrix-" + item.protocol, Protocol: item.protocol, MinReady: 1,
@@ -51,6 +56,7 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s service: %v", item.protocol, err)
 		}
+		serviceIDs[item.protocol] = service.ID
 		if item.security == "reality" {
 			options := map[string]any{}
 			if err := json.Unmarshal(service.ClientOptions, &options); err != nil {
@@ -89,13 +95,21 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 	if _, err := f.svc.GrantRight(f.ctx, f.staff, f.entitlement, "all-rights", GrantRightInput{GroupID: group.ID}); err != nil {
 		t.Fatal(err)
 	}
+	_, err = f.svc.PublishRelease(f.ctx, f.staff, f.machine, "all-release", ReleaseInput{ExpiresInSeconds: 120})
+	var conflict *RuleError
+	if !errors.As(err, &conflict) || conflict.Code != "singbox_capability_missing" ||
+		!strings.Contains(conflict.Detail, policy.SingBox114Capability) {
+		t.Fatalf("old worker accepted 1.14 release or returned wrong reason: %v", err)
+	}
+	f.count(0, "SELECT COUNT(*) FROM singbox_releases WHERE machine_id=UNHEX(?)", f.machine)
+	f.exec(`UPDATE machines SET capabilities=JSON_ARRAY('singbox_v1',?) WHERE id=UNHEX(?)`, policy.SingBox114Capability, f.machine)
 	if _, err := f.svc.PublishRelease(f.ctx, f.staff, f.machine, "all-release", ReleaseInput{ExpiresInSeconds: 120}); err != nil {
 		t.Fatal(err)
 	}
 
 	var sealed []byte
 	if err := f.db.QueryRowContext(f.ctx, `SELECT sealed_artifact FROM singbox_releases
- WHERE machine_id=UNHEX(?) AND revision=1`, f.machine).Scan(&sealed); err != nil {
+ WHERE machine_id=UNHEX(?) AND revision=1 AND requires_v114=TRUE`, f.machine).Scan(&sealed); err != nil {
 		t.Fatal(err)
 	}
 	plain, err := device.OpenProxy(sealed, f.machineKey, mustDecode(f.machine))
@@ -105,6 +119,9 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 	var manifest artifact.Manifest
 	if err := proto.Unmarshal(plain, &manifest); err != nil {
 		t.Fatal(err)
+	}
+	if manifest.SchemaVersion != policy.SingBox114Schema {
+		t.Fatalf("advanced schema = %d", manifest.SchemaVersion)
 	}
 	plan := manifest.GetProxy()
 	if plan == nil || len(plan.Inbounds) != len(profiles) || len(plan.Access.Upsert) != len(profiles) {
@@ -136,7 +153,8 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 		options := inbound.GetSingbox()
 		switch item.protocol {
 		case "vless":
-			if len(inbound.SealedCertificateRef) != 0 || len(options.RealityPrivateKey) != 43 ||
+			if inbound.FlowKey != "xtls-rprx-vision" || options.RealityMaxTimeDifference != "30s" ||
+				len(inbound.SealedCertificateRef) != 0 || len(options.RealityPrivateKey) != 43 ||
 				len(options.RealityShortId) != 1 || options.RealityHandshakeServer != "reality.example.test" ||
 				options.RealityHandshakePort != 443 || options.RealityServerName != "reality.example.test" {
 				t.Fatalf("vless reality options = %+v", options)
@@ -146,12 +164,19 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 				t.Fatalf("vmess options = %+v", options)
 			}
 		case "trojan":
-			if options.GrpcService != "grpc-service" || len(inbound.SealedCertificateRef) != 32 {
+			if options.GrpcService != "grpc-service" || len(inbound.SealedCertificateRef) != 0 || len(options.RealityPrivateKey) != 43 {
 				t.Fatalf("trojan options = %+v", options)
 			}
 		case "shadowsocks":
-			if options.Method != "2022-blake3-aes-256-gcm" || len(options.ServerPassword) != 44 {
+			if options.Method != "2022-blake3-aes-256-gcm" || len(options.ServerPassword) != 44 ||
+				!options.MultiplexEnabled || !options.MultiplexPadding || !options.BrutalEnabled ||
+				options.BrutalUpMbps != 100 || options.BrutalDownMbps != 25 {
 				t.Fatalf("shadowsocks options = %+v", options)
+			}
+		case "shadowtls":
+			if options.ShadowtlsHandshakeServer != "cdn.example.test" || options.Method != subscription.DefaultShadowsocksMethod ||
+				len(options.ServerPassword) != 24 || len(inbound.SealedCertificateRef) != 0 {
+				t.Fatal("ShadowTLS handshake, default 2022 method, or service key missing")
 			}
 		case "hysteria":
 			if options.UpMbps != 20 || options.DownMbps != 50 || options.Obfs != "salamander" ||
@@ -159,16 +184,23 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 				t.Fatalf("hysteria options = %+v", options)
 			}
 		case "hysteria2":
-			if options.UpMbps != 0 || options.DownMbps != 0 || len(inbound.SealedCertificateRef) != 32 {
+			if options.UpMbps != 0 || options.DownMbps != 0 || len(inbound.SealedCertificateRef) != 32 ||
+				options.Obfs != "salamander" || len(options.ObfsPassword) != 43 || options.MasqueradeType != "string" ||
+				options.MasqueradeStatus != 200 || options.MasqueradeContentType != "text/plain" ||
+				options.MasqueradeContent != "worker-only" || !strings.Contains(options.EchKey, "BEGIN ECH KEYS") {
 				t.Fatalf("hysteria2 options = %+v", options)
 			}
 		case "tuic":
-			if options.CongestionControl != "bbr" || len(inbound.SealedCertificateRef) != 32 {
+			if options.CongestionControl != "bbr" || !options.ZeroRttHandshake || len(inbound.SealedCertificateRef) != 32 {
 				t.Fatalf("tuic options = %+v", options)
 			}
-		case "naive", "anytls":
-			if len(inbound.SealedCertificateRef) != 32 {
-				t.Fatalf("%s TLS ref missing", item.protocol)
+		case "naive":
+			if !inbound.Udp || options.CongestionControl != "bbr" || len(inbound.SealedCertificateRef) != 32 {
+				t.Fatal("missing Naive QUIC listener or BBR mapping")
+			}
+		case "anytls":
+			if !options.KernelTx || !options.KernelRx || len(inbound.SealedCertificateRef) != 32 {
+				t.Fatal("missing AnyTLS kernel TLS flags")
 			}
 		case "mieru":
 			if options.MieruTransport != "UDP" || options.TrafficPattern != "LOW_ENTROPY" {
@@ -177,13 +209,13 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 		}
 	}
 
-	byBindingProtocol := make(map[string]int)
+	byBindingProtocol := make(map[string][]byte)
 	for _, binding := range plan.Access.Upsert {
 		if binding.EntitlementRevision != 2 || binding.Generation != 1 {
 			t.Fatal("a group grant must advance only the entitlement revision")
 		}
 		identity := binding.GetProtocol()
-		byBindingProtocol[identity.Protocol] = len(identity.SealedMaterial)
+		byBindingProtocol[identity.Protocol] = identity.SealedMaterial
 		if len(binding.EndpointIds) != 1 || binding.ValidUntilMs <= binding.ValidFromMs {
 			t.Fatalf("binding = %+v", binding)
 		}
@@ -196,11 +228,11 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 		}
 	}
 	for protocol, size := range map[string]int{
-		"vless": 36, "vmess": 36, "trojan": 43, "shadowsocks": 32, "hysteria": 43,
+		"vless": 36, "vmess": 36, "trojan": 43, "shadowsocks": 32, "shadowtls": 68, "hysteria": 43,
 		"hysteria2": 43, "tuic": 80, "naive": 61, "anytls": 43, "mieru": 61,
 	} {
-		if byBindingProtocol[protocol] != size {
-			t.Fatalf("%s worker material length = %d want %d", protocol, byBindingProtocol[protocol], size)
+		if len(byBindingProtocol[protocol]) != size {
+			t.Fatalf("%s worker material length = %d want %d", protocol, len(byBindingProtocol[protocol]), size)
 		}
 	}
 
@@ -263,12 +295,68 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 	if err := json.Unmarshal(rendered, &config); err != nil {
 		t.Fatal(err)
 	}
+	for _, forbidden := range []string{"worker-only", "masquerade_", "ECH KEYS", "kernel_tx", "kernel_rx", "reality_max_time_difference",
+		realityOptions.RealityPrivateKey, byProtocol["trojan"].Singbox.RealityPrivateKey} {
+		if bytes.Contains(rendered, []byte(forbidden)) {
+			t.Fatal("server-only data leaked into client subscription")
+		}
+	}
+	publicECH, privateECH, err := proxyidentity.DeriveECH(f.secret, mustDecode(serviceIDs["hysteria2"]), "public.example.test")
+	if err != nil || byProtocol["hysteria2"].Singbox.EchKey != privateECH {
+		t.Fatal("worker ECH key not derived from the service")
+	}
+	stls, innerSS, ok := strings.Cut(string(byBindingProtocol["shadowtls"]), "\n")
+	if !ok {
+		t.Fatal("missing ShadowTLS credential pair")
+	}
 	types := make([]string, 0, len(config.Outbounds))
 	for _, outbound := range config.Outbounds {
 		types = append(types, outbound["type"].(string))
+		switch outbound["type"] {
+		case "vless":
+			if outbound["flow"] != "xtls-rprx-vision" {
+				t.Fatal("missing Vision over Reality")
+			}
+		case "trojan":
+			if outbound["tls"].(map[string]any)["reality"] == nil || outbound["transport"].(map[string]any)["type"] != "grpc" {
+				t.Fatal("missing Trojan Reality or gRPC transport")
+			}
+		case "shadowsocks":
+			if outbound["detour"] != nil {
+				if outbound["password"] != byProtocol["shadowtls"].Singbox.ServerPassword+":"+innerSS {
+					t.Fatal("ShadowTLS inner Shadowsocks credential mismatch")
+				}
+				break
+			}
+			mux := outbound["multiplex"].(map[string]any)
+			brutal := mux["brutal"].(map[string]any)
+			if mux["protocol"] != "smux" || mux["padding"] != true || brutal["enabled"] != true ||
+				brutal["up_mbps"] != float64(25) || brutal["down_mbps"] != float64(100) {
+				t.Fatal("client mux or Brutal direction mismatch")
+			}
+		case "shadowtls":
+			if outbound["password"] != stls || outbound["version"] != float64(3) {
+				t.Fatal("ShadowTLS version or outer credentials mismatch")
+			}
+		case "hysteria2":
+			ech := outbound["tls"].(map[string]any)["ech"].(map[string]any)
+			obfs := outbound["obfs"].(map[string]any)
+			if ech["enabled"] != true || ech["config"].([]any)[0] != publicECH ||
+				obfs["type"] != "salamander" || obfs["password"] != byProtocol["hysteria2"].Singbox.ObfsPassword {
+				t.Fatal("Hysteria2 client ECH or obfs mismatch")
+			}
+		case "tuic":
+			if outbound["udp_over_stream"] != true || outbound["zero_rtt_handshake"] != true || outbound["udp_relay_mode"] != nil {
+				t.Fatal("TUIC client options mismatch")
+			}
+		case "naive":
+			if outbound["quic"] != true || outbound["quic_congestion_control"] != "bbr2" || outbound["tls"].(map[string]any)["alpn"] != nil {
+				t.Fatal("Naive QUIC client options mismatch")
+			}
+		}
 	}
 	sort.Strings(types)
-	want := make([]string, 0, len(profiles))
+	want := []string{"shadowsocks"} // the inner ShadowTLS outbound
 	for _, item := range profiles {
 		want = append(want, item.protocol)
 	}
@@ -277,4 +365,41 @@ func TestCompilerCoversAllSubscriptionProtocols(t *testing.T) {
 		t.Fatalf("rendered protocol set %v want %v", types, want)
 	}
 
+	f.exec(`UPDATE machines SET capabilities=JSON_ARRAY('singbox_v1') WHERE id=UNHEX(?)`, f.machine)
+	if _, err := subSvc.RenderToken(f.ctx, token); !errors.Is(err, subscription.ErrNoReadyEndpoints) {
+		t.Fatalf("downgraded worker still ready: %v", err)
+	}
+}
+
+func TestQUICInboundOptions(t *testing.T) {
+	secret, service := testDigest(), testOpaqueID(t)
+	compile := func(protocol, raw string) *artifact.SingBoxOptions {
+		t.Helper()
+		p := policy.Profile{Protocol: protocol, Transport: "quic", Security: "tls"}
+		o, err := subscription.ParseServiceOptions(p, []byte(raw))
+		if err != nil {
+			t.Fatalf("parse %s options: %v", protocol, err)
+		}
+		in, err := buildInbound(placedEndpoint{
+			EndpointID: testOpaqueID(t), ServiceID: service, Protocol: protocol, Options: o, LinkTransport: "quic", SecurityMode: "tls",
+			ListenIP: []byte{127, 0, 0, 1}, ListenPort: 8443, CertSHA: testDigest(),
+		}, mustDecode(SubscriptionRealmID), secret)
+		if err != nil || !in.Udp || in.Listener.Transport != artifact.Listener_UDP {
+			t.Fatalf("%s QUIC listener: %v", protocol, err)
+		}
+		return in.Singbox
+	}
+	for control, want := range map[string]string{"cubic": "cubic", "reno": "reno", "bbr": "bbr", "bbr2": "bbr"} {
+		o := compile("naive", `{"congestion_control":"`+control+`"}`)
+		if o.CongestionControl != want {
+			t.Errorf("Naive inbound control from %s = %q want %s", control, o.CongestionControl, want)
+		}
+	}
+	file := compile("hysteria2", `{"masquerade_type":"file","masquerade_directory":"site","ech_public_name":"public.example.org"}`)
+	proxy := compile("hysteria2", `{"masquerade_type":"proxy","masquerade_url":"https://example.org/","ech_public_name":"public.example.org"}`)
+	if file.MasqueradeType != "file" || file.MasqueradeDirectory != "site" || file.MasqueradeUrl != "" ||
+		proxy.MasqueradeType != "proxy" || proxy.MasqueradeUrl != "https://example.org/" || proxy.MasqueradeDirectory != "" ||
+		file.EchKey == "" || proxy.EchKey != file.EchKey {
+		t.Fatal("incorrect Hysteria2 masquerade projection or inconsistent ECH material on the same service")
+	}
 }

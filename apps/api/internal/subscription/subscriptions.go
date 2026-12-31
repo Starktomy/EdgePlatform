@@ -75,7 +75,7 @@ func (s *Service) CreateSubscription(ctx context.Context, actor, project, key st
 	if active != 0 {
 		return Issued{}, ErrConflict
 	}
-	if err := s.ensureRealm(ctx, tx); err != nil {
+	if err := EnsureRealmTx(ctx, tx); err != nil {
 		return Issued{}, err
 	}
 	principal, err := newID()

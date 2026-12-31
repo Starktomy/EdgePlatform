@@ -17,6 +17,7 @@ import (
 	"edge.local/platform/contracts/device"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	pb "edge.local/platform/contracts/gen/control/v1"
+	"edge.local/platform/contracts/policy"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -231,7 +232,7 @@ func StageReleaseTx(ctx context.Context, tx *sql.Tx, input StageInput) (StagedRe
 	if !expires.After(now) {
 		return StagedRelease{}, ErrInvalid
 	}
-	plan, err := BuildPlanTx(ctx, tx, input.Machine, input.Revision, now, expires, input.Secret)
+	plan, requires114, err := buildPlanTx(ctx, tx, input.Machine, input.Revision, now, expires, input.Secret)
 	if err != nil {
 		return StagedRelease{}, err
 	}
@@ -246,8 +247,12 @@ func StageReleaseTx(ctx context.Context, tx *sql.Tx, input StageInput) (StagedRe
 	version := &pb.Version{
 		Target: targetForMachine(input.Machine), Revision: input.Revision, ContentSha256: contentDigest[:],
 	}
+	schema := uint32(1)
+	if requires114 {
+		schema = policy.SingBox114Schema
+	}
 	manifestBytes, err := wires.Marshal(&artifact.Manifest{
-		MachineId: bytes.Clone(input.Machine), Desired: version, SchemaVersion: 1,
+		MachineId: bytes.Clone(input.Machine), Desired: version, SchemaVersion: schema,
 		ExpiresAtMs: expires.UnixMilli(), Payload: &artifact.Manifest_Proxy{Proxy: plan},
 	})
 	if err != nil {
@@ -280,9 +285,9 @@ func StageReleaseTx(ctx context.Context, tx *sql.Tx, input StageInput) (StagedRe
 		return StagedRelease{}, ErrInvalid
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO singbox_releases
- (operation_id,machine_id,revision,cert_digest,artifact_id,instruction,sealed_artifact,expires_at,first_epoch,last_dispatch_epoch,bindings_indexed)
- VALUES(?,?,?,?,?,?,?,?,?,?,TRUE)`, operationID, input.Machine, input.Revision, certDigest, artifactID,
-		encoded, sealed, expires, input.Epoch, input.Epoch)
+ (operation_id,machine_id,revision,cert_digest,artifact_id,instruction,sealed_artifact,expires_at,first_epoch,last_dispatch_epoch,bindings_indexed,requires_v114)
+ VALUES(?,?,?,?,?,?,?,?,?,?,TRUE,?)`, operationID, input.Machine, input.Revision, certDigest, artifactID,
+		encoded, sealed, expires, input.Epoch, input.Epoch, requires114)
 	if err != nil {
 		return StagedRelease{}, err
 	}

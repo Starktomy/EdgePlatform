@@ -15,7 +15,7 @@ import (
 	access "edge.local/platform/contracts/gen/access/v1"
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
 	pb "edge.local/platform/contracts/gen/control/v1"
-	"edge.local/platform/contracts/netpolicy"
+	"edge.local/platform/contracts/policy"
 	"edge.local/platform/contracts/proxyidentity"
 )
 
@@ -24,98 +24,6 @@ const (
 	maxPlanBindings    = 4096
 	maxPlanRevocations = 4096
 )
-
-type serviceOptions struct {
-	ServerName        string
-	WSPath            string
-	GRPCService       string
-	HTTPPath          string
-	Method            string
-	VMessSecurity     string
-	Obfs              string
-	CongestionControl string
-	UDPRelayMode      string
-	TrafficPattern    string
-	Multiplexing      string
-	RealityPublicKey  string
-	RealityShortID    string
-	AlterID           uint32
-	UpMbps            uint32
-	DownMbps          uint32
-}
-
-func parseStoredOptions(protocol string, raw []byte) (serviceOptions, error) {
-	var out serviceOptions
-	if len(raw) == 0 {
-		raw = []byte("{}")
-	}
-	if subscription.ValidateClientOptions(protocol, raw) != nil {
-		return out, ErrInvalid
-	}
-	values, err := canonicalOptionObject(raw)
-	if err != nil {
-		return out, err
-	}
-	for key, target := range map[string]*string{
-		"server_name": &out.ServerName, "ws_path": &out.WSPath, "grpc_service": &out.GRPCService,
-		"http_path": &out.HTTPPath, "method": &out.Method, "security": &out.VMessSecurity,
-		"obfs": &out.Obfs, "congestion_control": &out.CongestionControl,
-		"udp_relay_mode": &out.UDPRelayMode, "traffic_pattern": &out.TrafficPattern,
-		"multiplexing": &out.Multiplexing, "reality_public_key": &out.RealityPublicKey,
-		"reality_short_id": &out.RealityShortID,
-	} {
-		value, present, err := optionString(values, key)
-		if err != nil {
-			return out, err
-		}
-		if present {
-			*target = value
-		}
-	}
-	if value, present, err := optionUint(values, "alter_id"); err != nil {
-		return out, err
-	} else if present {
-		if value > 65535 {
-			return out, ErrInvalid
-		}
-		out.AlterID = uint32(value)
-	}
-	if value, present, err := optionUint(values, "up_mbps"); err != nil {
-		return out, err
-	} else if present {
-		if value > 1_000_000 {
-			return out, ErrInvalid
-		}
-		out.UpMbps = uint32(value)
-	}
-	if value, present, err := optionUint(values, "down_mbps"); err != nil {
-		return out, err
-	} else if present {
-		if value > 1_000_000 {
-			return out, ErrInvalid
-		}
-		out.DownMbps = uint32(value)
-	}
-	if protocol == "shadowsocks" && out.Method == "" {
-		return out, ErrInvalid
-	}
-	if protocol == "hysteria" && (out.UpMbps == 0 || out.DownMbps == 0) {
-		return out, ErrInvalid
-	}
-	if serviceOptionsHaveForbiddenTransport(protocol, out) {
-		return out, ErrInvalid
-	}
-	return out, nil
-}
-
-func serviceOptionsHaveForbiddenTransport(protocol string, options serviceOptions) bool {
-	switch protocol {
-	case "vless", "vmess", "trojan":
-		return false
-	default:
-		return options.WSPath != "" || options.GRPCService != "" || options.HTTPPath != ""
-	}
-}
 
 type placedEndpoint struct {
 	EndpointID    []byte
@@ -131,19 +39,22 @@ type placedEndpoint struct {
 	LinkTransport string
 	SecurityMode  string
 	FlowKey       string
-	Options       serviceOptions
+	Options       subscription.ClientOptions
+	Requires114   bool
 }
 
 func loadPlacedEndpointsTx(ctx context.Context, tx *sql.Tx, machine []byte) ([]placedEndpoint, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT ep.id,ep.service_id,ep.host,ep.port,ep.transport,
  pl.listen_ip,pl.listen_port,pl.tls_certificate_sha256,pl.weight,
- s.protocol,s.link_transport,s.security_mode,s.flow_key,COALESCE(CAST(s.client_options AS CHAR),'{}')
+ s.protocol,s.link_transport,s.security_mode,s.flow_key,COALESCE(CAST(s.client_options AS CHAR),'{}'),
+ JSON_CONTAINS(m.capabilities,JSON_QUOTE(?))
  FROM proxy_endpoint_placements pl
+ JOIN machines m ON m.id=pl.machine_id
  JOIN proxy_endpoints ep ON ep.id=pl.endpoint_id
  JOIN proxy_services s ON s.id=ep.service_id
  JOIN endpoint_realms er ON er.endpoint_id=ep.id AND er.realm_id=UNHEX(?)
  WHERE pl.machine_id=? AND pl.enabled=TRUE
- ORDER BY ep.id`, SubscriptionRealmID, machine)
+ ORDER BY ep.id`, policy.SingBox114Capability, SubscriptionRealmID, machine)
 	if err != nil {
 		return nil, err
 	}
@@ -151,22 +62,28 @@ func loadPlacedEndpointsTx(ctx context.Context, tx *sql.Tx, machine []byte) ([]p
 	out := make([]placedEndpoint, 0)
 	for rows.Next() {
 		var item placedEndpoint
-		var rawOptions string
+		var rawOptions []byte
+		var extensions bool
 		if err := rows.Scan(&item.EndpointID, &item.ServiceID, &item.Host, &item.Port, &item.Transport,
 			&item.ListenIP, &item.ListenPort, &item.CertSHA, &item.Weight,
-			&item.Protocol, &item.LinkTransport, &item.SecurityMode, &item.FlowKey, &rawOptions); err != nil {
+			&item.Protocol, &item.LinkTransport, &item.SecurityMode, &item.FlowKey, &rawOptions, &extensions); err != nil {
 			return nil, err
 		}
 		if len(item.EndpointID) != 16 || len(item.ServiceID) != 16 || len(item.ListenIP) != 4 ||
 			item.ListenIP[0] != 127 || item.ListenIP[1] != 0 || item.ListenIP[2] != 0 || item.ListenIP[3] != 1 ||
-			item.ListenPort < 1024 || item.Port == 0 || !subscriptionProtocols[item.Protocol] ||
-			!subscription.ValidEndpointHost(item.Host, item.SecurityMode) ||
-			!validServiceShape(item.Protocol, item.LinkTransport, item.SecurityMode, item.FlowKey) {
+			item.ListenPort < 1024 || item.Port == 0 || !subscription.ValidEndpointHost(item.Host, item.SecurityMode) ||
+			item.Transport != subscription.EndpointTransport(item.LinkTransport) {
 			return nil, ErrInvalid
 		}
-		item.Options, err = parseStoredOptions(item.Protocol, []byte(rawOptions))
-		if err != nil {
-			return nil, err
+		profile := policy.Profile{Protocol: item.Protocol, Transport: item.LinkTransport, Security: item.SecurityMode, Flow: item.FlowKey}
+		item.Options, err = subscription.ParseServiceOptions(profile, rawOptions)
+		if err != nil || !item.Options.ValidForHost(item.Host) || item.Options.AlterID != 0 ||
+			(item.Protocol == "shadowsocks" || item.Protocol == "shadowtls") && item.Options.Method == "" {
+			return nil, ErrInvalid
+		}
+		item.Requires114 = item.Options.Requires114(profile)
+		if !extensions && item.Requires114 {
+			return nil, ruleError("singbox_capability_missing", "节点尚未上报 singbox_v114 能力，请先升级订阅代理节点", ErrConflict)
 		}
 		if item.SecurityMode == "tls" && len(item.CertSHA) != 32 {
 			return nil, ErrInvalid
@@ -188,34 +105,20 @@ func loadPlacedEndpointsTx(ctx context.Context, tx *sql.Tx, machine []byte) ([]p
 	return out, nil
 }
 
-func listenerForEndpoint(item placedEndpoint) (artifact.Listener_Transport, bool, error) {
-	switch item.Protocol {
-	case "hysteria", "hysteria2", "tuic":
-		if item.LinkTransport != "quic" {
-			return artifact.Listener_UNKNOWN, false, ErrInvalid
-		}
-		return artifact.Listener_UDP, true, nil
-	case "shadowsocks", "mieru":
-		if item.LinkTransport == "udp" {
-			return artifact.Listener_UDP, true, nil
-		}
-		if item.LinkTransport == "tcp" {
-			return artifact.Listener_TCP, false, nil
-		}
-		return artifact.Listener_UNKNOWN, false, ErrInvalid
-	case "vless", "vmess", "trojan", "naive", "anytls":
-		return artifact.Listener_TCP, false, nil
-	default:
-		return artifact.Listener_UNKNOWN, false, ErrInvalid
-	}
-}
-
 func buildInbound(item placedEndpoint, realm []byte, secret []byte) (*artifact.Inbound, error) {
-	listenerTransport, udp, err := listenerForEndpoint(item)
-	if err != nil {
-		return nil, err
+	listenerTransport := artifact.Listener_TCP
+	udp := subscription.EndpointTransport(item.LinkTransport) == "udp"
+	if udp {
+		listenerTransport = artifact.Listener_UDP
 	}
-	options := &artifact.SingBoxOptions{}
+	options := &artifact.SingBoxOptions{
+		KernelTx: item.Options.KernelTx, KernelRx: item.Options.KernelRx,
+		MultiplexEnabled: item.Options.MultiplexEnabled, MultiplexPadding: item.Options.MultiplexPadding,
+		BrutalEnabled: item.Options.BrutalEnabled,
+		// Service rates are relative to the client. The worker sends what
+		// the client receives and vice versa.
+		BrutalUpMbps: item.Options.BrutalDownMbps, BrutalDownMbps: item.Options.BrutalUpMbps,
+	}
 	in := &artifact.Inbound{
 		EndpointId: bytes.Clone(item.EndpointID), RealmId: bytes.Clone(realm),
 		Listener: &artifact.Listener{
@@ -233,8 +136,9 @@ func buildInbound(item placedEndpoint, realm []byte, secret []byte) (*artifact.I
 		options.HttpPath = item.Options.HTTPPath
 	}
 	switch item.Protocol {
-	case "shadowsocks":
+	case "shadowsocks", "shadowtls":
 		options.Method = item.Options.Method
+		options.ShadowtlsHandshakeServer = strings.ToLower(item.Options.ShadowTLSHandshakeServer)
 		if strings.HasPrefix(item.Options.Method, "2022-") {
 			password, err := proxyidentity.ShadowsocksServerPassword(secret, hex.EncodeToString(item.ServiceID), item.Options.Method)
 			if err != nil {
@@ -246,30 +150,49 @@ func buildInbound(item placedEndpoint, realm []byte, secret []byte) (*artifact.I
 		options.AlterId = item.Options.AlterID
 	case "hysteria":
 		options.UpMbps, options.DownMbps, options.Obfs = item.Options.UpMbps, item.Options.DownMbps, item.Options.Obfs
+	case "hysteria2":
+		m := item.Options.Masquerade
+		options.MasqueradeType, options.MasqueradeDirectory, options.MasqueradeUrl = m.Type, m.Directory, m.URL
+		options.MasqueradeStatus, options.MasqueradeContentType, options.MasqueradeContent = m.Status, m.ContentType, m.Content
+		if item.Options.Obfs != "" {
+			password, err := proxyidentity.Hysteria2ObfsPassword(secret, hex.EncodeToString(item.ServiceID))
+			if err != nil {
+				return nil, ErrInvalid
+			}
+			options.Obfs, options.ObfsPassword = item.Options.Obfs, password
+		}
 	case "tuic":
 		options.CongestionControl = item.Options.CongestionControl
+		options.ZeroRttHandshake = item.Options.ZeroRTTHandshake
+	case "naive":
+		options.CongestionControl = item.Options.CongestionControl
+		// Cronet accepts bbr2, whereas the Naive HTTP/3 listener uses bbr.
+		if options.CongestionControl == "bbr2" {
+			options.CongestionControl = "bbr"
+		}
 	case "mieru":
 		options.MieruTransport = strings.ToUpper(item.LinkTransport)
 		options.TrafficPattern = item.Options.TrafficPattern
 	}
 	if item.SecurityMode == "tls" {
 		in.SealedCertificateRef = bytes.Clone(item.CertSHA)
+		if item.Options.ECHPublicName != "" {
+			_, key, err := proxyidentity.DeriveECH(secret, item.ServiceID, item.Options.ECHPublicName)
+			if err != nil {
+				return nil, ErrInvalid
+			}
+			options.EchKey = key
+		}
 	}
 	if item.SecurityMode == "reality" {
-		privateKey, _, derivedShortID, err := realityMaterial(secret, item.ServiceID)
-		if err != nil {
-			return nil, err
-		}
-		serverName := item.Options.ServerName
-		if !netpolicy.DNSName(strings.ToLower(serverName)) {
+		privateKey, publicKey, _, err := realityMaterial(secret, item.ServiceID)
+		if err != nil || item.Options.RealityPublicKey != publicKey || item.Options.RealityShortID == "" {
 			return nil, ErrInvalid
 		}
-		shortID := item.Options.RealityShortID
-		if shortID == "" {
-			shortID = derivedShortID
-		}
+		serverName := item.Options.ServerName
 		options.RealityPrivateKey = privateKey
-		options.RealityShortId = []string{shortID}
+		options.RealityShortId = []string{item.Options.RealityShortID}
+		options.RealityMaxTimeDifference = item.Options.RealityMaxTimeDifference
 		options.RealityHandshakeServer = serverName
 		options.RealityHandshakePort = 443
 		options.RealityServerName = serverName
@@ -383,7 +306,7 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
 		if len(policyID) != 0 && len(policyID) != 16 {
 			return nil, ErrInvalid
 		}
-		if generation == 0 || !subscriptionProtocols[protocol] {
+		if generation == 0 {
 			continue
 		}
 		until := min(credentialUntil, contractUntil, rightUntil, expiresMs)
@@ -410,7 +333,7 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
 			if until < group.validUntil {
 				group.validUntil = until
 			}
-			if protocol == "shadowsocks" && endpointMethod[endpoint] != group.method {
+			if (protocol == "shadowsocks" || protocol == "shadowtls") && endpointMethod[endpoint] != group.method {
 				return nil, ruleError("protocol_option_conflict", "同一主体同一协议的 Shadowsocks 方法不一致", ErrConflict)
 			}
 		}
@@ -448,12 +371,8 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
 		return nil, err
 	}
 	for _, group := range ordered {
-		method := ""
-		if group.protocol == "shadowsocks" {
-			method = group.method
-		}
 		principalHex := hex.EncodeToString(group.principal)
-		material, err := proxyidentity.WorkerMaterial(group.protocol, method, secret, principalHex, principalHex, group.generation)
+		material, err := proxyidentity.WorkerMaterial(group.protocol, group.method, secret, principalHex, principalHex, group.generation)
 		if err != nil {
 			return nil, ErrInvalid
 		}
@@ -495,25 +414,32 @@ func buildBindingsTx(ctx context.Context, tx *sql.Tx, machine []byte, now, expir
 // caller's transaction. All rows are read through that transaction so the
 // snapshot is internally consistent with the published revision.
 func BuildPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, revision uint64, now, expires time.Time, secret []byte) (*artifact.ProxyPlan, error) {
+	plan, _, err := buildPlanTx(ctx, tx, machine, revision, now, expires, secret)
+	return plan, err
+}
+
+func buildPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, revision uint64, now, expires time.Time, secret []byte) (*artifact.ProxyPlan, bool, error) {
 	if len(machine) != 16 || revision == 0 || len(secret) < 32 || !expires.After(now) {
-		return nil, ErrInvalid
+		return nil, false, ErrInvalid
 	}
 	revocations, err := loadRevocationsTx(ctx, tx, machine, now)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	placed, err := loadPlacedEndpointsTx(ctx, tx, machine)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	realm := mustDecode(SubscriptionRealmID)
 	plan := &artifact.ProxyPlan{Inbounds: make([]*artifact.Inbound, 0, len(placed))}
 	endpointProtocol := make(map[string]string, len(placed))
 	endpointMethod := make(map[string]string, len(placed))
+	var requires114 bool
 	for _, item := range placed {
+		requires114 = requires114 || item.Requires114
 		inbound, err := buildInbound(item, realm, secret)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		plan.Inbounds = append(plan.Inbounds, inbound)
 		key := hex.EncodeToString(item.EndpointID)
@@ -523,7 +449,7 @@ func BuildPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 	bindings, err := buildBindingsTx(ctx, tx, machine, now, expires, secret,
 		endpointProtocol, endpointMethod)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	revoke := make([]*access.Revocation, 0, len(revocations))
 	for _, item := range revocations {
@@ -543,7 +469,7 @@ func BuildPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 		seenEntitlement[key] = true
 		grant, grantErr := metering.AllocateGrantTx(ctx, tx, machine, binding.EntitlementId, now, expires)
 		if grantErr != nil {
-			return nil, grantErr
+			return nil, false, grantErr
 		}
 		if grant != nil {
 			grants = append(grants, grant)
@@ -561,12 +487,12 @@ func BuildPlanTx(ctx context.Context, tx *sql.Tx, machine []byte, revision uint6
 		ExpiresAtMs: expires.UnixMilli(), Upsert: filtered, Grants: grants, Revoke: revoke,
 	}
 	if err := proxycontrol.ApplyEgressTx(ctx, tx, machine, plan); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(plan.Inbounds) == 0 || len(plan.Inbounds) > maxPlanInbounds {
-		return nil, ErrInvalid
+		return nil, false, ErrInvalid
 	}
-	return plan, nil
+	return plan, requires114, nil
 }
 
 func targetForMachine(machine []byte) *pb.Target {

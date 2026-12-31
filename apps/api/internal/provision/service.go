@@ -17,6 +17,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"edge.local/platform/apps/api/internal/subscription"
+
 	"github.com/go-sql-driver/mysql"
 )
 
@@ -26,8 +28,7 @@ const (
 	PlatformScopeID = "00000000000000000000000000000001"
 	// SubscriptionRealmID matches the shared realm used by subscription token
 	// delivery and the sing-box worker access parser.
-	SubscriptionRealmID   = "a7f2e0b1c3d44e5f8a9b0c1d2e3f4a5b"
-	subscriptionRealmName = "edge-subscription-singbox"
+	SubscriptionRealmID = subscription.SubscriptionRealmID
 )
 
 var (

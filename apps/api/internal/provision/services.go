@@ -10,24 +10,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
+	"edge.local/platform/apps/api/internal/strictjson"
 	"edge.local/platform/apps/api/internal/subscription"
-	"edge.local/platform/contracts/netpolicy"
+	"edge.local/platform/contracts/policy"
 )
-
-var subscriptionProtocols = map[string]bool{
-	"vless": true, "vmess": true, "trojan": true, "shadowsocks": true,
-	"hysteria": true, "hysteria2": true, "tuic": true, "naive": true,
-	"anytls": true, "mieru": true,
-}
 
 type ServiceRecord struct {
 	ID            string          `json:"id"`
@@ -104,79 +96,6 @@ type GrantRightInput struct {
 	ValidUntil *time.Time
 }
 
-func validServiceShape(protocol, linkTransport, securityMode, flowKey string) bool {
-	if !subscriptionProtocols[protocol] || flowKey != "" && flowKey != "xtls-rprx-vision" {
-		return false
-	}
-	switch protocol {
-	case "vless":
-		if linkTransport != "tcp" && linkTransport != "ws" && linkTransport != "grpc" && linkTransport != "http" && linkTransport != "httpupgrade" {
-			return false
-		}
-		if securityMode == "reality" {
-			if linkTransport != "tcp" || flowKey != "" {
-				return false
-			}
-		} else if securityMode == "none" || securityMode == "tls" {
-			if flowKey != "" && (flowKey != "xtls-rprx-vision" || linkTransport != "tcp" || securityMode != "tls") {
-				return false
-			}
-		} else {
-			return false
-		}
-		return true
-	case "vmess":
-		return (linkTransport == "tcp" || linkTransport == "ws" || linkTransport == "grpc" || linkTransport == "http" || linkTransport == "httpupgrade") &&
-			(securityMode == "none" || securityMode == "tls") && flowKey == ""
-	case "trojan":
-		return (linkTransport == "tcp" || linkTransport == "ws" || linkTransport == "grpc" || linkTransport == "http" || linkTransport == "httpupgrade") &&
-			securityMode == "tls" && flowKey == ""
-	case "shadowsocks", "mieru":
-		return (linkTransport == "tcp" || linkTransport == "udp") && securityMode == "native" && flowKey == ""
-	case "hysteria", "hysteria2", "tuic":
-		return linkTransport == "quic" && securityMode == "tls" && flowKey == ""
-	case "naive", "anytls":
-		return linkTransport == "tcp" && securityMode == "tls" && flowKey == ""
-	default:
-		return false
-	}
-}
-
-func expectedEndpointTransport(protocol, linkTransport string) string {
-	switch protocol {
-	case "hysteria", "hysteria2", "tuic":
-		return "udp"
-	case "shadowsocks", "mieru":
-		return linkTransport
-	default:
-		return "tcp"
-	}
-}
-
-func validPublicHost(value string) bool {
-	if value == "" || value != strings.TrimSpace(value) || len(value) > 253 || !utf8.ValidString(value) ||
-		strings.ContainsAny(value, "/\\?@# \t\r\n") || strings.IndexFunc(value, unicode.IsControl) >= 0 {
-		return false
-	}
-	if net.ParseIP(value) != nil {
-		return true
-	}
-	if strings.Contains(value, ":") {
-		return false
-	}
-	for _, label := range strings.Split(value, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-		for _, c := range label {
-			if !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') && c != '-' {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 func optionString(values map[string]json.RawMessage, key string) (string, bool, error) {
 	raw, ok := values[key]
 	if !ok {
@@ -189,21 +108,9 @@ func optionString(values map[string]json.RawMessage, key string) (string, bool, 
 	return value, true, nil
 }
 
-func optionUint(values map[string]json.RawMessage, key string) (uint64, bool, error) {
-	raw, ok := values[key]
-	if !ok {
-		return 0, false, nil
-	}
-	var value uint64
-	if json.Unmarshal(raw, &value) != nil {
-		return 0, true, ErrInvalid
-	}
-	return value, true, nil
-}
-
 func canonicalOptionObject(raw json.RawMessage) (map[string]json.RawMessage, error) {
 	values := map[string]json.RawMessage{}
-	if err := json.Unmarshal(raw, &values); err != nil || values == nil {
+	if err := strictjson.Decode(raw, &values); err != nil || values == nil {
 		return nil, ErrInvalid
 	}
 	return values, nil
@@ -220,112 +127,24 @@ func setOption(values map[string]json.RawMessage, key string, value any) error {
 
 // normalizeClientOptions applies required defaults without deriving
 // service-specific Reality material. It is safe to call before idempotency.
-func normalizeClientOptions(protocol, linkTransport, securityMode string, raw json.RawMessage) (json.RawMessage, error) {
+func normalizeClientOptions(profile policy.Profile, raw json.RawMessage) (json.RawMessage, error) {
 	if len(raw) == 0 {
 		raw = json.RawMessage(`{}`)
+	}
+	options, err := subscription.ParseServiceOptions(profile, raw)
+	if err != nil || options.AlterID != 0 {
+		return nil, ErrInvalid
 	}
 	values, err := canonicalOptionObject(raw)
 	if err != nil {
 		return nil, err
 	}
-	if protocol == "shadowsocks" {
-		if _, ok := values["method"]; !ok {
-			if err := setOption(values, "method", "2022-blake3-aes-128-gcm"); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if protocol == "vmess" {
-		alterID, present, err := optionUint(values, "alter_id")
-		if err != nil || present && alterID != 0 {
-			return nil, ErrInvalid
-		}
-	}
-	if protocol == "hysteria" {
-		up, hasUp, err := optionUint(values, "up_mbps")
-		if err != nil || !hasUp || up == 0 || up > 1_000_000 {
-			return nil, ErrInvalid
-		}
-		down, hasDown, err := optionUint(values, "down_mbps")
-		if err != nil || !hasDown || down == 0 || down > 1_000_000 {
-			return nil, ErrInvalid
-		}
-	}
-	if protocol == "hysteria" {
-		if obfs, present, err := optionString(values, "obfs"); err != nil {
+	if (profile.Protocol == "shadowsocks" || profile.Protocol == "shadowtls") && options.Method == "" {
+		if err := setOption(values, "method", subscription.DefaultShadowsocksMethod); err != nil {
 			return nil, err
-		} else if present && (len(obfs) == 0 || len(obfs) > 64 || !validOptionToken(obfs)) {
-			return nil, ErrInvalid
 		}
 	}
-	ws, wsSet, err := optionString(values, "ws_path")
-	if err != nil {
-		return nil, err
-	}
-	grpc, grpcSet, err := optionString(values, "grpc_service")
-	if err != nil {
-		return nil, err
-	}
-	httpPath, httpSet, err := optionString(values, "http_path")
-	if err != nil {
-		return nil, err
-	}
-	transportOK := true
-	switch linkTransport {
-	case "ws":
-		transportOK = wsSet && ws != "" && !grpcSet && !httpSet
-	case "grpc":
-		transportOK = grpcSet && grpc != "" && !wsSet && !httpSet
-	case "http", "httpupgrade":
-		transportOK = httpSet && httpPath != "" && !wsSet && !grpcSet
-	case "tcp":
-		transportOK = !wsSet && !grpcSet && !httpSet
-	default:
-		transportOK = !wsSet && !grpcSet && !httpSet
-	}
-	if !transportOK {
-		return nil, ErrInvalid
-	}
-	if securityMode == "reality" {
-		serverName, present, err := optionString(values, "server_name")
-		if err != nil || !present || !netpolicy.DNSName(strings.ToLower(serverName)) {
-			return nil, ErrInvalid
-		}
-		if shortID, provided, err := optionString(values, "reality_short_id"); err != nil {
-			return nil, err
-		} else if provided {
-			rawID, decodeErr := hex.DecodeString(shortID)
-			if decodeErr != nil || len(rawID) == 0 || len(rawID) > 8 || strings.ToLower(shortID) != shortID {
-				return nil, ErrInvalid
-			}
-		}
-		if publicKey, provided, err := optionString(values, "reality_public_key"); err != nil {
-			return nil, err
-		} else if provided {
-			rawKey, decodeErr := base64.RawURLEncoding.DecodeString(publicKey)
-			if decodeErr != nil || len(rawKey) != 32 {
-				return nil, ErrInvalid
-			}
-		}
-	}
-	canonical, err := json.Marshal(values)
-	if err != nil || subscription.ValidateClientOptions(protocol, canonical) != nil {
-		return nil, ErrInvalid
-	}
-	return canonical, nil
-}
-
-func validOptionToken(value string) bool {
-	if len(value) == 0 || len(value) > 64 {
-		return false
-	}
-	for _, c := range value {
-		if !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') &&
-			!(c >= '0' && c <= '9') && c != '.' && c != '_' && c != '-' {
-			return false
-		}
-	}
-	return true
+	return json.Marshal(values)
 }
 
 func realityMaterial(secret, serviceID []byte) (privateKey, publicKey, shortID string, err error) {
@@ -374,23 +193,20 @@ func finalizeRealityOptions(secret []byte, serviceID string, values map[string]j
 	if err := setOption(values, "reality_short_id", shortID); err != nil {
 		return nil, err
 	}
-	canonical, err := json.Marshal(values)
-	if err != nil || subscription.ValidateClientOptions("vless", canonical) != nil {
-		return nil, ErrInvalid
-	}
-	return canonical, nil
+	return json.Marshal(values)
 }
 
 func (s *Service) CreateService(ctx context.Context, actor, key string, input CreateServiceInput) (ServiceRecord, error) {
 	if !validKey(key) || !validID(actor) || !validID(input.TemplateID) || input.MinReady == 0 ||
-		!validName(input.Name, 96) || !validServiceShape(input.Protocol, input.LinkTransport, input.SecurityMode, input.FlowKey) {
+		!validName(input.Name, 96) {
 		return ServiceRecord{}, ErrInvalid
 	}
 	templateRef, err := decodeID(input.TemplateID)
 	if err != nil {
 		return ServiceRecord{}, ErrInvalid
 	}
-	options, err := normalizeClientOptions(input.Protocol, input.LinkTransport, input.SecurityMode, input.ClientOptions)
+	profile := policy.Profile{Protocol: input.Protocol, Transport: input.LinkTransport, Security: input.SecurityMode, Flow: input.FlowKey}
+	options, err := normalizeClientOptions(profile, input.ClientOptions)
 	if err != nil {
 		return ServiceRecord{}, err
 	}
@@ -528,7 +344,7 @@ func (s *Service) ServicesPage(ctx context.Context, actor, after string, limit i
 
 func (s *Service) CreateEndpoint(ctx context.Context, actor, key string, input CreateEndpointInput) (EndpointRecord, error) {
 	if !validKey(key) || !validID(actor) || !validID(input.ServiceID) || !validID(input.MachineID) ||
-		!validPublicHost(input.Host) || input.Port == 0 || input.ListenPort < 1024 || input.Weight > 1000 {
+		input.Port == 0 || input.ListenPort < 1024 || input.Weight > 1000 {
 		return EndpointRecord{}, ErrInvalid
 	}
 	if input.Weight == 0 {
@@ -556,28 +372,30 @@ func (s *Service) CreateEndpoint(ctx context.Context, actor, key string, input C
 	if err := lockActor(ctx, tx, actor); err != nil {
 		return EndpointRecord{}, err
 	}
-	var protocol, linkTransport, securityMode string
-	err = tx.QueryRowContext(ctx, `SELECT protocol,link_transport,security_mode FROM proxy_services
+	var profile policy.Profile
+	var rawOptions []byte
+	err = tx.QueryRowContext(ctx, `SELECT protocol,link_transport,security_mode,flow_key,client_options FROM proxy_services
  WHERE id=UNHEX(?) AND org_id=UNHEX(?) FOR UPDATE`, input.ServiceID, PlatformScopeID).
-		Scan(&protocol, &linkTransport, &securityMode)
+		Scan(&profile.Protocol, &profile.Transport, &profile.Security, &profile.Flow, &rawOptions)
 	if errors.Is(err, sql.ErrNoRows) {
 		return EndpointRecord{}, ErrNotFound
 	}
 	if err != nil {
 		return EndpointRecord{}, err
 	}
-	expected := expectedEndpointTransport(protocol, linkTransport)
+	options, err := subscription.ParseServiceOptions(profile, rawOptions)
+	if err != nil || !options.ValidForHost(input.Host) || !subscription.ValidEndpointHost(input.Host, profile.Security) {
+		return EndpointRecord{}, ErrInvalid
+	}
+	expected := subscription.EndpointTransport(profile.Transport)
 	if input.Transport == "" {
 		input.Transport = expected
 	}
 	if input.Transport != expected {
 		return EndpointRecord{}, ErrInvalid
 	}
-	if !subscription.ValidEndpointHost(input.Host, securityMode) {
-		return EndpointRecord{}, ErrInvalid
-	}
 	var tlsRef []byte
-	if securityMode == "tls" {
+	if profile.Security == "tls" {
 		tlsRef, err = decodeHex32(input.TLSCertificateSHA256)
 		if err != nil {
 			return EndpointRecord{}, ErrInvalid
@@ -648,11 +466,7 @@ func (s *Service) CreateEndpoint(ctx context.Context, actor, key string, input C
 	if err != nil {
 		return EndpointRecord{}, err
 	}
-	allowed := []string{"vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic", "naive", "anytls", "mieru"}
-	allowedJSON, _ := json.Marshal(allowed)
-	_, err = tx.ExecContext(ctx, `INSERT IGNORE INTO proxy_realms(id,name,allowed_protocols,revision)
- VALUES(UNHEX(?),?,?,1)`, SubscriptionRealmID, subscriptionRealmName, allowedJSON)
-	if err != nil {
+	if err := subscription.EnsureRealmTx(ctx, tx); err != nil {
 		return EndpointRecord{}, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO endpoint_realms(id,endpoint_id,realm_id)
