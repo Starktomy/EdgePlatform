@@ -4,6 +4,7 @@ import { localTime } from '../../../packages/ui/format'
 import { installCommand, releaseTag, upgradeCommand } from './nodeCommands'
 import { collection, pager } from '../../../packages/ui/pager'
 import { message, request, RequestError } from '../../../packages/ui/http'
+import MachineDetails from './MachineDetails.vue'
 import MachineMaintenance from './MachineMaintenance.vue'
 import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
 
@@ -20,6 +21,7 @@ type Machine = {
   capabilities?: string[]
   inventory?: Inventory
   capacity?: Capacity
+  footprint?: { region: string; facility: string; free_mbps: number; budgeted: boolean; clusters: number; proxy_nodes: number; peers: number; tunnels: number; addresses: number }
   modules?: WorkerHealth[]
 }
 type Inventory = {
@@ -79,7 +81,7 @@ const states: Record<string, string> = {
 }
 const capabilityLabels: Record<string, string> = {
   cdn_https_v1: 'CDN', proxy_forward_v1: '代理', routing_bird_v1: '路由', singbox_v1: '订阅', singbox_v114: 'sing-box 1.14',
-  telemetry_v1: '遥测', link_probe: '探测', security_v1: '主机安全'
+  host_network_v1: '主机网络', telemetry_v1: '遥测', link_probe: '探测', security_v1: '主机安全'
 }
 function capabilityLabel(value: string) { return capabilityLabels[value] ?? value.slice(0, 16) }
 function bytes(value?: number) {
@@ -115,7 +117,8 @@ function workerState(value: WorkerHealth) { return value.ready ? 'ready' : value
 function workerStateLabel(value: WorkerHealth) { return workerStates[workerState(value)] ?? workerState(value) }
 function workerReason(value: string) { return workerReasons[value] ?? value }
 function lastProbe(ms: number) { return localTime(new Date(ms).toISOString()) }
-const props = defineProps<{ csrf: string; tokens: boolean }>()
+const props = defineProps<{ csrf: string; tokens: boolean; actor: string; roles: string[] }>()
+const detail = ref<Machine>()
 const emit = defineEmits<{ expired: [] }>()
 const base = '/api/v1/admin/machines'
 const search = ref('')
@@ -203,6 +206,7 @@ const discHours = ref(6)
 const wizMode = ref<'linux' | 'docker'>('linux')
 const wizCdn = ref(true)
 const wizProxy = ref(false)
+const wizAccess = ref(false)
 const wizRouter = ref(false)
 const wizRouterId = ref('')
 const wizPublicEgress = ref(false)
@@ -224,7 +228,7 @@ const summaryInterval = window.setInterval(() => {
   if (!document.hidden && !busy.value) void refreshSummary()
 }, 20000)
 const refreshInterval = window.setInterval(() => {
-  if (!props.tokens && !document.hidden && !busy.value && !dialog.value?.open) void list.poll()
+  if (!props.tokens && !detail.value && !document.hidden && !busy.value && !dialog.value?.open) void list.poll()
 }, 4000)
 onScopeDispose(() => {
   controller.abort()
@@ -336,7 +340,7 @@ function discoveryStatus(d: DiscoveryToken) {
 const onboardingCommand = computed(() => installCommand({
   docker: wizMode.value === 'docker', origin: window.location.origin,
   endpoints: activeOnboarding.value?.endpoints ?? [], version: controlVersion.value,
-  router: wizRouter.value, routerId: wizRouterId.value, proxy: wizProxy.value, egress: wizPublicEgress.value,
+  access: wizAccess.value, router: wizRouter.value, routerId: wizRouterId.value, proxy: wizProxy.value, egress: wizPublicEgress.value,
   cdn: wizCdn.value, listen: wizCdnListen.value, allowOrigin: wizAllowOrigin.value, http3: wizHttp3.value
 }))
 function parseSemver(raw: string) {
@@ -463,11 +467,6 @@ function sparkline(vals: number[]) {
     return `${x.toFixed(1)},${y.toFixed(1)}`
   }).join(' ')
 }
-async function drainMachine(m: Machine) {
-  await write<Receipt>('/' + m.id + '/drain', {})
-  notice.value = m.name + ' 已切换为排空状态（停止新调度）。'
-  await list.reload()
-}
 async function undrainMachine(m: Machine) {
   const result = await write<Receipt>('/' + m.id + '/undrain', {})
   notice.value = m.name + (result.status === 'online' ? ' 已恢复上线调度。' : ' 已退出排空，等待节点重新连接。')
@@ -480,6 +479,9 @@ function confirmRevoke() {
 </script>
 
 <template>
+  <MachineDetails v-if="detail" :key="detail.id" :node="detail" :csrf :actor :roles
+    @expired="emit('expired')" @back="detail = undefined; list.reload(); refreshSummary()" @changed="list.reload()"/>
+  <template v-else>
   <template v-if="tokens">
     <h1>批量接入</h1>
     <p class="muted">签发受限令牌，为同一故障域中的多台机器自动分配名称并接入控制台。</p>
@@ -544,6 +546,12 @@ function confirmRevoke() {
           <td data-label="节点"><div class="identity">
             <div class="row"><input v-if="['online', 'unknown', 'draining'].includes(m.lifecycle)" type="checkbox" v-model="selected" :value="m.id" :aria-label="'选择节点 ' + m.name"/><b>{{ m.name }}</b><span v-if="m.forward_proxy" class="tag proxy-role">正向代理</span></div>
             <span>故障域 · {{ m.fault_domain }}</span>
+            <template v-if="m.footprint">
+              <span v-if="m.footprint.region || m.footprint.facility">{{ [m.footprint.region, m.footprint.facility].filter(Boolean).join(' · ') }}</span>
+              <small>集群 {{ m.footprint.clusters }} · 代理节点 {{ m.footprint.proxy_nodes }} · 业务 IP {{ m.footprint.addresses }}</small>
+              <small v-if="m.footprint.peers || m.footprint.tunnels">BGP 邻居 {{ m.footprint.peers }} · WG 隧道 {{ m.footprint.tunnels }}</small>
+              <small v-if="m.footprint.budgeted">剩余带宽预算 {{ m.footprint.free_mbps }} Mbps</small>
+            </template>
             <code class="muted">{{ m.id }}</code>
             <div v-if="visibleCapabilities(m).length" class="capability-list">
               <span v-for="capability in visibleCapabilities(m)" :key="capability" class="tag capability" :title="capability">
@@ -613,12 +621,13 @@ function confirmRevoke() {
           </td>
           <td data-label="操作">
             <div v-if="m.lifecycle !== 'revoked'" class="row actions">
+              <button type="button" class="quiet" :disabled="busy" @click="forgetEnrollment(); detail = m">机器详情</button>
               <button type="button" class="quiet" :disabled="busy" @click="maintenance?.show('edit', m)">编辑节点</button>
               <button type="button" class="quiet" :disabled="busy" @click="maintenance?.show('deployments', m)">部署状态</button>
               <button v-if="m.lifecycle === 'created'" :disabled="busy" @click="submit(() => issue(m))">签发令牌</button>
               <button v-else-if="m.lifecycle !== 'draining'" :disabled="busy" @click="submit(() => startProbe(m))">链路探测</button>
               <button v-if="m.lifecycle !== 'created'" type="button" class="quiet" :disabled="busy" @click="loadHistory(m)">负载趋势</button>
-              <button v-if="m.lifecycle === 'online' || m.lifecycle === 'unknown'" type="button" class="quiet" :disabled="busy" @click="submit(() => drainMachine(m))">排空</button>
+              <button v-if="m.lifecycle === 'online' || m.lifecycle === 'unknown'" type="button" class="quiet" :disabled="busy" @click="maintenance?.show('drain', m)">排空</button>
               <button v-else-if="m.lifecycle === 'draining'" type="button" class="quiet" :disabled="busy" @click="submit(() => undrainMachine(m))">恢复调度</button>
               <button v-if="m.lifecycle !== 'created'" type="button" class="quiet" :disabled="busy" @click="upgradeTarget = m; upgradeDialog?.showModal()">升级命令</button>
               <button class="quiet danger" :disabled="busy" @click="removal = m; reason = ''; dialog?.showModal()">撤销</button>
@@ -690,13 +699,14 @@ function confirmRevoke() {
       <div class="row wizard-modules">
         <label class="inline-check"><input type="checkbox" v-model="wizCdn"/> CDN 节点</label>
         <label class="inline-check"><input type="checkbox" v-model="wizProxy"/> 代理节点</label>
-        <label v-if="wizMode === 'linux'" class="inline-check"><input type="checkbox" v-model="wizRouter"/> 路由节点 (BGP/WG)</label>
+        <label v-if="wizMode === 'linux'" class="inline-check"><input type="checkbox" v-model="wizRouter" :disabled="wizAccess"/> 路由节点 (BGP/WG)</label>
+        <label v-if="wizMode === 'linux'" class="inline-check"><input type="checkbox" v-model="wizAccess" :disabled="wizRouter"/> 业务网络接入 (IP 与 WireGuard，无 BGP)</label>
       </div>
       <div class="row wizard-options">
         <label v-if="wizMode === 'linux' && wizRouter">Router ID<input v-model.trim="wizRouterId" placeholder="192.0.2.10"/></label>
         <label v-if="wizProxy" class="inline-check"><input type="checkbox" v-model="wizPublicEgress"/> 允许公网出口 (--public-egress)</label>
         <label v-if="wizCdn" class="inline-check"><input type="checkbox" v-model="wizHttp3"/> 启用 HTTP/3</label>
-        <label v-if="wizCdn">CDN 监听 (可选)<input v-model.trim="wizCdnListen" placeholder="127.0.0.1:18443"/></label>
+        <label v-if="wizCdn">CDN 监听 (可选)<input v-model.trim="wizCdnListen" placeholder="192.0.2.1:443,[2001:db8::1]:443"/></label>
         <label v-if="wizMode === 'linux' && wizCdn">源站白名单 (可选)<input v-model.trim="wizAllowOrigin" placeholder="留空表示放行控制台下发的公网源站"/></label>
       </div>
     </div>
@@ -766,6 +776,7 @@ function confirmRevoke() {
       </div>
     </form>
   </dialog>
+  </template>
 </template>
 
 <style scoped>

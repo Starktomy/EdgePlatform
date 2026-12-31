@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { maintenanceSummary, type Impact, type Resources } from './machineResources'
 import { computed, ref } from 'vue'
 import { message, request, RequestError } from '../../../packages/ui/http'
 import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
@@ -26,6 +27,23 @@ const batchLabel = computed(() => mode.value === 'drain' ? '批量排空' : '批
 const drainable = computed(() => props.selection.filter(node => ['online', 'unknown'].includes(node.lifecycle)))
 const resumable = computed(() => props.selection.filter(node => node.lifecycle === 'draining'))
 
+const preview = ref<Record<string, Impact>>({})
+const checking = ref(false)
+let current = 0
+async function loadImpact(nodes: Node[], epoch: number) {
+  checking.value = true
+  try {
+    for (const node of nodes) {
+      const v = await request<Resources>(props.base + '/' + node.id + '/resources', { signal: props.signal })
+      if (epoch !== current) return
+      preview.value[node.id] = v.impact
+    }
+  } catch (err) {
+    if (epoch !== current || props.signal.aborted) return
+    if (err instanceof RequestError && err.status === 401) emit('expired')
+    else error.value = '无法核对维护影响，' + message(err)
+  } finally { if (epoch === current) checking.value = false }
+}
 function show(action: typeof mode.value, node?: Node) {
   mode.value = action
   target.value = node
@@ -33,7 +51,11 @@ function show(action: typeof mode.value, node?: Node) {
   domain.value = node?.fault_domain ?? ''
   error.value = ''
   results.value = []
-  batch.value = action === 'drain' ? drainable.value : resumable.value
+  batch.value = node ? [node] : action === 'drain' ? drainable.value : resumable.value
+  current++
+  checking.value = false
+  preview.value = {}
+  if (action === 'drain') void loadImpact(batch.value, current)
   modal.value?.showModal()
 }
 defineExpose({ show })
@@ -54,7 +76,7 @@ async function save() {
 }
 
 async function execute() {
-  if (busy.value || results.value.length || !batch.value.length) return
+  if (checking.value || busy.value || error.value || results.value.length || !batch.value.length) return
   busy.value = true
   // Serialize state changes. Keep per-machine outcomes if one target changes state.
   try {
@@ -62,13 +84,13 @@ async function execute() {
       if (props.signal.aborted) return
       try {
         const outcome = await request<{ status: string }>(props.base + '/' + node.id + '/' + mode.value,
-          { method: 'POST', csrf: props.csrf, signal: props.signal, body: {} })
-        const detail = mode.value === 'drain' ? '已排空' : outcome.status === 'online' ? '已恢复调度' : '等待重连'
+          { method: 'POST', csrf: props.csrf, signal: props.signal, body: mode.value === 'drain' ? { confirmation: preview.value[node.id]?.confirmation } : {} })
+        const detail = mode.value === 'drain' ? '已暂停新调度' : outcome.status === 'online' ? '已恢复调度' : '等待重连'
         results.value.push({ id: node.id, name: node.name, ok: true, detail })
       } catch (err) {
         if (props.signal.aborted) return
         if (err instanceof RequestError && err.status === 401) { emit('expired'); return }
-        results.value.push({ id: node.id, name: node.name, ok: false, detail: message(err) })
+        results.value.push({ id: node.id, name: node.name, ok: false, detail: err instanceof RequestError && err.status === 412 ? '影响范围已变化，请重新预览。' : message(err) })
         if (err instanceof RequestError && err.status === 403) break
       }
     }
@@ -111,14 +133,21 @@ async function execute() {
     <template v-else>
       <h2 id="machine-action">{{ batchLabel }} · {{ batch.length }} 台</h2>
       <p class="muted">{{ mode === 'drain' ? '以下节点将停止接收新调度。' : '以下节点会退出排空，离线节点需等待重连。' }}</p>
-      <ul v-if="!results.length && !busy"><li v-for="node in batch" :key="node.id">{{ node.name }} · {{ node.fault_domain }}</li></ul>
+      <p v-if="checking" class="muted" role="status">正在核对业务依赖…</p>
+      <p v-if="error" role="alert" class="error">{{ error }}</p>
+      <ul v-if="!results.length && !busy">
+        <li v-for="node in batch" :key="node.id"><b>{{ node.name }} · {{ node.fault_domain }}</b>
+          <p v-if="preview[node.id]" class="muted">{{ maintenanceSummary(preview[node.id]).join(' · ') }}</p>
+        </li>
+      </ul>
       <div v-else aria-live="polite">
         <p>已处理 {{ results.length }} / {{ batch.length }}</p>
         <p v-for="r in results" :key="r.id" :class="r.ok ? 'notice' : 'error'">{{ r.name }} · {{ r.detail }}</p>
       </div>
+      <p v-if="mode === 'drain' && !results.length && !checking && !error" class="muted">请先确认替代容量。暂停调度不会自动迁移存量连接、撤销路由或解绑地址。每台机器执行前会重新核对依赖。</p>
       <div class="row between">
         <button class="quiet" :disabled="busy" @click="modal?.close()">{{ results.length ? '关闭' : '取消' }}</button>
-        <button v-if="!results.length" :disabled="busy" @click="execute">确认{{ batchLabel }}</button>
+        <button v-if="!results.length" :disabled="busy || checking || !!error" @click="execute">确认{{ batchLabel }}</button>
       </div>
     </template>
   </dialog>

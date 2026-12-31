@@ -6,11 +6,13 @@ import PasswordInput from '../../../packages/ui/PasswordInput.vue'
 import { useNavigation } from '../../../packages/ui/navigation'
 import Overview from './Overview.vue'
 import OrderTable from '../../../packages/ui/OrderTable.vue'
+import ProxyNodes from './ProxyNodes.vue'
 import ProxyDirectory from './ProxyDirectory.vue'
 import ProxyLines from './ProxyLines.vue'
 import ProxyRights from './ProxyRights.vue'
 import ProxyEgress from './ProxyEgress.vue'
 import Machines from './Machines.vue'
+import CDNClusterManager from './CDNClusterManager.vue'
 import CDNCertificates from './CDNCertificates.vue'
 import CDNAdmin from './CDNAdmin.vue'
 import RoutingAdmin from './RoutingAdmin.vue'
@@ -31,7 +33,7 @@ type Profile = { id: string; email: string; email_mfa: boolean; csrf_token: stri
 const navigation = [
   { label: '平台概览', group: '', icon: 'overview', pages: [{ key: 'overview', label: '平台概览', role: 'superadmin' }] },
   { label: '机器管理', icon: 'server', group: '业务管理', pages: [
-    { key: 'machine', label: '边缘节点', role: 'machine', keywords: '设备 探测 升级 排空 部署状态' },
+    { key: 'machine', label: '边缘节点', role: 'machine', keywords: '设备 探测 升级 排空 部署状态 IP 网卡 端口 容量 机器详情' },
     { key: 'machineTokens', label: '批量接入', role: 'machine', keywords: '接入令牌 Discovery' }
   ] },
   { label: '商业管理', icon: 'billing', group: '业务管理', pages: [
@@ -41,15 +43,17 @@ const navigation = [
   ] },
   { label: '代理管理', icon: 'proxy', group: '业务管理', pages: [
     { key: 'proxy', label: '代理出口', role: 'proxy' },
+    { key: 'proxyNodes', label: '代理节点', role: 'proxy', keywords: '归属机器 迁移 入口别名' },
     { key: 'proxyDirectory', label: '线路目录', role: 'proxy', keywords: '服务 分组 入口 线路组 编辑' },
     { key: 'proxyLines', label: '订阅线路', role: 'proxy' },
     { key: 'proxyRights', label: '线路授权', role: 'proxy' }
   ] },
   { label: 'CDN 管理', icon: 'globe', group: '业务管理', pages: [
     { key: 'cdn', label: '站点管理', role: 'cdn', keywords: '域名 证书 发布 缓存 访问日志' },
+    { key: 'clusters', label: '集群管理', role: 'cdn', keywords: '成员 排空 多入口 资源池' },
     { key: 'cdnNodes', label: 'CDN 节点', role: 'cdn', keywords: '命中率 缓存' },
     { key: 'certificates', label: '证书管理', role: 'cdn', keywords: '指纹 到期' },
-    { key: 'pools', label: '资源池', role: 'cdn', keywords: '节点池' },
+    { key: 'pools', label: '资源池', role: 'cdn', keywords: 'CDN 集群 节点池 集群调度' },
     { key: 'waf', label: 'WAF 模板', role: 'cdn', keywords: '防护规则' }
   ] },
   { label: '客户支持', icon: 'support', group: '业务管理', pages: [
@@ -208,11 +212,13 @@ async function logout() {
       @navigate="navigate" @expired="expired"/>
     <StaffSecurity v-else-if="view === 'account'" :profile="profile" @changed="securityChanged"
       @expired="expired" @settings="navigate('smtp')"/>
-    <Machines v-else-if="view === 'machine' || view === 'machineTokens'" :key="view" :tokens="view === 'machineTokens'" :csrf="profile.csrf_token" @expired="expired"/>
+    <Machines :roles="profile.roles" :actor="profile.id" v-else-if="view === 'machine' || view === 'machineTokens'" :key="view" :tokens="view === 'machineTokens'" :csrf="profile.csrf_token" @expired="expired"/>
+    <ProxyNodes v-else-if="view === 'proxyNodes'" :csrf="profile.csrf_token" @expired="expired"/>
     <ProxyDirectory v-else-if="view === 'proxyDirectory'" :csrf="profile.csrf_token" @create="navigate('proxyLines')" @expired="expired"/>
     <ProxyLines v-else-if="view === 'proxyLines'" :csrf="profile.csrf_token" @expired="expired"/>
     <ProxyRights v-else-if="view === 'proxyRights'" :csrf="profile.csrf_token" @expired="expired"/>
     <ProxyEgress v-else-if="view === 'proxy'" :csrf="profile.csrf_token" @expired="expired"/>
+    <CDNClusterManager v-else-if="view === 'clusters'" :csrf="profile.csrf_token" @expired="expired"/>
     <CDNCertificates v-else-if="view === 'certificates'" :csrf="profile.csrf_token" @expired="expired"/>
     <CDNAdmin v-else-if="view === 'cdn' || view === 'cdnNodes' || view === 'pools' || view === 'waf'"
       :key="view" :page="view" :csrf="profile.csrf_token" @expired="expired"/>
