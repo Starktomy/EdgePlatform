@@ -3,8 +3,12 @@ package commerce
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -138,6 +142,38 @@ func TestRefundWorkflowBooksReversalAndRevokesOnFullRefund(t *testing.T) {
 	if err = db.QueryRowContext(ctx, "SELECT state FROM orders WHERE id=UNHEX(?)", orderID).Scan(&orderState); err != nil || orderState != "partial_refund" {
 		t.Fatalf("order state = %q, %v", orderState, err)
 	}
+	verifyPages := func(state string, refunded int64) {
+		t.Helper()
+		for _, admin := range []bool{false, true} {
+			after := ""
+			seen := false
+			for i := 0; i < 2; i++ {
+				var rows []Transaction
+				var err error
+				if admin {
+					rows, err = svc.AdminPaymentsPage(ctx, after, 1)
+				} else {
+					rows, err = svc.TransactionsPage(ctx, user, org, after, 1)
+				}
+				if err != nil || len(rows) != 2-i || rows[0].ID == after {
+					t.Fatalf("receipts admin=%v page %d: %+v %v", admin, i, rows, err)
+				}
+				item := rows[0]
+				after = item.ID
+				if item.OrderID == orderID {
+					if seen || item.AmountMinor != strconv.FormatInt(amount, 10) || item.State != state ||
+						item.RefundedMinor != strconv.FormatInt(refunded, 10) || item.NetMinor != strconv.FormatInt(amount-refunded, 10) {
+						t.Fatalf("refund receipt %+v", item)
+					}
+					seen = true
+				}
+			}
+			if !seen {
+				t.Fatalf("receipt omitted (admin=%v)", admin)
+			}
+		}
+	}
+	verifyPages("partial_refund", firstAmount)
 	expectedNet := 2*amount - firstAmount
 	matched, err := svc.ReconcilePaymentChannel(ctx, staff, "reconcile-matched", methods[0].ID,
 		time.Now().UTC().Format("2006-01-02"), "CNY", expectedNet)
@@ -184,6 +220,7 @@ func TestRefundWorkflowBooksReversalAndRevokesOnFullRefund(t *testing.T) {
 	if err = db.QueryRowContext(ctx, "SELECT state FROM orders WHERE id=UNHEX(?)", orderID).Scan(&orderState); err != nil || orderState != "refunded" {
 		t.Fatalf("order state = %q, %v", orderState, err)
 	}
+	verifyPages("refunded", amount)
 	var remaining int
 	if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM entitlements e JOIN contracts c ON c.id=e.contract_id
  JOIN order_items i ON i.id=c.original_item WHERE i.order_id=UNHEX(?) AND e.state NOT IN ('revoked','expired')`, orderID).Scan(&remaining); err != nil || remaining != 0 {
@@ -258,4 +295,104 @@ func TestRefundReversesOnlyTheDeliveredRenewalTerm(t *testing.T) {
 	}
 	f.count(1, "SELECT COUNT(*) FROM contracts WHERE state='active' AND valid_until='2096-01-31 01:23:45.678901'")
 	f.count(0, "SELECT COUNT(*) FROM renewal_mandates WHERE revoked_at IS NULL")
+}
+
+func TestUnfulfilledRefundGuardAndHistoricalHold(t *testing.T) {
+	f := newFulfillmentFixture(t)
+	ev := f.paid()
+	staff := newID()
+	f.exec("INSERT INTO identities(id,audience,email_key,auth_epoch) VALUES(UNHEX(?),'staff',?,1)", staff, staff+"@example.test")
+	f.exec("INSERT INTO staff_roles(id,identity_id,audience,role_key,scope_id) VALUES(UNHEX(?),UNHEX(?),'staff','finance',UNHEX(REPEAT('00',16)))", newID(), staff)
+	if _, err := f.AdminCreateRefund(f.ctx, staff, newID(), ev.payment, 1, "before fulfillment"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("unfulfilled refund: %v", err)
+	}
+	id := newID()
+	f.exec(`INSERT INTO refunds(id,payment_id,request_key,amount_minor,reason,state,created_at)
+ VALUES(UNHEX(?),UNHEX(?),?,1,'legacy','approved',UTC_TIMESTAMP(6))`, id, ev.payment, newID())
+	if _, err := f.SubmitRefund(f.ctx, staff, id, newID()); !errors.Is(err, ErrConflict) {
+		t.Fatalf("unfulfilled submission: %v", err)
+	}
+	f.count(1, "SELECT COUNT(*) FROM refunds WHERE state='approved' AND channel_ref IS NULL")
+	f.exec("UPDATE refunds SET state='submitted',submitted_at=UTC_TIMESTAMP(6)-INTERVAL 2 DAY")
+	if _, err := f.SubmitRefund(f.ctx, staff, id, newID()); !errors.Is(err, ErrConflict) {
+		t.Fatalf("historical refund submission: %v", err)
+	}
+	f.count(1, "SELECT COUNT(*) FROM refunds WHERE state='submitted' AND channel_ref IS NOT NULL")
+	if ok, err := f.FulfillNext(f.ctx); !ok || !errors.Is(err, ErrConflict) {
+		t.Fatalf("unresolved refund fulfilled: %v, %v", ok, err)
+	}
+	f.count(0, "SELECT COUNT(*) FROM entitlements")
+	f.count(0, "SELECT COUNT(*) FROM journal_entries WHERE reason='refund.settled'")
+}
+
+func TestHistoricalStripeRefundRecoversByMetadataBeforeDelivery(t *testing.T) {
+	f := newFulfillmentFixture(t)
+	f.items = f.items[:1]
+	f.items[0].Quantity = 1
+	f.exec("UPDATE payment_channels SET account_key='local',signing_ref='sandbox:local'")
+	methods, err := f.PaymentMethods(f.ctx, f.actor, f.org)
+	if err != nil || len(methods) != 1 {
+		t.Fatalf("methods %v %v", methods, err)
+	}
+	quote, err := f.Quote(f.ctx, f.actor, f.org, newID(), QuoteInput{ProjectID: f.project, Currency: "CNY", Items: f.items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err := f.Place(f.ctx, f.actor, f.org, newID(), quote.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.CheckoutSandbox(f.ctx, f.actor, f.org, order, methods[0].ID, newID()); err != nil {
+		t.Fatal(err)
+	}
+	staff, refundID := newID(), newID()
+	f.exec("INSERT INTO identities(id,audience,email_key,auth_epoch) VALUES(UNHEX(?),'staff',?,1)", staff, staff+"@example.test")
+	f.exec("INSERT INTO staff_roles(id,identity_id,audience,role_key,scope_id) VALUES(UNHEX(?),UNHEX(?),'staff','finance',UNHEX(REPEAT('00',16)))", newID(), staff)
+	var lookups atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Error("historical refund was resubmitted")
+			http.Error(w, "unexpected POST", 400)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/refunds":
+			if r.URL.Query().Get("payment_intent") != "pi_lost" {
+				t.Error("unscoped refund lookup")
+			}
+			lookups.Add(1)
+			_, _ = fmt.Fprintf(w, `{"data":[{"id":"re_lost","payment_intent":"pi_lost","metadata":{"refund_id":%q}}],"has_more":false}`, refundID)
+		case "/v1/refunds/re_lost":
+			_, _ = fmt.Fprintf(w, `{"id":"re_lost","payment_intent":"pi_lost","amount":%s,"currency":"cny","status":"succeeded"}`, quote.AmountMinor)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	config, _ := writeStripeConfig(t, server.URL)
+	f.exec("UPDATE payment_channels SET method='stripe',signing_ref=?", "file:"+config)
+	f.exec("UPDATE payments SET transaction_id='pi_lost'")
+	f.exec("UPDATE ledger_accounts SET account_key='stripe_clearing' WHERE account_key='sandbox_clearing'")
+	f.exec(`INSERT INTO refunds(id,payment_id,request_key,amount_minor,reason,state,created_at,submitted_at)
+ SELECT UNHEX(?),id,?,amount_minor,'legacy','submitted',UTC_TIMESTAMP(6)-INTERVAL 2 DAY,UTC_TIMESTAMP(6)-INTERVAL 2 DAY FROM payments`, refundID, newID())
+	f.exec(`CREATE TRIGGER fail_refund BEFORE INSERT ON postings FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='interrupted'`)
+	if _, err := f.SubmitRefund(f.ctx, staff, refundID, newID()); err == nil {
+		t.Fatal("failed ledger accepted")
+	}
+	f.count(1, "SELECT COUNT(*) FROM refunds WHERE state='submitted' AND channel_ref='re_lost'")
+	f.count(1, "SELECT COUNT(*) FROM event_outbox WHERE delivered_at IS NULL")
+	f.exec("DROP TRIGGER fail_refund")
+	for range 2 {
+		got, err := f.SubmitRefund(f.ctx, staff, refundID, newID())
+		if err != nil || got.State != "settled" || got.ChannelRef != "re_lost" {
+			t.Fatalf("recovery %+v: %v", got, err)
+		}
+	}
+	if lookups.Load() != 1 {
+		t.Fatalf("lookups %d", lookups.Load())
+	}
+	f.process(false)
+	f.count(1, "SELECT COUNT(*) FROM orders WHERE state='refunded'")
+	f.count(1, "SELECT COUNT(*) FROM journal_entries WHERE reason='refund.settled'")
+	f.count(0, "SELECT COUNT(*) FROM entitlements")
 }

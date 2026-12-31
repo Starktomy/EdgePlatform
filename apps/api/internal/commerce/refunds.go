@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -151,7 +152,7 @@ func (s *Service) createRefundTx(ctx context.Context, tx *sql.Tx, actor string, 
 	refund.ID, refund.PaymentID = newID(), hex.EncodeToString(payment)
 	refund.AmountMinor, refund.Reason, refund.State = strconv.FormatInt(amount, 10), reason, "requested"
 	requestKey := sha256.Sum256([]byte("refund/" + actor + "/" + key))
-	if orderState != "completed" && orderState != "partial_refund" && !(!ownedOrder && orderState == "paid") {
+	if orderState != "completed" && orderState != "partial_refund" {
 		return Refund{}, ErrConflict
 	}
 	if !lifecycle.Allowed("refunds", "", "requested") {
@@ -302,16 +303,17 @@ func (s *Service) SubmitRefund(ctx context.Context, actor, refundID, key string)
 	}
 	var submission refundSubmission
 	var existing string
-	var safeRetry bool
+	var safeRetry, paymentMatches bool
 	var amount uint64
 	err = tx.QueryRowContext(ctx, `SELECT LOWER(HEX(r.id)),r.amount_minor,r.payment_id,
  p.order_id,o.org_id,r.state,p.state,o.state,p.transaction_id,c.method,CAST(c.signing_ref AS CHAR),
- COALESCE(r.channel_ref,''),COALESCE(r.submitted_at>UTC_TIMESTAMP(6)-INTERVAL 23 HOUR,FALSE)
+ COALESCE(r.channel_ref,''),COALESCE(r.submitted_at>UTC_TIMESTAMP(6)-INTERVAL 23 HOUR AND r.submitted_at<=UTC_TIMESTAMP(6),FALSE),
+ p.currency='CNY' AND p.currency=o.currency AND p.amount_minor=o.amount_minor AND r.amount_minor<=p.amount_minor
  FROM refunds r JOIN payments p ON p.id=r.payment_id JOIN orders o ON o.id=p.order_id
  JOIN payment_channels c ON c.id=p.merchant_id WHERE r.id=UNHEX(?) FOR UPDATE`, refundID).Scan(
 		&refundID, &amount, &submission.payment, &submission.order, &submission.org, &submission.refundState,
 		&submission.paymentState, &submission.orderState, &submission.paymentTransaction,
-		&submission.channelMethod, &submission.signingRef, &existing, &safeRetry)
+		&submission.channelMethod, &submission.signingRef, &existing, &safeRetry, &paymentMatches)
 	if errors.Is(err, sql.ErrNoRows) {
 		tx.Rollback()
 		return Refund{}, ErrNotFound
@@ -320,9 +322,40 @@ func (s *Service) SubmitRefund(ctx context.Context, actor, refundID, key string)
 		tx.Rollback()
 		return Refund{}, err
 	}
+	if submission.refundState == "settled" {
+		return loadRefundTx(ctx, tx, refundID)
+	}
+	if !paymentMatches || amount == 0 || amount > math.MaxInt64 {
+		return Refund{}, ErrConflict
+	}
 	submission.refundID, submission.amount = refundID, int64(amount)
+	eligible := (submission.orderState == "completed" || submission.orderState == "partial_refund") &&
+		(submission.paymentState == "booked" || submission.paymentState == "partial_refund")
+	recoverUnknown := submission.refundState == "submitted" && existing == ""
+	var provider *stripeProvider
+	switch submission.channelMethod {
+	case "stripe":
+		provider, err = loadStripeProvider(submission.signingRef)
+		if err != nil {
+			return Refund{}, err
+		}
+		defer clear(provider.secretKey)
+		defer clear(provider.webhookSecret)
+	case "sandbox":
+	default:
+		return Refund{}, ErrNotFound
+	}
 	switch submission.refundState {
 	case "approved":
+		if !eligible || !lifecycle.Allowed("refunds", "approved", "submitted") {
+			return Refund{}, ErrConflict
+		}
+		// Lock the original contracts in the same transaction as the refund.
+		// A concurrent renewal either commits first (and blocks submission)
+		// or sees the submitted refund while placing its order.
+		if err := lockRefundContracts(ctx, tx, submission.order); err != nil {
+			return Refund{}, err
+		}
 		// A pre-migration renewal has no exact term to reverse. Do not send
 		// money to the provider before an operator has reconciled that term.
 		var missingTerm bool
@@ -338,13 +371,8 @@ func (s *Service) SubmitRefund(ctx context.Context, actor, refundID, key string)
 			tx.Rollback()
 			return Refund{}, err
 		}
-	case "settled":
-		return loadRefundTx(ctx, tx, refundID)
 	case "submitted":
-		// Never send another untracked POST outside the provider replay window.
-		if submission.channelMethod == "stripe" && existing == "" && !safeRetry {
-			return Refund{}, ErrConflict
-		}
+		// Unknown outcomes are looked up by the original metadata below.
 	case "review":
 		if existing == "" {
 			return Refund{}, ErrConflict
@@ -365,12 +393,17 @@ func (s *Service) SubmitRefund(ctx context.Context, actor, refundID, key string)
 	case "sandbox":
 		channelRef, status = "sandbox-refund-"+refundID, "succeeded"
 	case "stripe":
-		provider, err := loadStripeProvider(submission.signingRef)
-		if err != nil {
-			return Refund{}, err
+		if recoverUnknown {
+			existing, err = provider.lookupRefund(ctx, submission.paymentTransaction, refundID)
+			if err != nil {
+				return Refund{}, err
+			}
+			// Never POST a historical, unfulfilled order or retry past the
+			// provider's idempotency window, even after an empty lookup.
+			if existing == "" && (!eligible || !safeRetry) {
+				return Refund{}, ErrConflict
+			}
 		}
-		defer clear(provider.secretKey)
-		defer clear(provider.webhookSecret)
 		providerRefund, err := provider.resolveRefund(ctx, submission.paymentTransaction, submission.amount, refundID, existing)
 		if err != nil {
 			return Refund{}, err
@@ -379,7 +412,41 @@ func (s *Service) SubmitRefund(ctx context.Context, actor, refundID, key string)
 	default:
 		return Refund{}, ErrNotFound
 	}
+	// Persist the verified provider identity separately. A local settlement
+	// rollback must never cause the next request to issue a new provider POST.
+	if _, err = s.db.ExecContext(ctx, `UPDATE refunds SET channel_ref=?
+ WHERE id=UNHEX(?) AND state='submitted' AND COALESCE(OCTET_LENGTH(channel_ref),0)=0`, channelRef, refundID); err != nil {
+		return Refund{}, err
+	}
 	return s.finishRefundSubmission(ctx, actor, submission, channelRef, status)
+}
+
+func lockRefundContracts(ctx context.Context, tx *sql.Tx, order []byte) error {
+	rows, err := tx.QueryContext(ctx, `SELECT c.id FROM order_items i JOIN contracts c ON c.original_item=i.id
+ WHERE i.order_id=? ORDER BY c.id FOR UPDATE`, order)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id []byte
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var open bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM order_items i JOIN contracts c ON c.original_item=i.id
+ JOIN contract_changes cc ON cc.contract_id=c.id JOIN order_items ri ON ri.id=cc.item_id
+ JOIN orders o ON o.id=ri.order_id WHERE i.order_id=? AND o.state IN ('pending','paid','fulfilling'))`, order).Scan(&open); err != nil {
+		return err
+	}
+	if open {
+		return ErrConflict
+	}
+	return nil
 }
 
 func (s *Service) finishRefundSubmission(ctx context.Context, actor string, submission refundSubmission, channelRef, status string) (Refund, error) {
@@ -388,9 +455,26 @@ func (s *Service) finishRefundSubmission(ctx context.Context, actor string, subm
 		return Refund{}, err
 	}
 	defer tx.Rollback()
-	var state string
-	if err = tx.QueryRowContext(ctx, "SELECT state FROM refunds WHERE id=UNHEX(?) FOR UPDATE", submission.refundID).Scan(&state); err != nil {
+	// A legacy request may already have refunded an unfulfilled payment.
+	// Take the same outbox lock as FulfillNext before touching financial rows.
+	if submission.orderState == "paid" && status == "succeeded" {
+		var event []byte
+		err = tx.QueryRowContext(ctx, `SELECT event_id FROM event_outbox
+ WHERE destination='fulfillment' AND aggregate_id=? AND seq=1 AND event_type='order.paid' AND payload_ref=? FOR UPDATE`,
+			submission.order, hex.EncodeToString(submission.payment)).Scan(&event)
+		if errors.Is(err, sql.ErrNoRows) {
+			return Refund{}, ErrConflict
+		}
+		if err != nil {
+			return Refund{}, err
+		}
+	}
+	var state, saved string
+	if err = tx.QueryRowContext(ctx, "SELECT state,COALESCE(channel_ref,'') FROM refunds WHERE id=UNHEX(?) FOR UPDATE", submission.refundID).Scan(&state, &saved); err != nil {
 		return Refund{}, err
+	}
+	if saved != channelRef || saved == "" {
+		return Refund{}, ErrConflict
 	}
 	if state == "settled" {
 		return loadRefundTx(ctx, tx, submission.refundID)
@@ -475,7 +559,25 @@ func settleRefundTx(ctx context.Context, tx *sql.Tx, submission refundSubmission
 	if err = tx.QueryRowContext(ctx, "SELECT state FROM orders WHERE id=? FOR UPDATE", submission.order).Scan(&currentOrder); err != nil {
 		return err
 	}
-	if currentOrder == "completed" || currentOrder == "partial_refund" {
+	if currentOrder == "paid" {
+		// Only a verified full reversal cancels delivery. A partial refund
+		// before fulfillment requires a finance decision on the remaining sum.
+		if submission.orderState != "paid" || total != paymentAmount {
+			return ErrConflict
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE event_outbox SET delivered_at=UTC_TIMESTAMP(6),claimed_by=NULL,claim_until=NULL
+ WHERE destination='fulfillment' AND aggregate_id=? AND seq=1 AND event_type='order.paid' AND payload_ref=? AND delivered_at IS NULL`,
+			submission.order, hex.EncodeToString(submission.payment))
+		if err != nil {
+			return err
+		}
+		if changed, err := result.RowsAffected(); err != nil {
+			return err
+		} else if changed != 1 {
+			return ErrConflict
+		}
+	}
+	if currentOrder == "completed" || currentOrder == "partial_refund" || currentOrder == "paid" {
 		if !lifecycle.Allowed("orders", currentOrder, "refunding") {
 			return ErrConflict
 		}

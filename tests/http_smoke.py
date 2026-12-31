@@ -421,6 +421,9 @@ a.request('/projects/' + a.project + '/cdn/sites/' + '0' * 32 + '/waf',
 
 exercise_accounts(directory, console, Browser, code, a, b, staff)
 exercise_billing(a, staff, order_id)
+for rows in (all_rows(a, transactions), all_rows(staff, '/admin/payments')):
+    entry, = [row for row in rows if row['order_id'] == order_id]
+    assert entry['amount_minor'] == '5800' and entry['refunded_minor'] == '1' and entry['net_minor'] == '5799'
 exercise_site_controls(a, cdn_staff, site_without_waf)
 for browser in (a, b, staff, machine, cdn_staff, proxy_staff):
     browser.logout()

@@ -50,11 +50,12 @@ type stripeCheckoutSession struct {
 }
 
 type stripeRefund struct {
-	PaymentIntent string `json:"payment_intent"`
-	Amount        int64  `json:"amount"`
-	Currency      string `json:"currency"`
-	ID            string `json:"id"`
-	Status        string `json:"status"`
+	Metadata      map[string]string `json:"metadata"`
+	PaymentIntent string            `json:"payment_intent"`
+	Amount        int64             `json:"amount"`
+	Currency      string            `json:"currency"`
+	ID            string            `json:"id"`
+	Status        string            `json:"status"`
 }
 
 type stripePaymentIntent struct {
@@ -203,6 +204,57 @@ func stripeResourceID(value, prefix string) bool {
 		}
 	}
 	return true
+}
+
+// A lost POST response can be reconciled even after its replay window.
+// Limit the work per request, and fail closed on incomplete or ambiguous pages.
+func (p *stripeProvider) lookupRefund(ctx context.Context, intent, refundID string) (string, error) {
+	if !stripeResourceID(intent, "pi_") || !validID(refundID) {
+		return "", ErrInvalid
+	}
+	urlParams := url.Values{"payment_intent": {intent}, "limit": {"100"}}
+	var found string
+	for range 10 {
+		endpoint := p.baseURL.ResolveReference(&url.URL{Path: "/v1/refunds", RawQuery: urlParams.Encode()})
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Authorization", "Bearer "+string(p.secretKey))
+		resp, err := p.client.Do(req)
+		if err != nil {
+			return "", ErrConflict
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxPaymentHTTPBody+1))
+		resp.Body.Close()
+		var page struct {
+			Data    []stripeRefund `json:"data"`
+			HasMore *bool          `json:"has_more"`
+		}
+		if err != nil || len(raw) > maxPaymentHTTPBody || resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &page) != nil ||
+			page.Data == nil || page.HasMore == nil {
+			return "", ErrConflict
+		}
+		for _, v := range page.Data {
+			if !stripeResourceID(v.ID, "re_") || v.PaymentIntent != intent {
+				return "", ErrConflict
+			}
+			if v.Metadata["refund_id"] == refundID {
+				if found != "" {
+					return "", ErrConflict
+				}
+				found = v.ID
+			}
+		}
+		if !*page.HasMore {
+			return found, nil
+		}
+		if len(page.Data) == 0 {
+			return "", ErrConflict
+		}
+		urlParams.Set("starting_after", page.Data[len(page.Data)-1].ID)
+	}
+	return "", ErrConflict
 }
 
 func (p *stripeProvider) resolveRefund(ctx context.Context, paymentIntent string, amount int64, refundID, existing string) (stripeRefund, error) {

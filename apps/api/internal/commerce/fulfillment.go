@@ -102,7 +102,8 @@ func (ev paidEvent) apply(ctx context.Context, tx *sql.Tx) error {
  AND p.currency=o.currency AND p.amount_minor=o.amount_minor
  JOIN journal_entries j ON j.org_id=o.org_id AND j.currency=o.currency
  AND j.reason='payment.booked' AND j.source_key=?
- WHERE o.id=UNHEX(?) AND o.state='paid' AND o.currency='CNY' AND o.amount_minor>0 FOR UPDATE`,
+ WHERE o.id=UNHEX(?) AND o.state='paid' AND o.currency='CNY' AND o.amount_minor>0
+ AND NOT EXISTS(SELECT 1 FROM refunds r WHERE r.payment_id=p.id AND r.state IN ('submitted','review','settled')) FOR UPDATE`,
 		ev.payment, ev.payment, ev.order).Scan(&org, &project, &until)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrConflict

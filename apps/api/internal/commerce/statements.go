@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 )
 
 type Contract struct {
@@ -28,17 +29,17 @@ type Right struct {
 }
 
 type Transaction struct {
-	ID          string `json:"id"`
-	OrderID     string `json:"order_id"`
-	Currency    string `json:"currency"`
-	AmountMinor string `json:"amount_minor"`
-	PostedAt    string `json:"posted_at"`
+	ID            string `json:"id"`
+	OrderID       string `json:"order_id"`
+	Currency      string `json:"currency"`
+	AmountMinor   string `json:"amount_minor"`
+	PostedAt      string `json:"posted_at"`
+	State         string `json:"state"`
+	RefundedMinor string `json:"refunded_minor"`
+	NetMinor      string `json:"net_minor"`
 }
 
-type PaymentRecord struct {
-	Transaction
-	State string `json:"state"`
-}
+type PaymentRecord = Transaction
 
 func collectRows[T any](rows *sql.Rows, err error, columns func(*T) []any) ([]T, error) {
 	if err != nil {
@@ -116,9 +117,35 @@ func (s *Service) RightsPage(ctx context.Context, userID, projectID, after strin
 
 // Show a positive receipt exactly once per booked payment, never the debit and
 // credit legs separately. The journal and payment identifiers are distinct.
-const bookedReceipts = ` FROM payments p JOIN orders o ON p.order_id=o.id
+const bookedReceipts = `,LOWER(HEX(p.order_id)),p.currency,p.amount_minor,
+ DATE_FORMAT(j.posted_at,'%Y-%m-%dT%H:%i:%s.%fZ'),p.state,
+ COALESCE((SELECT SUM(r.amount_minor) FROM refunds r WHERE r.payment_id=p.id AND r.state='settled'),0)
+ FROM payments p JOIN orders o ON p.order_id=o.id
  JOIN journal_entries j ON j.org_id=o.org_id AND j.currency=p.currency
- AND j.reason='payment.booked' AND j.source_key=LOWER(HEX(p.id)) WHERE p.state='booked' `
+ AND j.reason='payment.booked' AND j.source_key=LOWER(HEX(p.id)) WHERE `
+
+func collectReceipts(rows *sql.Rows, err error) ([]Transaction, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]Transaction, 0)
+	for rows.Next() {
+		var v Transaction
+		var gross, refunded uint64
+		if err := rows.Scan(&v.ID, &v.OrderID, &v.Currency, &gross, &v.PostedAt, &v.State, &refunded); err != nil {
+			return nil, err
+		}
+		if refunded > gross {
+			return nil, ErrConflict
+		}
+		v.AmountMinor = strconv.FormatUint(gross, 10)
+		v.RefundedMinor = strconv.FormatUint(refunded, 10)
+		v.NetMinor = strconv.FormatUint(gross-refunded, 10)
+		result = append(result, v)
+	}
+	return result, rows.Err()
+}
 
 func (s *Service) TransactionsPage(ctx context.Context, userID, orgID, after string, limit int) ([]Transaction, error) {
 	if !validPage(after, limit) {
@@ -129,10 +156,8 @@ func (s *Service) TransactionsPage(ctx context.Context, userID, orgID, after str
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(j.id)),LOWER(HEX(p.order_id)),p.currency,p.amount_minor,
- DATE_FORMAT(j.posted_at,'%Y-%m-%dT%H:%i:%s.%fZ')`+bookedReceipts+
-		`AND o.org_id=UNHEX(?) AND (?='' OR j.id>UNHEX(?)) ORDER BY j.id LIMIT ?`, orgID, after, after, limit+1)
-	return collectRows(rows, err, func(v *Transaction) []any { return []any{&v.ID, &v.OrderID, &v.Currency, &v.AmountMinor, &v.PostedAt} })
+	return collectReceipts(tx.QueryContext(ctx, `SELECT LOWER(HEX(j.id))`+bookedReceipts+
+		`o.org_id=UNHEX(?) AND (?='' OR j.id>UNHEX(?)) ORDER BY j.id LIMIT ?`, orgID, after, after, limit+1))
 }
 
 // The staff endpoint must check the platform finance grant before calling this.
@@ -140,10 +165,6 @@ func (s *Service) AdminPaymentsPage(ctx context.Context, after string, limit int
 	if !validPage(after, limit) {
 		return nil, ErrInvalid
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT LOWER(HEX(p.id)),LOWER(HEX(p.order_id)),p.currency,p.amount_minor,
- DATE_FORMAT(j.posted_at,'%Y-%m-%dT%H:%i:%s.%fZ'), p.state`+bookedReceipts+
-		`AND (?='' OR p.id>UNHEX(?)) ORDER BY p.id LIMIT ?`, after, after, limit+1)
-	return collectRows(rows, err, func(v *PaymentRecord) []any {
-		return []any{&v.ID, &v.OrderID, &v.Currency, &v.AmountMinor, &v.PostedAt, &v.State}
-	})
+	return collectReceipts(s.db.QueryContext(ctx, `SELECT LOWER(HEX(p.id))`+bookedReceipts+
+		`(?='' OR p.id>UNHEX(?)) ORDER BY p.id LIMIT ?`, after, after, limit+1))
 }

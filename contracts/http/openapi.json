@@ -21667,6 +21667,19 @@
           "order_id": {
             "type": "string",
             "pattern": "^[a-f0-9]{32}$"
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "refunded_minor": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "net_minor": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
           }
         },
         "required": [
@@ -21674,7 +21687,10 @@
           "currency",
           "amount_minor",
           "posted_at",
-          "order_id"
+          "order_id",
+          "state",
+          "refunded_minor",
+          "net_minor"
         ]
       },
       "Contract": {
@@ -22717,6 +22733,14 @@
           "posted_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "refunded_minor": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "net_minor": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
           }
         },
         "required": [
@@ -22725,7 +22749,9 @@
           "currency",
           "state",
           "order_id",
-          "posted_at"
+          "posted_at",
+          "refunded_minor",
+          "net_minor"
         ]
       },
       "Campaign": {
