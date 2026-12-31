@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
@@ -33,10 +33,37 @@ export async function exerciseMachines({ open, consoleURL, credentials, click, r
     await click(page, '创建节点')
     await page.locator('tbody tr').getByText('正向代理', { exact: true }).waitFor()
     assert.equal(await proxyOption.isDisabled(), true)
+    const bulk = page.locator('section').filter({ hasText: '受限批量接入令牌' }).last()
+    await bulk.getByLabel('名称前缀').fill('bulk-browser')
+    await bulk.getByLabel('故障域').fill('local-b')
+    const issuing = page.waitForResponse(res => res.request().method() === 'POST' && res.url().endsWith('/discovery-tokens'))
+    await click(bulk, '签发批量令牌')
+    const batch = await (await issuing).json()
+    const guide = page.locator('[data-sensitive]')
+    await guide.getByRole('button', { name: '下载批量令牌' }).waitFor()
+    assert.equal(batch.value.length, 43)
+    assert.equal(await page.evaluate(value => document.body.innerText.includes(value), batch.value), false)
+    await click(guide, 'Docker 容器 (纯 CDN/代理)')
+    assert.equal((await guide.locator('pre').innerText()).includes(batch.value), false)
+    await click(guide, 'Linux 一键脚本 (Debian/Ubuntu/Alpine)')
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+    await guide.waitFor({ state: 'detached' })
+    const batchRow = bulk.locator('tbody tr').filter({ hasText: 'bulk-browser' })
+    await click(batchRow, '撤销')
+    await batchRow.waitFor({ state: 'detached' })
+    await bulk.getByLabel('只看有效令牌').uncheck()
+    await batchRow.getByText('已撤销', { exact: true }).waitFor()
+    await bulk.getByLabel('只看有效令牌').check()
+    await batchRow.waitFor({ state: 'detached' })
     target.listen(0, '127.0.0.1')
     await once(target, 'listening')
     async function enroll(name) {
       await click(page.locator('tbody tr').filter({ hasText: name }), '签发令牌')
+      const wizard = page.locator('[data-sensitive]')
+      const linux = await wizard.locator('pre').innerText()
+      await click(wizard, 'Docker 容器 (纯 CDN/代理)')
+      const docker = await wizard.locator('pre').innerText()
+      await click(wizard, 'Linux 一键脚本 (Debian/Ubuntu/Alpine)')
       const downloading = page.waitForEvent('download')
       await click(page, '下载一次性令牌')
       const download = await downloading
@@ -47,6 +74,14 @@ export async function exerciseMachines({ open, consoleURL, credentials, click, r
       const endpoints = [read('control-1.addr'), read('control-2.addr')].join(',')
       await download.saveAs(token)
       await download.delete()
+      const secret = (await readFile(token, 'utf8')).trim()
+      assert.equal(secret.length, 43)
+      for (const command of [linux, docker]) {
+        assert.equal(command.includes(secret), false)
+        assert.ok(command.includes('/root/edge-enroll/enrollment.token'))
+      }
+      assert.equal(await page.evaluate(value => document.body.innerText.includes(value), secret), false)
+      await click(wizard, '关闭向导')
       const enrolled = await promisify(execFile)(node, ['enroll', '--state', state,
         '--endpoints', endpoints, '--token-file', token, '--ca', join(dir, 'machine-ca.pem')],
         { timeout: 15000 })
