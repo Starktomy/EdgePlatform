@@ -132,39 +132,89 @@ pub fn canonical_path(raw: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-// Referer is forwarded unchanged. Only a single same-origin HTTPS URL
-// without credentials, query or fragment may partition shared objects.
-fn valid_referer(req: &RequestHeader, host: &str) -> bool {
-    let mut headers = req.headers.get_all("referer").iter();
-    let Some(value) = headers.next() else {
-        return true;
-    };
-    let Ok(raw) = value.to_str() else {
-        return false;
-    };
-    if headers.next().is_some() || raw.contains(['?', '#', '\\']) {
-        return false;
+fn parse_q(raw: &str) -> Option<u16> {
+    let raw = raw.trim();
+    if let Some(rest) = raw.strip_prefix("0.") {
+        if rest.is_empty() || rest.len() > 3 || !rest.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let mut val = rest.parse::<u16>().ok()?;
+        for _ in 0..(3 - rest.len()) {
+            val *= 10;
+        }
+        Some(val)
+    } else if raw == "0" {
+        Some(0)
+    } else if raw == "1" {
+        Some(1000)
+    } else if let Some(rest) = raw.strip_prefix("1.") {
+        if rest.is_empty() || rest.len() > 3 || !rest.bytes().all(|b| b == b'0') {
+            return None;
+        }
+        Some(1000)
+    } else {
+        None
     }
-    let Ok(uri) = raw.parse::<http::Uri>() else {
-        return false;
-    };
-    let Some(authority) = uri.authority() else {
-        return false;
-    };
-    let port = req
-        .uri
-        .authority()
-        .cloned()
-        .or_else(|| req.headers.get("host")?.to_str().ok()?.parse().ok())
-        .and_then(|a| a.port_u16())
-        .unwrap_or(443);
-    uri.scheme_str() == Some("https")
-        && !authority.as_str().contains('@')
-        && authority.host().eq_ignore_ascii_case(host)
-        && (authority.as_str().eq_ignore_ascii_case(host) && port == 443
-            || authority
-                .as_str()
-                .eq_ignore_ascii_case(&format!("{host}:{port}")))
+}
+
+/// Select a bounded canonical `Accept-Encoding` variant (`zstd`, `br`, `gzip`,
+/// or `identity`) honoring q-values and exclusions so cache keys stay bounded.
+pub fn canonical_accept_encoding(req: &RequestHeader) -> &'static str {
+    let mut zstd_q: Option<u16> = None;
+    let mut br_q: Option<u16> = None;
+    let mut gzip_q: Option<u16> = None;
+    let mut identity_q: Option<u16> = None;
+    let mut star_q: Option<u16> = None;
+    let mut saw_any = false;
+
+    for value in req.headers.get_all("accept-encoding") {
+        let Ok(raw) = value.to_str() else {
+            return "identity";
+        };
+        for item in raw.split(',') {
+            let item = item.trim();
+            if item.is_empty() {
+                continue;
+            }
+            saw_any = true;
+            let mut parts = item.split(';');
+            let coding = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+            let mut q = 1000u16;
+            for param in parts {
+                let param = param.trim();
+                if let Some((k, v)) = param.split_once('=')
+                    && k.trim().eq_ignore_ascii_case("q")
+                {
+                    let Some(parsed) = parse_q(v) else {
+                        return "identity";
+                    };
+                    q = parsed;
+                }
+            }
+            match coding.as_str() {
+                "zstd" => zstd_q = Some(zstd_q.map_or(q, |prev| prev.max(q))),
+                "br" => br_q = Some(br_q.map_or(q, |prev| prev.max(q))),
+                "gzip" => gzip_q = Some(gzip_q.map_or(q, |prev| prev.max(q))),
+                "identity" => identity_q = Some(identity_q.map_or(q, |prev| prev.max(q))),
+                "*" => star_q = Some(star_q.map_or(q, |prev| prev.max(q))),
+                _ => {}
+            }
+        }
+    }
+    if !saw_any {
+        return "identity";
+    }
+    let candidates = [
+        ("zstd", zstd_q.or(star_q).unwrap_or(0), 3u8),
+        ("br", br_q.or(star_q).unwrap_or(0), 2u8),
+        ("gzip", gzip_q.or(star_q).unwrap_or(0), 1u8),
+        ("identity", identity_q.or(star_q).unwrap_or(1), 0u8),
+    ];
+    candidates
+        .into_iter()
+        .filter(|(_, q, _)| *q > 0)
+        .max_by_key(|(_, q, prio)| (*q, *prio))
+        .map_or("identity", |(name, _, _)| name)
 }
 
 pub fn admit_request(
@@ -227,25 +277,13 @@ pub fn admit_request(
             }
         }
     }
-    if !valid_referer(req, host) {
-        return Err(BypassReason::RequestDirective);
-    }
+    let encoding = canonical_accept_encoding(req);
     let mut h = Sha256::new();
-    h.update(b"cdn-request-variant-v2");
+    h.update(b"cdn-request-variant-v3");
     h.update(namespace);
-    for raw in [host.as_bytes(), path.as_slice()] {
+    for raw in [host.as_bytes(), path.as_slice(), encoding.as_bytes()] {
         h.update((raw.len() as u64).to_be_bytes());
         h.update(raw);
-    }
-    // Include all wire values in order, preserving missing vs empty,
-    // wildcard, q=0, unknown codings, preferences and multiple field lines.
-    for name in ["accept-encoding", "referer"] {
-        let fields = req.headers.get_all(name);
-        h.update((fields.iter().count() as u64).to_be_bytes());
-        for value in fields {
-            h.update((value.len() as u64).to_be_bytes());
-            h.update(value.as_bytes());
-        }
     }
     Ok(h.finalize().into())
 }

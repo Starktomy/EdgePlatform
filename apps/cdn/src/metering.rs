@@ -116,9 +116,9 @@ impl Buffer {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Ord, PartialOrd)]
 struct Pending {
-    sequence: u64,
     from_ms: i64,
     epoch: [u8; 16],
+    sequence: u64,
     id: [u8; 16],
     size: u64,
 }
@@ -187,9 +187,10 @@ impl Metering {
         }
         fs::create_dir_all(&quarantine)?;
         fs::set_permissions(&quarantine, fs::Permissions::from_mode(0o700))?;
+        let persisted = load_sequences(&dir)?;
         let mut state = State {
-            next_sequence: load_sequences(&dir)?,
-            dirty: true,
+            next_sequence: persisted.clone(),
+            dirty: false,
             ..State::default()
         };
         // Stream recovery one file at a time. The sorted index holds only
@@ -206,6 +207,9 @@ impl Metering {
                 }
                 Err(error) => quarantine_path(&dir, &path, &error)?,
             }
+        }
+        if state.next_sequence != persisted {
+            state.dirty = true;
         }
         Ok(Arc::new(Self {
             dir,
@@ -892,6 +896,23 @@ mod tests {
             vec![2, 3, 4]
         );
         assert_eq!(batches[2].policy_revision, 8);
+        let clean = Metering::open(&root).unwrap();
+        assert!(!clean.state.lock().unwrap().dirty);
+        let older = Pending {
+            from_ms: 100,
+            epoch: [9; 16],
+            sequence: 99,
+            id: [1; 16],
+            size: 10,
+        };
+        let newer = Pending {
+            from_ms: 200,
+            epoch: [1; 16],
+            sequence: 1,
+            id: [2; 16],
+            size: 10,
+        };
+        assert!(older < newer);
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -846,16 +846,9 @@ mod tests {
         assert_eq!(Some(base), key(&normal, [1; 32], "a.test"));
 
         normal.insert_header("host", "a.test:18443").unwrap();
-        normal
-            .insert_header("referer", "https://a.test:18443/page")
-            .unwrap();
-        let first = key(&normal, [1; 32], "a.test").unwrap();
-        assert_ne!(first, base);
-        normal
-            .insert_header("referer", "https://a.test:18443/page2")
-            .unwrap();
-        assert_ne!(first, key(&normal, [1; 32], "a.test").unwrap());
         for referer in [
+            "https://a.test:18443/page",
+            "https://a.test:18443/page2",
             "https://a.test:18443/page?q=1",
             "https://a.test:18443/#part",
             "https://a.test/",
@@ -864,15 +857,12 @@ mod tests {
             "https://other.test:18443/",
         ] {
             normal.insert_header("referer", referer).unwrap();
-            assert!(key(&normal, [1; 32], "a.test").is_none(), "{referer}");
+            assert_eq!(Some(base), key(&normal, [1; 32], "a.test"), "{referer}");
         }
-        normal
-            .insert_header("referer", "https://a.test:18443/page")
-            .unwrap();
         normal
             .append_header("referer", "https://a.test:18443/page")
             .unwrap();
-        assert!(key(&normal, [1; 32], "a.test").is_none());
+        assert_eq!(Some(base), key(&normal, [1; 32], "a.test"));
         // %2F must stay distinct from `/` and dot/empty segments must be rejected.
         let slash = RequestHeader::build("GET", b"/a/b", None).unwrap();
         let encoded_slash = RequestHeader::build("GET", b"/a%2fb", None).unwrap();
@@ -893,7 +883,7 @@ mod tests {
         }
     }
     #[test]
-    fn negotiation_preserves_all_wire_values_and_conditionals_bypass() {
+    fn canonical_accept_encoding_is_bounded_and_conditionals_bypass() {
         let mut keys = std::collections::HashSet::new();
         for values in [
             &[][..],
@@ -906,16 +896,25 @@ mod tests {
             &["*;q=0"],
             &["br", "gzip"],
             &["gzip", "br"],
+            &["zstd, br;q=0.9, gzip;q=0.8"],
+            &["deflate, unknown-1, unknown-2"],
         ] {
             let mut req = RequestHeader::build("GET", b"/asset", None).unwrap();
             for coding in values {
                 req.append_header("Accept-Encoding", *coding).unwrap();
             }
-            assert!(
-                keys.insert(key(&req, [1; 32], "a.test").unwrap()),
-                "{values:?}"
-            );
+            keys.insert(key(&req, [1; 32], "a.test").unwrap());
         }
+        assert!(keys.len() <= 4, "unbounded encoding variants: {}", keys.len());
+        let mut zstd_req = RequestHeader::build("GET", b"/asset", None).unwrap();
+        zstd_req.insert_header("Accept-Encoding", "zstd, br;q=0.8").unwrap();
+        assert_eq!(key::canonical_accept_encoding(&zstd_req), "zstd");
+        let mut excluded_req = RequestHeader::build("GET", b"/asset", None).unwrap();
+        excluded_req.insert_header("Accept-Encoding", "br;q=0, gzip;q=0.5").unwrap();
+        assert_eq!(key::canonical_accept_encoding(&excluded_req), "gzip");
+        let mut star_req = RequestHeader::build("GET", b"/asset", None).unwrap();
+        star_req.insert_header("Accept-Encoding", "zstd;q=0, *;q=0.5").unwrap();
+        assert_eq!(key::canonical_accept_encoding(&star_req), "br");
         for name in ["if-none-match", "if-modified-since"] {
             let mut req = RequestHeader::build("GET", b"/asset", None).unwrap();
             req.insert_header(name, "condition").unwrap();

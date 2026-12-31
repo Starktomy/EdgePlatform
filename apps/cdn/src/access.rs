@@ -385,19 +385,35 @@ impl BackgroundService for AccessLoggerService {
     async fn start(&self, mut stop: ShutdownWatch) {
         let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut upload_tick = tokio::time::interval(FLUSH_INTERVAL);
+        upload_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut uploader = std::pin::pin!(async {
+            loop {
+                self.logger.upload_pending().await;
+                upload_tick.tick().await;
+            }
+        });
         loop {
             tokio::select! {
                 _ = stop.changed() => break,
-                _ = ticker.tick() => {}
-                _ = self.logger.notify.notified() => {}
+                _ = &mut uploader => {}
+                _ = ticker.tick() => {
+                    let logger = self.logger.clone();
+                    match tokio::task::spawn_blocking(move || logger.flush()).await {
+                        Ok(Err(error)) => eprintln!("CDN access log batch failed: {error}"),
+                        Err(error) => eprintln!("CDN access log flush join failed: {error}"),
+                        Ok(Ok(_)) => {}
+                    }
+                }
+                _ = self.logger.notify.notified() => {
+                    let logger = self.logger.clone();
+                    match tokio::task::spawn_blocking(move || logger.flush()).await {
+                        Ok(Err(error)) => eprintln!("CDN access log batch failed: {error}"),
+                        Err(error) => eprintln!("CDN access log flush join failed: {error}"),
+                        Ok(Ok(_)) => {}
+                    }
+                }
             }
-            let logger = self.logger.clone();
-            match tokio::task::spawn_blocking(move || logger.flush()).await {
-                Ok(Err(error)) => eprintln!("CDN access log batch failed: {error}"),
-                Err(error) => eprintln!("CDN access log flush join failed: {error}"),
-                Ok(Ok(_)) => {}
-            }
-            self.logger.upload_pending().await;
         }
         let logger = self.logger.clone();
         if let Ok(Err(error)) = tokio::task::spawn_blocking(move || logger.flush()).await {

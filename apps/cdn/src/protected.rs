@@ -144,23 +144,6 @@ impl Cdn {
         c: &mut Request,
     ) -> std::result::Result<OriginResponse, u16> {
         let err = |_| 502u16;
-        let (mut upstream, peer) = loop {
-            let peer = self.upstream_peer(s, c).await.map_err(err)?;
-            match UPSTREAM.get_http_session(peer.as_ref()).await {
-                Ok((upstream, _)) => break (upstream, peer),
-                Err(mut e) => {
-                    self.record_origin_failure(c, true, &mut e);
-                    if c.route
-                        .as_ref()
-                        .is_none_or(|r| c.origin_attempts >= r.origins.len())
-                    {
-                        return Err(502);
-                    }
-                }
-            }
-        };
-        upstream.set_read_timeout(Some(Duration::from_secs(30)));
-        upstream.set_write_timeout(Some(Duration::from_secs(30)));
         let raw = match &c.crs {
             Some(tx) => tx.body.clone(),
             None if c.revalidate.is_some()
@@ -172,12 +155,13 @@ impl Cdn {
             _ => return Err(502),
         };
         let req = s.req_header();
+        let idempotent = req.method.is_idempotent();
         let origin_target = req
             .uri
             .path_and_query()
             .map(|pq| pq.as_str().as_bytes())
             .unwrap_or(b"/");
-        let mut request =
+        let mut template =
             RequestHeader::build(req.method.clone(), origin_target, Some(req.headers.len()))
                 .map_err(err)?;
         for (k, v) in &req.headers {
@@ -185,35 +169,78 @@ impl Cdn {
                 && !nominated(&req.headers, k.as_str())
                 && !matches!(k.as_str(), "expect" | "content-length")
             {
-                request.append_header(k.clone(), v.clone()).map_err(err)?;
+                template.append_header(k.clone(), v.clone()).map_err(err)?;
             }
         }
         if !raw.is_empty() || req.headers.contains_key("content-length") {
-            request
+            template
                 .insert_header("Content-Length", raw.len().to_string())
                 .map_err(err)?;
         }
-        self.upstream_request_filter(s, &mut request, c)
-            .await
-            .map_err(err)?;
-        upstream
-            .write_request_header(Box::new(request))
-            .await
-            .map_err(err)?;
-        if !raw.is_empty() {
-            upstream.write_request_body(raw, false).await.map_err(err)?;
-        }
-        upstream.finish_request_body().await.map_err(err)?;
-        let mut interim = 0;
-        let mut head = loop {
-            upstream.read_response_header().await.map_err(err)?;
-            let h = upstream.response_header().ok_or(502u16)?;
-            if !h.status.is_informational() {
-                break h.clone();
+        let mut retried_stale = false;
+        let mut cached_peer: Option<Box<HttpPeer>> = None;
+        let (upstream, peer, mut head) = loop {
+            let (mut upstream, reused, peer) = if let Some(peer) = cached_peer.take() {
+                match UPSTREAM.get_http_session(peer.as_ref()).await {
+                    Ok((upstream, reused)) => (upstream, reused, peer),
+                    Err(_) => return Err(502),
+                }
+            } else {
+                loop {
+                    let peer = self.upstream_peer(s, c).await.map_err(err)?;
+                    match UPSTREAM.get_http_session(peer.as_ref()).await {
+                        Ok((upstream, reused)) => break (upstream, reused, peer),
+                        Err(mut e) => {
+                            self.record_origin_failure(c, true, &mut e);
+                            if c.route
+                                .as_ref()
+                                .is_none_or(|r| c.origin_attempts >= r.origins.len())
+                            {
+                                return Err(502);
+                            }
+                        }
+                    }
+                }
+            };
+            upstream.set_read_timeout(Some(Duration::from_secs(30)));
+            upstream.set_write_timeout(Some(Duration::from_secs(30)));
+            let mut request = template.clone();
+            self.upstream_request_filter(s, &mut request, c)
+                .await
+                .map_err(err)?;
+            let io_result = async {
+                upstream.write_request_header(Box::new(request)).await?;
+                if !raw.is_empty() {
+                    upstream.write_request_body(raw.clone(), false).await?;
+                }
+                upstream.finish_request_body().await?;
+                let mut interim = 0;
+                loop {
+                    upstream.read_response_header().await?;
+                    let h = upstream.response_header().ok_or_else(|| {
+                        pingora::Error::explain(
+                            pingora::ErrorType::ReadError,
+                            "missing upstream response header",
+                        )
+                    })?;
+                    if !h.status.is_informational() {
+                        break Ok(h.clone());
+                    }
+                    interim += 1;
+                    if interim > 4 || h.status == 101 {
+                        return pingora::Error::err_up(pingora::ErrorType::InvalidHTTPHeader);
+                    }
+                }
             }
-            interim += 1;
-            if interim > 4 || h.status == 101 {
-                return Err(502);
+            .await;
+            match io_result {
+                Ok(head) => break (upstream, peer, head),
+                Err(_) if reused && idempotent && !retried_stale => {
+                    retried_stale = true;
+                    cached_peer = Some(peer);
+                    continue;
+                }
+                Err(_) => return Err(502),
             }
         };
         let no_body =

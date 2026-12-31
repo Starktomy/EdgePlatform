@@ -236,8 +236,9 @@ impl Cdn {
         {
             Some(hit) => hit,
             None => {
-                // A competing publication wins. With no current fresh object,
-                // retry once without the cache's validators.
+                // Evict the stale object when revalidation rejects the 304 so a
+                // poisoned entry does not keep failing future requests.
+                self.cache.evict(&stale).await;
                 let Some(key) = c.key else { return Ok(false) };
                 let Some(hit) = self.cache.lookup_async(&key).await else {
                     return Ok(false);
@@ -678,6 +679,14 @@ impl ProxyHttp for Cdn {
         req.insert_header("X-Forwarded-Proto", "https")?;
         if c.crs.is_some() {
             req.insert_header("Accept-Encoding", "identity")?;
+        } else if c.key.is_some() {
+            let encoding = cache::key::canonical_accept_encoding(s.req_header());
+            if encoding == "identity" {
+                req.remove_header("accept-encoding");
+            } else {
+                req.insert_header("Accept-Encoding", encoding)?;
+            }
+            req.remove_header("referer");
         }
         if let Some(a) = s.client_addr().and_then(|addr| addr.as_inet()) {
             req.insert_header("X-Forwarded-For", a.ip().to_canonical().to_string())?;
@@ -703,7 +712,7 @@ impl ProxyHttp for Cdn {
         c: &mut Request,
     ) -> Result<()> {
         h.remove_header("alt-svc");
-        c.revalidate = None;
+        let stale = c.revalidate.take();
         if c.crs.is_some() {
             c.observed_response = Some((h.clone(), Vec::new()));
         }
@@ -724,6 +733,12 @@ impl ProxyHttp for Cdn {
                     CacheStatus::Bypass
                 };
             }
+        }
+        if let Some(stale) = stale
+            && c.fill.is_none()
+            && c.media.is_none()
+        {
+            self.cache.evict(&stale).await;
         }
         if let (Some(route), Some(index)) = (c.route.as_ref(), c.origin_index) {
             let now = crate::snapshot::now_ms().max(0) as u64;

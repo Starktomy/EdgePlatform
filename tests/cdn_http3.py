@@ -110,9 +110,9 @@ async def exercise(cert, port):
                 status, body, headers = await client.request(path, headers=fields)
                 assert (status, body, headers[b'x-edge-cache']) == (200, b'alpha' + path.encode(), state)
             assert (await client.request(path, headers=fields + [(b'cookie', b'session=1')]))[2][b'x-edge-cache'] == b'BYPASS'
-        for ref, state in [(page + b'2', b'MISS'), (page + b'?id=1', b'BYPASS'), (page, b'HIT')]:
+        for ref in (page + b'2', page + b'?id=1', page):
             fields = asset[:-1] + [(b'referer', ref)]
-            assert (await client.request('/asset.js', headers=fields))[2][b'x-edge-cache'] == state
+            assert (await client.request('/asset.js', headers=fields))[2][b'x-edge-cache'] == b'HIT'
         assert (await client.request('/echo', data=b'post body'))[:2] == (200, b'post body')
         for state in (b'MISS', b'HIT'):
             status, body, headers = await client.request('/streaming')
