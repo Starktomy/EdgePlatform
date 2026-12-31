@@ -1,6 +1,6 @@
 # Docker 运行纯 CDN / Proxy 边缘节点
 
-使用 `ghcr.io/starktomy/edgeplatform/edge-node:v1.0.3` 镜像快速部署无需 BGP、WireGuard 与宿主机 XDP 的纯边缘代理（`proxy`）和 CDN（`cdn`）节点。需要路由或宿主机 XDP 防护的节点请使用宿主机一键脚本 [install-node.sh](../../install-node.sh)（详见[节点安装手册](../../edge-node.README.md)）。
+使用 `ghcr.io/starktomy/edgeplatform/edge-node:v1.0.4` 镜像快速部署无需 BGP、WireGuard 与宿主机 XDP 的纯边缘代理（`proxy`）和 CDN（`cdn`）节点。需要路由或宿主机 XDP 防护的节点请使用宿主机一键脚本 [install-node.sh](../../install-node.sh)（详见[节点安装手册](../../edge-node.README.md)）。
 
 ## 安全与运行特性
 

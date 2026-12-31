@@ -1,6 +1,6 @@
 # EdgePlatform
 
-[![Version](https://img.shields.io/badge/version-v1.0.3-0f766e.svg)](https://github.com/Starktomy/EdgePlatform/releases/tag/v1.0.3)
+[![Version](https://img.shields.io/badge/version-v1.0.4-0f766e.svg)](https://github.com/Starktomy/EdgePlatform/releases/tag/v1.0.4)
 [![Go](https://img.shields.io/badge/Go-1.27.5-00ADD8.svg)](https://go.dev/)
 [![Rust](https://img.shields.io/badge/Rust-1.94.1-dea584.svg)](https://www.rust-lang.org/)
 [![Vue](https://img.shields.io/badge/Vue-3-42b883.svg)](https://vuejs.org/)
@@ -48,10 +48,10 @@ flowchart TB
 
 | 产物 | 镜像 / 归档 | 运行环境与特点 | 手册 |
 | --- | --- | --- | --- |
-| EdgeAPI 容器 | `ghcr.io/starktomy/edgeplatform/edge-api:v1.0.3` | 仅需外部 MariaDB 11.8+；内置 `bootstrap` 自动生成主密钥、设备 CA 与管理员凭据，内嵌静态前端与节点安装脚本 | [1Panel 部署](deploy/docker/1panel/README.md) · [多副本容器](deploy/docker/edge-api/README.md) |
+| EdgeAPI 容器 | `ghcr.io/starktomy/edgeplatform/edge-api:v1.0.4` | 仅需外部 MariaDB 11.8+；内置 `bootstrap` 自动生成主密钥、设备 CA 与管理员凭据，内嵌静态前端与节点安装脚本 | [1Panel 部署](deploy/docker/1panel/README.md) · [多副本容器](deploy/docker/edge-api/README.md) |
 | EdgeAPI 原生包 | `edge-api-linux-<arch>.tar.gz` | Linux systemd 或 Alpine OpenRC，搭配本机或远端 MariaDB | [原生部署与多副本](deploy/README.md) |
 | EdgeNode 宿主机 | `install-node.sh` + `edge-node-{linux,alpine}-<arch>.tar.gz` | 纯 POSIX `sh` + Go `edge-node install`，自动识别 Debian/Ubuntu/RHEL（systemd）与 Alpine（OpenRC），基础安装无需 Python 与 OpenSSL CLI，签名自动更新需 OpenSSL 3 | [节点安装与升级](deploy/edge-node.README.md) |
-| EdgeNode 容器 | `ghcr.io/starktomy/edgeplatform/edge-node:v1.0.3` | 非特权 UID `10002`、只读根文件系统，适用于纯 `cdn` / `proxy` 边缘节点 | [Docker EdgeNode](deploy/docker/edge-node/README.md) |
+| EdgeNode 容器 | `ghcr.io/starktomy/edgeplatform/edge-node:v1.0.4` | 非特权 UID `10002`、只读根文件系统，适用于纯 `cdn` / `proxy` 边缘节点 | [Docker EdgeNode](deploy/docker/edge-node/README.md) |
 
 ## 快速开始
 
@@ -60,7 +60,7 @@ flowchart TB
 适用于已有 1Panel、MariaDB 与 OpenResty 的单机部署，全程无需宿主机预处理脚本：
 
 1. **创建数据库**：在 1Panel 中创建一个空 MariaDB 数据库及非 root 专用账号（授予该库 `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, REFERENCES` 权限），确保 MariaDB 位于 `1panel-network`（可参考 `deploy/docker/1panel/init-db.sh`）。
-2. **启动控制面**：下载 [v1.0.3 1Panel 部署包](https://github.com/Starktomy/EdgePlatform/releases/download/v1.0.3/edge-api-1panel.zip) 并解压（或使用 [1Panel 本地应用商店模板](deploy/docker/1panel/appstore/edgeplatform/README.md)），配置 `.env` 中的数据库地址与密码（同机 1Panel Docker 内网建议设置 `EDGE_DB_TLS=local-plain`，跨公网/跨主机保持 `required`），然后启动：
+2. **启动控制面**：下载 [v1.0.4 1Panel 部署包](https://github.com/Starktomy/EdgePlatform/releases/download/v1.0.4/edge-api-1panel.zip) 并解压（或使用 [1Panel 本地应用商店模板](deploy/docker/1panel/appstore/edgeplatform/README.md)），配置 `.env` 中的数据库地址与密码（同机 1Panel Docker 内网建议设置 `EDGE_DB_TLS=local-plain`，跨公网/跨主机保持 `required`），然后启动：
    ```bash
    docker compose up -d
    docker compose run --rm --no-deps --entrypoint cat migrate /bootstrap/login.json

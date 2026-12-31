@@ -1,6 +1,6 @@
 services:
   migrate:
-    image: ${EDGE_API_IMAGE:-ghcr.io/starktomy/edgeplatform/edge-api:v1.0.3}
+    image: ${EDGE_API_IMAGE:-ghcr.io/starktomy/edgeplatform/edge-api:v1.0.4}
     pull_policy: missing
     restart: "no"
     environment:
@@ -26,7 +26,7 @@ services:
       - edge_api:/etc/edge-api
 
   edge-api:
-    image: ${EDGE_API_IMAGE:-ghcr.io/starktomy/edgeplatform/edge-api:v1.0.3}
+    image: ${EDGE_API_IMAGE:-ghcr.io/starktomy/edgeplatform/edge-api:v1.0.4}
     pull_policy: missing
     container_name: edgeplatform-api
     environment:

@@ -89,7 +89,7 @@ jobs:
             docker compose --env-file panel-test/edgeplatform/.env.example -f "panel-test/edgeplatform/$file" config --quiet
           done
           EDGE_ENDPOINTS=control.example.net:7443 docker compose -f deploy/docker/edge-node/docker-compose.yml config --quiet
-          docker compose --env-file panel-test/edgeplatform/.env.example -f deploy/docker/1panel/appstore/edgeplatform/v1.0.3/docker-compose.yml config --quiet
+          docker compose --env-file panel-test/edgeplatform/.env.example -f deploy/docker/1panel/appstore/edgeplatform/v1.0.4/docker-compose.yml config --quiet
           (cd release && sha256sum *.tar.gz *.zip *.sh > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/edge-api" >> "$GITHUB_ENV"
           echo "NODE_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/edge-node" >> "$GITHUB_ENV"
