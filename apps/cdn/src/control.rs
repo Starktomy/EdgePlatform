@@ -237,7 +237,11 @@ fn prefetch(state: &Runtime, snapshot: &Snapshot) -> Vec<pb::PrefetchResult> {
 }
 
 impl Runtime {
-    fn apply(&self, r: local::ExecuteRequest) -> Result<Vec<pb::PrefetchResult>, &'static str> {
+    fn apply(
+        &self,
+        r: local::ExecuteRequest,
+        receipt: Vec<u8>,
+    ) -> Result<pb::Result, &'static str> {
         let mut guard = self.last.lock().map_err(|_| "state_unavailable")?;
         let i = r.instruction.as_ref().ok_or("missing_instruction")?;
         let v = i.desired.as_ref().ok_or("missing_version")?;
@@ -280,8 +284,21 @@ impl Runtime {
                 if now_ms() / 1000 >= i.execute_before_unix || !next.live() {
                     return Err("expired_snapshot");
                 }
-                self.persist(&r, &next).map_err(|_| "checkpoint_failed")?;
-                Ok(results)
+                let result = pb::Result {
+                    receipt_id: receipt,
+                    operation_id: i.operation_id.clone(),
+                    requested: i.desired.clone(),
+                    active: Some(next.version.clone()),
+                    executed_under_epoch: r.session_epoch,
+                    coordinator_epoch: i.coordinator_epoch,
+                    state: pb::ResultState::Verified as i32,
+                    evidence_sha256: next.version.content_sha256.clone(),
+                    prefetches: results,
+                    ..Default::default()
+                };
+                self.persist_verified(&r, &next, &result)
+                    .map_err(|_| "checkpoint_failed")?;
+                Ok(result)
             });
         if outcome.is_err() {
             let prior = previous.as_ref().and_then(|s| s.limits.as_ref());
@@ -364,29 +381,21 @@ impl Workload for Arc<Runtime> {
             .map_err(|_| Status::internal("receipt generation failed"))?;
         let epoch = r.session_epoch;
         let state = self.clone();
-        let outcome = tokio::task::spawn_blocking(move || state.apply(r))
+        let success_receipt = receipt.clone();
+        let outcome = tokio::task::spawn_blocking(move || state.apply(r, success_receipt))
             .await
             .map_err(|_| Status::internal("apply failed"))?;
-        let mut result = pb::Result {
+        let result = outcome.unwrap_or_else(|code| pb::Result {
             receipt_id: receipt,
             operation_id: i.operation_id,
-            requested: i.desired.clone(),
+            requested: i.desired,
             active: self.health().active,
             executed_under_epoch: epoch,
             coordinator_epoch: i.coordinator_epoch,
+            state: pb::ResultState::Failed as i32,
+            error_code: code.to_owned(),
             ..Default::default()
-        };
-        match outcome {
-            Ok(prefetches) => {
-                result.state = pb::ResultState::Verified as i32;
-                result.evidence_sha256 = i.desired.map(|d| d.content_sha256).unwrap_or_default();
-                result.prefetches = prefetches;
-            }
-            Err(code) => {
-                result.state = pb::ResultState::Failed as i32;
-                result.error_code = code.to_owned();
-            }
-        }
+        });
         Ok(Response::new(result))
     }
     async fn status(
@@ -398,7 +407,20 @@ impl Workload for Arc<Runtime> {
         if health.active.as_ref().is_some_and(|a| a.target != r.target) {
             return Err(Status::not_found("target"));
         }
+        let recovery_results = self
+            .receipt
+            .load_full()
+            .filter(|receipt| {
+                receipt
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.target == r.target)
+                    && receipt.active == health.active
+            })
+            .map(|receipt| vec![(*receipt).clone()])
+            .unwrap_or_default();
         Ok(Response::new(local::StatusResponse {
+            recovery_results,
             health: Some(health),
             active_connections: self.inflight.load(Ordering::Relaxed),
             ..Default::default()

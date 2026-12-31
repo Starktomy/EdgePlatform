@@ -546,6 +546,7 @@ pub struct Runtime {
     pub cfg: Config,
     pub current: ArcSwapOption<Snapshot>,
     pub last: Mutex<Option<local::ExecuteRequest>>,
+    pub receipt: ArcSwapOption<pb::Result>,
     pub draining: AtomicBool,
     pub inflight: AtomicU64,
     prefetch_token: [u8; 32],
@@ -788,10 +789,36 @@ fn load_route(
     })
 }
 
+fn decode_receipt(checkpoint: &[u8], raw: &[u8]) -> Option<pb::Result> {
+    let (digest, data) = raw.split_at_checked(DIGEST)?;
+    if digest
+        != Sha256::new()
+            .chain_update(checkpoint)
+            .chain_update(data)
+            .finalize()
+            .as_slice()
+    {
+        return None;
+    }
+    let result = pb::Result::decode(data).ok()?;
+    let req = local::ExecuteRequest::decode(checkpoint).ok()?;
+    let instruction = req.instruction?;
+    (result.state == pb::ResultState::Verified as i32
+        && result.receipt_id.len() == 16
+        && result.operation_id == instruction.operation_id
+        && result.requested == instruction.desired
+        && result.active == result.requested
+        && result.executed_under_epoch == req.session_epoch
+        && result.coordinator_epoch == instruction.coordinator_epoch
+        && result.evidence_sha256 == result.requested.as_ref()?.content_sha256)
+        .then_some(result)
+}
+
 impl Runtime {
     pub fn open(cfg: Config) -> Result<Self> {
         let mut active = None;
         let mut last = None;
+        let mut receipt = None;
         let path = cfg.dir.join("current.pb");
         if path.try_exists()? {
             let checkpoint = read_private(&path, 8192)?;
@@ -820,6 +847,9 @@ impl Runtime {
                 Ok(snapshot) => active = Some(Arc::new(snapshot)),
                 Err(_) => eprintln!("stored CDN version unavailable, waiting for a valid release"),
             }
+            if let Ok(raw) = read_private_exact(&cfg.dir.join("receipt.pb"), 128 << 10) {
+                receipt = decode_receipt(&checkpoint, &raw).map(Arc::new);
+            }
             last = Some(r);
         }
         let cache = crate::cache::Cache::new();
@@ -836,6 +866,7 @@ impl Runtime {
             h3_ready: AtomicBool::new(false),
             current: ArcSwapOption::from(active),
             last: Mutex::new(last),
+            receipt: ArcSwapOption::from(receipt),
             draining: AtomicBool::new(false),
             inflight: AtomicU64::new(0),
             prefetch_token,
@@ -984,6 +1015,31 @@ impl Runtime {
             expiry: m.expires_at_ms,
             deadline,
         })
+    }
+    pub fn persist_verified(
+        &self,
+        r: &local::ExecuteRequest,
+        snapshot: &Snapshot,
+        result: &pb::Result,
+    ) -> Result<()> {
+        let checkpoint = r.encode_to_vec();
+        let data = result.encode_to_vec();
+        let mut raw = Sha256::new()
+            .chain_update(&checkpoint)
+            .chain_update(&data)
+            .finalize()
+            .to_vec();
+        raw.extend(data);
+        ensure!(
+            raw.len() <= 128 << 10 && decode_receipt(&checkpoint, &raw).is_some(),
+            "invalid CDN receipt"
+        );
+        // Publish the sidecar first, then commit current.pb. Recovery never
+        // reports an uncommitted response against another instruction.
+        write_private_atomic(&self.cfg.dir, "receipt.pb", &raw)?;
+        self.persist(r, snapshot)?;
+        self.receipt.store(Some(Arc::new(result.clone())));
+        Ok(())
     }
     pub fn persist(&self, r: &local::ExecuteRequest, snapshot: &Snapshot) -> Result<()> {
         let checkpoint = r.encode_to_vec();
@@ -1246,6 +1302,39 @@ mod tests {
         let root = snapshot.route("a.test").unwrap().namespace;
         runtime.persist(&request, &snapshot).unwrap();
         root
+    }
+
+    #[test]
+    fn receipt_recovery_is_bound_to_the_durable_request() {
+        let state = TempState::new("receipt");
+        let fingerprint = certificate(&state);
+        let request = request(&state, &fingerprint, 1, [0xac; 16], 18092);
+        let runtime = Runtime::open(config(&state)).unwrap();
+        let snapshot = Runtime::load(&runtime.cfg, &request, false, None).unwrap();
+        let instruction = request.instruction.as_ref().unwrap();
+        let result = pb::Result {
+            receipt_id: vec![8; 16],
+            operation_id: instruction.operation_id.clone(),
+            requested: instruction.desired.clone(),
+            active: instruction.desired.clone(),
+            state: pb::ResultState::Verified as i32,
+            evidence_sha256: snapshot.version.content_sha256.clone(),
+            executed_under_epoch: request.session_epoch,
+            coordinator_epoch: instruction.coordinator_epoch,
+            ..Default::default()
+        };
+        runtime
+            .persist_verified(&request, &snapshot, &result)
+            .unwrap();
+        let reopened = Runtime::open(config(&state)).unwrap();
+        assert_eq!(reopened.receipt.load_full().as_deref(), Some(&result));
+        let mut different = request.clone();
+        different.session_epoch += 1;
+        let raw = fs::read(state.0.join("receipt.pb")).unwrap();
+        assert!(decode_receipt(&different.encode_to_vec(), &raw).is_none());
+        let mut damaged = raw;
+        damaged[DIGEST] ^= 1;
+        assert!(decode_receipt(&request.encode_to_vec(), &damaged).is_none());
     }
 
     #[tokio::test]
@@ -1561,7 +1650,10 @@ mod tests {
 
         for blocked in ["127.0.0.1", "10.0.0.1", "169.254.169.254", "93.184.216.3"] {
             set_origin_addr(site, blocked);
-            assert!(load_route(&cfg, &local, site, None, None).is_err(), "{blocked}");
+            assert!(
+                load_route(&cfg, &local, site, None, None).is_err(),
+                "{blocked}"
+            );
         }
 
         cfg.origins.insert("93.184.216.99:443".parse().unwrap());
