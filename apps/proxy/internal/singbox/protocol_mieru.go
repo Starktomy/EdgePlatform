@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	artifact "edge.local/platform/contracts/gen/artifact/v1"
+	"github.com/enfein/mieru/v3/apis/trafficpattern"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/inbound"
 	"github.com/sagernet/sing-box/protocol/mieru"
@@ -49,7 +50,7 @@ func (mieruHandler) ValidateInbound(in *artifact.Inbound) error {
 	if options.MieruTransport != "" && options.MieruTransport != strings.ToUpper(in.LinkTransport) {
 		return ErrInvalid
 	}
-	if len(options.TrafficPattern) > 512 || strings.ContainsRune(options.TrafficPattern, 0) ||
+	if len(options.TrafficPattern) > 512 || strings.ContainsAny(options.TrafficPattern, "\r\n") ||
 		options.Method != "" || options.ServerPassword != "" || options.AlterID != 0 ||
 		options.WSPath != "" || options.GRPCService != "" || options.HTTPPath != "" || len(options.HTTPHost) != 0 ||
 		options.RealityPrivateKey != "" || len(options.RealityShortID) != 0 || options.RealityHandshake != "" ||
@@ -60,6 +61,13 @@ func (mieruHandler) ValidateInbound(in *artifact.Inbound) error {
 		options.MasqueradeStatus != 0 || options.MasqueradeContentType != "" || options.MasqueradeContent != "" ||
 		options.ShadowTLSHandshakeServer != "" || options.ZeroRTTHandshake {
 		return ErrInvalid
+	}
+	// Validate even when this snapshot has no credentials for the listener.
+	if options.TrafficPattern != "" {
+		pattern, err := trafficpattern.Decode(options.TrafficPattern)
+		if err != nil || trafficpattern.Validate(pattern) != nil {
+			return ErrInvalid
+		}
 	}
 	return nil
 }

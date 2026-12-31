@@ -198,7 +198,9 @@ func compile(cfg *Config, target netip.AddrPort, now time.Time, grants map[[16]b
 			members = static
 		}
 		inboundUsers := usersForInbound(members, entry)
-		if entry.Protocol == "shadowtls" && len(inboundUsers) == 0 {
+		// Both require credentials at creation. The static user set is
+		// part of specHashAt, so a later grant rebuilds the listener.
+		if len(inboundUsers) == 0 && (entry.Protocol == "shadowtls" || entry.Protocol == "mieru") {
 			continue
 		}
 		in, err := handler.BuildInbound(entry, inboundUsers)

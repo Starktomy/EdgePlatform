@@ -124,6 +124,28 @@ func TestSingBox114InboundValidationRejections(t *testing.T) {
 	}
 }
 
+func TestMieruTrafficPatternValidation(t *testing.T) {
+	in := &artifact.Inbound{
+		EndpointId: make([]byte, 16), RealmId: make([]byte, 16), Protocol: "mieru", LinkTransport: "udp",
+		SecurityMode: "native", RequireDisconnect: true, RequireAccounting: true,
+		Listener: &artifact.Listener{Port: 18445, Transport: artifact.Listener_UDP},
+		Singbox:  &artifact.SingBoxOptions{MieruTransport: "UDP"},
+	}
+	for _, pattern := range []string{"", "CAE=", "GgIQZA=="} {
+		in.Singbox.TrafficPattern = pattern
+		if err := (mieruHandler{}).ValidateInbound(in); err != nil {
+			t.Errorf("valid pattern %q: %v", pattern, err)
+		}
+	}
+	// GgIQZQ== encodes tcpFragment.maxSleepMs=101, above the limit of 100.
+	for _, pattern := range []string{"LOW_ENTROPY", "CA==", "CA\nE=", "GgIQZQ=="} {
+		in.Singbox.TrafficPattern = pattern
+		if err := (mieruHandler{}).ValidateInbound(in); err == nil {
+			t.Errorf("accepted invalid pattern %q", pattern)
+		}
+	}
+}
+
 func TestSingBox114FeaturesRealRuntimeStartup(t *testing.T) {
 	dir := t.TempDir()
 	certPath, _ := quicCertificate(t, dir)
@@ -229,6 +251,11 @@ func TestSingBox114FeaturesRealRuntimeStartup(t *testing.T) {
 					ShadowTLSHandshakeServer: "example.com", MultiplexEnabled: true,
 				},
 			},
+			{
+				EndpointID: ep(8), Tag: tagFor(8), RealmID: ep(9),
+				Port: quicFreeUDPPort(t), Protocol: "mieru", Transport: "udp", Security: "native",
+				Options: InboundOptions{MieruTransport: "UDP", TrafficPattern: "CAE="},
+			},
 		},
 		Users: []User{
 			mkUser("u-vless", "vless", ep(1), []byte("00000000-0000-4000-8000-000000000001")),
@@ -237,6 +264,7 @@ func TestSingBox114FeaturesRealRuntimeStartup(t *testing.T) {
 			mkUser("u-tuic", "tuic", ep(4), quicMaterial("tuic")),
 			mkUser("u-naive", "naive", ep(5), []byte("alice\n"+string(quicMaterial("hysteria2")))),
 			mkUser("u-stls", "shadowtls", ep(6), stlsMat),
+			mkUser("u-mieru", "mieru", ep(8), []byte("bob\n"+string(quicMaterial("hysteria2")))),
 		},
 	}
 	mux, err := (vlessHandler{}).BuildInbound(cfg.Inbounds[0], cfg.Users[:1])
@@ -292,7 +320,28 @@ func TestSingBox114FeaturesRealRuntimeStartup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sing-box New failed for 1.14 features: %v", err)
 	}
-	rt.Close()
+	defer rt.Close()
+	empty := copyConfig(cfg)
+	empty.Users = nil
+	if _, err := rt.Apply(empty, target, now); err != nil {
+		t.Fatalf("clear mixed snapshot: %v", err)
+	}
+	for _, id := range []byte{6, 8} {
+		if _, ok := rt.box.Inbound().Get(tagFor(id)); ok {
+			t.Errorf("credentialless listener %d still running", id)
+		}
+	}
+	if _, ok := rt.box.Inbound().Get(tagFor(1)); !ok {
+		t.Fatal("lost the hot-updatable VLESS listener")
+	}
+	if _, err := rt.Apply(cfg, target, now); err != nil {
+		t.Fatalf("restore mixed snapshot: %v", err)
+	}
+	for _, in := range cfg.Inbounds {
+		if _, ok := rt.box.Inbound().Get(in.Tag); !ok {
+			t.Errorf("missing %s listener after reauthorization", in.Protocol)
+		}
+	}
 }
 
 func bytes16(b byte) [16]byte {
