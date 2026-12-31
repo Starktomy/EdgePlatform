@@ -32,7 +32,7 @@ cp -r deploy/docker/1panel/appstore/edgeplatform /opt/1panel/resource/apps/local
 
 ### 方式 B：单 `docker-compose.yml` 命令行部署
 
-1. 下载并解压 [v1.0.5 1Panel 部署包](https://github.com/Starktomy/EdgePlatform/releases/download/v1.0.5/edge-api-1panel.zip)（或进入仓库 `deploy/docker/1panel/` 目录）。
+1. 下载并解压 [v1.0.6 1Panel 部署包](https://github.com/Starktomy/EdgePlatform/releases/download/v1.0.6/edge-api-1panel.zip)（或进入仓库 `deploy/docker/1panel/` 目录）。
 2. 复制环境变量模板并按需修改：
    ```bash
    cp .env.example .env
@@ -40,7 +40,7 @@ cp -r deploy/docker/1panel/appstore/edgeplatform /opt/1panel/resource/apps/local
 
 | 环境变量 | 示例值 | 说明 |
 | --- | --- | --- |
-| `EDGE_API_IMAGE` | `ghcr.io/starktomy/edgeplatform/edge-api:v1.0.5` | 控制面镜像版本 |
+| `EDGE_API_IMAGE` | `ghcr.io/starktomy/edgeplatform/edge-api:v1.0.6` | 控制面镜像版本 |
 | `EDGE_DB_NETWORK` | `1panel-network` | MariaDB 所在的 1Panel Docker 网络名 |
 | `EDGE_DB_HOST` | `1Panel-mariadb-xxxx` | 1Panel MariaDB 容器名或内网地址 |
 | `EDGE_DB_PORT` | `3306` | MariaDB 端口 |
