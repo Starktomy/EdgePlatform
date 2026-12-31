@@ -52,37 +52,37 @@ func (s *Service) ProjectUsage(ctx context.Context, actor, project, prefix strin
 }
 
 type QuotaBreakdown struct {
-	EntitlementID  string `json:"entitlement_id"`
-	PoolKey        string `json:"pool_key"`
-	Unit           string `json:"unit"`
-	LimitUnits     string `json:"limit_units"`
-	ConsumedUnits  string `json:"consumed_units"`
-	ReservedUnits  string `json:"reserved_units"`
-	AvailableUnits string `json:"available_units"`
+	EntitlementID            string `json:"entitlement_id"`
+	PoolKey                  string `json:"pool_key"`
+	Unit                     string `json:"unit"`
+	LimitUnits               string `json:"limit_units"`
+	ConsumedUnits            string `json:"consumed_units"`
+	ReservedUnits            string `json:"reserved_units"`
+	AvailableUnits           string `json:"available_units"`
+	EntitlementReservedUnits string `json:"entitlement_reserved_units"`
 }
 
-// AdminQuotaBreakdown returns the active quota period limits, consumed units,
-// and currently reserved but unreturned node grants for an entitlement.
+// Limit, consumption, reservation and availability describe the shared project
+// pool. The entitlement subtotal also includes expired grants awaiting proof.
 func (s *Service) AdminQuotaBreakdown(ctx context.Context, entitlementID string) (QuotaBreakdown, error) {
 	if s == nil || s.db == nil || len(entitlementID) != 32 {
 		return QuotaBreakdown{}, ErrInvalid
 	}
 	var out QuotaBreakdown
 	out.EntitlementID = entitlementID
-	err := s.db.QueryRowContext(ctx, `SELECT q.pool_key, q.unit_key,
- CAST(qp.limit_units AS CHAR), CAST(qp.consumed_units AS CHAR),
- CAST(COALESCE((SELECT SUM(g.reserved - g.consumed) FROM quota_grants g
-   WHERE g.entitlement_id=qp.entitlement_id AND g.period_id=qp.id
-     AND g.state='active' AND g.expires_at>UTC_TIMESTAMP(6) AND g.reserved>=g.consumed), 0) AS CHAR),
- CAST(GREATEST(CAST(qp.limit_units AS SIGNED) - CAST(qp.consumed_units AS SIGNED) -
-   COALESCE((SELECT SUM(g.reserved - g.consumed) FROM quota_grants g
-     WHERE g.entitlement_id=qp.entitlement_id AND g.period_id=qp.id
-       AND g.state='active' AND g.expires_at>UTC_TIMESTAMP(6) AND g.reserved>=g.consumed), 0), 0) AS CHAR)
- FROM quota_periods qp
- JOIN quota_pools q ON q.id=qp.pool_id
- WHERE qp.entitlement_id=UNHEX(?) AND qp.starts_at<=UTC_TIMESTAMP(6) AND qp.ends_at>UTC_TIMESTAMP(6)
- ORDER BY qp.starts_at DESC LIMIT 1`, entitlementID).
-		Scan(&out.PoolKey, &out.Unit, &out.LimitUnits, &out.ConsumedUnits, &out.ReservedUnits, &out.AvailableUnits)
+	err := s.db.QueryRowContext(ctx, `SELECT q.metric,q.unit_key,
+ qp.ceiling,qp.consumed,qp.outstanding,qp.ceiling-qp.consumed-qp.outstanding,
+ COALESCE((SELECT SUM(g.reserved-g.consumed) FROM quota_grants g
+ WHERE g.project_id=qm.project_id AND g.period_id=qm.period_id AND g.entitlement_id=qm.entitlement_id
+ AND g.state='active'),0)
+ FROM entitlements e
+ JOIN quota_members qm ON qm.project_id=e.project_id AND qm.entitlement_id=e.id
+ JOIN quota_periods qp ON qp.id=qm.period_id AND qp.project_id=qm.project_id
+ JOIN quota_pools q ON q.id=qp.pool_id AND q.project_id=qp.project_id AND q.metric=qp.metric
+ WHERE e.id=UNHEX(?) AND qp.metric='proxy_transfer'
+ AND qp.start_at<=UTC_TIMESTAMP(6) AND qp.end_at>UTC_TIMESTAMP(6)
+ ORDER BY qp.start_at DESC,qp.id LIMIT 1`, entitlementID).
+		Scan(&out.PoolKey, &out.Unit, &out.LimitUnits, &out.ConsumedUnits, &out.ReservedUnits, &out.AvailableUnits, &out.EntitlementReservedUnits)
 	if errors.Is(err, sql.ErrNoRows) {
 		return QuotaBreakdown{}, ErrNotFound
 	}

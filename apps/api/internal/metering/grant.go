@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"time"
 
+	"edge.local/platform/apps/api/internal/lifecycle"
+
 	access "edge.local/platform/contracts/gen/access/v1"
 )
 
@@ -139,6 +141,9 @@ func AllocateGrantTx(ctx context.Context, tx *sql.Tx, assignment, entitlement []
 	}
 	if share == 0 {
 		return nil, nil
+	}
+	if !lifecycle.Allowed("quota_grants", "", "active") {
+		return nil, ErrConflict
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO quota_grants
  (id,project_id,entitlement_id,assignment_id,period_id,reserved,consumed,expires_at,state)

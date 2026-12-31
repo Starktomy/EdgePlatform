@@ -197,6 +197,11 @@ def exercise_proxy(directory, customer, grants, proxy_staff, machine_operator, p
                         lambda value: value["state"] == "verified", "verified sing-box release", timeout=30)
         assert release["verified"] is True and release["pending"] is False
 
+        quota = proxy_staff.request(directory_path + "/" + grant["id"] + "/quota")
+        assert quota["entitlement_id"] == grant["id"] and quota["pool_key"] == "proxy_transfer"
+        assert int(quota["entitlement_reserved_units"]) <= int(quota["reserved_units"])
+        assert int(quota["available_units"]) == max(0, int(quota["limit_units"]) -
+                                                    int(quota["consumed_units"]) - int(quota["reserved_units"]))
         config = _wait(lambda: public_get("/s/" + issued["value"]),
                        lambda value: any(item.get("server") == host for item in value.get("outbounds", [])),
                        "subscription rendering of ready VLESS endpoint", timeout=15)

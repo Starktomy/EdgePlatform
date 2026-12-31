@@ -477,3 +477,21 @@ func TestCDNRequiresDispatchedSiteRevision(t *testing.T) {
 	report(site, 2, control.Disposition_QUARANTINE)
 	report(site, 1, control.Disposition_STORED)
 }
+
+func TestQuotaBreakdownUsesSharedOutstandingIncludingExpiredGrants(t *testing.T) {
+	f := newFixture(t)
+	service := New(f.db)
+	id := hex.EncodeToString(f.entitlement)
+	if _, err := service.AdminQuotaBreakdown(f.ctx, id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unallocated period: %v", err)
+	}
+	f.ingest(f.machine, f.batch(1, 30), control.Disposition_STORED)
+	f.exec("UPDATE quota_grants SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 DAY")
+	f.exec("UPDATE quota_periods SET ceiling=18446744073709551615,outstanding=270")
+	got, err := service.AdminQuotaBreakdown(f.ctx, id)
+	must(t, err)
+	if got.PoolKey != "proxy_transfer" || got.Unit != "bytes" || got.LimitUnits != "18446744073709551615" ||
+		got.ConsumedUnits != "30" || got.ReservedUnits != "270" || got.EntitlementReservedUnits != "170" || got.AvailableUnits != "18446744073709551315" {
+		t.Fatalf("breakdown %+v", got)
+	}
+}

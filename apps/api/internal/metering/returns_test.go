@@ -157,3 +157,40 @@ func TestGrantReturnWaitsForDatabaseTime(t *testing.T) {
 	f.ingest(f.machine, f.report(grant, 200, 1), control.Disposition_STORED)
 	f.checkBalance(grant.PeriodId, 0, 200)
 }
+
+func TestExhaustedGrantRequiresContinuousDebitsForSuccessor(t *testing.T) {
+	f := newFixture(t)
+	first := f.batch(1, 100)
+	last := f.batch(2, 100)
+	last.MeterEpoch = first.MeterEpoch
+	f.ingest(f.machine, last, control.Disposition_STORED)
+	var grant, period []byte
+	must(t, f.db.QueryRow("SELECT id,period_id FROM quota_grants").Scan(&grant, &period))
+	f.exec("UPDATE quota_periods SET ceiling=400")
+	f.exec("UPDATE quota_grants SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 MICROSECOND")
+	// Simulate a stale denormalized counter. Neither expiry nor an incomplete
+	// checkpoint is sufficient to issue a replacement.
+	f.exec("UPDATE quota_grants SET consumed=200")
+	now := time.Now().UTC()
+	if g := f.allocate(f.assignment, now, now.Add(time.Hour)); g != nil {
+		t.Fatalf("premature replacement %+v", g)
+	}
+	f.exec("UPDATE quota_grants SET consumed=100")
+	f.exec("UPDATE quota_periods SET outstanding=100")
+	f.ingest(f.machine, first, control.Disposition_STORED)
+	f.ingest(f.machine, last, control.Disposition_DUPLICATE)
+	g := f.allocate(f.assignment, now, now.Add(time.Hour))
+	if g.GetReservedUnits() != 200 || bytes.Equal(g.GetId(), grant) {
+		t.Fatalf("replacement %+v", g)
+	}
+	var state string
+	must(t, f.db.QueryRow("SELECT state FROM quota_grants WHERE id=?", grant).Scan(&state))
+	if state != "settled" {
+		t.Fatalf("exhausted grant state %q", state)
+	}
+	f.checkBalance(period, 200, 200)
+	replay := proto.Clone(last).(*control.UsageBatch)
+	replay.BatchId, replay.Sequence = random(16), 3
+	f.ingest(f.machine, replay, control.Disposition_QUARANTINE)
+	f.checkBalance(period, 200, 200)
+}

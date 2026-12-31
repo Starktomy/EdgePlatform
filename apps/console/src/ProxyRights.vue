@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, onScopeDispose } from 'vue'
 import { localTime } from '../../../packages/ui/format'
 import { collection } from '../../../packages/ui/pager'
-import { request, RequestError } from '../../../packages/ui/http'
+import { message, request, RequestError } from '../../../packages/ui/http'
 import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
 import { proxyActions, proxyBase, proxyOptions, type ProxyGroup } from './proxy'
 
@@ -10,7 +10,7 @@ type Entitlement = { id: string; project_id: string; organization_id: string; pr
 type Right = { id: string; group_id: string; valid_until: string; follows_contract: boolean }
 type QuotaBreakdown = {
   entitlement_id: string; pool_key: string; unit: string
-  limit_units: string; consumed_units: string; reserved_units: string; available_units: string
+  limit_units: string; consumed_units: string; reserved_units: string; entitlement_reserved_units: string; available_units: string
 }
 
 const props = defineProps<{ csrf: string }>()
@@ -31,12 +31,24 @@ const { items: rights, error: rightError, loading, reload: refreshRights } = pro
 const available = computed(() => groups.value.filter(g => !rights.value.some(r => r.group_id === g.id)))
 const locked = computed(() => busy.value || !!groupError.value || loading.value || !!rightError.value)
 const quota = ref<QuotaBreakdown>()
-async function loadQuota(id: string) {
+const noQuota = ref(false)
+let quotaRequest: AbortController | undefined
+onScopeDispose(() => quotaRequest?.abort())
+async function loadQuota(id?: string) {
+  quotaRequest?.abort()
   quota.value = undefined
+  noQuota.value = false
+  if (!id) return
+  quotaRequest = new AbortController()
+  const { signal } = quotaRequest
   try {
-    quota.value = await request<QuotaBreakdown>(proxyBase + '/entitlements/' + id + '/quota')
+    const data = await request<QuotaBreakdown>(proxyBase + '/entitlements/' + id + '/quota', { signal })
+    if (!signal.aborted && data.entitlement_id === id) quota.value = data
   } catch (err) {
+    if (signal.aborted) return
     if (err instanceof RequestError && err.status === 401) expired()
+    else if (err instanceof RequestError && err.status === 404) noQuota.value = true
+    else error.value = message(err)
   }
 }
 function formatQuota(v: string, unit: string) {
@@ -56,8 +68,7 @@ function open(item?: Entitlement) {
   error.value = notice.value = group.value = until.value = ''
   if (selected.value?.id === item?.id && item) void refreshRights()
   selected.value = item
-  if (item) void loadQuota(item.id)
-  else quota.value = undefined
+  void loadQuota(item?.id)
 }
 watch(() => grants.items, items => {
   if (selected.value) open(items.find(e => e.id === selected.value?.id))
@@ -125,10 +136,12 @@ function submit() {
     </div>
     <p>权益 <code>{{ selected.id }}</code></p>
     <p class="muted">项目 <code>{{ selected.project_id }}</code> · 合同截止 {{ localTime(selected.valid_until) }}</p>
-    <div v-if="quota" class="row" style="gap: 16px; margin: 10px 0; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 8px">
-      <span>周期总额 <b>{{ formatQuota(quota.limit_units, quota.unit) }}</b></span>
-      <span>节点已预留（未回收） <b>{{ formatQuota(quota.reserved_units, quota.unit) }}</b></span>
-      <span>已实耗 <b>{{ formatQuota(quota.consumed_units, quota.unit) }}</b></span>
+    <p v-if="noQuota" role="status">当前账期尚无额度分配记录。</p>
+    <div v-if="quota" class="row" style="flex-wrap: wrap; gap: 16px; margin: 10px 0; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 8px">
+      <span>项目周期总额 <b>{{ formatQuota(quota.limit_units, quota.unit) }}</b></span>
+      <span>项目已预留 <b>{{ formatQuota(quota.reserved_units, quota.unit) }}</b></span>
+      <span>该权益预留 <b>{{ formatQuota(quota.entitlement_reserved_units, quota.unit) }}</b></span>
+      <span>项目已实耗 <b>{{ formatQuota(quota.consumed_units, quota.unit) }}</b></span>
       <span>当前可分配 <b>{{ formatQuota(quota.available_units, quota.unit) }}</b></span>
     </div>
     <p role="alert" v-if="groupError || rightError || error" class="error">{{ groupError || rightError || error }}</p>

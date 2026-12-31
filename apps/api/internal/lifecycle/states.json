@@ -23,7 +23,7 @@
   "site_versions":{"":["draft"],"draft":["validated","rejected"],"validated":["activating","discarded"],"activating":["active","failed"],"active":["superseded"]},
   "acme_orders":{"":["pending"],"pending":["validating","expired"],"validating":["issued","retry","failed"],"retry":["validating","expired"]},
   "egress_addresses":{"":["available"],"available":["reserved","draining"],"reserved":["available","draining"],"draining":["retired","available"]},
-  "quota_grants":{"":["issued"],"issued":["sealed","frozen"],"frozen":["sealed"],"sealed":["settled"]},
+  "quota_grants":{"":["active"],"active":["settled"]},
   "machines":{"":["created"],"created":["enrolled","revoked"],"enrolled":["online","revoked"],"online":["unknown","draining","revoked"],"unknown":["online","draining","revoked"],"draining":["retired","online","unknown","revoked"]},
   "assignments":{"":["planned"],"planned":["preparing","retired"],"preparing":["active","failed"],"active":["draining","degraded"],"failed":["preparing","retired"],"degraded":["active","draining"],"draining":["retired","active"]},
   "listener_claims":{"":["reserved"],"reserved":["active","released"],"active":["draining"],"draining":["released","active"]},

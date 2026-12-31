@@ -21052,7 +21052,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/QuotaBreakdown"
                 }
               }
             }
@@ -31494,6 +31494,52 @@
           "challenge_id",
           "code"
         ]
+      },
+      "QuotaBreakdown": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "entitlement_id",
+          "pool_key",
+          "unit",
+          "limit_units",
+          "reserved_units",
+          "consumed_units",
+          "available_units",
+          "entitlement_reserved_units"
+        ],
+        "properties": {
+          "entitlement_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "pool_key": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "limit_units": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "reserved_units": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "consumed_units": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "available_units": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          },
+          "entitlement_reserved_units": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,19})$"
+          }
+        }
       },
       "SiteCacheSummary": {
         "type": "object",

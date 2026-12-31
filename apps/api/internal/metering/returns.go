@@ -8,6 +8,8 @@ import (
 	"sort"
 	"time"
 
+	"edge.local/platform/apps/api/internal/lifecycle"
+
 	control "edge.local/platform/contracts/gen/control/v1"
 )
 
@@ -94,6 +96,22 @@ func recordReturns(ctx context.Context, tx *sql.Tx, batch *control.UsageBatch, r
 // balance in this transaction. Late usage can close a gap on another API
 // replica. The next allocation reevaluates any still-pending proof.
 func settleReturnsTx(ctx context.Context, tx *sql.Tx, periodID []byte) error {
+	if !lifecycle.Allowed("quota_grants", "active", "settled") {
+		return ErrConflict
+	}
+	// Empty grants have no return record. Require the entire billed amount
+	// to be supported by immutable batches and every contributing epoch to
+	// have advanced past the last debit. Expiry alone never releases a unit.
+	if _, err := tx.ExecContext(ctx, `UPDATE quota_grants g SET g.state='settled'
+ WHERE g.period_id=? AND g.state='active' AND g.expires_at<=UTC_TIMESTAMP(6)
+ AND g.reserved>0 AND g.consumed=g.reserved
+ AND g.consumed=(
+ SELECT IF(MIN(COALESCE(c.contiguous_seq>=b.seq,FALSE))=1,SUM(l.billed_units),NULL)
+ FROM usage_lines l JOIN usage_batches b ON b.id=l.batch_id AND b.assignment_id=l.assignment_id
+ LEFT JOIN meter_checkpoints c ON c.assignment_id=b.assignment_id AND c.meter_epoch=b.meter_epoch
+ WHERE l.grant_id=g.id AND l.assignment_id=g.assignment_id AND l.period_id=g.period_id)`, periodID); err != nil {
+		return err
+	}
 	_, err := tx.ExecContext(ctx, `UPDATE quota_grants g
  JOIN quota_grant_returns r ON r.grant_id=g.id AND r.assignment_id=g.assignment_id
   AND r.valid_until_ms=TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',g.expires_at) DIV 1000

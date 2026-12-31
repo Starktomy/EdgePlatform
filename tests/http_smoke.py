@@ -50,6 +50,7 @@ def verify_contract(method, path, reply, status):
         route = route.replace('/proxy/machines/{id}/', '/proxy/machines/{machine}/')
         route = route.replace('/proxy/egress-pools/{id}', '/proxy/egress-pools/{pool}')
         route = route.replace('/proxy/entitlements/{id}/rights', '/proxy/entitlements/{entitlement}/rights')
+        route = route.replace('/proxy/entitlements/{id}/quota', '/proxy/entitlements/{entitlement}/quota')
         route = route.replace('/steering/{id}', '/steering/{claim}')
         route = route.replace('/hooks/payments/{id}', '/hooks/payments/{channel}')
         key = (method.lower(), '/api/v1' + route)
