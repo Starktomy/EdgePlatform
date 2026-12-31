@@ -32,7 +32,7 @@ const (
 // a module; every release remains independently authorized.
 func (s *Service) saveCapabilities(ctx context.Context, c *session, reported []string) error {
 	known := make([]string, 0, 5)
-	for _, capability := range []string{policy.CDNCapability, "proxy_forward_v1", "singbox_v1", policy.SingBox114Capability, "routing_bird_v1", "link_probe", "security_v1", telemetryCapability} {
+	for _, capability := range []string{policy.CDNCapability, "proxy_forward_v1", "singbox_v1", policy.SingBox114Capability, "routing_bird_v1", "host_network_v1", "link_probe", "security_v1", telemetryCapability} {
 		if slices.Contains(reported, capability) {
 			known = append(known, capability)
 		}
@@ -157,6 +157,9 @@ func persistTelemetry(ctx context.Context, tx *sql.Tx, machine []byte, msg *pb.T
 	if err != nil {
 		return 0, err
 	}
+	if err := persistNetwork(ctx, tx, machine, msg.Session.GetEpoch(), inv.Network); err != nil {
+		return 0, err
+	}
 	id := make([]byte, 16)
 	if _, err = rand.Read(id); err != nil {
 		return 0, err
@@ -223,7 +226,7 @@ func validateTelemetry(msg *pb.Telemetry) error {
 		return errInvalidTelemetry
 	}
 	inv, res := msg.Inventory, msg.Resources
-	if !validTelemetryText(inv.Hostname, 253, true) || !validTelemetryText(inv.Os, 64, true) ||
+	if !validNetwork(inv.Network) || !validTelemetryText(inv.Hostname, 253, true) || !validTelemetryText(inv.Os, 64, true) ||
 		!validTelemetryText(inv.Arch, 64, true) || !validTelemetryText(inv.AgentVersion, 128, true) ||
 		!validTelemetryText(inv.CpuModel, 255, true) || inv.LogicalCpus == 0 || inv.LogicalCpus > 4096 ||
 		inv.MemoryTotalBytes > telemetryMaxBytes || inv.DiskTotalBytes > telemetryMaxBytes ||

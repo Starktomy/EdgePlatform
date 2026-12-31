@@ -102,7 +102,7 @@ func (s *store) reportTelemetry(ctx context.Context, client pb.MachineControlCli
 
 func inventoryMessage(v sysinfo.Inventory) *pb.Inventory {
 	return &pb.Inventory{
-		Hostname:         v.Hostname,
+		Hostname: v.Hostname, Network: networkInventory(),
 		Os:               v.OS,
 		Arch:             v.Arch,
 		AgentVersion:     v.AgentVersion,

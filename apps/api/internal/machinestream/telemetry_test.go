@@ -45,6 +45,12 @@ func TestTelemetryValidation(t *testing.T) {
 		t.Fatalf("old health-only client rejected: %v", err)
 	}
 	mutate := []func(*pb.Telemetry){
+		func(v *pb.Telemetry) {
+			v.Inventory.Network = &pb.NetworkInventory{Interfaces: []*pb.NetworkInterface{{Name: "eth0", Addresses: []string{"invalid"}}}}
+		},
+		func(v *pb.Telemetry) {
+			v.Inventory.Network = &pb.NetworkInventory{Sockets: []*pb.ListeningSocket{{Transport: "tcp", Address: "127.0.0.1", Port: 65536}}}
+		},
 		func(v *pb.Telemetry) { v.Health[0].CdnCache = &pb.CDNCacheStats{MemoryBytes: 100} },
 		func(v *pb.Telemetry) {
 			v.Health[0].CdnCache = &pb.CDNCacheStats{DiskLimit: 1024, DiskBytes: 900, DiskPendingBytes: 128}
@@ -99,11 +105,13 @@ func TestTelemetryBindingDeduplicationAndCapabilities(t *testing.T) {
 	must(t, err)
 	boot := random(16)
 	first := telemetrySample(active.wire, boot, 1)
+	first.Inventory.Network = &pb.NetworkInventory{Interfaces: []*pb.NetworkInterface{{Name: "eth0", Mtu: 1500, Addresses: []string{"2001:db8::1/128"}}}}
 	seen, err := s.ReportTelemetry(f.ctx, f.machine, f.cert, first)
 	must(t, err)
 	if seen != 1 {
 		t.Fatalf("sequence = %d", seen)
 	}
+	f.count(1, "SELECT COUNT(*) FROM machine_network_inventory WHERE machine_id=? AND session_epoch=?", f.machine, active.wire.Epoch)
 	f.count(1, "SELECT COUNT(*) FROM machine_inventory")
 	f.count(1, "SELECT COUNT(*) FROM capacity_samples")
 	f.count(2, "SELECT COUNT(*) FROM machine_worker_health")
@@ -131,6 +139,7 @@ func TestTelemetryBindingDeduplicationAndCapabilities(t *testing.T) {
 	prev := telemetrySample(active.wire, boot, 1)
 	seen, err = s.ReportTelemetry(f.ctx, f.machine, f.cert, second)
 	must(t, err)
+	f.count(0, "SELECT COUNT(*) FROM machine_network_inventory")
 	if seen != 2 {
 		t.Fatalf("new sequence = %d", seen)
 	}
