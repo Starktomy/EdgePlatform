@@ -482,7 +482,12 @@ func finishReleaseJobDeadline(leaseDeadline time.Time) time.Time {
 // It merges into each machine's existing approved snapshot and waits for the
 // node receipt in the resulting cdn_releases row.
 func (s *Service) PublishSite(ctx context.Context, actor, project, siteID, key, revisionInput, digestInput string) (ReleaseJob, error) {
-	if !validID(actor) || !validID(project) || !validID(siteID) || !validKey(key) {
+	return s.ProjectSites(actor, project).PublishSite(ctx, siteID, key, revisionInput, digestInput)
+}
+
+func (op SiteOperations) PublishSite(ctx context.Context, siteID, key, revisionInput, digestInput string) (ReleaseJob, error) {
+	s, actor := op.service, op.actor
+	if !validID(actor) || !validID(siteID) || !validKey(key) {
 		return ReleaseJob{}, ErrInvalid
 	}
 	revision, err := parseRevision(revisionInput)
@@ -499,7 +504,7 @@ func (s *Service) PublishSite(ctx context.Context, actor, project, siteID, key, 
 		return ReleaseJob{}, err
 	}
 	defer tx.Rollback()
-	projectAccess, err := authorizeProject(ctx, tx, actor, project, true)
+	project, projectAccess, err := op.authorize(ctx, tx, siteID, true)
 	if err != nil {
 		return ReleaseJob{}, err
 	}
@@ -604,7 +609,12 @@ func snapshotHostsForRollback(snapshot versionSnapshot, site Site) ([]string, er
 // RollbackSite materializes the selected immutable snapshot as a new, higher
 // revision, then publishes it through the same receipt-backed path as a release.
 func (s *Service) RollbackSite(ctx context.Context, actor, project, siteID, key, targetInput string) (ReleaseJob, error) {
-	if !validID(actor) || !validID(project) || !validID(siteID) || !validKey(key) {
+	return s.ProjectSites(actor, project).RollbackSite(ctx, siteID, key, targetInput, 0)
+}
+
+func (op SiteOperations) RollbackSite(ctx context.Context, siteID, key, targetInput string, expected uint64) (ReleaseJob, error) {
+	s, actor := op.service, op.actor
+	if !validID(actor) || !validID(siteID) || !validKey(key) {
 		return ReleaseJob{}, ErrInvalid
 	}
 	targetRevision, err := parseRevision(targetInput)
@@ -617,7 +627,7 @@ func (s *Service) RollbackSite(ctx context.Context, actor, project, siteID, key,
 		return ReleaseJob{}, err
 	}
 	defer tx.Rollback()
-	projectAccess, err := authorizeProject(ctx, tx, actor, project, true)
+	project, projectAccess, err := op.authorize(ctx, tx, siteID, true)
 	if err != nil {
 		return ReleaseJob{}, err
 	}
@@ -626,6 +636,9 @@ func (s *Service) RollbackSite(ctx context.Context, actor, project, siteID, key,
 	}
 	const action = "cdn.site.rollback"
 	requestDigest := sha256.Sum256([]byte(action + "|" + project + "|" + siteID + "|" + strconv.FormatUint(targetRevision, 10)))
+	if op.staff {
+		requestDigest = sha256.Sum256([]byte(action + "|" + project + "|" + siteID + "|" + strconv.FormatUint(targetRevision, 10) + "|" + strconv.FormatUint(expected, 10)))
+	}
 	if found, result, err := idempotency(ctx, tx, actor, siteID, action, key, requestDigest, true); err != nil {
 		return ReleaseJob{}, err
 	} else if found {
@@ -661,6 +674,9 @@ func (s *Service) RollbackSite(ctx context.Context, actor, project, siteID, key,
 	currentRevision, err := parseRevision(site.Revision)
 	if err != nil || currentRevision == ^uint64(0) {
 		return ReleaseJob{}, ErrConflict
+	}
+	if op.staff && currentRevision != expected {
+		return ReleaseJob{}, ErrPrecondition
 	}
 	if targetRevision >= currentRevision {
 		return ReleaseJob{}, ruleError("invalid_rollback_target", "回滚目标必须是当前版本之前的历史版本", ErrConflict)
@@ -782,7 +798,12 @@ func loadCacheJobViewTx(ctx context.Context, tx *sql.Tx, jobID []byte, action st
 // approved snapshot. cache_job_targets are settled only by verified node
 // receipts, so an unreachable replica never appears complete.
 func (s *Service) Prefetch(ctx context.Context, actor, project, siteID, key string, inputPaths []string) (ReleaseJob, error) {
-	if !validID(actor) || !validID(project) || !validID(siteID) || !validKey(key) {
+	return s.ProjectSites(actor, project).Prefetch(ctx, siteID, key, inputPaths)
+}
+
+func (op SiteOperations) Prefetch(ctx context.Context, siteID, key string, inputPaths []string) (ReleaseJob, error) {
+	s, actor := op.service, op.actor
+	if !validID(actor) || !validID(siteID) || !validKey(key) {
 		return ReleaseJob{}, ErrInvalid
 	}
 	paths, err := normalizePrefetchPaths(inputPaths)
@@ -793,19 +814,19 @@ func (s *Service) Prefetch(ctx context.Context, actor, project, siteID, key stri
 	if err != nil {
 		return ReleaseJob{}, ErrInvalid
 	}
-	requestDigest := sha256.Sum256([]byte("cdn.prefetch|" + project + "|" + siteID + "|" + strings.Join(paths, "\n")))
-	keyDigest := sha256.Sum256([]byte(actor + "|" + project + "|" + siteID + "|" + key))
-	clientKey := "cdn.prefetch:" + hex.EncodeToString(keyDigest[:])
 	ctx = WithRequestID(ctx, auditRequestID(ctx))
 	tx, err := s.begin(ctx, true)
 	if err != nil {
 		return ReleaseJob{}, err
 	}
 	defer tx.Rollback()
-	projectAccess, err := authorizeProject(ctx, tx, actor, project, true)
+	project, projectAccess, err := op.authorize(ctx, tx, siteID, true)
 	if err != nil {
 		return ReleaseJob{}, err
 	}
+	requestDigest := sha256.Sum256([]byte("cdn.prefetch|" + project + "|" + siteID + "|" + strings.Join(paths, "\n")))
+	keyDigest := sha256.Sum256([]byte(actor + "|" + project + "|" + siteID + "|" + key))
+	clientKey := "cdn.prefetch:" + hex.EncodeToString(keyDigest[:])
 	var jobID []byte
 	var priorDigest []byte
 	var priorState string

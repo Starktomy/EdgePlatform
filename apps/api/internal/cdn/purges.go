@@ -62,7 +62,12 @@ func normalizePurgePaths(input []string) ([]string, error) {
 }
 
 func (s *Service) Purge(ctx context.Context, actor, project, siteID, key string, inputPaths []string) (PurgeJob, error) {
-	if !validID(actor) || !validID(project) || !validID(siteID) || !validKey(key) {
+	return s.ProjectSites(actor, project).Purge(ctx, siteID, key, inputPaths)
+}
+
+func (op SiteOperations) Purge(ctx context.Context, siteID, key string, inputPaths []string) (PurgeJob, error) {
+	s, actor := op.service, op.actor
+	if !validID(actor) || !validID(siteID) || !validKey(key) {
 		return PurgeJob{}, ErrInvalid
 	}
 	paths, err := normalizePurgePaths(inputPaths)
@@ -73,19 +78,19 @@ func (s *Service) Purge(ctx context.Context, actor, project, siteID, key string,
 	if err != nil {
 		return PurgeJob{}, ErrInvalid
 	}
-	digest := sha256.Sum256([]byte("cdn.purge|" + project + "|" + siteID + "|" + strings.Join(paths, "\n")))
-	keyDigest := sha256.Sum256([]byte(actor + "|" + project + "|" + siteID + "|" + key))
-	clientKey := "cdn.purge:" + hex.EncodeToString(keyDigest[:])
 	ctx = WithRequestID(ctx, auditRequestID(ctx))
 	tx, err := s.begin(ctx, true)
 	if err != nil {
 		return PurgeJob{}, err
 	}
 	defer tx.Rollback()
-	projectAccess, err := authorizeProject(ctx, tx, actor, project, true)
+	project, projectAccess, err := op.authorize(ctx, tx, siteID, true)
 	if err != nil {
 		return PurgeJob{}, err
 	}
+	digest := sha256.Sum256([]byte("cdn.purge|" + project + "|" + siteID + "|" + strings.Join(paths, "\n")))
+	keyDigest := sha256.Sum256([]byte(actor + "|" + project + "|" + siteID + "|" + key))
+	clientKey := "cdn.purge:" + hex.EncodeToString(keyDigest[:])
 	// Resolve tenant ownership before revealing any placement state or
 	// locking another project's machines. Recheck under the site lock below.
 	if err = requireSiteProjectTx(ctx, tx, project, siteID); err != nil {

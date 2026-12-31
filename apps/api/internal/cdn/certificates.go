@@ -55,39 +55,49 @@ func loadCertificateTx(ctx context.Context, tx *sql.Tx, id string) (Certificate,
 	if !validID(id) {
 		return Certificate{}, ErrInvalid
 	}
-	var certificate Certificate
-	var fingerprint string
-	var notBefore, notAfter string
-	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(fingerprint)),label,
- DATE_FORMAT(not_before,'%Y-%m-%dT%H:%i:%s.%fZ'),
- DATE_FORMAT(not_after,'%Y-%m-%dT%H:%i:%s.%fZ')
- FROM certificates WHERE id=UNHEX(?) AND project_id IS NULL`, id).
-		Scan(&certificate.ID, &fingerprint, &certificate.Label, &notBefore, &notAfter)
-	if errors.Is(err, sql.ErrNoRows) {
+	certs, err := platformCertificatesTx(ctx, tx, "id=UNHEX(?)", []any{id}, 1)
+	if err != nil {
+		return Certificate{}, err
+	}
+	if len(certs) == 0 {
 		return Certificate{}, ErrNotFound
 	}
+	return certs[0], nil
+}
+
+// Apply the cursor and limit before expanding placements. Multiple replicas
+// can associate the same certificate with the same verified host.
+func platformCertificatesTx(ctx context.Context, tx *sql.Tx, filter string, args []any, limit int) ([]Certificate, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT LOWER(HEX(c.id)) AS cert_id,LOWER(HEX(c.fingerprint)),c.label,
+ DATE_FORMAT(c.not_before,'%Y-%m-%dT%H:%i:%s.%fZ'),DATE_FORMAT(c.not_after,'%Y-%m-%dT%H:%i:%s.%fZ'),
+ CONVERT(d.canonical_name USING utf8mb4) AS host_name
+ FROM (SELECT id,fingerprint,label,not_before,not_after FROM certificates
+ WHERE project_id IS NULL AND `+filter+` ORDER BY id LIMIT ?) c
+ LEFT JOIN cdn_placements p ON p.certificate_sha256=c.fingerprint
+ LEFT JOIN domain_claims d ON d.site_id=p.site_id AND d.verified_at IS NOT NULL AND d.released_at IS NULL
+ ORDER BY cert_id,host_name`, append(args, limit)...)
 	if err != nil {
-		return Certificate{}, err
-	}
-	certificate.SHA256 = fingerprint
-	certificate.NotBefore, certificate.NotAfter, certificate.ExpiresAt = notBefore, notAfter, notAfter
-	certificate.Hosts = []string{}
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT CONVERT(d.canonical_name USING utf8mb4)
- FROM cdn_placements p
- JOIN domain_claims d ON d.site_id=p.site_id AND d.verified_at IS NOT NULL AND d.released_at IS NULL
- WHERE p.certificate_sha256=UNHEX(?) ORDER BY d.canonical_name`, fingerprint)
-	if err != nil {
-		return Certificate{}, err
+		return nil, err
 	}
 	defer rows.Close()
+	out := make([]Certificate, 0, limit)
 	for rows.Next() {
-		var host string
-		if err := rows.Scan(&host); err != nil {
-			return Certificate{}, err
+		var c Certificate
+		var host sql.NullString
+		if err := rows.Scan(&c.ID, &c.SHA256, &c.Label, &c.NotBefore, &c.NotAfter, &host); err != nil {
+			return nil, err
 		}
-		certificate.Hosts = append(certificate.Hosts, host)
+		if len(out) == 0 || out[len(out)-1].ID != c.ID {
+			c.ExpiresAt = c.NotAfter
+			c.Hosts = []string{}
+			out = append(out, c)
+		}
+		if host.Valid {
+			cert := &out[len(out)-1]
+			cert.Hosts = append(cert.Hosts, host.String)
+		}
 	}
-	return certificate, rows.Err()
+	return out, rows.Err()
 }
 
 func (s *Service) AdminCertificatesPage(ctx context.Context, actor, after string, limit int) ([]Certificate, error) {
@@ -102,34 +112,7 @@ func (s *Service) AdminCertificatesPage(ctx context.Context, actor, after string
 	if err := authorizeStaff(ctx, tx, actor, false); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(id)) FROM certificates
- WHERE project_id IS NULL AND (?='' OR id>UNHEX(?)) ORDER BY id LIMIT ?`, after, after, limit+1)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]string, 0, limit+1)
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	rows.Close()
-	certificates := make([]Certificate, 0, len(ids))
-	for _, id := range ids {
-		certificate, err := loadCertificateTx(ctx, tx, id)
-		if err != nil {
-			return nil, err
-		}
-		certificates = append(certificates, certificate)
-	}
-	return certificates, nil
+	return platformCertificatesTx(ctx, tx, "(?='' OR id>UNHEX(?))", []any{after, after}, limit+1)
 }
 
 // CreateCertificate registers only an opaque node-local reference and public

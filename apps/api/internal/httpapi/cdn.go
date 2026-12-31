@@ -6,6 +6,13 @@ import (
 	"edge.local/platform/apps/api/internal/cdn"
 )
 
+func (s *server) cdnSiteOperations(r *request) cdn.SiteOperations {
+	if s.Audience == Staff {
+		return s.CDN.StaffSites(r.principal.ID)
+	}
+	return s.CDN.ProjectSites(r.principal.ID, r.PathValue("project"))
+}
+
 func (s *server) cdnSites(r *request) (any, error) {
 	return rowPage(s, r, func(after string, limit int) ([]cdn.Site, error) {
 		return s.CDN.SitesPage(r.Context(), r.principal.ID, r.PathValue("project"), after, limit)
@@ -32,14 +39,13 @@ func (s *server) cdnCreateSite(r *request) (any, error) {
 	for i, origin := range body.Origins {
 		origins[i] = cdn.OriginInput{Scheme: origin.Scheme, Host: origin.Host, HostHeader: origin.HostHeader, Port: origin.Port, Weight: origin.Weight, TLSName: origin.TLSName}
 	}
-	return s.CDN.CreateSite(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
-		r.PathValue("project"), r.Header.Get("Idempotency-Key"), cdn.CreateSiteInput{
-			EntitlementID: body.EntitlementID, Domain: body.Domain, Origins: origins,
-		})
+	return s.cdnSiteOperations(r).CreateSite(cdn.WithRequestID(r.Context(), r.requestID), r.Header.Get("Idempotency-Key"), cdn.CreateSiteInput{
+		EntitlementID: body.EntitlementID, Domain: body.Domain, Origins: origins,
+	})
 }
 
 func (s *server) cdnSite(r *request) (any, error) {
-	return s.CDN.GetSite(r.Context(), r.principal.ID, r.PathValue("project"), r.PathValue("site"))
+	return s.cdnSiteOperations(r).GetSite(r.Context(), r.PathValue("site"))
 }
 
 func cdnIfMatch(r *request) (string, error) {
@@ -68,8 +74,7 @@ func (s *server) cdnUpdateSite(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	change, err := s.CDN.UpdateSite(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
-		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), ifMatch,
+	change, err := s.cdnSiteOperations(r).UpdateSite(cdn.WithRequestID(r.Context(), r.requestID), r.PathValue("site"), r.Header.Get("Idempotency-Key"), ifMatch,
 		cdn.UpdateSiteInput{Label: body.Label, Enabled: body.Enabled})
 	if err != nil {
 		return nil, err
@@ -84,8 +89,7 @@ func (s *server) cdnAddDomain(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	return s.CDN.AddDomain(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
-		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.Domain)
+	return s.cdnSiteOperations(r).AddDomain(cdn.WithRequestID(r.Context(), r.requestID), r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.Domain)
 }
 
 func (s *server) cdnVerifyDomain(r *request) (any, error) {
@@ -95,7 +99,7 @@ func (s *server) cdnVerifyDomain(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	return s.CDN.VerifyDomain(r.Context(), r.principal.ID, r.PathValue("project"), r.PathValue("site"), body.ClaimID)
+	return s.cdnSiteOperations(r).VerifyDomain(cdn.WithRequestID(r.Context(), r.requestID), r.PathValue("site"), body.ClaimID)
 }
 
 func (s *server) cdnPutOrigins(r *request) (any, error) {
@@ -120,8 +124,7 @@ func (s *server) cdnPutOrigins(r *request) (any, error) {
 	for i, origin := range body.Origins {
 		origins[i] = cdn.OriginInput{Scheme: origin.Scheme, Host: origin.Host, HostHeader: origin.HostHeader, Port: origin.Port, Weight: origin.Weight, TLSName: origin.TLSName}
 	}
-	change, err := s.CDN.UpdateOrigins(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
-		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), ifMatch, origins)
+	change, err := s.cdnSiteOperations(r).UpdateOrigins(cdn.WithRequestID(r.Context(), r.requestID), r.PathValue("site"), r.Header.Get("Idempotency-Key"), ifMatch, origins)
 	if err != nil {
 		return nil, err
 	}
@@ -130,13 +133,12 @@ func (s *server) cdnPutOrigins(r *request) (any, error) {
 
 func (s *server) cdnVersions(r *request) (any, error) {
 	return rowPage(s, r, func(after string, limit int) ([]cdn.Version, error) {
-		return s.CDN.VersionsPage(r.Context(), r.principal.ID, r.PathValue("project"), r.PathValue("site"), after, limit)
+		return s.cdnSiteOperations(r).VersionsPage(r.Context(), r.PathValue("site"), after, limit)
 	}, func(v cdn.Version) string { return v.Revision })
 }
 
 func (s *server) cdnSiteDeployment(r *request) (any, error) {
-	return s.CDN.SiteDeploymentStatus(r.Context(), r.principal.ID,
-		r.PathValue("project"), r.PathValue("site"))
+	return s.cdnSiteOperations(r).DeploymentStatus(r.Context(), r.PathValue("site"))
 }
 
 func (s *server) cdnSiteRegions(r *request) (any, error) {
@@ -155,8 +157,7 @@ func (s *server) cdnPublishSite(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	job, err := s.CDN.PublishSite(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
-		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.Revision, body.Digest)
+	job, err := s.cdnSiteOperations(r).PublishSite(cdn.WithRequestID(r.Context(), r.requestID), r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.Revision, body.Digest)
 	return accepted(job), cdnRuleProblem(err)
 }
 
@@ -167,8 +168,15 @@ func (s *server) cdnRollbackSite(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	job, err := s.CDN.RollbackSite(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
-		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.TargetRevision)
+	var expected uint64
+	if s.Audience == Staff {
+		revision, err := requiredRevision(r, cdn.ErrPrecondition)
+		if err != nil {
+			return nil, err
+		}
+		expected = revision
+	}
+	job, err := s.cdnSiteOperations(r).RollbackSite(cdn.WithRequestID(r.Context(), r.requestID), r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.TargetRevision, expected)
 	return accepted(job), cdnRuleProblem(err)
 }
 
@@ -179,8 +187,7 @@ func (s *server) cdnPrefetch(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	job, err := s.CDN.Prefetch(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
-		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.Paths)
+	job, err := s.cdnSiteOperations(r).Prefetch(cdn.WithRequestID(r.Context(), r.requestID), r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.Paths)
 	return accepted(job), cdnRuleProblem(err)
 }
 
@@ -234,8 +241,12 @@ func (s *server) cdnSiteWAF(r *request) (any, error) {
 }
 
 func (s *server) cdnAdminSites(r *request) (any, error) {
+	q := r.URL.Query()
+	if len(q["search"]) > 1 || len(q["state"]) > 1 {
+		return nil, invalid
+	}
 	return rowPage(s, r, func(after string, limit int) ([]cdn.Site, error) {
-		return s.CDN.AdminSitesPage(r.Context(), r.principal.ID, after, limit)
+		return s.CDN.SearchAdminSites(r.Context(), r.principal.ID, q.Get("search"), q.Get("state"), after, limit)
 	}, func(site cdn.Site) string { return site.ID })
 }
 
@@ -264,8 +275,11 @@ func (s *server) cdnPurge(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	return s.CDN.Purge(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
-		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.Paths)
+	job, err := s.cdnSiteOperations(r).Purge(cdn.WithRequestID(r.Context(), r.requestID), r.PathValue("site"), r.Header.Get("Idempotency-Key"), body.Paths)
+	if s.Audience == Staff {
+		return job, cdnRuleProblem(err)
+	}
+	return job, err
 }
 
 func (s *server) cdnCreateWAFPolicy(r *request) (any, error) {
@@ -293,8 +307,7 @@ func (s *server) cdnPutWAF(r *request) (any, error) {
 	if err := decode(r, &body); err != nil {
 		return nil, err
 	}
-	return s.CDN.PutSiteWAF(cdn.WithRequestID(r.Context(), r.requestID), r.principal.ID,
-		r.PathValue("project"), r.PathValue("site"), r.Header.Get("Idempotency-Key"), ifMatch, body.PolicyID, body.Mode)
+	return s.cdnSiteOperations(r).PutSiteWAF(cdn.WithRequestID(r.Context(), r.requestID), r.PathValue("site"), r.Header.Get("Idempotency-Key"), ifMatch, body.PolicyID, body.Mode)
 }
 
 func (s *server) cdnDNSConnections(r *request) (any, error) {

@@ -9,6 +9,7 @@ import (
 )
 
 type Machine struct {
+	Revision     string         `json:"revision"`
 	ID           string         `json:"id"`
 	Name         string         `json:"name"`
 	FaultDomain  string         `json:"fault_domain"`
@@ -86,11 +87,13 @@ type ProbeStatus struct {
 
 // A crashed replica cannot mark its sessions offline. Hide stale sessions
 // using the database clock even when the stored lifecycle still says online.
-const machineQuery = `SELECT LOWER(HEX(m.id)),m.name,m.fault_domain,
- CASE WHEN m.lifecycle='online' AND s.machine_id IS NULL THEN 'unknown' ELSE m.lifecycle END,m.session_epoch,
+const effectiveState = "CASE WHEN m.lifecycle='online' AND s.machine_id IS NULL THEN 'unknown' ELSE m.lifecycle END"
+const machineQuery = `SELECT LOWER(HEX(m.id)),m.metadata_revision,m.name,m.fault_domain,
+ ` + effectiveState + `,m.session_epoch,
  COALESCE(LOWER(HEX(s.owner_api)),''),COALESCE(DATE_FORMAT(s.lease_until,'%Y-%m-%dT%H:%i:%s.%fZ'),''),
- EXISTS(SELECT 1 FROM forward_control f WHERE f.id=1 AND f.machine_id=m.id),m.capabilities
- FROM machines m LEFT JOIN machine_sessions s ON s.machine_id=m.id AND s.epoch=m.session_epoch
+ EXISTS(SELECT 1 FROM forward_control f WHERE f.id=1 AND f.machine_id=m.id),m.capabilities` + machineScope
+
+const machineScope = ` FROM machines m LEFT JOIN machine_sessions s ON s.machine_id=m.id AND s.epoch=m.session_epoch
  AND s.lease_until>UTC_TIMESTAMP(6) AND m.lifecycle IN ('online','draining')
  AND EXISTS(SELECT 1 FROM machine_credentials c WHERE c.machine_id=m.id AND c.cert_digest=s.cert_digest
  AND c.auth_epoch=m.auth_epoch AND c.revoked_at IS NULL AND c.expires_at>UTC_TIMESTAMP(6))
@@ -99,7 +102,7 @@ const machineQuery = `SELECT LOWER(HEX(m.id)),m.name,m.fault_domain,
 func readMachine(row interface{ Scan(...any) error }) (Machine, error) {
 	var m Machine
 	var capabilities []byte
-	err := row.Scan(&m.ID, &m.Name, &m.FaultDomain, &m.Lifecycle, &m.Epoch, &m.Owner, &m.LeaseUntil, &m.ForwardProxy, &capabilities)
+	err := row.Scan(&m.ID, &m.Revision, &m.Name, &m.FaultDomain, &m.Lifecycle, &m.Epoch, &m.Owner, &m.LeaseUntil, &m.ForwardProxy, &capabilities)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Machine{}, ErrNotFound
 	}
@@ -112,11 +115,51 @@ func readMachine(row interface{ Scan(...any) error }) (Machine, error) {
 	return m, err
 }
 
+type MachineFilter struct {
+	Search, Lifecycle, Capability string
+}
+
 func (s *Service) Machines(ctx context.Context, after string, limit int) ([]Machine, error) {
+	return s.SearchMachines(ctx, after, limit, MachineFilter{})
+}
+
+func (s *Service) SearchMachines(ctx context.Context, after string, limit int, filter MachineFilter) ([]Machine, error) {
 	if limit <= 0 || limit > 100 || after != "" && !validID(after) {
 		return nil, ErrInvalid
 	}
-	rows, err := s.db.QueryContext(ctx, machineQuery+" AND (?='' OR m.id>UNHEX(?)) ORDER BY m.id LIMIT ?", scope, after, after, limit+1)
+	query := machineQuery
+	args := []any{scope}
+	if filter.Search != "" {
+		if !validText(filter.Search, 128) {
+			return nil, ErrInvalid
+		}
+		query += ` AND (INSTR(LOWER(m.name),?) OR INSTR(LOWER(m.fault_domain),?) OR INSTR(LOWER(HEX(m.id)),?)
+		OR EXISTS(SELECT 1 FROM machine_inventory i WHERE i.machine_id=m.id AND INSTR(LOWER(i.hostname),?)))`
+		term := strings.ToLower(filter.Search)
+		args = append(args, term, term, term, term)
+	}
+	if filter.Lifecycle != "" {
+		switch filter.Lifecycle {
+		case "online", "unknown", "draining", "created", "enrolled", "revoked":
+			query += " AND " + effectiveState + "=?"
+			args = append(args, filter.Lifecycle)
+		default:
+			return nil, ErrInvalid
+		}
+	}
+	if filter.Capability != "" {
+		if !validText(filter.Capability, 64) {
+			return nil, ErrInvalid
+		}
+		query += " AND JSON_CONTAINS(m.capabilities,JSON_QUOTE(?))"
+		args = append(args, filter.Capability)
+	}
+	if after != "" {
+		query += " AND m.id>UNHEX(?)"
+		args = append(args, after)
+	}
+	rows, err := s.db.QueryContext(ctx, query+" ORDER BY m.id LIMIT ?", append(args, limit+1)...)
+
 	if err != nil {
 		return nil, err
 	}
@@ -360,4 +403,65 @@ func (s *Service) ProbeStatus(ctx context.Context, machine, job string) (ProbeSt
 		return ProbeStatus{}, ErrNotFound
 	}
 	return p, err
+}
+
+// Use the same live session and credential checks as the paginated inventory.
+type MachineSummary struct {
+	Total           int  `json:"total"`
+	Online          int  `json:"online"`
+	Offline         int  `json:"offline"`
+	Draining        int  `json:"draining"`
+	Pending         int  `json:"pending"`
+	Revoked         int  `json:"revoked"`
+	ForwardAssigned bool `json:"forward_assigned"`
+}
+
+func (s *Service) Summary(ctx context.Context) (MachineSummary, error) {
+	var out MachineSummary
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(IF(status='online',1,NULL)), COUNT(IF(status='unknown',1,NULL)),
+ COUNT(IF(status='draining',1,NULL)),COUNT(IF(status IN ('created','enrolled'),1,NULL)),COUNT(IF(status='revoked',1,NULL)),
+ EXISTS(SELECT 1 FROM forward_control f JOIN machines x ON f.machine_id=x.id WHERE f.id=1 AND x.org_id=UNHEX(?) AND x.lifecycle<>'revoked')
+ FROM (SELECT `+effectiveState+` AS status`+machineScope+`) inventory`, scope, scope).
+		Scan(&out.Total, &out.Online, &out.Offline, &out.Draining, &out.Pending, &out.Revoked, &out.ForwardAssigned)
+	return out, err
+}
+
+// A machine operator can diagnose release drift without reading tenant
+// identifiers, deployment contents, certificates or credentials.
+type Deployment struct {
+	ID      string `json:"id"`
+	Module  string `json:"module"`
+	Desired string `json:"desired_revision"`
+	Active  string `json:"active_revision"`
+	State   string `json:"state"`
+}
+
+func (s *Service) Deployments(ctx context.Context, machine, after string, limit int) ([]Deployment, error) {
+	if !validID(machine) || (after != "" && !validID(after)) || limit < 1 || limit > 100 {
+		return nil, ErrInvalid
+	}
+	var exists int
+	err := s.db.QueryRowContext(ctx, "SELECT 1 FROM machines WHERE id=UNHEX(?) AND org_id=UNHEX(?)", machine, scope).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT LOWER(HEX(id)),CASE module WHEN 2 THEN 'routing' WHEN 3 THEN 'cdn' WHEN 4 THEN 'proxy' END,
+ desired_rev,active_rev,state FROM assignments WHERE machine_id=UNHEX(?) AND org_id=UNHEX(?) AND retired_at IS NULL
+ AND (?='' OR id>UNHEX(?)) ORDER BY id LIMIT ?`, machine, scope, after, after, limit+1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Deployment, 0, limit+1)
+	for rows.Next() {
+		var d Deployment
+		if err = rows.Scan(&d.ID, &d.Module, &d.Desired, &d.Active, &d.State); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }

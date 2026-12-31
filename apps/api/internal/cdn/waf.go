@@ -275,7 +275,12 @@ func loadWAFPolicyTx(ctx context.Context, tx *sql.Tx, id string, revision uint64
 }
 
 func (s *Service) PutSiteWAF(ctx context.Context, actor, project, siteID, key, ifMatch, policyID, mode string) (WAFBindingView, error) {
-	if !validID(actor) || !validID(project) || !validID(siteID) || !validID(policyID) || !validKey(key) || !validKey(ifMatch) {
+	return s.ProjectSites(actor, project).PutSiteWAF(ctx, siteID, key, ifMatch, policyID, mode)
+}
+
+func (op SiteOperations) PutSiteWAF(ctx context.Context, siteID, key, ifMatch, policyID, mode string) (WAFBindingView, error) {
+	s, actor := op.service, op.actor
+	if !validID(actor) || !validID(siteID) || !validID(policyID) || !validKey(key) || !validKey(ifMatch) {
 		return WAFBindingView{}, ErrInvalid
 	}
 	mode, err := normalizeWAFMode(mode)
@@ -286,16 +291,16 @@ func (s *Service) PutSiteWAF(ctx context.Context, actor, project, siteID, key, i
 	if err != nil {
 		return WAFBindingView{}, ErrInvalid
 	}
-	digest := sha256.Sum256([]byte("cdn.waf.bind|" + project + "|" + siteID + "|" + policyID + "|" + mode + "|" + ifMatch))
 	tx, err := s.begin(ctx, true)
 	if err != nil {
 		return WAFBindingView{}, err
 	}
 	defer tx.Rollback()
-	projectAccess, err := authorizeProject(ctx, tx, actor, project, true)
+	project, projectAccess, err := op.authorize(ctx, tx, siteID, true)
 	if err != nil {
 		return WAFBindingView{}, err
 	}
+	digest := sha256.Sum256([]byte("cdn.waf.bind|" + project + "|" + siteID + "|" + policyID + "|" + mode + "|" + ifMatch))
 	if err = lockActor(ctx, tx, actor); err != nil {
 		return WAFBindingView{}, err
 	}

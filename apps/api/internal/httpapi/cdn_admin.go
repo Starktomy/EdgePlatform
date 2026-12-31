@@ -210,3 +210,19 @@ func (s *server) cdnAdminSiteCacheSummary(r *request) (any, error) {
 	summary, err := s.CDN.AdminSiteCacheSummary(r.Context(), r.principal.ID, r.PathValue("site"))
 	return summary, cdnRuleProblem(err)
 }
+
+func (s *server) cdnAdminCacheJobs(r *request) (any, error) {
+	return rowPage(s, r, func(after string, limit int) ([]cdn.CacheJob, error) {
+		return s.CDN.AdminCacheJobs(r.Context(), r.principal.ID, r.PathValue("site"), after, limit)
+	}, func(j cdn.CacheJob) string { return j.ID })
+}
+
+func (s *server) cdnAdminGrants(r *request) (any, error) {
+	q := r.URL.Query()
+	if len(q["search"]) > 1 {
+		return nil, invalid
+	}
+	return rowPage(s, r, func(after string, limit int) ([]cdn.Grant, error) {
+		return s.CDN.AdminGrants(r.Context(), r.principal.ID, q.Get("search"), after, limit)
+	}, func(g cdn.Grant) string { return g.ID })
+}

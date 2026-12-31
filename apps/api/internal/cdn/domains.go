@@ -62,6 +62,11 @@ func claimExpiry(ctx context.Context, tx *sql.Tx, claimID string) (string, error
 }
 
 func (s *Service) AddDomain(ctx context.Context, actor, project, siteID, key, domainInput string) (DomainChallenge, error) {
+	return s.ProjectSites(actor, project).AddDomain(ctx, siteID, key, domainInput)
+}
+
+func (op SiteOperations) AddDomain(ctx context.Context, siteID, key, domainInput string) (DomainChallenge, error) {
+	s, actor := op.service, op.actor
 	if !validKey(key) || !validID(siteID) {
 		return DomainChallenge{}, ErrInvalid
 	}
@@ -75,7 +80,7 @@ func (s *Service) AddDomain(ctx context.Context, actor, project, siteID, key, do
 		return DomainChallenge{}, err
 	}
 	defer tx.Rollback()
-	projectAccess, err := authorizeProject(ctx, tx, actor, project, true)
+	project, projectAccess, err := op.authorize(ctx, tx, siteID, true)
 	if err != nil {
 		return DomainChallenge{}, err
 	}
@@ -180,6 +185,11 @@ func normalizeTXT(value string) string {
 }
 
 func (s *Service) VerifyDomain(ctx context.Context, actor, project, siteID, claimID string) (DomainVerification, error) {
+	return s.ProjectSites(actor, project).VerifyDomain(ctx, siteID, claimID)
+}
+
+func (op SiteOperations) VerifyDomain(ctx context.Context, siteID, claimID string) (DomainVerification, error) {
+	s, actor := op.service, op.actor
 	if !validID(siteID) || !validID(claimID) {
 		return DomainVerification{}, ErrInvalid
 	}
@@ -190,7 +200,7 @@ func (s *Service) VerifyDomain(ctx context.Context, actor, project, siteID, clai
 	if err != nil {
 		return DomainVerification{}, err
 	}
-	projectAccess, err := authorizeProject(ctx, tx, actor, project, true)
+	project, projectAccess, err := op.authorize(ctx, tx, siteID, true)
 	if err != nil {
 		tx.Rollback()
 		return DomainVerification{}, err
@@ -263,7 +273,7 @@ func (s *Service) VerifyDomain(ctx context.Context, actor, project, siteID, clai
 		return DomainVerification{}, err
 	}
 	defer tx.Rollback()
-	projectAccess, err = authorizeProject(ctx, tx, actor, project, true)
+	project, projectAccess, err = op.authorize(ctx, tx, siteID, true)
 	if err != nil {
 		return DomainVerification{}, err
 	}

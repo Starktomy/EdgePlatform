@@ -49,15 +49,20 @@ func containsSite(raw, siteID []byte, revision uint64, namespace, certificate []
 // machine release. A verified release for a different site version remains
 // pending until the operator publishes the current snapshot.
 func (s *Service) SiteDeploymentStatus(ctx context.Context, actor, project, siteID string) (SiteDeploymentStatus, error) {
-	if !validID(actor) || !validID(project) || !validID(siteID) {
+	return s.ProjectSites(actor, project).DeploymentStatus(ctx, siteID)
+}
+
+func (op SiteOperations) DeploymentStatus(ctx context.Context, siteID string) (SiteDeploymentStatus, error) {
+	if !validID(op.actor) || !validID(siteID) {
 		return SiteDeploymentStatus{}, ErrInvalid
 	}
-	tx, err := s.begin(ctx, false)
+	tx, err := op.service.begin(ctx, false)
 	if err != nil {
 		return SiteDeploymentStatus{}, err
 	}
 	defer tx.Rollback()
-	if _, err := authorizeProject(ctx, tx, actor, project, false); err != nil {
+	project, _, err := op.authorize(ctx, tx, siteID, false)
+	if err != nil {
 		return SiteDeploymentStatus{}, err
 	}
 	site, err := loadSiteTx(ctx, tx, siteID)

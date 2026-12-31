@@ -22,10 +22,11 @@ import (
 )
 
 var (
-	ErrDenied   = errors.New("machine operator required")
-	ErrInvalid  = errors.New("invalid machine request")
-	ErrConflict = errors.New("machine state or request conflict")
-	ErrNotFound = errors.New("machine or probe not found")
+	ErrPrecondition = errors.New("machine metadata revision mismatch")
+	ErrDenied       = errors.New("machine operator required")
+	ErrInvalid      = errors.New("invalid machine request")
+	ErrConflict     = errors.New("machine state or request conflict")
+	ErrNotFound     = errors.New("machine or probe not found")
 )
 
 // A separate, fixed operator scope for platform machines. Never accept a
@@ -60,6 +61,7 @@ func (s *Service) SeedDevelopmentPool(ctx context.Context) error {
 type Action string
 
 const (
+	Edit    Action = "machine.update"
 	Create  Action = "machine.create"
 	Issue   Action = "machine.issue"
 	Drain   Action = "machine.drain"
@@ -70,6 +72,7 @@ const (
 
 type Command struct {
 	Action                    Action
+	Revision                  uint64 `json:",omitempty"`
 	MachineID                 string
 	Name, FaultDomain, PoolID string
 	ExpiresAt                 time.Time
@@ -229,6 +232,33 @@ func (c Command) apply(ctx context.Context, tx *sql.Tx, actor, key string, diges
 		return Result{}, err
 	}
 	switch c.Action {
+	case Edit:
+		if !validText(c.Name, 96) || !validText(c.FaultDomain, 96) || c.Revision == 0 {
+			return Result{}, ErrInvalid
+		}
+		if state == "revoked" {
+			return Result{}, ErrConflict
+		}
+		var revision uint64
+		var domain string
+		if err := tx.QueryRowContext(ctx, "SELECT metadata_revision,fault_domain FROM machines WHERE id=UNHEX(?)", c.MachineID).Scan(&revision, &domain); err != nil {
+			return Result{}, err
+		}
+		if c.Revision != revision {
+			return Result{}, ErrPrecondition
+		}
+		// GeoDNS uses fault domains as region keys. Do not silently move deployed replicas.
+		if domain != c.FaultDomain {
+			var placed bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM cdn_placements WHERE machine_id=UNHEX(?))", c.MachineID).Scan(&placed); err != nil {
+				return Result{}, err
+			}
+			if placed {
+				return Result{}, ErrConflict
+			}
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE machines SET name=?,fault_domain=?,metadata_revision=metadata_revision+1 WHERE id=UNHEX(?)", c.Name, c.FaultDomain, c.MachineID)
+		return Result{ID: c.MachineID}, err
 	case Issue:
 		if state != "created" {
 			return Result{}, ErrConflict

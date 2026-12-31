@@ -178,3 +178,55 @@ func (s *server) proxyEntitlementQuota(r *request) (any, error) {
 	}
 	return s.Metering.AdminQuotaBreakdown(r.Context(), r.PathValue("entitlement"))
 }
+
+func (s *server) proxyUpdateService(r *request) (any, error) {
+	version, err := requiredRevision(r, provision.ErrPrecondition)
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		Name     *string `json:"name"`
+		MinReady *uint32 `json:"min_ready"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	id, err := s.Provision.UpdateService(provision.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.Header.Get("Idempotency-Key"), r.PathValue("id"), version, provision.ServiceEdit{Name: body.Name, MinReady: body.MinReady})
+	return receipt(r, id, "updated"), proxyRuleProblem(err)
+}
+
+func (s *server) proxyUpdateEndpointAddress(r *request) (any, error) {
+	version, err := requiredRevision(r, provision.ErrPrecondition)
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		Host string `json:"host"`
+		Port uint16 `json:"port"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	id, err := s.Provision.UpdateEndpointAddress(provision.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.Header.Get("Idempotency-Key"), r.PathValue("id"), version, body.Host, body.Port)
+	return receipt(r, id, "updated"), proxyRuleProblem(err)
+}
+
+func (s *server) proxyUpdateGroup(r *request) (any, error) {
+	version, err := requiredRevision(r, provision.ErrPrecondition)
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		Name        string   `json:"name"`
+		Region      string   `json:"region"`
+		EndpointIDs []string `json:"endpoint_ids"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	id, err := s.Provision.UpdateGroup(provision.WithRequestID(r.Context(), r.requestID), r.principal.ID,
+		r.Header.Get("Idempotency-Key"), r.PathValue("id"), version, provision.CreateGroupInput{Name: body.Name, Region: body.Region, EndpointIDs: body.EndpointIDs})
+	return receipt(r, id, "updated"), proxyRuleProblem(err)
+}

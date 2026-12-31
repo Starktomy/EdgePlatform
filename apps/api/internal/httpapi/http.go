@@ -184,6 +184,9 @@ func New(cfg Config) (http.Handler, error) {
 		s.route(routes, "GET /api/v1/public/control-ca.pem", false, s.publicMachineCA)
 		if s.Fleet != nil {
 			s.route(routes, "GET /api/v1/admin/machines", true, machineOnly(s.machines))
+			s.route(routes, "GET /api/v1/admin/machines/summary", true, machineOnly(s.machineSummary))
+			s.route(routes, "PATCH /api/v1/admin/machines/{id}", true, machineOnly(s.updateMachine))
+			s.route(routes, "GET /api/v1/admin/machines/{id}/deployments", true, machineOnly(s.machineDeployments))
 			s.route(routes, "POST /api/v1/admin/machines", true, machineOnly(s.createMachine))
 			s.route(routes, "GET /api/v1/admin/machines/discovery-tokens", true, machineOnly(s.discoveryTokens))
 			s.route(routes, "POST /api/v1/admin/machines/discovery-tokens", true, machineOnly(s.createDiscoveryToken))
@@ -207,9 +210,12 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "POST /api/v1/admin/proxy/egress-pools/{pool}/members", true, proxyStaff(s.addEgressMember))
 			s.route(routes, "DELETE /api/v1/admin/proxy/egress-pools/{pool}/members/{id}", true, proxyStaff(s.removeEgress))
 			s.route(routes, "GET /api/v1/admin/proxy/services", true, proxyStaff(s.proxyServices))
+			s.route(routes, "PUT /api/v1/admin/proxy/groups/{id}", true, proxyStaff(s.proxyUpdateGroup))
+			s.route(routes, "PATCH /api/v1/admin/proxy/services/{id}", true, proxyStaff(s.proxyUpdateService))
 			s.route(routes, "POST /api/v1/admin/proxy/services", true, proxyStaff(s.proxyCreateService))
 			s.route(routes, "GET /api/v1/admin/proxy/endpoints", true, proxyStaff(s.proxyEndpoints))
 			s.route(routes, "POST /api/v1/admin/proxy/endpoints", true, proxyStaff(s.proxyCreateEndpoint))
+			s.route(routes, "PUT /api/v1/admin/proxy/endpoints/{id}/address", true, proxyStaff(s.proxyUpdateEndpointAddress))
 			s.route(routes, "GET /api/v1/admin/proxy/groups", true, proxyStaff(s.proxyGroups))
 			s.route(routes, "POST /api/v1/admin/proxy/groups", true, proxyStaff(s.proxyCreateGroup))
 			s.route(routes, "GET /api/v1/admin/proxy/entitlements", true, proxyStaff(s.proxyEntitlements))
@@ -272,6 +278,21 @@ func New(cfg Config) (http.Handler, error) {
 			s.route(routes, "GET /api/v1/admin/cdn/certificates", true, cdnStaff(s.cdnCertificates))
 			s.route(routes, "POST /api/v1/admin/cdn/certificates", true, cdnStaff(s.cdnCreateCertificate))
 			s.route(routes, "GET /api/v1/admin/cdn/sites", true, cdnStaff(s.cdnAdminSites))
+			s.route(routes, "GET /api/v1/admin/cdn/sites/{site}", true, cdnStaff(s.cdnSite))
+			s.route(routes, "GET /api/v1/admin/cdn/entitlements", true, cdnStaff(s.cdnAdminGrants))
+			s.route(routes, "POST /api/v1/admin/cdn/sites/{site}/verifications", true, cdnStaff(s.cdnVerifyDomain))
+			s.route(routes, "POST /api/v1/admin/cdn/sites/{site}/domains", true, cdnStaff(s.cdnAddDomain))
+			s.route(routes, "POST /api/v1/admin/cdn/sites", true, cdnStaff(s.cdnCreateSite))
+			s.route(routes, "GET /api/v1/admin/cdn/sites/{site}/deployment", true, cdnStaff(s.cdnSiteDeployment))
+			s.route(routes, "PATCH /api/v1/admin/cdn/sites/{site}", true, cdnStaff(s.cdnUpdateSite))
+			s.route(routes, "PUT /api/v1/admin/cdn/sites/{site}/origins", true, cdnStaff(s.cdnPutOrigins))
+			s.route(routes, "PUT /api/v1/admin/cdn/sites/{site}/waf", true, cdnStaff(s.cdnPutWAF))
+			s.route(routes, "GET /api/v1/admin/cdn/sites/{site}/versions", true, cdnStaff(s.cdnVersions))
+			s.route(routes, "POST /api/v1/admin/cdn/sites/{site}/releases", true, cdnStaff(s.cdnPublishSite))
+			s.route(routes, "POST /api/v1/admin/cdn/sites/{site}/rollbacks", true, cdnStaff(s.cdnRollbackSite))
+			s.route(routes, "POST /api/v1/admin/cdn/sites/{site}/purges", true, cdnStaff(s.cdnPurge))
+			s.route(routes, "POST /api/v1/admin/cdn/sites/{site}/prefetches", true, cdnStaff(s.cdnPrefetch))
+			s.route(routes, "GET /api/v1/admin/cdn/sites/{site}/cache-jobs", true, cdnStaff(s.cdnAdminCacheJobs))
 			s.route(routes, "GET /api/v1/admin/cdn/sites/{site}/placement", true, cdnStaff(s.cdnPlacement))
 			s.route(routes, "PUT /api/v1/admin/cdn/sites/{site}/placement", true, cdnStaff(s.cdnPutPlacement))
 			s.route(routes, "GET /api/v1/admin/cdn/sites/{site}/replicas", true, cdnStaff(s.cdnListReplicas))
@@ -564,6 +585,8 @@ func classify(err error) problem {
 		return problem{409, "subscription_unavailable", "订阅当前不可用"}
 	case errors.Is(err, subscription.ErrNoReadyEndpoints):
 		return problem{409, "no_ready_endpoints", "当前没有可用的订阅线路"}
+	case errors.Is(err, fleet.ErrPrecondition):
+		return problem{412, "revision_mismatch", "节点信息已变更，请刷新后重试"}
 	case errors.Is(err, provision.ErrPrecondition):
 		return problem{412, "precondition_failed", "代理配置版本条件不匹配"}
 	case errors.Is(err, commerce.ErrExpired):

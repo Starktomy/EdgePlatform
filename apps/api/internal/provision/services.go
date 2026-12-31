@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +21,7 @@ import (
 )
 
 type ServiceRecord struct {
+	Revision      string          `json:"revision"`
 	ID            string          `json:"id"`
 	Name          string          `json:"name"`
 	Protocol      string          `json:"protocol"`
@@ -45,6 +45,7 @@ type CreateServiceInput struct {
 
 type EndpointRecord struct {
 	ID                   string `json:"id"`
+	Revision             string `json:"revision"`
 	ServiceID            string `json:"service_id"`
 	Host                 string `json:"host"`
 	Port                 uint16 `json:"port"`
@@ -280,14 +281,17 @@ func mustDecode(id string) []byte {
 	return raw
 }
 
+const selectService = `SELECT LOWER(HEX(id)),revision,name,protocol,min_ready,link_transport,security_mode,flow_key,
+ COALESCE(CAST(client_options AS CHAR),'{}') FROM proxy_services`
+
 func loadServiceTx(ctx context.Context, tx *sql.Tx, id string) (ServiceRecord, error) {
+	return scanService(tx.QueryRowContext(ctx, selectService+" WHERE id=UNHEX(?)", id))
+}
+
+func scanService(row interface{ Scan(...any) error }) (ServiceRecord, error) {
 	var record ServiceRecord
 	var options []byte
-	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),name,protocol,min_ready,link_transport,security_mode,flow_key,
- COALESCE(CAST(client_options AS CHAR),'{}')
- FROM proxy_services WHERE id=UNHEX(?)`, id).
-		Scan(&record.ID, &record.Name, &record.Protocol, &record.MinReady, &record.LinkTransport,
-			&record.SecurityMode, &record.FlowKey, &options)
+	err := row.Scan(&record.ID, &record.Revision, &record.Name, &record.Protocol, &record.MinReady, &record.LinkTransport, &record.SecurityMode, &record.FlowKey, &options)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ServiceRecord{}, ErrNotFound
 	}
@@ -299,47 +303,25 @@ func loadServiceTx(ctx context.Context, tx *sql.Tx, id string) (ServiceRecord, e
 }
 
 func (s *Service) ServicesPage(ctx context.Context, actor, after string, limit int) ([]ServiceRecord, error) {
-	if !validID(actor) || limit < 1 || limit > 100 || after != "" && !validID(after) {
-		return nil, ErrInvalid
-	}
-	tx, err := begin(ctx, s.db, false)
+	tx, err := s.staffPage(ctx, actor, after, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err := authorizeStaff(ctx, tx, actor, false); err != nil {
-		return nil, err
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(id)) FROM proxy_services
- WHERE org_id=UNHEX(?) AND (?='' OR id>UNHEX(?)) ORDER BY id LIMIT ?`,
-		PlatformScopeID, after, after, limit+1)
+	rows, err := tx.QueryContext(ctx, selectService+" WHERE org_id=UNHEX(?) AND (?='' OR id>UNHEX(?)) ORDER BY id LIMIT ?", PlatformScopeID, after, after, limit+1)
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	defer rows.Close()
+	items := make([]ServiceRecord, 0, limit+1)
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	items := make([]ServiceRecord, 0, len(ids))
-	for _, id := range ids {
-		item, err := loadServiceTx(ctx, tx, id)
+		item, err := scanService(rows)
 		if err != nil {
 			return nil, err
 		}
 		items = append(items, item)
 	}
-	return items, nil
+	return items, rows.Err()
 }
 
 func (s *Service) CreateEndpoint(ctx context.Context, actor, key string, input CreateEndpointInput) (EndpointRecord, error) {
@@ -383,8 +365,7 @@ func (s *Service) CreateEndpoint(ctx context.Context, actor, key string, input C
 	if err != nil {
 		return EndpointRecord{}, err
 	}
-	options, err := subscription.ParseServiceOptions(profile, rawOptions)
-	if err != nil || !options.ValidForHost(input.Host) || !subscription.ValidEndpointHost(input.Host, profile.Security) {
+	if !validEndpointAddress(profile, rawOptions, input.Host) {
 		return EndpointRecord{}, ErrInvalid
 	}
 	expected := subscription.EndpointTransport(profile.Transport)
@@ -493,17 +474,24 @@ func (s *Service) CreateEndpoint(ctx context.Context, actor, key string, input C
 	return record, nil
 }
 
-func loadEndpointTx(ctx context.Context, tx *sql.Tx, endpointID, machineID string) (EndpointRecord, error) {
-	var record EndpointRecord
-	var listenIP []byte
-	var cert []byte
-	var published sql.NullInt64
-	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(e.id)),LOWER(HEX(e.service_id)),e.host,e.port,e.transport,
+func validEndpointAddress(profile policy.Profile, rawOptions []byte, host string) bool {
+	options, err := subscription.ParseServiceOptions(profile, rawOptions)
+	return err == nil && options.ValidForHost(host) && subscription.ValidEndpointHost(host, profile.Security)
+}
+
+const selectEndpoint = `SELECT LOWER(HEX(e.id)),e.catalog_revision,LOWER(HEX(e.service_id)),e.host,e.port,e.transport,
  LOWER(HEX(p.machine_id)),p.listen_ip,p.listen_port,p.tls_certificate_sha256,p.weight,e.published_revision
- FROM proxy_endpoints e JOIN proxy_endpoint_placements p ON p.endpoint_id=e.id
- WHERE e.id=UNHEX(?) AND p.machine_id=UNHEX(?)`, endpointID, machineID).
-		Scan(&record.ID, &record.ServiceID, &record.Host, &record.Port, &record.Transport,
-			&record.MachineID, &listenIP, &record.ListenPort, &cert, &record.Weight, &published)
+ FROM proxy_endpoints e JOIN proxy_endpoint_placements p ON p.endpoint_id=e.id`
+
+func loadEndpointTx(ctx context.Context, tx *sql.Tx, endpointID, machineID string) (EndpointRecord, error) {
+	return scanEndpoint(tx.QueryRowContext(ctx, selectEndpoint+" WHERE e.id=UNHEX(?) AND p.machine_id=UNHEX(?)", endpointID, machineID))
+}
+
+func scanEndpoint(row interface{ Scan(...any) error }) (EndpointRecord, error) {
+	var record EndpointRecord
+	var listenIP, cert []byte
+	var published sql.NullInt64
+	err := row.Scan(&record.ID, &record.Revision, &record.ServiceID, &record.Host, &record.Port, &record.Transport, &record.MachineID, &listenIP, &record.ListenPort, &cert, &record.Weight, &published)
 	if errors.Is(err, sql.ErrNoRows) {
 		return EndpointRecord{}, ErrNotFound
 	}
@@ -525,65 +513,33 @@ func loadEndpointTx(ctx context.Context, tx *sql.Tx, endpointID, machineID strin
 }
 
 func (s *Service) EndpointsPage(ctx context.Context, actor, after string, limit int) ([]EndpointRecord, error) {
-	if !validID(actor) || limit < 1 || limit > 100 || after != "" && !validID(after) {
-		return nil, ErrInvalid
-	}
-	tx, err := begin(ctx, s.db, false)
+	tx, err := s.staffPage(ctx, actor, after, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err := authorizeStaff(ctx, tx, actor, false); err != nil {
-		return nil, err
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(e.id)),LOWER(HEX(p.machine_id))
- FROM proxy_endpoints e JOIN proxy_endpoint_placements p ON p.endpoint_id=e.id
- WHERE (?='' OR e.id>UNHEX(?)) ORDER BY e.id,p.machine_id LIMIT ?`, after, after, limit+1)
+	rows, err := tx.QueryContext(ctx, selectEndpoint+` JOIN proxy_services s ON s.id=e.service_id WHERE s.org_id=UNHEX(?)
+ AND (?='' OR e.id>UNHEX(?)) ORDER BY e.id,p.machine_id LIMIT ?`, PlatformScopeID, after, after, limit+1)
 	if err != nil {
 		return nil, err
 	}
-	type pair struct{ endpoint, machine string }
-	var pairs []pair
+	defer rows.Close()
+	items := make([]EndpointRecord, 0, limit+1)
 	for rows.Next() {
-		var item pair
-		if err := rows.Scan(&item.endpoint, &item.machine); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		pairs = append(pairs, item)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	items := make([]EndpointRecord, 0, len(pairs))
-	for _, item := range pairs {
-		record, err := loadEndpointTx(ctx, tx, item.endpoint, item.machine)
+		item, err := scanEndpoint(rows)
 		if err != nil {
 			return nil, err
 		}
-		items = append(items, record)
+		items = append(items, item)
 	}
-	return items, nil
+	return items, rows.Err()
 }
 
 func (s *Service) CreateGroup(ctx context.Context, actor, key string, input CreateGroupInput) (GroupRecord, error) {
-	if !validKey(key) || !validID(actor) || !validName(input.Name, 96) || !validName(input.Region, 96) ||
-		len(input.EndpointIDs) == 0 || len(input.EndpointIDs) > 128 {
+	endpoints, err := groupEndpoints(input)
+	if err != nil || !validKey(key) || !validID(actor) {
 		return GroupRecord{}, ErrInvalid
 	}
-	seen := map[string]bool{}
-	endpoints := make([]string, 0, len(input.EndpointIDs))
-	for _, id := range input.EndpointIDs {
-		if !validID(id) || seen[id] {
-			return GroupRecord{}, ErrInvalid
-		}
-		seen[id] = true
-		endpoints = append(endpoints, id)
-	}
-	sort.Strings(endpoints)
 	digest, err := digestJSON("proxy.group.create", input.Name, input.Region, endpoints)
 	if err != nil {
 		return GroupRecord{}, err
@@ -607,15 +563,8 @@ func (s *Service) CreateGroup(ctx context.Context, actor, key string, input Crea
 		}
 		return loadGroupTx(ctx, tx, hex.EncodeToString(result))
 	}
-	for _, endpointID := range endpoints {
-		var exists int
-		err := tx.QueryRowContext(ctx, `SELECT 1 FROM proxy_endpoints WHERE id=UNHEX(?) FOR UPDATE`, endpointID).Scan(&exists)
-		if errors.Is(err, sql.ErrNoRows) {
-			return GroupRecord{}, ErrNotFound
-		}
-		if err != nil {
-			return GroupRecord{}, err
-		}
+	if err := lockGroupEndpoints(ctx, tx, endpoints); err != nil {
+		return GroupRecord{}, err
 	}
 	groupID, err := newID()
 	if err != nil {
@@ -682,46 +631,35 @@ func loadGroupTx(ctx context.Context, tx *sql.Tx, groupID string) (GroupRecord, 
 }
 
 func (s *Service) GroupsPage(ctx context.Context, actor, after string, limit int) ([]GroupRecord, error) {
-	if !validID(actor) || limit < 1 || limit > 100 || after != "" && !validID(after) {
-		return nil, ErrInvalid
-	}
-	tx, err := begin(ctx, s.db, false)
+	tx, err := s.staffPage(ctx, actor, after, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err := authorizeStaff(ctx, tx, actor, false); err != nil {
-		return nil, err
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(id)) FROM proxy_groups
- WHERE (?='' OR id>UNHEX(?)) ORDER BY id LIMIT ?`, after, after, limit+1)
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(g.id)),g.name,g.region,g.revision,COALESCE(LOWER(HEX(m.endpoint_id)),'')
+ FROM (SELECT id,name,region,revision FROM proxy_groups WHERE (?='' OR id>UNHEX(?)) ORDER BY id LIMIT ?) g
+ LEFT JOIN proxy_group_members m ON m.group_id=g.id ORDER BY g.id,m.endpoint_id`, after, after, limit+1)
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	defer rows.Close()
+	items := make([]GroupRecord, 0, limit+1)
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+		var group GroupRecord
+		var endpoint string
+		if err := rows.Scan(&group.ID, &group.Name, &group.Region, &group.Revision, &endpoint); err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	items := make([]GroupRecord, 0, len(ids))
-	for _, id := range ids {
-		item, err := loadGroupTx(ctx, tx, id)
-		if err != nil {
-			return nil, err
+		if len(items) == 0 || items[len(items)-1].ID != group.ID {
+			group.EndpointIDs = []string{}
+			items = append(items, group)
 		}
-		items = append(items, item)
+		if endpoint != "" {
+			item := &items[len(items)-1]
+			item.EndpointIDs = append(item.EndpointIDs, endpoint)
+		}
 	}
-	return items, nil
+	return items, rows.Err()
 }
 
 func (s *Service) GrantRight(ctx context.Context, actor, entitlementID, key string, input GrantRightInput) (GroupRightRecord, error) {

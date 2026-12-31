@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-sql-driver/mysql"
 )
@@ -57,98 +58,149 @@ func siteState(enabled bool, domains []Domain) string {
 	return "pending_domain"
 }
 
+func idParameters(ids []string) (string, []any) {
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	return strings.TrimSuffix(strings.Repeat("UNHEX(?),", len(ids)), ","), args
+}
+
 func loadOrigins(ctx context.Context, tx *sql.Tx, versionID string) ([]Origin, error) {
 	if versionID == "" {
 		return []Origin{}, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT IF(http3,'h3',scheme) AS transport,host,port,weight,COALESCE(tls_name,''),COALESCE(host_header,'')
- FROM origins WHERE version_id=UNHEX(?) ORDER BY transport,host,port,host_header,weight,tls_name`, versionID)
+	byVersion, err := originsByVersion(ctx, tx, []string{versionID})
+	return byVersion[versionID], err
+}
+
+func originsByVersion(ctx context.Context, tx *sql.Tx, ids []string) (map[string][]Origin, error) {
+	out := make(map[string][]Origin, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	for _, id := range ids {
+		out[id] = []Origin{}
+	}
+	params, args := idParameters(ids)
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(version_id)),IF(http3,'h3',scheme) AS transport,
+ host,port,weight,COALESCE(tls_name,''),COALESCE(host_header,'')
+ FROM origins WHERE version_id IN (`+params+`) ORDER BY version_id,transport,host,port,host_header,weight,tls_name`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	origins := make([]Origin, 0)
 	for rows.Next() {
+		var id string
 		var origin Origin
-		var port uint16
-		if err := rows.Scan(&origin.Scheme, &origin.Host, &port, &origin.Weight, &origin.TLSName, &origin.HostHeader); err != nil {
+		if err := rows.Scan(&id, &origin.Scheme, &origin.Host, &origin.Port, &origin.Weight, &origin.TLSName, &origin.HostHeader); err != nil {
 			return nil, err
 		}
-		origin.Port = uint32(port)
-		origins = append(origins, origin)
+		out[id] = append(out[id], origin)
 	}
-	return origins, rows.Err()
+	return out, rows.Err()
 }
 
 func loadDomains(ctx context.Context, tx *sql.Tx, siteID string) ([]Domain, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(id)),CONVERT(canonical_name USING utf8mb4),
+	bySite, err := domainsBySite(ctx, tx, []string{siteID})
+	return bySite[siteID], err
+}
+
+func domainsBySite(ctx context.Context, tx *sql.Tx, ids []string) (map[string][]Domain, error) {
+	out := make(map[string][]Domain, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	for _, id := range ids {
+		out[id] = []Domain{}
+	}
+	params, args := idParameters(ids)
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(site_id)),LOWER(HEX(id)),CONVERT(canonical_name USING utf8mb4),
  verified_at IS NOT NULL,
  DATE_FORMAT(expires_at,'%Y-%m-%dT%H:%i:%s.%fZ'),
  COALESCE(DATE_FORMAT(verified_at,'%Y-%m-%dT%H:%i:%s.%fZ'),'')
- FROM domain_claims WHERE site_id=UNHEX(?) AND released_at IS NULL
- ORDER BY canonical_name`, siteID)
+ FROM domain_claims WHERE site_id IN (`+params+`) AND released_at IS NULL
+ ORDER BY site_id,canonical_name`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	domains := make([]Domain, 0)
 	for rows.Next() {
+		var id string
 		var domain Domain
-		if err := rows.Scan(&domain.ID, &domain.Domain, &domain.Verified, &domain.ExpiresAt, &domain.VerifiedAt); err != nil {
+		if err := rows.Scan(&id, &domain.ID, &domain.Domain, &domain.Verified, &domain.ExpiresAt, &domain.VerifiedAt); err != nil {
 			return nil, err
 		}
-		domains = append(domains, domain)
+		out[id] = append(out[id], domain)
 	}
-	return domains, rows.Err()
+	return out, rows.Err()
 }
 
 func loadSiteTx(ctx context.Context, tx *sql.Tx, siteID string) (Site, error) {
-	var site Site
-	var versionHex string
-	var revision uint64
-	var configRaw []byte
-	err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(project_id)),LOWER(HEX(entitlement_id)),
- label,enabled,revision,config_ref FROM cdn_sites WHERE id=UNHEX(?)`, siteID).
-		Scan(&site.ID, &site.ProjectID, &site.EntitlementID, &site.Label, &site.Enabled, &revision, &configRaw)
-	if errors.Is(err, sql.ErrNoRows) {
+	sites, err := loadSitesTx(ctx, tx, "WHERE id=UNHEX(?)", []any{siteID}, "", 1)
+	if err != nil {
+		return Site{}, err
+	}
+	if len(sites) == 0 {
 		return Site{}, ErrNotFound
 	}
-	if err != nil {
-		return Site{}, err
+	return sites[0], nil
+}
+
+// Fetch the bounded page first, then hydrate both collections in two queries.
+// Legacy config references may lack a version ID. Use the latest snapshot for those rows.
+func loadSitesTx(ctx context.Context, tx *sql.Tx, where string, args []any, after string, limit int) ([]Site, error) {
+	if after != "" {
+		where += " AND id>UNHEX(?)"
+		args = append(args, after)
 	}
-	site.Revision = strconv.FormatUint(revision, 10)
-	domains, err := loadDomains(ctx, tx, siteID)
+	rows, err := tx.QueryContext(ctx, `SELECT LOWER(HEX(id)),LOWER(HEX(project_id)),LOWER(HEX(entitlement_id)),
+ label,enabled,revision,COALESCE(LOWER(HEX(IF(OCTET_LENGTH(config_ref)=16,config_ref,
+ (SELECT v.id FROM site_versions v WHERE v.site_id=cdn_sites.id ORDER BY v.revision DESC LIMIT 1)))), '')
+ FROM cdn_sites `+where+` ORDER BY id LIMIT ?`, append(args, limit)...)
 	if err != nil {
-		return Site{}, err
+		return nil, err
 	}
-	site.Domains = domains
-	if len(domains) > 0 {
-		site.Domain = domains[0].Domain
-		for _, domain := range domains {
-			if domain.Verified {
-				site.Domain = domain.Domain
+	defer rows.Close()
+	sites := make([]Site, 0, limit)
+	ids := make([]string, 0, limit)
+	versions := make([]string, 0, limit)
+	for rows.Next() {
+		var site Site
+		var version string
+		if err := rows.Scan(&site.ID, &site.ProjectID, &site.EntitlementID, &site.Label, &site.Enabled, &site.Revision, &version); err != nil {
+			return nil, err
+		}
+		sites = append(sites, site)
+		ids = append(ids, site.ID)
+		versions = append(versions, version)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	domains, err := domainsBySite(ctx, tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	origins, err := originsByVersion(ctx, tx, versions)
+	if err != nil {
+		return nil, err
+	}
+	for i := range sites {
+		site := &sites[i]
+		site.Origins = origins[versions[i]]
+		site.Domains = domains[site.ID]
+		for _, d := range site.Domains {
+			if site.Domain == "" || d.Verified {
+				site.Domain = d.Domain
+			}
+			if d.Verified {
 				break
 			}
 		}
+		site.State = siteState(site.Enabled, site.Domains)
 	}
-	if len(configRaw) == 16 {
-		versionHex = hex.EncodeToString(configRaw)
-	} else {
-		// Older development rows may not yet carry a version pointer. The
-		// latest immutable version is still a safe read-only fallback.
-		err := tx.QueryRowContext(ctx, `SELECT LOWER(HEX(id)) FROM site_versions
- WHERE site_id=UNHEX(?) ORDER BY revision DESC LIMIT 1`, siteID).Scan(&versionHex)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return Site{}, err
-		}
-	}
-	origins, err := loadOrigins(ctx, tx, versionHex)
-	if err != nil {
-		return Site{}, err
-	}
-	site.Origins = origins
-	site.State = siteState(site.Enabled, site.Domains)
-	return site, nil
+	return sites, nil
 }
 
 func nullString(value string) any {
@@ -219,6 +271,11 @@ func isDuplicate(err error) bool {
 }
 
 func (s *Service) CreateSite(ctx context.Context, actor, project, key string, input CreateSiteInput) (SiteCreated, error) {
+	return s.ProjectSites(actor, project).CreateSite(ctx, key, input)
+}
+
+func (op SiteOperations) CreateSite(ctx context.Context, key string, input CreateSiteInput) (SiteCreated, error) {
+	s, actor := op.service, op.actor
 	if !validKey(key) || !validID(input.EntitlementID) {
 		return SiteCreated{}, ErrInvalid
 	}
@@ -236,7 +293,7 @@ func (s *Service) CreateSite(ctx context.Context, actor, project, key string, in
 		return SiteCreated{}, err
 	}
 	defer tx.Rollback()
-	projectAccess, err := authorizeProject(ctx, tx, actor, project, true)
+	project, projectAccess, err := op.authorizeCreate(ctx, tx, input.EntitlementID)
 	if err != nil {
 		return SiteCreated{}, err
 	}
@@ -338,60 +395,24 @@ func (s *Service) SitesPage(ctx context.Context, actor, project, after string, l
 	if _, err := authorizeProject(ctx, tx, actor, project, false); err != nil {
 		return nil, err
 	}
-	ids, err := siteIDs(ctx, tx, `WHERE project_id=UNHEX(?)`, []any{project}, after, limit+1)
-	if err != nil {
-		return nil, err
-	}
-	sites := make([]Site, 0, len(ids))
-	for _, id := range ids {
-		site, err := loadSiteTx(ctx, tx, id)
-		if err != nil {
-			return nil, err
-		}
-		sites = append(sites, site)
-	}
-	return sites, nil
-}
-
-func siteIDs(ctx context.Context, tx *sql.Tx, where string, args []any, after string, limit int) ([]string, error) {
-	query := `SELECT LOWER(HEX(id)) FROM cdn_sites ` + where
-	queryArgs := append([]any{}, args...)
-	if after != "" {
-		if strings.TrimSpace(where) == "" {
-			query += ` WHERE id>UNHEX(?)`
-		} else {
-			query += ` AND id>UNHEX(?)`
-		}
-		queryArgs = append(queryArgs, after)
-	}
-	query += ` ORDER BY id LIMIT ?`
-	queryArgs = append(queryArgs, limit)
-	rows, err := tx.QueryContext(ctx, query, queryArgs...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	ids := make([]string, 0, limit)
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return loadSitesTx(ctx, tx, "WHERE project_id=UNHEX(?)", []any{project}, after, limit+1)
 }
 
 func (s *Service) GetSite(ctx context.Context, actor, project, siteID string) (Site, error) {
-	if !validID(actor) || !validID(project) || !validID(siteID) {
+	return s.ProjectSites(actor, project).GetSite(ctx, siteID)
+}
+
+func (op SiteOperations) GetSite(ctx context.Context, siteID string) (Site, error) {
+	if !validID(op.actor) || !validID(siteID) {
 		return Site{}, ErrInvalid
 	}
-	tx, err := s.begin(ctx, false)
+	tx, err := op.service.begin(ctx, false)
 	if err != nil {
 		return Site{}, err
 	}
 	defer tx.Rollback()
-	if _, err := authorizeProject(ctx, tx, actor, project, false); err != nil {
+	project, _, err := op.authorize(ctx, tx, siteID, false)
+	if err != nil {
 		return Site{}, err
 	}
 	site, err := loadSiteTx(ctx, tx, siteID)
@@ -405,6 +426,11 @@ func (s *Service) GetSite(ctx context.Context, actor, project, siteID string) (S
 }
 
 func (s *Service) UpdateSite(ctx context.Context, actor, project, siteID, key, ifMatch string, input UpdateSiteInput) (Change, error) {
+	return s.ProjectSites(actor, project).UpdateSite(ctx, siteID, key, ifMatch, input)
+}
+
+func (op SiteOperations) UpdateSite(ctx context.Context, siteID, key, ifMatch string, input UpdateSiteInput) (Change, error) {
+	s, actor := op.service, op.actor
 	if !validKey(key) || !validID(siteID) || input.Label == nil && input.Enabled == nil {
 		return Change{}, ErrInvalid
 	}
@@ -421,7 +447,7 @@ func (s *Service) UpdateSite(ctx context.Context, actor, project, siteID, key, i
 		return Change{}, err
 	}
 	defer tx.Rollback()
-	projectAccess, err := authorizeProject(ctx, tx, actor, project, true)
+	project, projectAccess, err := op.authorize(ctx, tx, siteID, true)
 	if err != nil {
 		return Change{}, err
 	}
@@ -442,7 +468,7 @@ func (s *Service) UpdateSite(ctx context.Context, actor, project, siteID, key, i
 	if err != nil {
 		return Change{}, err
 	}
-	if !validIfMatch(ifMatch, revision) {
+	if op.staff && ifMatch == "*" || !validIfMatch(ifMatch, revision) {
 		return Change{}, ErrPrecondition
 	}
 	site, err := loadSiteTx(ctx, tx, siteID)
@@ -498,6 +524,11 @@ func optionalBool(value *bool) string {
 }
 
 func (s *Service) UpdateOrigins(ctx context.Context, actor, project, siteID, key, ifMatch string, input []OriginInput) (Change, error) {
+	return s.ProjectSites(actor, project).UpdateOrigins(ctx, siteID, key, ifMatch, input)
+}
+
+func (op SiteOperations) UpdateOrigins(ctx context.Context, siteID, key, ifMatch string, input []OriginInput) (Change, error) {
+	s, actor := op.service, op.actor
 	if !validKey(key) || !validID(siteID) {
 		return Change{}, ErrInvalid
 	}
@@ -511,7 +542,7 @@ func (s *Service) UpdateOrigins(ctx context.Context, actor, project, siteID, key
 		return Change{}, err
 	}
 	defer tx.Rollback()
-	projectAccess, err := authorizeProject(ctx, tx, actor, project, true)
+	project, projectAccess, err := op.authorize(ctx, tx, siteID, true)
 	if err != nil {
 		return Change{}, err
 	}
@@ -532,7 +563,7 @@ func (s *Service) UpdateOrigins(ctx context.Context, actor, project, siteID, key
 	if err != nil {
 		return Change{}, err
 	}
-	if !validIfMatch(ifMatch, revision) {
+	if op.staff && ifMatch == "*" || !validIfMatch(ifMatch, revision) {
 		return Change{}, ErrPrecondition
 	}
 	site, err := loadSiteTx(ctx, tx, siteID)
@@ -567,7 +598,12 @@ func (s *Service) UpdateOrigins(ctx context.Context, actor, project, siteID, key
 }
 
 func (s *Service) VersionsPage(ctx context.Context, actor, project, siteID, after string, limit int) ([]Version, error) {
-	if !validID(actor) || !validID(project) || !validID(siteID) || limit < 1 || limit > 100 {
+	return s.ProjectSites(actor, project).VersionsPage(ctx, siteID, after, limit)
+}
+
+func (op SiteOperations) VersionsPage(ctx context.Context, siteID, after string, limit int) ([]Version, error) {
+	s, actor := op.service, op.actor
+	if !validID(actor) || !validID(siteID) || limit < 1 || limit > 100 {
 		return nil, ErrInvalid
 	}
 	var afterRevision uint64
@@ -583,7 +619,8 @@ func (s *Service) VersionsPage(ctx context.Context, actor, project, siteID, afte
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err := authorizeProject(ctx, tx, actor, project, false); err != nil {
+	project, _, err := op.authorize(ctx, tx, siteID, false)
+	if err != nil {
 		return nil, err
 	}
 	var exists int
@@ -594,8 +631,13 @@ func (s *Service) VersionsPage(ctx context.Context, actor, project, siteID, afte
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT revision,state,LOWER(HEX(digest)) FROM site_versions
- WHERE site_id=UNHEX(?) AND (?=0 OR revision>?) ORDER BY revision LIMIT ?`, siteID, afterRevision, afterRevision, limit+1)
+	query := "SELECT revision,state,LOWER(HEX(digest)) FROM site_versions WHERE site_id=UNHEX(?)"
+	if op.staff {
+		query += " AND (?=0 OR revision<?) ORDER BY revision DESC LIMIT ?"
+	} else {
+		query += " AND (?=0 OR revision>?) ORDER BY revision LIMIT ?"
+	}
+	rows, err := tx.QueryContext(ctx, query, siteID, afterRevision, afterRevision, limit+1)
 	if err != nil {
 		return nil, err
 	}
@@ -614,6 +656,10 @@ func (s *Service) VersionsPage(ctx context.Context, actor, project, siteID, afte
 }
 
 func (s *Service) AdminSitesPage(ctx context.Context, actor, after string, limit int) ([]Site, error) {
+	return s.SearchAdminSites(ctx, actor, "", "", after, limit)
+}
+
+func (s *Service) SearchAdminSites(ctx context.Context, actor, search, state, after string, limit int) ([]Site, error) {
 	if !validID(actor) || limit < 1 || limit > 100 || after != "" && !validID(after) {
 		return nil, ErrInvalid
 	}
@@ -625,17 +671,28 @@ func (s *Service) AdminSitesPage(ctx context.Context, actor, after string, limit
 	if err := authorizeStaff(ctx, tx, actor, false); err != nil {
 		return nil, err
 	}
-	ids, err := siteIDs(ctx, tx, `WHERE 1=1`, nil, after, limit+1)
-	if err != nil {
-		return nil, err
-	}
-	sites := make([]Site, 0, len(ids))
-	for _, id := range ids {
-		site, err := loadSiteTx(ctx, tx, id)
-		if err != nil {
-			return nil, err
+	where := "WHERE 1=1"
+	var args []any
+	if search != "" {
+		if !utf8.ValidString(search) || utf8.RuneCountInString(search) > 256 {
+			return nil, ErrInvalid
 		}
-		sites = append(sites, site)
+		term := strings.ToLower(search)
+		where += ` AND (INSTR(LOWER(label),?) OR INSTR(LOWER(HEX(id)),?) OR INSTR(LOWER(HEX(project_id)),?) OR EXISTS(
+ SELECT 1 FROM domain_claims d WHERE d.site_id=cdn_sites.id AND d.released_at IS NULL AND INSTR(d.canonical_name,?)))`
+		args = append(args, term, term, term, term)
 	}
-	return sites, nil
+	const verified = `EXISTS(SELECT 1 FROM domain_claims d WHERE d.site_id=cdn_sites.id AND d.released_at IS NULL AND d.verified_at IS NOT NULL)`
+	switch state {
+	case "disabled":
+		where += " AND enabled=0"
+	case "configured":
+		where += " AND enabled=1 AND " + verified
+	case "pending_domain":
+		where += " AND enabled=1 AND NOT " + verified
+	case "":
+	default:
+		return nil, ErrInvalid
+	}
+	return loadSitesTx(ctx, tx, where, args, after, limit+1)
 }

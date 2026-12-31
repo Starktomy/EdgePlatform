@@ -9,8 +9,13 @@ import (
 )
 
 func (s *server) machines(r *request) (any, error) {
+	q := r.URL.Query()
+	if len(q["search"]) > 1 || len(q["lifecycle"]) > 1 || len(q["capability"]) > 1 {
+		return nil, invalid
+	}
+	filter := fleet.MachineFilter{Search: q.Get("search"), Lifecycle: q.Get("lifecycle"), Capability: q.Get("capability")}
 	return rowPage(s, r, func(cursor string, limit int) ([]fleet.Machine, error) {
-		return s.Fleet.Machines(r.Context(), cursor, limit)
+		return s.Fleet.SearchMachines(r.Context(), cursor, limit, filter)
 	}, func(v fleet.Machine) string { return v.ID })
 }
 func (s *server) machine(r *request) (any, error) {
@@ -178,4 +183,30 @@ func (s *server) revokeDiscoveryToken(r *request) (any, error) {
 	id := r.PathValue("id")
 	err := s.Fleet.RevokeDiscoveryToken(r.Context(), r.principal.ID, r.Header.Get("Idempotency-Key"), r.requestID, id)
 	return receipt(r, id, "revoked"), err
+}
+
+func (s *server) machineSummary(r *request) (any, error) {
+	return s.Fleet.Summary(r.Context())
+}
+
+func (s *server) machineDeployments(r *request) (any, error) {
+	return rowPage(s, r, func(cursor string, limit int) ([]fleet.Deployment, error) {
+		return s.Fleet.Deployments(r.Context(), r.PathValue("id"), cursor, limit)
+	}, func(d fleet.Deployment) string { return d.ID })
+}
+
+func (s *server) updateMachine(r *request) (any, error) {
+	version, err := requiredRevision(r, fleet.ErrPrecondition)
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		Name        string `json:"name"`
+		FaultDomain string `json:"fault_domain"`
+	}
+	if err := decode(r, &body); err != nil {
+		return nil, err
+	}
+	result, err := s.command(r, fleet.Command{Action: fleet.Edit, MachineID: r.PathValue("id"), Name: body.Name, FaultDomain: body.FaultDomain, Revision: version})
+	return receipt(r, result.ID, "updated"), err
 }
