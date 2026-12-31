@@ -32,7 +32,7 @@ func (l *quotaLedger) loadProgress() error {
 	var p quotaProgress
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if d.Decode(&p) != nil || d.Decode(&struct{}{}) != io.EOF || len(p.Balances) > maxQuotaGrantCount {
+	if d.Decode(&p) != nil || d.Decode(&struct{}{}) != io.EOF || len(p.Balances) > 2*maxQuotaGrantCount {
 		return errInvalid
 	}
 	if p.Sequence <= l.sequence {

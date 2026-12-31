@@ -173,7 +173,9 @@ func (w *Worker) executeSingbox(ctx context.Context, req *local.ExecuteRequest, 
 			// Preserve it when it still serves the last committed revision.
 			if !w.singbox.Active(time.Now()) {
 				w.singbox.Close()
-				w.singbox = nil
+				if w.captureUsageLocked(time.Now()) == nil {
+					w.singbox = nil
+				}
 			}
 			result.ErrorCode = "singbox_failed"
 			return result, nil
@@ -223,7 +225,9 @@ func (w *Worker) executeSingbox(ctx context.Context, req *local.ExecuteRequest, 
 	}) != nil {
 		if !replay {
 			w.singbox.Close()
-			w.singbox = nil
+			if w.captureUsageLocked(time.Now()) == nil {
+				w.singbox = nil
+			}
 		}
 		result.ErrorCode = "persist_failed"
 		return result, nil

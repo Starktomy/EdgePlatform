@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -169,5 +170,80 @@ func TestQuotaCompactsOverMultipleBillingPeriods(t *testing.T) {
 	_, err = l.prepare([]*access.Grant{{Id: first.id[:], PeriodId: first.period[:], EntitlementId: first.entitlement[:], ValidUntilMs: first.until, ReservedUnits: 100}}, false)
 	if err != errStale {
 		t.Fatal("recycled old grant after clock rollback", err)
+	}
+}
+
+func TestCommitQuotasRetainsPendingUsageCounters(t *testing.T) {
+	f := newFixture(t, "127.0.0.1:18093")
+	w := f.open()
+	pw := hash(t, "metered")
+	plan1 := f.plan(1, 1, pw)
+	grant1 := [16]byte(plan1.Access.Grants[0].Id)
+	applySnapshot(t, w, f.request(plan1), control.ResultState_VERIFIED)
+	a := w.config.users["test"]
+	key := usageKeyForAccount(a)
+
+	plan2 := f.plan(2, 1, pw)
+	plan2.Access.Grants[0].Id = id()
+	applySnapshot(t, w, f.request(plan2), control.ResultState_VERIFIED)
+
+	w.mu.Lock()
+	// Simulate unspooled usage counters on retired grant1 before captureUsageLocked.
+	w.usage.counter(key).addUpload(128)
+	delete(w.returns, grant1)
+	err := w.commitQuotasLocked(w.config, time.Now())
+	_, retained := w.quotas[grant1]
+	_, counterKept := w.usage.counters[key]
+	w.mu.Unlock()
+	must(t, err)
+	if !retained || !counterKept {
+		t.Fatalf("dropped pending grant or counter during compaction: retained=%v counterKept=%v", retained, counterKept)
+	}
+
+	w.mu.Lock()
+	must(t, w.captureUsageLocked(time.Now()))
+	must(t, w.commitQuotasLocked(w.config, time.Now()))
+	_, stillRetained := w.quotas[grant1]
+	_, counterAfterFlush := w.usage.counters[key]
+	w.mu.Unlock()
+	if stillRetained || counterAfterFlush {
+		t.Fatalf("failed to retire flushed grant: retained=%v counter=%v", stillRetained, counterAfterFlush)
+	}
+}
+
+func TestLoadProgressAllowsCombinedLegacyAndActiveCap(t *testing.T) {
+	dir := t.TempDir()
+	epoch := id()
+	l := &quotaLedger{
+		dir:       dir,
+		epoch:     [16]byte(epoch),
+		hasEpoch:  true,
+		sequence:  1,
+		grants:    make(map[[16]byte]quotaRecord, maxQuotaGrantCount+1),
+		progress:  make(map[string]quotaDelta),
+		inherited: make(map[[16]byte]bool),
+	}
+	balances := make(map[string]quotaDelta, maxQuotaGrantCount+1)
+	for i := 0; i < maxQuotaGrantCount+1; i++ {
+		var gid [16]byte
+		binary.BigEndian.PutUint64(gid[:8], uint64(i+1))
+		l.grants[gid] = quotaRecord{
+			Entitlement: hex.EncodeToString(gid[:]),
+			Period:      hex.EncodeToString(gid[:]),
+			Remaining:   100,
+			UpdatedAt:   1,
+		}
+		balances[hex.EncodeToString(gid[:])] = quotaDelta{Remaining: 90}
+	}
+	raw, err := json.Marshal(quotaProgress{
+		Epoch:    hex.EncodeToString(epoch),
+		Sequence: 2,
+		Balances: balances,
+	})
+	must(t, err)
+	must(t, writeQuotaFile(dir, quotaProgressFile, raw))
+	must(t, l.loadProgress())
+	if l.sequence != 2 || len(l.progress) != maxQuotaGrantCount+1 {
+		t.Fatalf("unexpected progress state: seq=%d len=%d", l.sequence, len(l.progress))
 	}
 }

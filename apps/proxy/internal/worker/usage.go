@@ -130,6 +130,35 @@ func (u *usageStore) persistedSequence() uint64 {
 	return u.nextSeq - 1
 }
 
+func (u *usageStore) pendingGrants() map[[16]byte]bool {
+	out := make(map[[16]byte]bool)
+	if u == nil {
+		return out
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for key, c := range u.counters {
+		if c.upload.Load() != 0 || c.download.Load() != 0 {
+			out[key.grant] = true
+		}
+	}
+	for _, batch := range u.staged {
+		if batch == nil {
+			continue
+		}
+		lines := new(control.UsageLines)
+		if proto.Unmarshal(batch.Payload, lines) != nil {
+			continue
+		}
+		for _, line := range lines.Lines {
+			if len(line.QuotaGrantId) == 16 && line.Quantity > 0 {
+				out[[16]byte(line.QuotaGrantId)] = true
+			}
+		}
+	}
+	return out
+}
+
 func (u *usageStore) restoreForward(values map[usageKey][2]uint64) {
 	u.mu.Lock()
 	defer u.mu.Unlock()

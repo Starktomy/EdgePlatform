@@ -226,13 +226,15 @@ func (w *Worker) stagedQuotaLocked(plan quotaGrantPlan) *limits.Quota {
 }
 
 func (w *Worker) commitQuotasLocked(cfg *configuration, now time.Time) error {
-	// Preserve the previous checkpoint and every grant awaiting a final
-	// sample. Remove idle references only after the checkpoint has switched.
+	// Preserve the previous checkpoint, every grant awaiting a final sample,
+	// and any retired grant that still has unspooled usage counters. Remove
+	// idle references only after the checkpoint has switched and counters flush.
+	pending := w.usage.pendingGrants()
 	for id, q := range w.quotas {
 		if w.config != nil && w.config.quotas[id] != nil || cfg.quotas[id] != nil {
 			continue
 		}
-		if _, report := w.returns[id]; report {
+		if _, report := w.returns[id]; report || pending[id] {
 			continue
 		}
 		if q.RetireIfIdle() {
