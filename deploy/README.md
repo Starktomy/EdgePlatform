@@ -105,7 +105,7 @@ make api-bundle
 sha256sum "dist/edge-api-linux-$(go env GOARCH).tar.gz"
 ~~~
 
-要让向导支持从发布站在线下载，请先构建并核验同一提交的四个 `edge-node-{linux,alpine}-{amd64,arm64}.tar.gz`，放进 `dist/`。以版本 `1.0.3` 为例，执行 `EDGE_NODE_ARCHIVES=dist EDGE_RELEASE_TAG=v1.0.3 make api-bundle`。标签须与 `contracts/release/version.go` 一致。CI 在打包两种架构的 API 前校验四个包，并比对 API 包、容器与独立安装脚本的内容。缺失节点制品时，发布构建会失败。未指定发布标签和归档目录的源码构建保留离线模板，仅可搭配已独立核验来源和摘要的 `--archive` 文件使用。固定控制地址的副本默认从 `/opt/edge-api/current/install-node.sh` 加载脚本。自定义安装目录时，在 `control.node_installer` 设置该脚本的绝对路径。接口会填入本集群公开 CA 和经校验的全部控制端点。
+要让向导支持从发布站在线下载，请先构建并核验同一提交的四个 `edge-node-{linux,alpine}-{amd64,arm64}.tar.gz`，放进 `dist/`。以版本 `1.0.5` 为例，执行 `EDGE_NODE_ARCHIVES=dist EDGE_RELEASE_TAG=v1.0.5 make api-bundle`。标签须与 `contracts/release/version.go` 一致。CI 在打包两种架构的 API 前校验四个包，并比对 API 包、容器与独立安装脚本的内容。缺失节点制品时，发布构建会失败。未指定发布标签和归档目录的源码构建保留离线模板，仅可搭配已独立核验来源和摘要的 `--archive` 文件使用。固定控制地址的副本默认从 `/opt/edge-api/current/install-node.sh` 加载脚本。自定义安装目录时，在 `control.node_installer` 设置该脚本的绝对路径。接口会填入本集群公开 CA 和经校验的全部控制端点。
 
 将包和可信构建记录中的摘要分开传递。安装前核对外部摘要。包内 `SHA256SUMS` 校验解压的文件，不能替代来源验证。以下为 amd64 新主机示例。设置 `VERSION` 为这次发布的唯一版本号，解压到新目录。升级时先阅读下方的滚动更新步骤。
 

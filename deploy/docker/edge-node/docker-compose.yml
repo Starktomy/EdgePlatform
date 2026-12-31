@@ -1,6 +1,6 @@
 services:
   edge-node:
-    image: ghcr.io/starktomy/edgeplatform/edge-node:v1.0.4
+    image: ghcr.io/starktomy/edgeplatform/edge-node:v1.0.5
     container_name: edgeplatform-node
     restart: unless-stopped
     network_mode: host

@@ -1,6 +1,6 @@
 # 1Panel 本地应用商店模板
 
-本目录提供适用于 1Panel 应用商店的 **EdgePlatform v1.0.4** 本地安装模板（零脚本单 Compose 编排，仅需 1Panel 内置 MariaDB）。
+本目录提供适用于 1Panel 应用商店的 **EdgePlatform v1.0.5** 本地安装模板（零脚本单 Compose 编排，仅需 1Panel 内置 MariaDB）。
 
 将 `edgeplatform` 目录复制到 1Panel 宿主机本地应用目录：
 

@@ -29,10 +29,10 @@ install -d -m 0700 -o 10001 -g 10001 /etc/edge-migrations
 
 从 027 或更早版本切换至 029 时，在迁移前排空并停止所有旧副本，备份数据库和配套密钥。029 会回填历史用量，旧 API 继续写入会导致汇总缺失。用同一版本恢复所有副本，重新登录两站，配套更新节点并重新发布代理快照。详见[迁移与回退步骤](../../README.md#滚动更新与回退)。
 
-在 `compose.yaml` 所在目录执行。`EDGE_VERSION` 对应 Git Tag（如 `v1.0.4`）。`EDGE_WEB_BIND` 绑定主机私网 IP，入口只允许受信回源地址。控制端口默认绑定主机所有 IPv4 地址，可设置 `EDGE_CONTROL_BIND` 指定本机地址。将这些非敏感变量持久化到同目录 `.env` 以便重启和升级。
+在 `compose.yaml` 所在目录执行。`EDGE_VERSION` 对应 Git Tag（如 `v1.0.5`）。`EDGE_WEB_BIND` 绑定主机私网 IP，入口只允许受信回源地址。控制端口默认绑定主机所有 IPv4 地址，可设置 `EDGE_CONTROL_BIND` 指定本机地址。将这些非敏感变量持久化到同目录 `.env` 以便重启和升级。
 
 ```bash
-export EDGE_VERSION=v1.0.4
+export EDGE_VERSION=v1.0.5
 export EDGE_WEB_BIND=192.0.2.11
 docker compose config --quiet
 docker compose pull
