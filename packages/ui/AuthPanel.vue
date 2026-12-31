@@ -1,37 +1,16 @@
 <script setup lang="ts">
 import Brand from './Brand.vue'
+import ThemeSwitch from './ThemeSwitch.vue'
+import NetworkGlobe from './NetworkGlobe.vue'
+
 defineProps<{ brand: string; title: string; hint: string }>()
 </script>
+
 <template>
   <main class="auth">
-    <div class="auth-card">
-      <aside class="auth-brand">
-        <Brand>{{ brand }}</Brand>
-        <svg class="network" viewBox="0 0 420 460" aria-hidden="true">
-          <defs>
-            <pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse">
-              <circle cx="1.5" cy="1.5" r="1" opacity=".3" fill="currentColor"/>
-            </pattern>
-            <linearGradient id="light" x1="0" y1="1" x2="1" y2="0">
-              <stop stop-color="currentColor" stop-opacity=".03"/>
-              <stop offset=".48" stop-color="currentColor"/>
-              <stop offset="1" stop-color="currentColor" stop-opacity=".09"/>
-            </linearGradient>
-          </defs>
-          <rect width="420" height="460" fill="url(#grid)" />
-          <g stroke="url(#light)" fill="none">
-            <path v-for="n in 23" :key="n" :transform="`translate(0 ${n * 6})`"
-              d="M-18 296C78 210 86 322 167 242S224 103 306 96S392 160 463 -20" />
-            <path stroke-width="2" d="M-5 200 100 271 209 206 306 106 430 181"/>
-          </g>
-          <g v-for="p in ['100,271', '209,206', '306,106']" :key="p" :transform="`translate(${p})`">
-            <circle r="16" fill="currentColor" opacity=".18"/>
-            <circle r="6" stroke="currentColor" stroke-width="2" fill="#122737"/>
-            <circle r="2.7" fill="white"/>
-          </g>
-        </svg>
-        <small>EDGE PLATFORM</small>
-      </aside>
+    <header class="row between"><Brand>{{ brand }}</Brand><ThemeSwitch/></header>
+    <div class="auth-body">
+      <NetworkGlobe/>
       <section class="auth-content">
         <h1>{{ title }}</h1>
         <p class="muted">{{ hint }}</p>
@@ -40,3 +19,21 @@ defineProps<{ brand: string; title: string; hint: string }>()
     </div>
   </main>
 </template>
+
+<style scoped>
+.auth { display: grid; grid-template-rows: auto 1fr; min-height: 100dvh; background: var(--sidebar); }
+header { background: var(--surface); padding: 13px clamp(18px, 4vw, 80px); border-bottom: 1px solid var(--rule); }
+.auth-body { width: min(1040px, 90%); align-self: center; margin: 40px auto 9vh; display: grid; grid-template-columns: 1fr minmax(380px, 432px); gap: 9%; align-items: center; }
+.auth-content { border-radius: var(--radius); background: var(--surface); padding: 38px; border: 1px solid var(--rule); box-shadow: 0 8px 30px #10172709; min-width: 0; }
+.auth-content :deep(form) { display: grid; gap: 18px; margin-top: 28px; }
+.auth-content :deep(input), .auth-content :deep(button:not(.link)) { min-height: 42px; }
+.auth-content :deep(label[for]) { margin-bottom: 6px; }
+.auth-content :deep(form p) { margin: 0; }
+.auth-content :deep(button[type=submit]) { margin-top: 4px; }
+.auth-content :deep(.link) { padding: 3px 0; min-height: 28px; font-size: 13px; }
+@media (max-width: 820px) {
+  .auth-body { display: block; width: min(430px, calc(100% - 32px)); }
+  .globe { display: none; }
+  .auth-content { padding: 30px 24px; }
+}
+</style>

@@ -3,16 +3,14 @@ import { computed, onScopeDispose, ref, watch } from 'vue'
 import { message, pages, request, RequestError } from '../../../packages/ui/http'
 
 type Member = { id: string; email: string; role_key: string }
-type Project = { id: string; name: string }
 type ProjectRole = { id: string; email: string; role_key: string }
 type Receipt = { resource_id: string }
 
-const props = defineProps<{ owner: boolean; org: string; projects: Project[]; csrf: string }>()
+const props = defineProps<{ owner: boolean; org: string; project: string; projectName?: string; csrf: string }>()
 const emit = defineEmits<{ expired: []; projectsChanged: [id: string, name: string] }>()
 const base = computed(() => '/api/v1/organizations/' + encodeURIComponent(props.org))
 const members = ref<Member[]>([])
 const roles = ref<ProjectRole[]>([])
-const selectedProject = ref('')
 const newEmail = ref('')
 const newRole = ref('member')
 const newProject = ref('')
@@ -31,7 +29,6 @@ const orgRoles = computed(() => [
 const projectRoles = [
   ['owner', '项目所有者'], ['admin', '项目管理员'], ['developer', '开发者'], ['reader', '只读成员']
 ] as const
-const selectedProjectName = computed(() => props.projects.find(item => item.id === selectedProject.value)?.name ?? '')
 const availableRoleMembers = computed(() => members.value.filter(member => !roles.value.some(role => role.id === member.id)))
 
 function handle(err: unknown) {
@@ -53,16 +50,17 @@ async function loadMembers() {
 let roleRequest: AbortController | undefined
 onScopeDispose(() => roleRequest?.abort())
 async function loadRoles() {
+  if (controller.signal.aborted) return
   roleRequest?.abort()
   roleRequest = new AbortController()
   const { signal } = roleRequest
   rolesLoading.value = false
   roles.value = []
-  if (!props.org || !selectedProject.value) { roles.value = []; return }
+  if (!props.org || !props.project) return
   rolesLoading.value = true
   error.value = ''
   try {
-    const result = await pages<ProjectRole>(base.value + '/projects/' + selectedProject.value + '/roles', signal)
+    const result = await pages<ProjectRole>(base.value + '/projects/' + props.project + '/roles', signal)
     if (!signal.aborted) roles.value = result
   } catch (err) { if (!signal.aborted) handle(err) }
   finally { if (!signal.aborted) rolesLoading.value = false }
@@ -70,18 +68,16 @@ async function loadRoles() {
 
 watch(() => props.org, () => {
   members.value = []
-  selectedProject.value = ''
   roleTarget.value = ''
   error.value = notice.value = ''
   void loadMembers()
 }, { immediate: true })
-watch(() => props.projects, projects => {
-  if (!projects.some(item => item.id === selectedProject.value)) selectedProject.value = projects[0]?.id ?? ''
-}, { immediate: true, deep: true })
-watch(selectedProject, () => {
+watch(() => props.project, () => {
   roleTarget.value = ''
+  roleValue.value = 'reader'
   void loadRoles()
-})
+}, { immediate: true })
+defineExpose({ busy })
 onScopeDispose(() => controller.abort())
 
 function succeed(text: string) { error.value = ''; notice.value = text }
@@ -134,7 +130,7 @@ async function createProject() {
     const name = newProject.value.trim()
     const result = await request<Receipt>(base.value + '/projects', { method: 'POST', csrf: props.csrf, body: { name } })
     newProject.value = ''
-    selectedProject.value = result.resource_id
+    if (controller.signal.aborted) return
     emit('projectsChanged', result.resource_id, name)
     succeed('项目已创建，您已成为项目所有者。')
   } catch (err) { handle(err) }
@@ -142,11 +138,11 @@ async function createProject() {
 }
 
 async function setRole() {
-  if (busy.value || !selectedProject.value || !roleTarget.value) return
+  if (busy.value || !props.project || !roleTarget.value) return
   busy.value = true
   error.value = notice.value = ''
   try {
-    await request(base.value + '/projects/' + selectedProject.value + '/roles/' + roleTarget.value, {
+    await request(base.value + '/projects/' + props.project + '/roles/' + roleTarget.value, {
       method: 'PUT', csrf: props.csrf, ifMatch: '*', body: { role_key: roleValue.value }
     })
     roleTarget.value = ''
@@ -161,7 +157,7 @@ async function setExistingRole(role: ProjectRole, value: string) {
   busy.value = true
   error.value = notice.value = ''
   try {
-    await request(base.value + '/projects/' + selectedProject.value + '/roles/' + role.id, {
+    await request(base.value + '/projects/' + props.project + '/roles/' + role.id, {
       method: 'PUT', csrf: props.csrf, ifMatch: '*', body: { role_key: value }
     })
     await loadRoles()
@@ -175,7 +171,7 @@ async function removeRole(role: ProjectRole) {
   busy.value = true
   error.value = notice.value = ''
   try {
-    await request(base.value + '/projects/' + selectedProject.value + '/roles/' + role.id, { method: 'DELETE', csrf: props.csrf })
+    await request(base.value + '/projects/' + props.project + '/roles/' + role.id, { method: 'DELETE', csrf: props.csrf })
     await loadRoles()
     succeed('项目权限已移除。')
   } catch (err) { handle(err) }
@@ -185,8 +181,7 @@ async function removeRole(role: ProjectRole) {
 
 <template>
   <section class="access panel" aria-labelledby="access-title">
-    <div class="eyebrow">组织与权限</div>
-    <h2 id="access-title">成员和项目</h2>
+    <h2 id="access-title">权限管理</h2>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
@@ -218,10 +213,9 @@ async function removeRole(role: ProjectRole) {
           <label>新项目名称<input v-model.trim="newProject" required maxlength="96" :disabled="busy" placeholder="例如：生产环境"></label>
           <button type="submit" :disabled="busy || !newProject.trim()">创建项目</button>
         </form>
-        <p v-if="!projects.length" class="muted">当前没有项目。</p>
+        <p v-if="!project" class="muted">请先创建项目或在顶部选择项目。</p>
         <template v-else>
-          <label>管理项目<select v-model="selectedProject" :disabled="busy"><option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option></select></label>
-          <div class="roles-heading"><strong>{{ selectedProjectName }} 的角色</strong><small class="muted">项目角色只授予该项目，不继承到其他项目。</small></div>
+          <div class="roles-heading"><strong>{{ projectName }} 的角色</strong><small class="muted">项目角色只授予该项目，不继承到其他项目。</small></div>
           <p v-if="rolesLoading" class="muted" role="status">正在读取项目角色…</p>
           <p v-else-if="!roles.length" class="muted">尚未给成员分配项目角色。</p>
           <div v-else class="rows">
@@ -245,5 +239,5 @@ async function removeRole(role: ProjectRole) {
 </template>
 
 <style scoped>
-.access { margin-top: 22px; }.columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; margin-top: 18px; }.columns > div { min-width: 0; }.rows { display: grid; gap: 8px; margin: 12px 0; }.row-item { display: grid; grid-template-columns: minmax(0, 1fr) minmax(110px, 155px) auto; gap: 8px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--rule); }.row-item span { min-width: 0; overflow-wrap: anywhere; }.row-item select { width: 100%; }.add-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(110px, 155px) auto; gap: 8px; align-items: end; margin-top: 14px; }.project-create { grid-template-columns: minmax(0, 1fr) auto; }.roles-heading { display: grid; gap: 4px; margin-top: 18px; }.danger { color: #a62a20; } @media (max-width: 880px) { .columns { grid-template-columns: 1fr; } } @media (max-width: 620px) { .row-item { grid-template-columns: 1fr 1fr; }.row-item > span { grid-column: 1 / -1; }.add-form, .project-create { grid-template-columns: 1fr; }.add-form button { width: 100%; } }
+.access { margin-top: 22px; }.columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; margin-top: 18px; }.columns > div { min-width: 0; }.rows { display: grid; gap: 8px; margin: 12px 0; }.row-item { display: grid; grid-template-columns: minmax(0, 1fr) minmax(110px, 155px) auto; gap: 8px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--rule); }.row-item span { min-width: 0; overflow-wrap: anywhere; }.row-item select { width: 100%; }.add-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(110px, 155px) auto; gap: 8px; align-items: end; margin-top: 14px; }.project-create { grid-template-columns: minmax(0, 1fr) auto; }.roles-heading { overflow-wrap: anywhere; display: grid; gap: 4px; margin-top: 18px; }.danger { color: var(--danger); } @media (max-width: 880px) { .columns { grid-template-columns: 1fr; } } @media (max-width: 620px) { .row-item { grid-template-columns: 1fr 1fr; }.row-item > span { grid-column: 1 / -1; }.add-form, .project-create { grid-template-columns: 1fr; }.add-form button { width: 100%; } }
 </style>

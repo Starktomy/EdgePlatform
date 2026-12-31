@@ -100,13 +100,13 @@ async function save() {
 
 <style scoped>
 .policy-trigger { padding-inline: 11px; }
-.policy-dialog { border: 0; padding: 24px; border-radius: 14px; width: min(480px, 92vw); color: var(--ink); }
-.policy-dialog::backdrop { background: #10263788; }
+.policy-dialog { border: 0; padding: 24px; border-radius: var(--radius); width: min(480px, 92vw); color: var(--ink); }
+.policy-dialog::backdrop { background: var(--overlay); }
 .policy-dialog form { display: grid; gap: 13px; }
 .policy-dialog h2 { line-height: 1.3; }
 .policy-dialog p { margin: 0; }
 .policy-dialog label { min-width: 0; }
 .policy-dialog textarea { font: inherit; font-weight: 400; resize: vertical; min-height: 88px;
-  border: 1px solid #c4d1da; border-radius: 8px; padding: 10px 13px; }
+  border: 1px solid var(--input); border-radius: 8px; padding: 10px 13px; }
 .policy-dialog .actions { margin-top: 8px; }
 </style>

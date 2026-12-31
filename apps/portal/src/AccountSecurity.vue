@@ -98,7 +98,7 @@ async function revoke(id: string) {
 </script>
 
 <template>
-  <main class="wrap dashboard">
+  <section class="account-security">
     <h1>账户安全</h1>
     <p class="muted">修改密码后，所有设备都需要重新登录。我们会向你的邮箱发送安全提醒。</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -150,7 +150,7 @@ async function revoke(id: string) {
         </tbody>
       </table>
     </RecordsPanel>
-  </main>
+  </section>
 </template>
 
 <style scoped>

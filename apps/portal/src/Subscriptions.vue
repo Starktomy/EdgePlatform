@@ -429,18 +429,18 @@ onScopeDispose(() => {
 .secret > div { margin-top: 8px; }
 .secret .link-row { align-items: flex-start; flex-wrap: wrap; gap: 10px; }
 .secret code { user-select: all; flex: 1 1 320px; white-space: normal; word-break: break-all; font-size: 14px; }
-.warning { color: #874808; background: #fff2d7; }
+.warning { color: var(--warning); background: var(--warning-bg); }
 td, td div { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 td small, td code { display: block; }
 td small { color: var(--muted); }
 .actions { flex-wrap: wrap; gap: 8px; align-items: flex-start; }
 .actions button { padding-inline: 11px; }
-.danger { color: #a42929; }
-.remove { background: #a42929; }
-.pending { background: #fff2d7; color: #874808; }
-.expired, .revoked { background: #eef1f4; color: var(--muted); }
-dialog { border: 0; padding: 24px; border-radius: 14px; max-width: min(460px, 90%); color: var(--ink); }
-dialog::backdrop { background: #10263788; }
+.danger { color: var(--danger); }
+.remove { background: var(--destructive); }
+.pending { background: var(--warning-bg); color: var(--warning); }
+.expired, .revoked { background: var(--surface-2); color: var(--muted); }
+dialog { border: 0; padding: 24px; border-radius: var(--radius); max-width: min(460px, 90%); color: var(--ink); }
+dialog::backdrop { background: var(--overlay); }
 dialog .row { justify-content: flex-end; margin-top: 20px; }
 dialog h2 { overflow-wrap: anywhere; }
 @media (max-width: 560px) {

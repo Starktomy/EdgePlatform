@@ -681,10 +681,10 @@ textarea { min-height: 78px; resize: vertical; }
 .geo-rules { grid-column: 1 / -1; padding-top: 12px; border-top: 1px solid var(--rule); }
 .geo-rule { grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr)); }
 .steering-state { overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 12px 0; padding: 10px 12px; background: var(--wash); }
-.danger { color: #a52938; }
-.tag.healthy { color: #016152; background: #e5f7f1; }
-.tag.pending, .tag.not_released { color: #874808; background: #fff2d7; }
-.tag.failed, .tag.expired { color: #a52938; background: #fff0f1; }
+.danger { color: var(--danger); }
+.tag.healthy { color: var(--success); background: var(--success-bg); }
+.tag.pending, .tag.not_released { color: var(--warning); background: var(--warning-bg); }
+.tag.failed, .tag.expired { color: var(--danger); background: var(--danger-bg); }
 td, td code { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 @media (max-width: 560px) {
   .form-grid button { justify-self: stretch; width: 100%; }

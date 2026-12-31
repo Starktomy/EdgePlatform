@@ -64,7 +64,7 @@ function find(value: string) {
 </script>
 
 <template>
-  <main class="wrap dashboard">
+  <component :is="csrf ? 'section' : 'main'" :class="{ wrap: !csrf }">
     <h1>{{ csrf ? '消息与帮助' : '知识库' }}</h1>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
     <template v-if="csrf">
@@ -99,7 +99,7 @@ function find(value: string) {
         <p>{{ item.text }}</p>
       </details>
     </RecordsPanel>
-  </main>
+  </component>
 </template>
 
 <style scoped>

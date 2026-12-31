@@ -1,9 +1,5 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref } from 'vue'
-import ProxyLogins from './ProxyLogins.vue'
-import Subscriptions from './Subscriptions.vue'
-import CDNSites from './CDNSites.vue'
-import UsagePanel from '../../../packages/ui/UsagePanel.vue'
 import OrderTable from '../../../packages/ui/OrderTable.vue'
 import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
 import SettlementTable, { type Settlement } from '../../../packages/ui/SettlementTable.vue'
@@ -31,30 +27,27 @@ type Refund = {
 }
 
 const props = defineProps<{
+  page: 'orders' | 'contracts' | 'history'
   prefix: string
   csrf: string
   project: string
   projectNames: Record<string, string>
   planNames: Record<string, string>
 }>()
-const emit = defineEmits<{ expired: [] }>()
+const emit = defineEmits<{ expired: []; navigate: [key: string] }>()
 const expired = () => emit('expired')
 const kinds: Record<string, string> = { subscription: '订阅代理', forward: 'HTTP / SOCKS5 代理', cdn: 'CDN 加速' }
 
 // The parent keys this component by organization, so the whole ledger and
 // any in-flight payment are disposed together when its owner changes.
-const orders = collection<Order>(() => props.prefix + '/orders', expired)
-const methods = collection<Method>(() => props.prefix + '/payment-methods', expired)
-const transactions = collection<Settlement>(() => props.prefix + '/transactions', expired)
-const refunds = collection<Refund>(() => props.prefix + '/refunds', expired)
-const contracts = collection<Contract>(() => props.prefix + '/contracts', expired)
+const orders = collection<Order>(() => props.page === 'orders' ? props.prefix + '/orders' : '', expired)
+const methods = collection<Method>(() => props.page !== 'history' ? props.prefix + '/payment-methods' : '', expired)
+const transactions = collection<Settlement>(() => props.page === 'history' ? props.prefix + '/transactions' : '', expired)
+const refunds = collection<Refund>(() => props.page === 'history' ? props.prefix + '/refunds' : '', expired)
+const contracts = collection<Contract>(() => props.page === 'contracts' ? props.prefix + '/contracts' : '', expired)
 const rights = collection<Entitlement>(() =>
-  props.project ? '/api/v1/projects/' + encodeURIComponent(props.project) + '/entitlements' : '', expired
+  props.page === 'contracts' && props.project ? '/api/v1/projects/' + encodeURIComponent(props.project) + '/entitlements' : '', expired
 )
-const proxy = ref<InstanceType<typeof ProxyLogins>>()
-const subscriptions = ref<InstanceType<typeof Subscriptions>>()
-const cdn = ref<InstanceType<typeof CDNSites>>()
-const usage = ref<InstanceType<typeof UsagePanel>>()
 const sandbox = computed(() => methods.items.find(v => v.id && v.name === '本地模拟支付'))
 const recurringMethods = computed(() => methods.items.filter(method => method.provider === 'stripe'))
 // A dropped response can be retried with the original key. Rotate it only
@@ -90,8 +83,6 @@ onScopeDispose(() => {
   active = undefined
   cancelActive = undefined
 })
-
-defineExpose({ refreshOrders: orders.refresh })
 
 function confirm(order: Order) {
   if (order.state !== 'pending' || order.payment_pending || paying.value || cancelling.value || !methods.items.length) return
@@ -137,7 +128,7 @@ async function submitCancellation() {
     cancelDialog.value?.close()
     cancelOrder.value = undefined
     notice.value = '订单已取消，不会创建合同或扣款。'
-    await orders.reload()
+    if (props.page === 'orders') await orders.reload()
   } catch (err) {
     if (err instanceof RequestError && err.status < 500) pendingCancellations.delete(signature)
     if (err instanceof RequestError && err.status === 401) expired()
@@ -232,16 +223,14 @@ async function checkout() {
     if (control === active) {
       active = undefined
       paying.value = ''
-      void orders.reload()
-      void contracts.refresh()
-      void transactions.refresh()
-      void refunds.refresh()
-      if (props.project) {
-        void rights.refresh()
-        void proxy.value?.refresh()
-        void subscriptions.value?.refresh()
-        void cdn.value?.refresh()
-        void usage.value?.refresh()
+      if (props.page === 'orders') void orders.reload()
+      if (props.page === 'contracts') {
+        void contracts.refresh()
+        if (props.project) void rights.refresh()
+      }
+      if (props.page === 'history') {
+        void transactions.refresh()
+        void refunds.refresh()
       }
     }
   }
@@ -305,7 +294,7 @@ async function submitRefund() {
     if (control === active) {
       active = undefined
       paying.value = ''
-      void refunds.refresh()
+      if (props.page === 'history') void refunds.refresh()
     }
   }
 }
@@ -330,7 +319,9 @@ async function renew(contract: Contract) {
       method: 'POST', csrf: props.csrf, signal: control.signal, key: crypto.randomUUID(),
       body: { quote_id: quote.id }
     })
+    if (control.signal.aborted) return
     notice.value = '续费订单已创建，请在订单列表中选择支付方式。'
+    emit('navigate', 'orders')
   } catch (err) {
     if (err instanceof RequestError && err.status === 401) { active = undefined; expired(); return }
     if (control === active) error.value = message(err)
@@ -338,7 +329,6 @@ async function renew(contract: Contract) {
     if (control === active) {
       active = undefined
       paying.value = ''
-      void orders.refresh()
     }
   }
 }
@@ -383,7 +373,7 @@ async function configureAutoRenew() {
     if (control === active) {
       active = undefined
       paying.value = ''
-      void contracts.refresh()
+      if (props.page === 'contracts') void contracts.refresh()
     }
   }
 }
@@ -407,18 +397,19 @@ async function disableAutoRenew(contract: Contract) {
     if (control === active) {
       active = undefined
       paying.value = ''
-      void contracts.refresh()
+      if (props.page === 'contracts') void contracts.refresh()
     }
   }
 }
 </script>
 
 <template>
-  <OrderTable :list="orders" :projectNames>
+  <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+  <p v-if="error && !refundOrder && !cancelOrder && !autoContract" class="error" role="alert">{{ error }}</p>
+  <p v-if="methods.error" class="error" role="alert">{{ methods.error }}</p>
+  <OrderTable v-if="page === 'orders'" :list="orders" :projectNames>
     <template #notice>
       <p v-if="methods.items.length && !notice" class="muted">支付由所选渠道完成；真实支付成功回执入账后自动履约。</p>
-      <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
     </template>
     <template #action="{ order }">
       <span v-if="order.payment_pending" class="muted">请勿重复付款</span>
@@ -504,32 +495,30 @@ async function disableAutoRenew(contract: Contract) {
     </template>
   </dialog>
 
-  <RecordsPanel v-if="project" :list="rights" title="项目权益" name="权益">
+  <RecordsPanel v-if="page === 'contracts' && project" :list="rights" title="项目权益" name="权益">
     <template #notice>
-      <p class="muted">{{ projectNames[project] }} · 正向代理和 sing-box 订阅可在下方管理账号或下载链接，CDN 可配置站点域名与源站；具体节点发布状态以管理员配置为准。</p>
+      <p class="muted">{{ projectNames[project] }} · 在「项目服务」中管理代理账号、订阅链接和 CDN 站点。</p>
     </template>
     <table>
       <thead>
-        <tr><th>权益类型</th><th>关联合同</th><th>到期时间</th><th>状态</th></tr>
+        <tr><th>权益类型</th><th>关联合同</th><th>到期时间</th><th>状态</th><th>项目服务</th></tr>
       </thead>
       <tbody>
         <tr v-for="right in rights.items" :key="right.id">
           <td data-label="权益类型">{{ kinds[right.kind] ?? right.kind }}</td>
           <td data-label="关联合同"><code>{{ right.contract_id }}</code></td>
           <td data-label="到期时间">{{ right.valid_until ? localTime(right.valid_until) : '未设置' }}</td>
-          <td data-label="状态"><span class="tag">{{ stateName(right.state) }}</span></td>
+          <td data-label="状态"><span class="tag" :class="right.state">{{ stateName(right.state) }}</span></td>
+          <td data-label="项目服务">
+            <button v-if="['subscription', 'forward', 'cdn'].includes(right.kind)" type="button" class="link"
+              :disabled="!!paying" @click="emit('navigate', right.kind)">管理{{ kinds[right.kind] }}</button>
+            <span v-else>—</span>
+          </td>
         </tr>
       </tbody>
     </table>
   </RecordsPanel>
-  <ProxyLogins v-if="project" :key="project" ref="proxy" :project :csrf @expired="expired"/>
-  <Subscriptions v-if="project" :key="'subscriptions-' + project" ref="subscriptions" :project :csrf
-    @expired="expired"/>
-  <CDNSites v-if="project" :key="'cdn-' + project" ref="cdn" :project :csrf
-    :entitlements="rights.items" @expired="expired"/>
-  <UsagePanel v-if="project" :key="'usage-' + project" ref="usage" title="项目用量"
-    :path="'/api/v1/projects/' + encodeURIComponent(project) + '/usage'" @expired="expired"/>
-  <RecordsPanel :list="refunds" title="退款记录" name="退款">
+  <RecordsPanel v-if="page === 'history'" :list="refunds" title="退款记录" name="退款">
     <table>
       <thead><tr><th>退款编号</th><th>关联订单</th><th>金额</th><th>原因</th><th>状态</th><th>申请时间</th></tr></thead>
       <tbody><tr v-for="refund in refunds.items" :key="refund.id">
@@ -542,7 +531,7 @@ async function disableAutoRenew(contract: Contract) {
       </tr></tbody>
     </table>
   </RecordsPanel>
-  <RecordsPanel :list="contracts" title="组织合同" name="合同">
+  <RecordsPanel v-if="page === 'contracts'" :list="contracts" title="组织合同" name="合同">
     <table>
       <thead>
         <tr><th>套餐与合同编号</th><th>所属项目与关联订单</th><th>到期时间</th><th>状态</th><th>操作</th></tr>
@@ -570,17 +559,17 @@ async function disableAutoRenew(contract: Contract) {
       </tbody>
     </table>
   </RecordsPanel>
-  <SettlementTable :list="transactions"/>
+  <SettlementTable v-if="page === 'history'" :list="transactions"/>
 </template>
 <style scoped>
 .payment-dialog {
   width: min(440px, calc(100% - 32px));
   padding: 24px;
   border: 0;
-  border-radius: 16px;
+  border-radius: var(--radius);
   color: var(--ink);
 }
-.payment-dialog::backdrop { background: #10263788; }
+.payment-dialog::backdrop { background: var(--overlay); }
 .payment-dialog .row { justify-content: flex-end; margin-top: 22px; }
 .payment-dialog button { padding-inline: 14px; }
 .payment-dialog form { display: grid; gap: 14px; }

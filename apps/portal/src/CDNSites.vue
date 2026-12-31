@@ -43,7 +43,7 @@ type Deployment = {
   expires_at?: string
 }
 
-const props = defineProps<{ project: string; csrf: string; entitlements: Entitlement[] }>()
+const props = defineProps<{ project: string; csrf: string }>()
 const emit = defineEmits<{ expired: [] }>()
 const base = '/api/v1/projects/' + encodeURIComponent(props.project) + '/cdn/sites'
 const sites = ref<Site[]>([])
@@ -92,7 +92,8 @@ const deploymentErrors: Record<string, string> = {
   cdn_worker_unavailable: 'CDN 工作进程暂时不可用，请稍后重试。',
   checkpoint_failed: '节点无法保存配置，请检查磁盘权限与空间。'
 }
-const cdnRights = computed(() => props.entitlements.filter(right =>
+const entitlements = ref<Entitlement[]>([])
+const cdnRights = computed(() => entitlements.value.filter(right =>
   right.kind === 'cdn' && right.state === 'active' && !!right.valid_until && Date.parse(right.valid_until) > Date.now()))
 
 function blankOrigin(): OriginRow {
@@ -176,6 +177,7 @@ watch(cdnRights, rights => {
 })
 
 async function loadSite(id: string, resetEditors = false) {
+  if (disposed) return
   if (selectedId.value !== id) stopReceiptPoll()
   detailRequest?.abort()
   const read = new AbortController()
@@ -210,14 +212,19 @@ async function loadSite(id: string, resetEditors = false) {
 }
 
 async function refresh(showLoading = true) {
+  if (disposed) return
   listRequest?.abort()
   const read = new AbortController()
   listRequest = read
   if (showLoading) loading.value = true
   try {
-    const list = await pages<Site>(base, read.signal)
+    const [list, rights] = await Promise.all([
+      pages<Site>(base, read.signal),
+      showLoading ? pages<Entitlement>('/api/v1/projects/' + encodeURIComponent(props.project) + '/entitlements', read.signal) : undefined
+    ])
     if (read.signal.aborted || disposed) return
     sites.value = list
+    if (rights) entitlements.value = rights
     if (selectedId.value && list.some(site => site.id === selectedId.value)) {
       await loadSite(selectedId.value)
     } else {
@@ -410,11 +417,7 @@ async function copyChallenge() {
 }
 function dismissChallenge() { challenge.value = undefined; copied.value = false }
 
-onMounted(async () => {
-  const first = cdnRights.value[0]?.id ?? ''
-  createForm.value.entitlement_id = first
-  await refresh()
-})
+onMounted(() => void refresh())
 
 onScopeDispose(() => {
   disposed = true
@@ -423,13 +426,12 @@ onScopeDispose(() => {
   detailRequest?.abort()
 })
 
-defineExpose({ refresh: () => refresh(false) })
 </script>
 
 <template>
   <section class="records panel cdn-sites" aria-label="CDN 站点">
     <div class="row between">
-      <h2>CDN 站点</h2>
+      <h2>站点与域名</h2>
       <button class="quiet" type="button" :disabled="loading || busy" @click="refresh()">刷新站点</button>
     </div>
     <p class="muted">编辑站点域名、源站与策略后，把不可变版本发布到运营已放置的区域节点。部署状态只按节点真实回执更新。</p>
@@ -622,20 +624,20 @@ defineExpose({ refresh: () => refresh(false) })
 .challenge-grid span { color: var(--muted); }
 .challenge-panel > button { margin-top: 6px; padding-inline: 15px; }
 .selected { background: var(--wash); }
-.current { background: #f4fbf9; }
+.current { background: var(--success-bg); }
 .site-detail { border-top: 1px solid var(--rule); margin-top: 22px; padding-top: 22px; }
 .site-detail > .row h3 { overflow-wrap: anywhere; }
-.deployment-summary { border: 1px solid var(--rule); border-radius: 8px; padding: 14px; margin: 18px 0; background: #f8fafc; overflow-wrap: anywhere; }
+.deployment-summary { border: 1px solid var(--rule); border-radius: 8px; padding: 14px; margin: 18px 0; background: var(--sidebar); overflow-wrap: anywhere; }
 .deployment-summary p { margin: 8px 0 0; }
-.tag.not_placed, .tag.pending { color: #874808; background: #fff2d7; }
-.tag.verified { color: #016152; background: #e5f7f1; }
-.tag.failed, .tag.expired { color: #a52938; background: #fff0f1; }
+.tag.not_placed, .tag.pending { color: var(--warning); background: var(--warning-bg); }
+.tag.verified { color: var(--success); background: var(--success-bg); }
+.tag.failed, .tag.expired { color: var(--danger); background: var(--danger-bg); }
 .subtitle { color: var(--muted); }
 .small { font-size: 13px; }
 .subsection { border-top: 1px solid var(--rule); padding-top: 20px; }
 .origin-row { display: grid; grid-template-columns: 100px minmax(150px, 1.2fr) minmax(150px, 1fr) 105px 105px minmax(145px, 1fr) auto; gap: 10px; align-items: end; margin: 12px 0; }
 .origin-row button { justify-self: start; }
-.danger { color: #a52938; }
+.danger { color: var(--danger); }
 .form-grid button, .origin-row button, .inline-form > button { flex-shrink: 0; }
 .error, .notice, .challenge-panel, .origin-row label { min-width: 0; }
 @media (max-width: 980px) {

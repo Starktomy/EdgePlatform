@@ -63,7 +63,7 @@ defineExpose({ refresh: () => Promise.all([stats.refresh(), events.refresh()]) }
 .waf-events :deep(.empty) { padding: 20px 0 6px; }
 td, td div, td span { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
 small { display: block; color: var(--muted); }
-.tag.block, .tag.reject_body { color: #a52938; background: #fff0f1; }
-.tag.rate_limit, .tag.challenge, .tag.uninspected { color: #8d4c0a; background: #fff2dc; }
-.tag.cleared { color: #016152; background: #e5f7f1; }
+.tag.block, .tag.reject_body { color: var(--danger); background: var(--danger-bg); }
+.tag.rate_limit, .tag.challenge, .tag.uninspected { color: var(--warning); background: var(--warning-bg); }
+.tag.cleared { color: var(--success); background: var(--success-bg); }
 </style>

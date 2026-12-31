@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import AuthPanel from '../../../packages/ui/AuthPanel.vue'
+import PasswordInput from '../../../packages/ui/PasswordInput.vue'
 import Brand from '../../../packages/ui/Brand.vue'
 import { request, message, RequestError } from '../../../packages/ui/http'
 import HelpCenter from './HelpCenter.vue'
@@ -12,9 +13,9 @@ type Profile = { email_mfa: boolean; name: string; locale: string; revision: str
 const profile = ref<Profile>()
 const booting = ref(true)
 const mode = ref<'login' | 'register' | 'recover' | 'verify'>('login')
-const view = ref<'workspace' | 'security' | 'help'>('workspace')
+const guestHelp = ref(false)
 const prompts = {
-  login: { title: '登录工作台', hint: '为项目选购服务，查看报价与订单。', action: '登录' },
+  login: { title: '登录工作台', hint: '管理项目、订阅服务和账单。', action: '登录' },
   register: { title: '创建账户', hint: '验证邮箱后自动创建个人组织和默认项目。', action: '注册并登录' },
   verify: { title: '验证登录', hint: '请输入发送到注册邮箱的六位登录验证码，5 分钟内有效。', action: '验证并登录' },
   recover: { title: '找回密码', hint: '使用注册邮箱接收验证码。重置密码后，所有设备都需要重新登录。', action: '重置密码' }
@@ -33,17 +34,20 @@ watch([mode, email], () => {
 }, { flush: 'sync' })
 watch(mode, () => { password.value = '' }, { flush: 'sync' })
 
-function changed(kind: 'password' | 'factor' = 'password') {
+function clearSession() {
   profile.value = undefined
-  view.value = 'workspace'
+  history.replaceState(null, '', location.pathname + location.search)
+}
+
+function changed(kind: 'password' | 'factor' = 'password') {
+  clearSession()
   mode.value = 'login'
   error.value = password.value = ''
   notice.value = kind === 'factor' ? '登录二次验证设置已更新，请重新登录。' : '密码已更新，请使用新密码重新登录。'
 }
 
 function expired() {
-  profile.value = undefined
-  view.value = 'workspace'
+  clearSession()
   notice.value = ''
   error.value = '登录已失效，请重新登录。'
 }
@@ -143,8 +147,7 @@ async function logout() {
     await request('/api/v1/me/sessions/' + profile.value.session_id, {
       method: 'DELETE', csrf: profile.value.csrf_token
     })
-    profile.value = undefined
-    view.value = 'workspace'
+    clearSession()
     email.value = ''
   } catch (err) {
     if (err instanceof RequestError && err.status === 401) expired()
@@ -155,10 +158,10 @@ async function logout() {
 
 <template>
   <main class="empty" v-if="booting">正在恢复会话…</main>
-  <template v-else-if="!profile && view === 'help'">
+  <template v-else-if="!profile && guestHelp">
     <header class="mast"><div class="wrap row between">
       <Brand>客户工作台</Brand>
-      <button class="quiet" @click="view = 'workspace'">返回登录</button>
+      <button class="quiet" @click="guestHelp = false">返回登录</button>
     </div></header>
     <HelpCenter/>
   </template>
@@ -169,10 +172,11 @@ async function logout() {
         <input v-model.trim="email" ref="emailInput" type="email" name="email" required
           autocomplete="username" placeholder="name@example.com" :disabled="busy"/>
       </label>
-      <label v-if="mode !== 'verify'">{{ mode === 'recover' ? '新密码' : '密码' }}
-        <input type="password" name="password" required v-model="password" :disabled="busy"
+      <div v-if="mode !== 'verify'">
+        <label for="login-password">{{ mode === 'recover' ? '新密码' : '密码' }}</label>
+        <PasswordInput :key="mode" id="login-password" name="password" required v-model="password" :disabled="busy"
           :placeholder="mode !== 'login' ? '至少 12 个字符，最多 72 字节' : '输入登录密码'" :autocomplete="mode !== 'login' ? 'new-password' : 'current-password'"/>
-      </label>
+      </div>
       <div v-if="mode !== 'login'">
         <label for="code">邮箱验证码</label>
         <div class="row">
@@ -186,34 +190,18 @@ async function logout() {
       <button type="submit" :disabled="busy">{{ busy ? '处理中…' : prompts[mode].action }}</button>
       <div v-if="mode === 'login'" class="row between">
         <button type="button" class="link" @click="mode = 'register'" :disabled="busy">注册新账户</button>
-        <button type="button" class="link" @click="password = ''; view = 'help'" :disabled="busy">知识库</button>
+        <button type="button" class="link" @click="password = ''; guestHelp = true" :disabled="busy">知识库</button>
         <button type="button" class="link" @click="mode = 'recover'" :disabled="busy">忘记密码</button>
       </div>
       <button v-else type="button" class="link" @click="mode = 'login'" :disabled="busy">返回登录</button>
     </form>
   </AuthPanel>
-  <template v-else>
-    <header class="mast"><div class="wrap between row">
-      <Brand>客户工作台</Brand>
-      <div class="row account">
-        <span>{{ profile.email }}</span>
-        <button v-if="view !== 'workspace'" class="quiet" :disabled="busy" @click="view = 'workspace'">返回工作台</button>
-        <button v-if="view !== 'help'" class="quiet" :disabled="busy" @click="view = 'help'">消息与帮助</button>
-        <button v-if="view !== 'security'" class="quiet" :disabled="busy" @click="view = 'security'">账户安全</button>
-        <button class="quiet" :disabled="busy" @click="logout">退出登录</button>
-      </div>
-    </div></header>
-    <p v-if="error" class="error wrap" role="alert">{{ error }}</p>
-    <HelpCenter v-if="view === 'help'" :csrf="profile.csrf_token" @expired="expired"/>
-    <AccountSecurity v-else-if="view === 'security'" :csrf="profile.csrf_token" :profile="profile" @refresh="refreshProfile" @expired="expired" @changed="changed"/>
-    <Workspace v-else :csrf="profile.csrf_token" @expired="expired"/>
-  </template>
+  <Workspace v-else :csrf="profile.csrf_token" :email="profile.email" :busy :error @logout="logout" @expired="expired">
+    <template #account>
+      <AccountSecurity :csrf="profile.csrf_token" :profile="profile" @refresh="refreshProfile" @expired="expired" @changed="changed"/>
+    </template>
+    <template #help>
+      <HelpCenter :csrf="profile.csrf_token" @expired="expired"/>
+    </template>
+  </Workspace>
 </template>
-
-<style scoped>
-.account { gap: 8px; flex-wrap: wrap; }
-@media (max-width: 600px) {
-  .account span { width: 100%; }
-  .account button { flex: 1; padding-inline: 6px; }
-}
-</style>

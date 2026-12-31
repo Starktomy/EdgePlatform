@@ -236,11 +236,11 @@ td small, td code { display: block; }
 td small { color: var(--muted); }
 .actions { flex-wrap: wrap; gap: 8px; }
 .actions button { padding-inline: 12px; }
-.danger { color: #a42929; }
-.remove { background: #a42929; }
-.offline, .expired, .revoked { background: #eef1f4; color: var(--muted); }
-dialog { border: 0; padding: 24px; border-radius: 14px; max-width: min(440px, 90%); color: var(--ink); }
-dialog::backdrop { background: #10263788; }
+.danger { color: var(--danger); }
+.remove { background: var(--destructive); }
+.offline, .expired, .revoked { background: var(--surface-2); color: var(--muted); }
+dialog { border: 0; padding: 24px; border-radius: var(--radius); max-width: min(440px, 90%); color: var(--ink); }
+dialog::backdrop { background: var(--overlay); }
 dialog .row { margin-top: 20px; }
 dialog h2 { overflow-wrap: anywhere; }
 @media (max-width: 560px) {
