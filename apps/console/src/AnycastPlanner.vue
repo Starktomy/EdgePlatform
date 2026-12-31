@@ -165,7 +165,7 @@ summary span:first-child { font-size:19px; line-height:1.3; font-weight:700; mar
 .fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr)); align-items:end; gap:12px }
 .fields.intro { grid-template-columns:minmax(150px,1fr) 3fr; align-items:center }
 .intro p { margin:0 }
-.area,.output { border:1px solid var(--rule); padding:12px 16px; border-radius:12px; margin:16px 0 }
+.area,.output { border:1px solid var(--rule); padding:12px 16px; border-radius:var(--radius); margin:16px 0 }
 .area>.row { margin-bottom:8px }
 .controls { gap:4px }
 label, .fields button { min-width:0 }
@@ -174,9 +174,9 @@ label, .fields button { min-width:0 }
 .check input { width:18px; height:18px; min-height:0; accent-color:var(--accent) }
 .address { border-top:1px solid var(--rule); margin-top:14px; padding-top:14px }
 .point { margin:10px 0 0; grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto }
-.risk { color:#94370c }
-.tag.risk { background:#fff3df }
-.output { background:#f7f9ff; margin-bottom:0 }
+.risk { color:var(--warning) }
+.tag.risk { background:var(--warning-bg) }
+.output { background:var(--sidebar); margin-bottom:0 }
 .answer { display:grid; grid-template-columns:2fr 70px 3fr; gap:12px; border-top:1px solid var(--rule); margin-top:10px; padding-top:10px }
 @media (max-width:650px) {
   .fields, .fields.intro { grid-template-columns:minmax(0,1fr); gap:8px }

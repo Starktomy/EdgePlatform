@@ -1,3 +1,4 @@
+import { exerciseWorkspaceNavigation, navigate } from './navigation.mjs'
 import { exerciseTicketPaging } from './tickets.mjs'
 import { exerciseWAF } from './waf.mjs'
 import assert from 'node:assert/strict'
@@ -50,6 +51,7 @@ try {
     for (const width of [1390, 390]) {
       await page.setViewportSize({ width, height: width > 500 ? 900 : 844 })
       await page.evaluate(() => document.fonts.ready)
+      await page.evaluate(() => window.scrollTo(0, 0))
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
       const file = name + (width > 500 ? '' : '-mobile') + '.png'
       assert.equal(await page.locator('[data-sensitive]').count(), 0)
@@ -102,18 +104,30 @@ try {
   await click(customer, '确认模拟付款')
   assert.equal((await (await attempt).json()).state, 'succeeded')
   await customerOrders.getByText('已完成', { exact: true }).waitFor()
+  await click(customer, '合同与权益')
   await section(customer, '项目权益').getByText('生效中').waitFor()
   await section(customer, '组织合同').getByText(order).waitFor()
+  await click(customer, '交易与退款')
   await section(customer, '交易流水').getByText(order).waitFor()
   await customer.reload()
-  await customerOrders.getByText('已完成', { exact: true }).waitFor()
   await section(customer, '交易流水').getByText(order).waitFor()
+  await click(customer, '合同与权益')
   await section(customer, '组织合同').getByText(order).waitFor()
   await section(customer, '项目权益').getByRole('cell', { name: '订阅代理', exact: true }).waitFor()
+  await click(customer, '管理订阅代理')
+  await section(customer, 'sing-box 订阅').waitFor()
+  await customer.goBack()
+  await section(customer, '项目权益').getByText('生效中').waitFor()
+  await click(customer, '订单记录')
+  await customerOrders.getByText('已完成', { exact: true }).waitFor()
   assert.equal(await customer.getByRole('button', { name: '去支付' }).count(), 0)
-  await capture(customer, 'EdgePortal')
+  await capture(customer, 'EdgeOrders')
+  await exerciseWorkspaceNavigation(customer, portal)
   await exerciseTicketPaging(customer, portal, click)
 
+  await navigate(customer, '选购服务')
+  await customer.getByRole('radiogroup', { name: '服务套餐' }).waitFor()
+  await capture(customer, 'EdgePortal')
   await customer.getByRole('radio', { name: /订阅代理/ }).check()
   await click(customer, '获取报价')
   const pendingCreated = customer.waitForResponse(res =>
@@ -154,8 +168,9 @@ try {
   await customer.route('**/organizations/*/payment-methods', route => route.fulfill({ json: { items: [stripe] } }), { times: 1 })
   await customer.route('**/contracts/*/renewal-mandates', route => route.fulfill({ json: {} }), { times: 1 })
   await customer.reload()
-  await click(customer, '开启自动续费')
   await customerOrders.getByText('暂无订单').waitFor()
+  await click(customer, '合同与权益')
+  await click(customer, '开启自动续费')
   const mandateDialog = customer.getByRole('dialog', { name: '开启自动续费' })
   await mandateDialog.getByText(/29\.00/).waitFor()
   await mandateDialog.getByLabel('Stripe 支付方式引用').fill('pm_local_fixture')
@@ -163,6 +178,7 @@ try {
   await click(mandateDialog, '确认开启')
   assert.equal((await mandate).postDataJSON().max_minor, '2900')
   await mandateDialog.waitFor({ state: 'hidden' })
+  await click(customer, '订单记录')
   await customer.reload()
   await customerOrders.getByText(order).waitFor()
   console.log('OK  Chromium unresolved checkout and per-contract cap with simulated Stripe responses')
@@ -184,6 +200,7 @@ try {
   await refundDialog.getByRole('alert').waitFor()
   await click(refundDialog, '提交退款申请')
   await refundDialog.waitFor({ state: 'hidden' })
+  await click(customer, '交易与退款')
   const refunds = section(customer, '退款记录')
   await refunds.getByText('待审批').waitFor()
   assert.equal(await refunds.locator('tbody tr').count(), 1)

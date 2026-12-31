@@ -1,37 +1,80 @@
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, ref } from 'vue'
+import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef } from 'vue'
 import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
-import { localTime } from '../../../packages/ui/format'
 import { message, pages, request, RequestError } from '../../../packages/ui/http'
 import { collection } from '../../../packages/ui/pager'
 import WAFRuleEditor from './WAFRuleEditor.vue'
 import WAFRuleList from '../../../packages/ui/WAFRuleList.vue'
 import type { WAFRule, WAFPolicy } from '../../../packages/ui/waf'
-import CDNDeployment from './CDNDeployment.vue'
-import CDNInsights from './CDNInsights.vue'
+import DirectoryPage from './DirectoryPage.vue'
+import CDNNewSite from './CDNNewSite.vue'
+import CDNSiteEditor from './CDNSiteEditor.vue'
+import { siteURL, type Site } from './cdn'
 
-type Domain = { id: string; domain: string; verified: boolean; expires_at: string; verified_at?: string }
-type Origin = { scheme: 'http' | 'https' | 'h3'; host: string; port: number; weight: number; tls_name?: string; host_header?: string }
-type Site = {
-  id: string; domain: string; label?: string; state: string; revision: string
-  entitlement_id?: string; project_id?: string; enabled: boolean; domains?: Domain[]; origins?: Origin[]
-}
 type Pool = { id: string; name: string; region: string }
 type CDNMachine = {
-  id: string; name: string; lifecycle: string
+  id: string; name: string; lifecycle: string; fault_domain: string; inventory?: { hostname: string; agent_version: string }
   cdn_cache?: {
     memory_bytes: number; memory_limit: number; disk_bytes: number; disk_limit: number
-    memory_hits: number; disk_hits: number; misses: number; bypasses: number
+    memory_hits: number; disk_hits: number; misses: number; bypasses: number; disk_write_errors: number
   }
 }
-const props = defineProps<{ csrf: string }>()
+const sections = {
+  cdn: { title: 'CDN 站点', description: '查看域名与源站配置，管理证书、区域部署及访问日志。' },
+  cdnNodes: { title: 'CDN 节点', description: '按故障域查看节点最近一次上报的缓存利用率和命中情况。计数从工作进程启动时累计，命中率排除旁路请求。' },
+  pools: { title: 'CDN 资源池', description: '按区域组织可用于部署站点的候选节点。' },
+  waf: { title: 'WAF 模板', description: '设置匹配条件和规则动作。发布后可在站点中绑定指定版本。' }
+}
+const props = defineProps<{ page: keyof typeof sections; csrf: string }>()
 const emit = defineEmits<{ expired: [] }>()
 const base = '/api/v1/admin/cdn'
-const sites = collection<Site>(() => base + '/sites', () => emit('expired'))
-const pools = collection<Pool>(() => base + '/pools', () => emit('expired'))
-const selected = ref('')
-const selectedSite = computed(() => sites.items.find(site => site.id === selected.value))
-const selectedSiteLabel = computed(() => selectedSite.value?.label || selectedSite.value?.domain || selected.value)
+const search = ref('')
+const term = ref('')
+const state = ref('')
+const sites = collection<Site>(() => {
+  if (props.page !== 'cdn') return ''
+  const params = new URLSearchParams()
+  if (term.value) params.set('search', term.value)
+  if (state.value) params.set('state', state.value)
+  return base + '/sites' + (params.size ? '?' + params : '')
+}, () => emit('expired'))
+const pools = collection<Pool>(() => props.page === 'pools' ? base + '/pools' : '', () => emit('expired'))
+const selectedSite = shallowRef<Site>()
+const detail = ref<HTMLElement>()
+const notice = ref('')
+const siteError = ref('')
+let readID = 0
+let returnFocus: HTMLElement | null
+async function selectSite(site: Site) {
+  returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  selectedSite.value = site
+  notice.value = siteError.value = ''
+  await nextTick()
+  detail.value?.focus()
+  window.scrollTo(0, 0)
+}
+async function closeSite() {
+  readID++
+  selectedSite.value = undefined
+  notice.value = siteError.value = ''
+  await nextTick()
+  returnFocus?.focus()
+  returnFocus = null
+  await sites.poll()
+}
+async function changed(result: string) {
+  const site = selectedSite.value
+  if (!site) return
+  const current = ++readID
+  notice.value = result
+  siteError.value = ''
+  try {
+    const value = await request<Site>(siteURL(site), { signal: controller.signal })
+    if (current === readID && !controller.signal.aborted) selectedSite.value = value
+  } catch (err) {
+    if (current === readID && !controller.signal.aborted) siteError.value = handle(err)
+  }
+}
 const poolName = ref('')
 const poolRegion = ref('')
 const policies = ref<WAFPolicy[]>([])
@@ -41,10 +84,8 @@ const wafRules = ref<WAFRule[]>([blankWAFRule()])
 const wafBusy = ref(false)
 const busy = ref(false)
 const error = ref('')
-const notice = ref('')
 const controller = new AbortController()
 const states: Record<string, string> = { pending_domain: '待验证域名', configured: '配置已保存', disabled: '已停用', draft: '草稿' }
-const scheme: Record<string, string> = { http: 'HTTP', https: 'HTTPS', h3: 'HTTP/3 (QUIC)' }
 const cdnMachines = ref<CDNMachine[]>([])
 const fleetCache = computed(() => {
   let mem = 0, memCap = 0, disk = 0, diskCap = 0, hits = 0, misses = 0, bypasses = 0, nodes = 0
@@ -113,11 +154,28 @@ async function createWAFPolicy() {
     if (!controller.signal.aborted) wafBusy.value = false
   }
 }
+const nodeStates: Record<string, string> = { online: '在线', unknown: '离线', draining: '排空中', created: '待注册', enrolled: '已注册' }
+const filteredNodes = computed(() => cdnMachines.value.filter(m => (!state.value || m.lifecycle === state.value) &&
+  [m.id, m.name, m.fault_domain, m.inventory?.hostname].join(' ').toLowerCase().includes(search.value.toLowerCase())))
+function nodeRate(m: CDNMachine) {
+  const c = m.cdn_cache
+  if (!c) return '—'
+  const hits = c.memory_hits + c.disk_hits
+  return hits + c.misses ? (100 * hits / (hits + c.misses)).toFixed(1) + '%' : '—'
+}
+async function loadNodes() {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    cdnMachines.value = await pages<CDNMachine>(base + '/machines', controller.signal)
+  } catch (err) {
+    if (!controller.signal.aborted) error.value = handle(err)
+  } finally { busy.value = false }
+}
 onMounted(() => {
-  void loadPolicies()
-  void pages<CDNMachine>(base + '/machines', controller.signal)
-    .then(items => { if (!controller.signal.aborted) cdnMachines.value = items })
-    .catch(() => {})
+  if (props.page === 'waf') void loadPolicies()
+  if (props.page === 'cdn' || props.page === 'cdnNodes') void loadNodes()
 })
 function handle(err: unknown) {
   if (err instanceof RequestError && err.status === 401) {
@@ -129,9 +187,6 @@ function handle(err: unknown) {
 }
 function stateName(value: string) { return states[value] ?? value }
 function verifiedCount(site: Site) { return site.domains?.filter(domain => domain.verified).length ?? 0 }
-function originLabel(origin: Origin) {
-  return scheme[origin.scheme] + ' ' + origin.host + ':' + origin.port
-}
 async function createPool() {
   if (busy.value || !poolName.value.trim() || !poolRegion.value.trim()) return
   busy.value = true
@@ -155,13 +210,17 @@ async function createPool() {
 
 <template>
   <div class="cdn-admin">
-    <div class="eyebrow">CDN 管理</div>
-    <h1>站点与节点池</h1>
-    <p class="muted">查看客户站点版本、域名与区域回执，登记证书、管理多副本放置、发布完整快照，并维护 WAF 模板与站点观测数据。</p>
-    <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+    <div v-show="!selectedSite">
+      <div class="row between">
+        <h1>{{ sections[page].title }}</h1>
+        <CDNNewSite v-if="page === 'cdn'" :csrf @expired="emit('expired')" @created="selectSite"/>
+      </div>
+      <p class="muted">{{ sections[page].description }}</p>
+      <p v-if="error" class="error" role="alert">{{ error }}</p>
+      <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+    </div>
 
-    <section v-if="fleetCache.nodes" class="panel" style="margin-bottom: 14px" aria-label="全网 CDN 缓存汇总">
+    <section v-if="!selectedSite && fleetCache.nodes" class="panel records" aria-label="全网 CDN 缓存汇总">
       <div class="row between" style="flex-wrap: wrap; gap: 12px">
         <span><b>全网 CDN 缓存</b>（{{ fleetCache.nodes }} 台节点）</span>
         <span>总命中率 <b>{{ fleetCache.hitRate }}</b>（命中 {{ fleetCache.hits }} / 未命中 {{ fleetCache.misses }} / 旁路 {{ fleetCache.bypasses }}）</span>
@@ -169,52 +228,64 @@ async function createPool() {
       </div>
     </section>
 
-    <RecordsPanel :list="sites" title="CDN 站点列表" name="站点">
+    <section v-if="page === 'cdnNodes'" class="panel records">
+      <div class="row between"><h2>节点缓存</h2><button class="quiet" :disabled="busy" @click="loadNodes">刷新节点</button></div>
+      <div class="ops-filter">
+        <label>查找节点<input type="search" v-model.trim="search" placeholder="名称、主机名、故障域或编号"/></label>
+        <label>连接状态<select v-model="state">
+          <option value="">全部状态</option>
+          <option v-for="(name, key) in nodeStates" :key :value="key">{{ name }}</option>
+        </select></label>
+      </div>
+      <p v-if="busy" class="empty">正在读取节点…</p>
+      <DirectoryPage v-else-if="!error" :items="filteredNodes" :reset="state + '/' + search" v-slot="{ rows }">
+        <table class="ops-table">
+          <thead><tr><th>节点与故障域</th><th>连接</th><th>内存缓存</th><th>磁盘缓存</th><th>命中率</th><th>写入失败</th></tr></thead>
+          <tbody><tr v-for="m in rows" :key="m.id">
+            <td data-label="节点"><div><b>{{ m.name }}</b><small>{{ m.fault_domain }} · {{ m.inventory?.hostname || m.id }}</small></div></td>
+            <td data-label="连接"><span :class="['tag', m.lifecycle === 'online' ? 'active' : 'pending']">{{ nodeStates[m.lifecycle] ?? m.lifecycle }}</span></td>
+            <td data-label="内存缓存">{{ m.cdn_cache ? fmtBytes(m.cdn_cache.memory_bytes) + ' / ' + fmtBytes(m.cdn_cache.memory_limit) : '—' }}</td>
+            <td data-label="磁盘缓存">{{ m.cdn_cache ? fmtBytes(m.cdn_cache.disk_bytes) + ' / ' + fmtBytes(m.cdn_cache.disk_limit) : '—' }}</td>
+            <td data-label="命中率">{{ nodeRate(m) }}</td><td data-label="写入失败">{{ m.cdn_cache?.disk_write_errors ?? '—' }}</td>
+          </tr></tbody>
+        </table>
+      </DirectoryPage>
+    </section>
+
+    <RecordsPanel v-if="page === 'cdn'" v-show="!selectedSite" :list="sites" title="CDN 站点列表" name="站点">
+      <template #notice>
+        <form class="ops-filter" @submit.prevent="term = search">
+          <label>查找站点<input v-model.trim="search" type="search" maxlength="128" placeholder="域名、站点名称、站点或项目编号" @search="term = search"/></label>
+          <label>配置状态<select v-model="state">
+            <option value="">全部状态</option><option value="configured">配置已保存</option>
+            <option value="pending_domain">待验证域名</option><option value="disabled">已停用</option>
+          </select></label>
+          <button>查询</button><button class="quiet" type="button" @click="term = search = state = ''">重置</button>
+        </form>
+      </template>
       <table>
         <thead><tr><th>站点</th><th>项目</th><th>状态与版本</th><th>域名与源站</th><th>查看</th></tr></thead>
         <tbody>
-          <tr v-for="site in sites.items" :key="site.id" :class="{ selected: selected === site.id }">
+          <tr v-for="site in sites.items" :key="site.id">
             <td data-label="站点"><div><b>{{ site.label || site.domain || '未命名站点' }}</b>
               <span v-if="site.label && site.domain" class="site-domain">{{ site.domain }}</span>
               <code>{{ site.id }}</code></div></td>
             <td data-label="项目"><code>{{ site.project_id || '—' }}</code></td>
             <td data-label="状态与版本"><span class="tag" :class="site.state">{{ stateName(site.state) }}</span><span class="version">v{{ site.revision }}</span></td>
             <td data-label="域名与源站">{{ verifiedCount(site) }} 个已验证域名 · {{ site.origins?.length ?? 0 }} 个源站</td>
-            <td data-label="查看"><button class="quiet" type="button" @click="selected = selected === site.id ? '' : site.id">
-              {{ selected === site.id ? '收起' : '查看配置' }}
-            </button></td>
+            <td data-label="查看"><button class="quiet" type="button" @click="selectSite(site)">查看配置</button></td>
           </tr>
         </tbody>
       </table>
-      <template v-for="site in sites.items" :key="'detail-' + site.id">
-        <div v-if="selected === site.id" class="site-inspect">
-          <h3>{{ site.label || site.domain || site.id }}</h3>
-          <p class="muted">权益 <code>{{ site.entitlement_id || '—' }}</code> · 启用 {{ site.enabled ? '是' : '否' }}</p>
-          <p><b>域名</b></p>
-          <p v-if="!site.domains?.length" class="muted">尚未配置域名。</p>
-          <div v-for="domain in site.domains" :key="domain.id" class="domain-line">
-            <code>{{ domain.domain }}</code>
-            <span class="tag" :class="domain.verified ? 'verified' : 'pending'">{{ domain.verified ? '已验证' : '待验证' }}</span>
-            <span class="muted">{{ domain.verified ? localTime(domain.verified_at ?? null) : '挑战至 ' + localTime(domain.expires_at) }}</span>
-          </div>
-          <p><b>源站</b></p>
-          <p v-if="!site.origins?.length" class="muted">尚未配置源站。</p>
-          <div v-for="(origin, index) in site.origins" :key="index" class="origin-line">
-            <code>{{ originLabel(origin) }}</code>
-            <span class="muted">权重 {{ origin.weight }}<template v-if="origin.host_header"> · Host {{ origin.host_header }}</template><template v-if="origin.tls_name"> · TLS {{ origin.tls_name }}</template></span>
-          </div>
-        </div>
-      </template>
     </RecordsPanel>
+    <div v-if="selectedSite" ref="detail" tabindex="-1" class="detail">
+      <p v-if="siteError" role="alert" class="error">{{ siteError }}</p>
+      <CDNSiteEditor :key="selectedSite.id" :site="selectedSite" :csrf :notice @expired="emit('expired')" @changed="changed" @close="closeSite"/>
+    </div>
 
-    <CDNDeployment v-if="selected" :key="selected" :site-id="selected" :site-label="selectedSiteLabel"
-      :csrf="csrf" @expired="emit('expired')" @refreshed="sites.refresh"/>
-    <CDNInsights v-if="selected" :key="'insights-' + selected" :site-id="selected" :site-label="selectedSiteLabel"
-      @expired="emit('expired')"/>
-
-    <section class="records panel waf-manage" aria-label="WAF 模板管理">
+    <section v-if="page === 'waf'" class="records panel waf-manage" aria-label="WAF 模板管理">
       <div class="row between">
-        <div><h2>WAF 模板</h2><span class="muted">平台策略版本</span></div>
+        <h2>发布防护规则</h2>
         <button class="quiet" type="button" :disabled="wafBusy" @click="loadPolicies">刷新模板</button>
       </div>
       <form class="waf-form" @submit.prevent="createWAFPolicy">
@@ -252,9 +323,9 @@ async function createPool() {
       </table>
     </section>
 
-    <section class="records panel pool-create" aria-label="创建 CDN 资源池">
+    <section v-if="page === 'pools'" class="records panel pool-create" aria-label="创建 CDN 资源池">
       <div class="row between">
-        <h2>CDN 资源池</h2>
+        <h2>创建资源池</h2>
         <span class="muted">候选节点区域</span>
       </div>
       <form class="form-grid" @submit.prevent="createPool">
@@ -263,7 +334,7 @@ async function createPool() {
         <button type="submit" :disabled="busy || !poolName.trim() || !poolRegion.trim()">创建资源池</button>
       </form>
     </section>
-    <RecordsPanel :list="pools" title="CDN 资源池列表" name="资源池">
+    <RecordsPanel v-if="page === 'pools'" :list="pools" title="CDN 资源池列表" name="资源池">
       <table>
         <thead><tr><th>名称</th><th>区域</th><th>编号</th></tr></thead>
         <tbody><tr v-for="pool in pools.items" :key="pool.id">
@@ -275,18 +346,14 @@ async function createPool() {
 </template>
 
 <style scoped>
-.cdn-admin > .records { margin-top: 28px; }
 .cdn-admin .error, .cdn-admin .notice { margin-top: 18px; }
 .version { margin-left: 8px; color: var(--muted); white-space: nowrap; }
 .site-domain { display: block; color: var(--muted); overflow-wrap: anywhere; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 14px; align-items: end; margin-top: 16px; }
 .form-grid button { justify-self: start; }
-.site-inspect { border-top: 1px solid var(--rule); margin-top: 18px; padding-top: 16px; }
-.site-inspect h3 { margin: 0; overflow-wrap: anywhere; }
-.domain-line, .origin-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; min-width: 0; }
-.domain-line code, .origin-line code { overflow-wrap: anywhere; }
-.selected { background: var(--wash); }
-.verified { color: #016152; background: #e5f7f1; }
+.detail { scroll-margin-top: 16px; }
+.detail:focus { outline: 0; }
+.verified { color: var(--success); background: var(--success-bg); }
 .waf-form { margin-top: 16px; }
 td, td div { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 td code { display: block; }

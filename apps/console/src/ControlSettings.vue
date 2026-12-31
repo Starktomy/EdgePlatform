@@ -78,7 +78,6 @@ onMounted(() => void update('load'))
   <section class="control" aria-label="节点控制">
     <header class="row between">
       <div>
-        <div class="eyebrow">平台设置</div>
         <h1>节点控制</h1>
       </div>
       <button class="quiet" type="button" :disabled="busy" @click="update('load')">刷新</button>
@@ -135,6 +134,7 @@ p { margin: 0; }
 .address { min-width: 0; overflow-wrap: anywhere; }
 .download, .download-box, .transition { padding-top: 14px; border-top: 1px solid var(--rule); }
 .download-box { display: grid; gap: 10px; }
+.download-box .row, .transition .row { flex-wrap: wrap; }
 .installer-url code { overflow-wrap: anywhere; font-size: 13px; }
 .transition { display: grid; justify-items: start; gap: 10px; }
 @media (max-width: 640px) {

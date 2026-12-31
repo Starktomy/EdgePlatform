@@ -1,10 +1,13 @@
+import { navigate } from './navigation.mjs'
 import assert from 'node:assert/strict'
 
 export async function buyForward(customer, click) {
   await customer.bringToFront()
+  await navigate(customer, '正向代理')
   const region = customer.getByRole('region', { name: 'HTTP / SOCKS5 账号' })
   await region.getByText('当前项目暂无可用权益', { exact: false }).waitFor()
   assert.equal(await region.locator('[name=proxy_username]').count(), 0)
+  await navigate(customer, '选购服务')
   await customer.getByRole('radio', { name: /正向代理/ }).check()
   await click(customer, '获取报价')
   const created = customer.waitForResponse(res =>
@@ -16,12 +19,15 @@ export async function buyForward(customer, click) {
   await customer.getByRole('dialog').getByText(order).waitFor()
   await click(customer, '确认模拟付款')
   await row.getByText('已完成', { exact: true }).waitFor()
+  await click(customer, '合同与权益')
   await customer.getByRole('region', { name: '项目权益' }).getByText('HTTP / SOCKS5 代理', { exact: true }).waitFor()
+  await navigate(customer, '正向代理')
   await region.locator('[name=proxy_username]').waitFor()
 }
 
 export async function exerciseForward(customer, click, capture) {
   await customer.bringToFront()
+  await navigate(customer, '正向代理')
   const region = customer.getByRole('region', { name: 'HTTP / SOCKS5 账号' })
   const username = 'browser_forward'
   const row = region.locator('tbody tr').filter({ hasText: username })
@@ -72,6 +78,7 @@ export async function exerciseForward(customer, click, capture) {
   await click(row, '撤销')
   await click(dialog, '确认撤销')
   await row.getByText('已撤销', { exact: true }).waitFor()
+  await navigate(customer, '正向代理')
   await region.locator('[name=proxy_username]').waitFor()
   assert.equal(await row.getByRole('button', { name: '换密' }).count(), 0)
   console.log('OK  Chromium paid forward entitlement, HTTP/SOCKS5 account activation, rotation and revocation')

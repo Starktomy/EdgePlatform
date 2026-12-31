@@ -197,8 +197,8 @@ function submit() {
 h2, label, td, article div { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 article { margin-top: 16px; border-top: 1px solid var(--rule); padding-top: 16px; }
 article p { margin-top: 2px; }
-dialog { border: none; padding: 24px; border-radius: 14px; width: min(480px, 94vw); color: var(--ink); }
-dialog::backdrop { background: #122b3b66; }
+dialog { border: none; padding: 24px; border-radius: var(--radius); width: min(480px, 94vw); color: var(--ink); }
+dialog::backdrop { background: var(--overlay); }
 dialog .row { margin-top: 22px; }
 @media (max-width: 780px) { .grant { grid-template-columns: minmax(0, 1fr); } }
 </style>

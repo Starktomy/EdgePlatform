@@ -1,3 +1,4 @@
+import { navigate } from './navigation.mjs'
 import assert from 'node:assert/strict'
 
 export async function exercisePublications({ browser, employee, customer, portal, credentials, click, read, code, capture }) {
@@ -36,7 +37,7 @@ export async function exercisePublications({ browser, employee, customer, portal
   await capture(employee, 'EdgePublications')
 
   await customer.bringToFront()
-  await click(customer, '消息与帮助')
+  await navigate(customer, '消息与帮助')
   const inbox = customer.getByRole('region', { name: '消息中心' })
   await inbox.getByText('账户专属消息').waitFor()
   await inbox.getByText('服务公告').waitFor()

@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, proxyRefs, ref, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, proxyRefs, ref, watch } from 'vue'
 import { localTime } from '../../../packages/ui/format'
 import { installCommand, releaseTag, upgradeCommand } from './nodeCommands'
 import { collection, pager } from '../../../packages/ui/pager'
 import { message, request, RequestError } from '../../../packages/ui/http'
+import MachineMaintenance from './MachineMaintenance.vue'
 import RecordsPanel from '../../../packages/ui/RecordsPanel.vue'
 
 type Machine = {
+  revision: string
   id: string
   name: string
   fault_domain: string
@@ -77,7 +79,7 @@ const states: Record<string, string> = {
 }
 const capabilityLabels: Record<string, string> = {
   cdn_https_v1: 'CDN', proxy_forward_v1: '代理', routing_bird_v1: '路由', singbox_v1: '订阅', singbox_v114: 'sing-box 1.14',
-  telemetry_v1: '遥测', link_probe: '探测'
+  telemetry_v1: '遥测', link_probe: '探测', security_v1: '主机安全'
 }
 function capabilityLabel(value: string) { return capabilityLabels[value] ?? value.slice(0, 16) }
 function bytes(value?: number) {
@@ -113,10 +115,57 @@ function workerState(value: WorkerHealth) { return value.ready ? 'ready' : value
 function workerStateLabel(value: WorkerHealth) { return workerStates[workerState(value)] ?? workerState(value) }
 function workerReason(value: string) { return workerReasons[value] ?? value }
 function lastProbe(ms: number) { return localTime(new Date(ms).toISOString()) }
-const props = defineProps<{ csrf: string }>()
+const props = defineProps<{ csrf: string; tokens: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 const base = '/api/v1/admin/machines'
-const list = collection<Machine>(() => base, () => emit('expired'))
+const search = ref('')
+const term = ref('')
+const lifecycle = ref('')
+const capability = ref('')
+const list = collection<Machine>(() => {
+  if (props.tokens) return ''
+  const params = new URLSearchParams()
+  if (term.value) params.set('search', term.value)
+  if (lifecycle.value) params.set('lifecycle', lifecycle.value)
+  if (capability.value) params.set('capability', capability.value)
+  return base + (params.size ? '?' + params : '')
+}, () => emit('expired'))
+const maintenance = ref<InstanceType<typeof MachineMaintenance>>()
+const selected = ref<string[]>([])
+const selectable = computed(() => list.items.filter(node => ['online', 'unknown', 'draining'].includes(node.lifecycle)))
+const selection = computed(() => selectable.value.filter(node => selected.value.includes(node.id)))
+watch(selectable, () => { selected.value = selection.value.map(node => node.id) })
+function resetFilter() {
+  search.value = term.value = lifecycle.value = capability.value = ''
+}
+type Summary = { total: number; online: number; offline: number; draining: number; pending: number; revoked: number; forward_assigned: boolean }
+const summary = ref<Summary>()
+const summaryError = ref('')
+let summaryRequest: AbortController | undefined
+async function refreshSummary() {
+  if (props.tokens || signal.aborted) return
+  summaryRequest?.abort()
+  const controller = new AbortController()
+  summaryRequest = controller
+  try {
+    const data = await request<Summary>(base + '/summary', { signal: controller.signal })
+    if (!controller.signal.aborted) {
+      summary.value = data
+      summaryError.value = ''
+    }
+  } catch (err) {
+    if (controller.signal.aborted) return
+    if (err instanceof RequestError && err.status === 401) emit('expired')
+    else summaryError.value = '节点统计读取失败，' + message(err)
+  }
+}
+function changed(detail: string) {
+  selected.value = []
+  notice.value = detail
+  error.value = ''
+  void list.reload()
+  void refreshSummary()
+}
 const controller = new AbortController()
 const { signal } = controller
 const name = ref('')
@@ -124,12 +173,15 @@ const domain = ref('')
 const forwardProxy = ref(false)
 const httpPort = ref('')
 const socksPort = ref('')
-const assigned = computed(() => list.items.some(m => m.forward_proxy && m.lifecycle !== 'revoked'))
+const assigned = computed(() => summary.value?.forward_assigned || list.items.some(m => m.forward_proxy && m.lifecycle !== 'revoked'))
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 type Enrollment = { id: string; bulk: boolean; label: string; expiresAt: string; endpoints: string[] }
 const activeOnboarding = ref<Enrollment>()
+const onboardingPanel = ref<HTMLElement>()
+const historyPanel = ref<HTMLElement>()
+const probePanel = ref<HTMLElement>()
 // Keep plaintext outside template state and clear it on download or navigation.
 let tokenSecret = ''
 const downloadable = ref(false)
@@ -167,12 +219,18 @@ const reason = ref('')
 let timer: number | undefined
 let tokenExpiry: number | undefined
 let generation = 0
+void refreshSummary()
+const summaryInterval = window.setInterval(() => {
+  if (!document.hidden && !busy.value) void refreshSummary()
+}, 20000)
 const refreshInterval = window.setInterval(() => {
-  if (!document.hidden && !busy.value && !dialog.value?.open) void list.poll()
+  if (!props.tokens && !document.hidden && !busy.value && !dialog.value?.open) void list.poll()
 }, 4000)
 onScopeDispose(() => {
   controller.abort()
   clearInterval(refreshInterval)
+  clearInterval(summaryInterval)
+  summaryRequest?.abort()
   clearTimeout(timer)
   forgetEnrollment()
   document.removeEventListener('visibilitychange', onVisibility)
@@ -199,6 +257,7 @@ function rememberEnrollment(seq: number, metadata: Enrollment, value: string) {
   tokenSecret = value
   activeOnboarding.value = metadata
   downloadable.value = true
+  void nextTick(() => onboardingPanel.value?.focus())
   tokenExpiry = window.setTimeout(forgetEnrollment, Math.min(600000, Math.max(0, Date.parse(metadata.expiresAt) - Date.now())))
 }
 
@@ -216,7 +275,7 @@ async function submit(action: () => Promise<void>) {
   busy.value = true
   error.value = notice.value = ''
   try { await action() } catch (err) { failure(err) }
-  finally { busy.value = false }
+  finally { busy.value = false; void refreshSummary() }
 }
 async function create() {
   if (forwardProxy.value && assigned.value) {
@@ -236,6 +295,7 @@ async function create() {
   httpPort.value = socksPort.value = ''
   notice.value = '已创建 ' + name.value + '，请签发注册令牌。'
   name.value = domain.value = ''
+  resetFilter()
   await list.refresh()
 }
 async function issue(m: Machine) {
@@ -351,7 +411,9 @@ async function startProbe(m: Machine) {
     try {
       const report = await request<Probe>(url, { signal })
       if (current !== generation || signal.aborted) return
+      const firstReport = !probe.value
       probe.value = report
+      if (firstReport) void nextTick(() => probePanel.value?.focus())
       if (['queued', 'running'].includes(report.state)) timer = window.setTimeout(poll, 1500)
       else await list.reload()
     } catch (err) { failure(err) }
@@ -381,6 +443,7 @@ async function loadHistory(m: Machine) {
   const { signal } = historyRequest
   historyItems.value = []
   historyTarget.value = m
+  void nextTick(() => historyPanel.value?.focus())
   historyLoading.value = true
   try {
     const res = await request<{ items: Capacity[] }>(base + '/' + m.id + '/history?limit=60', { signal })
@@ -417,9 +480,22 @@ function confirmRevoke() {
 </script>
 
 <template>
-  <div class="eyebrow">设备管理</div>
+  <template v-if="tokens">
+    <h1>批量接入</h1>
+    <p class="muted">签发受限令牌，为同一故障域中的多台机器自动分配名称并接入控制台。</p>
+  </template>
+  <template v-else>
   <h1>边缘节点</h1>
   <p class="muted">通过双向 gRPC 检查控制连接。链路探测不会更改节点配置。</p>
+  <div v-if="summary" class="ops-metrics" aria-label="全平台节点统计">
+    <div><span>全部节点</span><b>{{ summary.total }}</b></div>
+    <div><span>在线节点</span><b class="good">{{ summary.online }}</b></div>
+    <div><span>离线节点</span><b :class="{warn: summary.offline}">{{ summary.offline }}</b></div>
+    <div><span>待接入或连接</span><b>{{ summary.pending }}</b></div>
+    <div><span>排空节点</span><b>{{ summary.draining }}</b></div>
+    <div><span>已撤销节点</span><b>{{ summary.revoked }}</b></div>
+  </div>
+  <p v-if="summaryError" class="error" role="alert">{{ summaryError }}</p>
   <form class="panel create" @submit.prevent="submit(create)">
     <label>节点名称<input v-model.trim="name" name="machine" required maxlength="96" placeholder="edge-01" :disabled="busy"/></label>
     <label>故障域<input v-model.trim="domain" name="domain" required maxlength="96" placeholder="local-a" :disabled="busy"/></label>
@@ -437,48 +513,55 @@ function confirmRevoke() {
       <small class="muted">留空沿用已有配置。首次分配默认使用 18080 和 18081，仅监听本机。</small>
     </div>
   </form>
+  </template>
   <p v-if="notice" role="status" class="notice">{{ notice }}</p>
   <p v-if="error" role="alert" class="error">{{ error }}</p>
-  <RecordsPanel :list title="节点列表" name="节点">
-    <table class="machines-table">
-      <thead><tr><th>名称与节点编号</th><th>故障域</th><th>状态</th><th>控制实例与会话代次</th><th>系统与资源</th><th>操作</th></tr></thead>
+  <RecordsPanel v-if="!tokens" :list title="节点列表" name="节点">
+    <template #notice>
+      <form class="ops-filter" @submit.prevent="term = search">
+        <label>查找节点<input v-model.trim="search" type="search" placeholder="名称、主机名、故障域或编号" maxlength="128" @search="term = search"/></label>
+        <label>节点状态<select v-model="lifecycle">
+          <option value="">全部状态</option>
+          <option v-for="value in ['created','enrolled','online','unknown','draining','revoked']" :key="value" :value="value">{{ states[value] }}节点</option>
+        </select></label>
+        <label>节点能力<select v-model="capability">
+          <option value="">全部能力</option>
+          <option v-for="(label, value) in capabilityLabels" :key="value" :value="value">{{ label }}能力</option>
+        </select></label>
+        <button>查询</button><button type="button" class="quiet" @click="resetFilter">重置</button>
+      </form>
+      <div class="row batch-tools">
+        <label class="inline-check"><input type="checkbox" :disabled="!selectable.length || list.loading"
+          :checked="!!selection.length && selectable.length === selection.length" :indeterminate="!!selection.length && selection.length !== selectable.length"
+          @change="selected = selection.length === selectable.length ? [] : selectable.map(node => node.id)"/>本页可调度节点 · 已选 {{ selection.length }}</label>
+        <MachineMaintenance ref="maintenance" :base :signal :csrf :selection @expired="emit('expired')" @changed="changed"/>
+      </div>
+    </template>
+    <table class="node-list">
+      <thead><tr><th>节点与故障域</th><th>连接状态</th><th>系统与资源</th><th>操作</th></tr></thead>
       <tbody>
         <tr v-for="m in list.items" :key="m.id">
-          <td data-label="节点"><div><b>{{ m.name }}</b>
-            <span v-if="m.forward_proxy" class="tag proxy-role">正向代理</span><br/><code>{{ m.id }}</code>
+          <td data-label="节点"><div class="identity">
+            <div class="row"><input v-if="['online', 'unknown', 'draining'].includes(m.lifecycle)" type="checkbox" v-model="selected" :value="m.id" :aria-label="'选择节点 ' + m.name"/><b>{{ m.name }}</b><span v-if="m.forward_proxy" class="tag proxy-role">正向代理</span></div>
+            <span>故障域 · {{ m.fault_domain }}</span>
+            <code class="muted">{{ m.id }}</code>
             <div v-if="visibleCapabilities(m).length" class="capability-list">
               <span v-for="capability in visibleCapabilities(m)" :key="capability" class="tag capability" :title="capability">
                 {{ capabilityLabel(capability) }}
               </span>
             </div>
           </div></td>
-          <td data-label="故障域">{{ m.fault_domain }}</td>
-          <td data-label="状态"><span class="tag" :class="m.lifecycle">{{ states[m.lifecycle] ?? m.lifecycle }}</span></td>
-          <td data-label="会话">
-            <div v-if="m.owner_api"><code :title="m.owner_api">{{ m.owner_api.slice(0, 10) }}</code> · 第 {{ m.session_epoch }} 代
-              <br/><small class="muted">租约至 {{ localTime(m.lease_until ?? null) }}</small></div>
-            <span v-else>—</span>
-          </td>
-          <td data-label="系统与资源">
-            <div v-if="m.modules?.length" class="worker-health" aria-label="工作进程状态">
-              <div v-for="worker in m.modules" :key="worker.module" class="worker-row">
-                <div class="worker-head"><b>{{ moduleLabel(worker.module) }}</b>
-                  <span class="tag" :class="workerState(worker)">{{ workerStateLabel(worker) }}</span>
-                </div>
-                <div class="worker-meta">{{ worker.build_id || '版本未知' }}<template v-if="worker.active_revision"> · 生效 v{{ worker.active_revision }}</template></div>
-                <div v-if="worker.features?.length" class="muted">{{ worker.features.join(" · ") }}</div>
-                <div v-if="worker.reason_code" class="worker-reason">{{ workerReason(worker.reason_code) }}</div>
-                <div v-if="worker.cdn_cache" class="cache-metrics">
-                  <strong>{{ m.lifecycle === 'online' && Date.now() - worker.last_probe_unix_ms < 60000 ? '缓存' : '上次缓存采样' }} · 命中率 {{ hitRate(worker.cdn_cache) }}</strong>
-                  <div>内存 {{ bytes(worker.cdn_cache.memory_bytes) }} / {{ bytes(worker.cdn_cache.memory_limit) }} · 命中 {{ worker.cdn_cache.memory_hits }} · 淘汰 {{ worker.cdn_cache.memory_evictions }}</div>
-                  <div>磁盘 {{ bytes(worker.cdn_cache.disk_bytes) }} / {{ bytes(worker.cdn_cache.disk_limit) }} · 命中 {{ worker.cdn_cache.disk_hits }} · 淘汰 {{ worker.cdn_cache.disk_evictions }}</div>
-                  <div>未命中 {{ worker.cdn_cache.misses }} · 旁路 {{ worker.cdn_cache.bypasses }} · 合并 {{ worker.cdn_cache.coalesced }}</div>
-                  <div>预留 {{ bytes(worker.cdn_cache.disk_pending_bytes) }} · 写入 {{ worker.cdn_cache.disk_writes }} · 失败 {{ worker.cdn_cache.disk_write_errors }} · 平均耗时 {{ worker.cdn_cache.disk_writes ? (worker.cdn_cache.disk_write_micros / worker.cdn_cache.disk_writes / 1000).toFixed(2) + ' ms' : '—' }}</div>
-                  <small>进程启动以来，命中率排除旁路与预热</small>
-                </div>
-                <div class="worker-time">探测于 {{ lastProbe(worker.last_probe_unix_ms) }}</div>
-              </div>
+          <td data-label="连接状态">
+            <div class="connection">
+              <div><span class="tag" :class="m.lifecycle">{{ states[m.lifecycle] ?? m.lifecycle }}</span></div>
+              <template v-if="m.owner_api">
+                <span>第 {{ m.session_epoch }} 代会话</span>
+                <code :title="m.owner_api">实例 {{ m.owner_api.slice(0, 10) }}</code>
+                <small class="muted">租约至 {{ localTime(m.lease_until ?? null) }}</small>
+              </template>
             </div>
+          </td>
+          <td data-label="系统与资源" class="resources">
             <div v-if="m.inventory" class="telemetry">
               <div class="resource-head"><b>{{ m.inventory.hostname }}</b>
                 <span>{{ m.inventory.os }}/{{ m.inventory.arch }} · {{ m.inventory.agent_version }}
@@ -507,11 +590,33 @@ function confirmRevoke() {
               <div v-if="!m.capacity" class="resource-foot">上报于 {{ localTime(m.inventory.sampled_at) }}</div>
             </div>
             <span v-else class="muted">等待节点上报</span>
+            <div v-if="m.modules?.length" class="worker-health" aria-label="工作进程状态">
+              <details v-for="worker in m.modules" :key="worker.module" class="worker-row">
+                <summary>
+                  <b>{{ moduleLabel(worker.module) }}</b>
+                  <span class="tag" :class="workerState(worker)">{{ workerStateLabel(worker) }}</span>
+                </summary>
+                <div class="worker-meta">{{ worker.build_id || '版本未知' }}<template v-if="worker.active_revision"> · 生效 v{{ worker.active_revision }}</template></div>
+                <div v-if="worker.features?.length" class="muted">{{ worker.features.join(" · ") }}</div>
+                <div v-if="worker.reason_code" class="worker-reason">{{ workerReason(worker.reason_code) }}</div>
+                <div v-if="worker.cdn_cache" class="cache-metrics">
+                  <strong>{{ m.lifecycle === 'online' && Date.now() - worker.last_probe_unix_ms < 60000 ? '缓存' : '上次缓存采样' }} · 命中率 {{ hitRate(worker.cdn_cache) }}</strong>
+                  <div>内存 {{ bytes(worker.cdn_cache.memory_bytes) }} / {{ bytes(worker.cdn_cache.memory_limit) }} · 命中 {{ worker.cdn_cache.memory_hits }} · 淘汰 {{ worker.cdn_cache.memory_evictions }}</div>
+                  <div>磁盘 {{ bytes(worker.cdn_cache.disk_bytes) }} / {{ bytes(worker.cdn_cache.disk_limit) }} · 命中 {{ worker.cdn_cache.disk_hits }} · 淘汰 {{ worker.cdn_cache.disk_evictions }}</div>
+                  <div>未命中 {{ worker.cdn_cache.misses }} · 旁路 {{ worker.cdn_cache.bypasses }} · 合并 {{ worker.cdn_cache.coalesced }}</div>
+                  <div>预留 {{ bytes(worker.cdn_cache.disk_pending_bytes) }} · 写入 {{ worker.cdn_cache.disk_writes }} · 失败 {{ worker.cdn_cache.disk_write_errors }} · 平均耗时 {{ worker.cdn_cache.disk_writes ? (worker.cdn_cache.disk_write_micros / worker.cdn_cache.disk_writes / 1000).toFixed(2) + ' ms' : '—' }}</div>
+                  <small>进程启动以来，命中率排除旁路与预热</small>
+                </div>
+                <div class="worker-time">探测于 {{ lastProbe(worker.last_probe_unix_ms) }}</div>
+              </details>
+            </div>
           </td>
           <td data-label="操作">
             <div v-if="m.lifecycle !== 'revoked'" class="row actions">
+              <button type="button" class="quiet" :disabled="busy" @click="maintenance?.show('edit', m)">编辑节点</button>
+              <button type="button" class="quiet" :disabled="busy" @click="maintenance?.show('deployments', m)">部署状态</button>
               <button v-if="m.lifecycle === 'created'" :disabled="busy" @click="submit(() => issue(m))">签发令牌</button>
-              <button v-else :disabled="busy" @click="submit(() => startProbe(m))">链路探测</button>
+              <button v-else-if="m.lifecycle !== 'draining'" :disabled="busy" @click="submit(() => startProbe(m))">链路探测</button>
               <button v-if="m.lifecycle !== 'created'" type="button" class="quiet" :disabled="busy" @click="loadHistory(m)">负载趋势</button>
               <button v-if="m.lifecycle === 'online' || m.lifecycle === 'unknown'" type="button" class="quiet" :disabled="busy" @click="submit(() => drainMachine(m))">排空</button>
               <button v-else-if="m.lifecycle === 'draining'" type="button" class="quiet" :disabled="busy" @click="submit(() => undrainMachine(m))">恢复调度</button>
@@ -524,7 +629,16 @@ function confirmRevoke() {
       </tbody>
     </table>
   </RecordsPanel>
-  <section class="panel records" v-if="historyTarget" aria-label="节点负载历史">
+  <section class="panel records" v-if="probe" ref="probePanel" tabindex="-1" aria-label="探测结果">
+    <div class="row between">
+      <h2>链路探测 · {{ target }}</h2>
+      <span class="tag" role="status">{{ states[probe.state] ?? probe.state }}</span>
+    </div>
+    <p>任务编号 <code>{{ probe.id }}</code></p>
+    <p v-if="probe.receipt_id">回执编号 <code>{{ probe.receipt_id }}</code></p>
+    <p v-if="probe.received_at" class="muted">第 {{ probe.executed_under_epoch }} 代会话 · 收到于 {{ localTime(probe.received_at) }}</p>
+  </section>
+  <section class="panel records" v-if="historyTarget" ref="historyPanel" tabindex="-1" aria-label="节点负载历史">
     <div class="row between">
       <h2>负载历史 · {{ historyTarget.name }}</h2>
       <div class="row">
@@ -558,7 +672,7 @@ function confirmRevoke() {
       </div>
     </div>
   </section>
-  <section class="panel records" v-if="activeOnboarding" data-sensitive>
+  <section class="panel records wizard" v-if="activeOnboarding" ref="onboardingPanel" tabindex="-1" data-sensitive>
     <div class="row between">
       <h2>一键接入向导 · {{ activeOnboarding.label }}</h2>
       <div class="row">
@@ -591,50 +705,44 @@ function confirmRevoke() {
     <p v-else role="alert">请检查节点地址、端口、模块选择与控制版本。Docker 需要至少一个模块，路由需要有效的 Router ID。</p>
     <p class="muted">命令不包含令牌。请在接入完成后删除各处副本，并撤销未用完的批量令牌。</p>
   </section>
-  <section class="panel records">
+  <section v-if="tokens" class="panel records">
     <div class="row between">
       <h2>受限批量接入令牌 (Discovery Token)</h2>
       <span class="muted">仅限指定前缀、故障域、次数上限与有效期</span>
     </div>
-    <form class="create" style="margin-top: 8px" @submit.prevent="submit(createDiscovery)">
+    <form class="create bulk" @submit.prevent="submit(createDiscovery)">
       <label>名称前缀<input v-model.trim="discPrefix" required maxlength="48" pattern="[a-z0-9][a-z0-9-]{0,47}" placeholder="edge-hk" :disabled="busy"/></label>
       <label>故障域<input v-model.trim="discDomain" required maxlength="96" placeholder="hk-a" :disabled="busy"/></label>
       <label>最大台数<input type="number" min="1" max="100" v-model="discMaxUses" required :disabled="busy"/></label>
       <label>有效小时<input type="number" min="1" max="24" v-model="discHours" required :disabled="busy"/></label>
       <button :disabled="busy">签发批量令牌</button>
     </form>
-    <label class="inline-check"><input type="checkbox" v-model="activeOnly"/> 只看有效令牌</label>
+    <div class="row between summary">
+      <label class="inline-check"><input type="checkbox" v-model="activeOnly"/> 只看有效令牌</label>
+      <button type="button" class="quiet" :disabled="discovery.loading" @click="discovery.refresh">刷新令牌</button>
+    </div>
     <p v-if="discovery.error" class="error" role="alert">{{ discovery.error }}</p>
-    <table v-if="discovery.items.length" class="machines-table" style="margin-top: 12px">
+    <p v-else-if="!discovery.items.length" class="muted">{{ discovery.loading ? '正在读取令牌…' : '暂无符合条件的令牌。' }}</p>
+    <table v-else>
       <thead><tr><th>前缀</th><th>故障域</th><th>已用 / 上限</th><th>过期时间</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>
         <tr v-for="d in discovery.items" :key="d.id">
-          <td><code>{{ d.name_prefix }}</code></td>
-          <td>{{ d.fault_domain }}</td>
-          <td>{{ d.used_count }} / {{ d.max_uses }}</td>
-          <td>{{ localTime(d.expires_at) }}</td>
-          <td><span class="tag">{{ discoveryStatus(d) }}</span></td>
-          <td>
+          <td data-label="前缀"><code>{{ d.name_prefix }}</code></td>
+          <td data-label="故障域">{{ d.fault_domain }}</td>
+          <td data-label="已用 / 上限">{{ d.used_count }} / {{ d.max_uses }}</td>
+          <td data-label="过期时间">{{ localTime(d.expires_at) }}</td>
+          <td data-label="状态"><span class="tag">{{ discoveryStatus(d) }}</span></td>
+          <td data-label="操作">
             <button v-if="discoveryStatus(d) === '有效'" type="button" class="quiet danger" :disabled="busy" @click="submit(() => revokeDiscovery(d))">撤销</button>
             <span v-else>—</span>
           </td>
         </tr>
       </tbody>
     </table>
-    <div class="row">
+    <div v-if="discovery.hasPrevious || discovery.hasNext" class="row pager">
       <button type="button" class="quiet" :disabled="discovery.loading || !discovery.hasPrevious" @click="discovery.previous">上一页</button>
       <button type="button" class="quiet" :disabled="discovery.loading || !discovery.hasNext" @click="discovery.next">下一页</button>
-      <button type="button" class="quiet" :disabled="discovery.loading" @click="discovery.refresh">刷新令牌</button>
     </div>
-  </section>
-  <section class="panel records" v-if="probe" aria-label="探测结果">
-    <div class="row between">
-      <h2>链路探测 · {{ target }}</h2>
-      <span class="tag" role="status">{{ states[probe.state] ?? probe.state }}</span>
-    </div>
-    <p>任务编号 <code>{{ probe.id }}</code></p>
-    <p v-if="probe.receipt_id">回执编号 <code>{{ probe.receipt_id }}</code></p>
-    <p v-if="probe.received_at" class="muted">第 {{ probe.executed_under_epoch }} 代会话 · 收到于 {{ localTime(probe.received_at) }}</p>
   </section>
   <dialog ref="upgradeDialog">
     <form method="dialog">
@@ -661,25 +769,46 @@ function confirmRevoke() {
 </template>
 
 <style scoped>
+.batch-tools { margin-top: 14px; flex-wrap: wrap; }
+.batch-tools label { margin-right: auto; }
+.identity .row { flex-wrap: wrap; gap: 5px; }
 .ports { grid-column: 1/-1; justify-content: flex-start; align-items: end; }
 .ports label { flex: 1; min-width: 105px; }
 .ports input { width: 100%; }
 .create { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; margin-top: 26px; }
-.create label { flex: 1 1 230px; min-width: 0; }
+.create label { flex: 1 1 200px; min-width: 0; }
+.bulk { margin-top: 16px; }
+.bulk label { flex-basis: 145px; }
+.bulk input[type=number] { width: 100%; }
+.wizard .row { flex-wrap: wrap; }
+section[tabindex] { scroll-margin-top: 16px; }
+section[tabindex]:focus { outline: 1px solid var(--accent); }
 .proxy-toggle span { gap: 8px; }
 .proxy-toggle input { width: 18px; min-height: 18px; margin: 0; accent-color: var(--accent); }
 .proxy-toggle small { font-weight: 400; font-size: 12px; }
 .proxy-role { margin-left: 8px; }
 .actions { flex-wrap: wrap; gap: 8px; }
-.actions button { padding-inline: 13px; font-size: 14px; }
-.danger { color: #ad2738; }
-.remove { background: #ad2738; }
+.actions button { padding-inline: 9px; }
+.danger { color: var(--danger); }
+.remove { background: var(--destructive); }
 td, td div, p, h2 { overflow-wrap: anywhere; min-width: 0; }
 td { white-space: normal; }
-.machines-table td:first-child { min-width: 170px; }
+.identity, .connection { display: grid; gap: 6px; }
+.identity b { font-size: 14px; }
+.identity code, .connection code { font-size: 12px; }
+@media (min-width: 781px) {
+  .node-list { table-layout: fixed; }
+  .node-list td { vertical-align: top; padding-block: 16px; }
+  .node-list th:first-child { width: 26%; }
+  .node-list th:nth-child(2) { width: 20%; }
+  .node-list th:last-child { width: 178px; }
+}
+@media (min-width: 781px) and (max-width: 1120px) {
+  .node-list th:last-child { width: 104px; }
+}
 .capability-list { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
 .capability { padding: 2px 7px; font-size: 12px; }
-.telemetry { display: grid; gap: 5px; min-width: 210px; }
+.telemetry { display: grid; gap: 5px; }
 .resource-head { display: grid; gap: 2px; }
 .resource-head b { overflow-wrap: anywhere; }
 .resource-head span, .cpu-model, .resource-foot { color: var(--muted); font-size: 12px; }
@@ -687,34 +816,37 @@ td { white-space: normal; }
 .resource-line { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
 .resource-line span { color: var(--muted); }
 .resource-line b { font-weight: 600; text-align: right; }
-.meter { height: 5px; overflow: hidden; background: #e0eaf0; border-radius: 999px; }
+.meter { height: 5px; overflow: hidden; background: var(--rule); border-radius: 999px; }
 .meter i { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
 .telemetry p { margin: 3px 0 0; font-size: 13px; }
-.worker-health { display: grid; gap: 6px; margin-bottom: 10px; padding-bottom: 9px; border-bottom: 1px solid #dbe6ed; }
+.worker-health { display: grid; gap: 6px; margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--rule); }
 .cache-metrics { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; line-height: 1.7; padding: 6px 0; }
 .cache-metrics strong { color: var(--ink); }
-.worker-row { display: grid; gap: 2px; }
-.worker-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.worker-row summary { color: var(--accent); }
+.worker-row .tag { margin-left: 8px; }
+.worker-row > div { margin-top: 4px; }
 .worker-meta, .worker-time { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.worker-reason { color: #9b4b00; font-size: 12px; overflow-wrap: anywhere; }
-.worker-health .ready { background: #e5f7f1; color: #016152; }
-.worker-health .degraded { background: #fff3d6; color: #805900; }
-.worker-health .down { background: #fde8eb; color: #ad2738; }
-.online { background: #e5f7f1; color: #016152; }
-.unknown, .revoked { background: #eef1f4; color: var(--muted); }
-.outdated { background: #fff3d6; color: #805900; margin-left: 6px; }
+.worker-reason { color: var(--warning); font-size: 12px; overflow-wrap: anywhere; }
+.worker-health .ready { background: var(--success-bg); color: var(--success); }
+.worker-health .degraded { background: var(--warning-bg); color: var(--warning); }
+.worker-health .down { background: var(--danger-bg); color: var(--danger); }
+.online { background: var(--success-bg); color: var(--success); }
+.unknown, .revoked { background: var(--surface-2); color: var(--muted); }
+.outdated { background: var(--warning-bg); color: var(--warning); margin-left: 6px; }
 .wizard-controls { display: grid; gap: 10px; margin: 10px 0; }
 .wizard-modules, .wizard-options { flex-wrap: wrap; gap: 12px; align-items: end; }
 .inline-check { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; font-size: 14px; }
 .inline-check input { width: 16px; min-height: 16px; margin: 0; }
-.cmd-box { margin: 8px 0; padding: 12px; border-radius: 10px; background: #102637; color: #eef5f9; overflow-x: auto; font-size: 13px; line-height: 1.5; }
-dialog { border: none; padding: 24px; border-radius: 14px; max-width: min(560px, 92%); color: var(--ink); }
-dialog::backdrop { background: #10263788; }
+.cmd-box { margin: 8px 0; padding: 12px; border-radius: var(--radius); background: #102637; color: #eef5f9; overflow-x: auto; font-size: 13px; line-height: 1.5; }
+dialog { border: none; padding: 24px; border-radius: var(--radius); max-width: min(560px, 92%); color: var(--ink); }
+dialog::backdrop { background: var(--overlay); }
 dialog label { margin: 20px 0; }
 @media (max-width: 780px) {
   .create button { width: 100%; }
   .actions { justify-content: flex-end; }
-  .telemetry { min-width: 0; }
+  .resources { display: block; text-align: left; }
+  .resources::before { display: block; margin-bottom: 6px; }
+  .capability-list { justify-content: flex-end; }
   .resource-head span, .cpu-model, .resource-foot { font-size: 13px; }
   .worker-meta, .worker-time, .worker-reason { font-size: 13px; }
 }

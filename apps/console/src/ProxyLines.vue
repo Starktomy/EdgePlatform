@@ -273,8 +273,8 @@ input[type=number] { width: 100%; }
 input[type=checkbox] { width: 18px; min-height: 18px; margin: 0; accent-color: var(--accent); }
 details, article { border-top: 1px solid var(--rule); padding-top: 16px; margin-top: 16px; }
 summary { cursor: pointer; }
-dialog { border: none; padding: 24px; border-radius: 14px; width: min(480px, 94vw); color: var(--ink); }
-dialog::backdrop { background: #122b3b66; }
+dialog { border: none; padding: 24px; border-radius: var(--radius); width: min(480px, 94vw); color: var(--ink); }
+dialog::backdrop { background: var(--overlay); }
 dialog .row { margin-top: 22px; }
 @media (max-width: 850px) { .columns { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 560px) { .fields { grid-template-columns: minmax(0, 1fr); } }

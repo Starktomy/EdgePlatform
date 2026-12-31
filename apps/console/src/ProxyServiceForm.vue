@@ -320,6 +320,6 @@ input[type=checkbox] { width: 18px; min-height: 18px; margin: 0; accent-color: v
 details { border-block: 1px solid var(--rule); padding-block: 12px; }
 summary { cursor: pointer; color: var(--accent); font-weight: 600; }
 summary span { margin-inline-start: 10px; font-weight: 400; color: var(--muted); font-size: 13px; }
-textarea { width: 100%; resize: vertical; padding: 10px; border: 1px solid #c4d1da; border-radius: 8px; color: var(--ink); font: 14px/1.5 monospace; }
+textarea { width: 100%; resize: vertical; padding: 10px; border: 1px solid var(--input); border-radius: 8px; color: var(--ink); font: 14px/1.5 monospace; }
 @media (max-width: 560px) { .fields { grid-template-columns: minmax(0, 1fr); } }
 </style>

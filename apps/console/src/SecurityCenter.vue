@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import TrendChart from './TrendChart.vue'
+import { hourlyTrend, type TrendSource } from './securityTrend'
 import { request, message, RequestError } from '../../../packages/ui/http'
 
 type Health = { revision: string; firewall: string; journal: string; cdn: string; proxy: string; xdp: string; dropped: string; observed: string; lost: string }
@@ -9,9 +11,9 @@ type Entry = { rule: Rule; machines: string[]; reason: string; actor: string; re
 type Event = { time: number; kind: string; machine: string; network: string; count: number; action: string; until: number }
 type Hit = { policy: string; priority: number; action: string; hits: number; reviews: number }
 type Evidence = { id: string; site: string; policy: string; machine: string; priority: number; time: number; action: string; review?: string; crs_phase: number; crs_rule_ids?: number[] }
-type Overview = {
-  revision: string; public_key: string; now: number; machines: Machine[]; rules: Entry[]; events: Event[]
-  trend: {hour: number; kind: string; total: number}[]; hits: Hit[]; waf: Evidence[]
+type Overview = TrendSource & {
+  revision: string; public_key: string; machines: Machine[]; rules: Entry[]; events: Event[]
+  hits: Hit[]; waf: Evidence[]
 }
 type Change = { operation: string; id?: string; source?: string; ttl?: number; services?: string[]; machines?: string[]; priority?: number }
 const props = defineProps<{ csrf: string }>()
@@ -34,20 +36,7 @@ const stamp = (n: number) => new Date(n*1000).toLocaleString('zh-CN',{hour12:fal
 const name = (id:string) => data.value?.machines.find(m=>m.id===id)?.name || id.slice(0,10)
 const fresh = (m:Machine) => !!m.seen && m.state==='online' && (data.value?.now || 0)-m.seen < 45
 const live = (r:Entry) => !r.revoked && r.rule.expires>(data.value?.now||0)
-const trend = computed(() => {
-  const items = data.value?.trend ?? []
-  const hour = Math.floor((data.value?.now ?? 0)/3600)
-  return Array.from({length:24},(_,i)=>{
-    const h = hour+i-23
-    const at = items.filter(x=>x.hour===h)
-    const count = (kind:string) => at.filter(x=>x.kind===kind).reduce((n,x)=>n+Number(x.total),0)
-    const waf = count('waf'), ssh = count('ssh_failure'), ports = count('port_probe')
-    return { h,waf,ssh,ports, total: waf+ssh+ports }
-  })
-})
-const peak = computed(()=>Math.max(1,...trend.value.map(h=>h.total)))
-const selected = ref<number>()
-const focus = computed(()=>trend.value[selected.value ?? 23])
+const trend = computed(() => hourlyTrend(data.value))
 const loading = new AbortController()
 function fail(e:unknown) {
   if (loading.signal.aborted) return
@@ -119,15 +108,7 @@ onBeforeUnmount(()=>{window.clearInterval(timer);loading.abort()})
       </div>
       <section class="panel">
         <h2>近 24 小时异常趋势</h2>
-        <div class="bars" aria-label="逐小时异常统计">
-          <button v-for="(h,i) in trend" :key="h.h" :aria-label="stamp(h.h*3600)+'，共 '+h.total" :class="{chosen:focus.h===h.h}"
-            @focus="selected=i" @mouseenter="selected=i" @click="selected=i">
-            <span :style="{height:h.waf/peak*100+'%'}"></span>
-            <span :style="{height:h.ssh/peak*100+'%'}"></span>
-            <span :style="{height:h.ports/peak*100+'%'}"></span>
-          </button>
-        </div>
-        <div class="legend"><time>{{stamp(focus.h*3600)}}</time><span>WAF 请求 {{focus.waf}}</span><span>SSH 失败 {{focus.ssh}}</span><span>探测端口 {{focus.ports}}</span></div>
+        <TrendChart :hours="trend"/>
       </section>
       <section class="panel" aria-label="节点执行状态">
         <h2>节点执行状态</h2>
@@ -207,19 +188,15 @@ onBeforeUnmount(()=>{window.clearInterval(timer);loading.abort()})
 <style scoped>
 .scroll{position:relative;max-width:100%}.panel,fieldset{min-width:0}.scroll table{display:table}.scroll thead{position:static;clip-path:none;display:table-header-group;height:auto}.scroll tbody{display:table-row-group}.scroll tr{display:table-row}.scroll td{display:table-cell;text-align:left;padding:12px 10px}.scroll td::before{display:none}.security input[type=checkbox]{min-height:0}
 .security{min-width:0;display:grid;gap:20px;grid-template-columns:minmax(0,1fr)}
-header,.buttons,.legend{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-h1,h2{margin:0}h2{font-size:19px}small,details{color:var(--muted)}
+header,.buttons{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+small,details{color:var(--muted)}
 .metrics,.fields{display:grid;gap:12px;grid-template-columns:repeat(4,minmax(0,1fr))}
-.metrics div,.panel{background:white;border:1px solid #dae3ec;border-radius:14px;padding:20px;margin:0}
+.metrics div,.panel{background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius);padding:20px;margin:0}
 .metrics strong{display:block;font-size:28px;margin-top:5px;font-variant-numeric:tabular-nums}
-.bars{margin:20px 0 10px;height:112px;display:flex;gap:4px;border-bottom:1px solid #cad8e2}
-.bars button{min-width:0;flex:1;display:flex;flex-direction:column-reverse;background:#f0f5fa;border:0;border-radius:4px 4px 0 0;padding:0;height:100%}
-.bars button.chosen{outline:2px solid #3469a6}.bars span{width:100%}.bars span:first-child{background:#176ca4}.bars span:nth-child(2){background:#bb6430}.bars span:last-child{background:#198373}
-.legend{font-size:13px;justify-content:flex-start}.legend span:nth-child(2){color:#176ca4}.legend span:nth-child(3){color:#a55323}.legend span:last-child{color:#126b5d}
 .scroll{overflow:auto;max-height:380px;margin-top:16px}.scroll table{white-space:nowrap;width:100%}.reason{white-space:normal;min-width:160px;overflow-wrap:anywhere}
 details,.fields,.buttons{margin-top:16px}summary{cursor:pointer}code,dialog p{overflow-wrap:anywhere}
 .fields{grid-template-columns:2fr 1fr 1fr}label{min-width:0}input,select{width:100%}fieldset{border:0;padding:0;margin:20px 0 0;max-height:150px;overflow:auto}
 fieldset label{display:inline-flex;gap:7px;align-items:center;flex-direction:row;margin:5px 18px 0 0}input[type=checkbox]{height:16px;width:16px}
-dialog{border:1px solid #d4e0eb;border-radius:16px;padding:26px;width:min(450px,92%)}dialog::backdrop{background:#0f233565}.buttons{justify-content:flex-end}
-@media(max-width:700px){.metrics{grid-template-columns:repeat(2,1fr)}.panel,.metrics div{padding:14px}.fields{grid-template-columns:1fr}.bars{gap:2px}}
+dialog{border:1px solid var(--rule);border-radius:var(--radius);padding:26px;width:min(450px,92%)}dialog::backdrop{background:var(--overlay)}.buttons{justify-content:flex-end}
+@media(max-width:700px){.metrics{grid-template-columns:repeat(2,1fr)}.panel,.metrics div{padding:14px}.fields{grid-template-columns:1fr}}
 </style>

@@ -142,7 +142,7 @@ const stateNames: Record<string, string> = {
 
 <style scoped>
 .finance-admin { margin-top: 28px; }.finance-admin > .panel, .finance-admin > .records { margin-top: 20px; }.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); gap: 14px; align-items: end; padding: 18px; }.form-grid button { justify-self: start; }
-.inline-field { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; color: var(--muted); }.inline-field input { max-width: 320px; }.actions { display: flex; gap: 6px; flex-wrap: wrap; }.danger { color: #a62a20; } td small { display: block; color: var(--muted); margin-top: 3px; }
-.matched { color: #016152; background: #e5f7f1; }.discrepancy { color: #a62a20; background: #fdebe8; }
+.inline-field { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; color: var(--muted); }.inline-field input { max-width: 320px; }.actions { display: flex; gap: 6px; flex-wrap: wrap; }.danger { color: var(--danger); } td small { display: block; color: var(--muted); margin-top: 3px; }
+.matched { color: var(--success); background: var(--success-bg); }.discrepancy { color: var(--danger); background: var(--danger-bg); }
 @media (max-width: 560px) { .form-grid button { width: 100%; }.inline-field { flex-direction: column; align-items: stretch; }.inline-field input { max-width: none; } }
 </style>

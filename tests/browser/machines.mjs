@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
-import { readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { stat, readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
@@ -33,6 +34,7 @@ export async function exerciseMachines({ open, consoleURL, credentials, click, r
     await click(page, '创建节点')
     await page.locator('tbody tr').getByText('正向代理', { exact: true }).waitFor()
     assert.equal(await proxyOption.isDisabled(), true)
+    await click(page, '批量接入')
     const bulk = page.locator('section').filter({ hasText: '受限批量接入令牌' }).last()
     await bulk.getByLabel('名称前缀').fill('bulk-browser')
     await bulk.getByLabel('故障域').fill('local-b')
@@ -57,6 +59,7 @@ export async function exerciseMachines({ open, consoleURL, credentials, click, r
     await batchRow.getByText('已撤销', { exact: true }).waitFor()
     await bulk.getByLabel('只看有效令牌').check()
     await batchRow.waitFor({ state: 'detached' })
+    await click(page, '边缘节点')
     target.listen(0, '127.0.0.1')
     await once(target, 'listening')
     async function enroll(name) {
@@ -98,6 +101,17 @@ export async function exerciseMachines({ open, consoleURL, credentials, click, r
       ], { stdio: 'ignore' })
       children.push(worker)
       await once(worker, 'spawn')
+      // A spawned process can still be loading its configuration. The agent
+      // advertises capabilities during its first connection, before polling.
+      const deadline = Date.now() + 5000
+      while (true) {
+        const socket = await stat(join(proxy, 'worker.sock')).catch(err => {
+          if (err.code !== 'ENOENT') throw err
+        })
+        if (socket?.isSocket() && (socket.mode & 0o777) === 0o600) break
+        assert.ok(worker.exitCode === null && Date.now() < deadline, 'Proxy worker did not become ready')
+        await sleep(25)
+      }
       const proc = spawn(node, ['run', '--state', state, '--proxy-state', proxy], { stdio: 'ignore' })
       children.unshift(proc)
       await once(proc, 'spawn')
@@ -129,6 +143,18 @@ export async function exerciseMachines({ open, consoleURL, credentials, click, r
     }
     await exerciseEgress({ browser: page.context().browser(), consoleURL, credentials, click, read, capture, code, enrollSubscription, customer })
     await page.bringToFront()
+    const maintenance = page.getByRole('dialog')
+    for (const [action, state] of [['排空', '排空中'], ['恢复', '在线']]) {
+      await page.getByLabel(/本页可调度节点/).check()
+      await click(page, '批量' + action + ' (2)')
+      await click(maintenance, action === '排空' ? '确认批量排空' : '确认批量恢复调度')
+      await maintenance.getByText('已处理 2 / 2', { exact: true }).waitFor()
+      assert.equal(await maintenance.locator('.error').count(), 0)
+      await click(maintenance, '关闭')
+      for (const name of ['edge-lab-01', 'edge-lab-02']) {
+        await page.locator('tbody tr').filter({ hasText: name }).getByText(state, { exact: true }).waitFor()
+      }
+    }
     for (const name of ['edge-lab-01', 'edge-lab-02']) {
       const row = page.locator('tbody tr').filter({ hasText: name })
       await click(row, '撤销')

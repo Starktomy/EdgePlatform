@@ -68,15 +68,15 @@ const diagrams = computed(() => {
 .diagram { margin:14px 0 }
 .filters { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px }
 .filters button { min-height:36px; white-space:normal; padding:5px 12px; font-size:14px; max-width:100%; overflow-wrap:anywhere }
-.filters button[aria-pressed=false] { background:white; color:var(--ink); border-color:var(--rule) }
+.filters button[aria-pressed=false] { background:var(--surface); color:var(--ink); border-color:var(--rule) }
 .views { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
-figure { margin:0; background:#f7f9fc; padding:14px; border-radius:10px; border:1px solid var(--rule) }
+figure { margin:0; background:var(--sidebar); padding:14px; border-radius:var(--radius); border:1px solid var(--rule) }
 figcaption { display:flex; flex-wrap:wrap; justify-content:space-between; font-size:15px; font-weight:650 }
 figcaption span { color:var(--accent) }
 svg { display:block; width:100%; max-height:225px; margin:10px auto }
-line { stroke:#849bd2; stroke-width:2.5 }
-.bridge { stroke:#c36019; stroke-dasharray:6 4 }
-circle { fill:var(--accent) }
+line { stroke:var(--accent); stroke-width:2.5 }
+.bridge { stroke:var(--route); stroke-dasharray:6 4 }
+circle { fill:var(--action) }
 .rr { fill:#00745a }
 .cut { fill:#ae450d }
 .focus { fill:none; stroke:var(--ink); stroke-width:2 }

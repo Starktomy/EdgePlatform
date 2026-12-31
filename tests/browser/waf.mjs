@@ -8,6 +8,7 @@ export async function exerciseWAF({ employee, credentials, click, read, code, ca
   await field.waitFor()
   await field.fill(code(email, 'staff_mfa'))
   await click(employee, '验证并登录')
+  await click(employee, 'WAF 模板')
 
   const panel = employee.getByRole('region', { name: 'WAF 模板管理' })
   const rules = panel.locator('.waf-rule')

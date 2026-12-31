@@ -184,8 +184,8 @@ h2 { margin:0 }
 small { display:block; color:var(--muted) }
 .gateway { max-width:100%; flex:0 0 auto; display:inline-flex; align-items:center; gap:6px }
 .gateway input { width:17px; height:17px; min-height:0 }
-.risk { color:#96380f }
+.risk { color:var(--warning) }
 summary { cursor:pointer; font-weight:600; padding:9px 0 }
-details { max-height:320px; overflow:auto; margin:12px 0; padding:0 12px; border-radius:10px; border:1px solid var(--rule) }
+details { max-height:320px; overflow:auto; margin:12px 0; padding:0 12px; border-radius:var(--radius); border:1px solid var(--rule) }
 @media(max-width:680px){.edge { grid-template-columns:minmax(0,1fr) minmax(0,1fr) }}
 </style>

@@ -126,7 +126,7 @@ function toggleLimit(rule: WAFRule) {
 
 <style scoped>
 .waf-builder { margin: 16px 0; }
-.waf-rule { min-width: 0; margin: 12px 0; padding: 14px 18px; border: 1px solid var(--rule); border-radius: 12px; }
+.waf-rule { min-width: 0; margin: 12px 0; padding: 14px 18px; border: 1px solid var(--rule); border-radius: var(--radius); }
 legend { color: var(--accent); padding: 0 6px; font-size: 14px; font-weight: 700; }
 .row { flex-wrap: wrap; }
 .presets { margin: 14px 0; gap: 8px; }
@@ -137,7 +137,7 @@ legend { color: var(--accent); padding: 0 6px; font-size: 14px; font-weight: 700
 label, select { min-width: 0; }
 input[type=number] { width: 100%; }
 .condition { display: grid; gap: 12px; grid-template-columns: minmax(130px, .5fr) minmax(0, 1fr); align-items: end; margin-top: 12px; }
-.remove { color: #a52938; }
+.remove { color: var(--danger); }
 .condition .remove { grid-column: 1 / -1; justify-self: end; }
 .limit { margin-top: 14px; border-top: 1px solid var(--rule); padding-top: 10px; }
 .limit label:not(.check) { width: 115px; }

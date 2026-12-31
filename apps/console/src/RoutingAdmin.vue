@@ -54,7 +54,14 @@ type RollbackState = {
 }
 
 type ApprovalPolicy = { required: boolean; revision: string; can_manage: boolean; can_publish_directly: boolean }
-const props = defineProps<{ csrf: string; actor: string }>()
+const sections = {
+  network: { title: '网络概览', description: '查看网络变更审批规则、路由节点状态和 BGP 邻居。' },
+  bgp: { title: 'BGP 路由计划', description: '发布时校验计划摘要与前缀授权。WireGuard 关联的计划一起发布。' },
+  planner: { title: '拓扑规划', description: '用现有节点模拟骨干网络、区域 Anycast 和 GeoDNS，预览结果不会写入路由或 DNS。' },
+  wireguard: { title: 'WireGuard 链路', description: '绑定两端的路由计划，核对端点、隧道地址与允许前缀。' },
+  prefixes: { title: '宣告前缀', description: '管理前缀授权，核对已批准的宣告和来源 ASN。' }
+}
+const props = defineProps<{ page: keyof typeof sections; csrf: string; actor: string }>()
 const emit = defineEmits<{ expired: [] }>()
 const base = '/api/v1/admin/bgp'
 const controller = new AbortController()
@@ -64,10 +71,12 @@ const direct = computed(() => policy.value?.can_publish_directly === true)
 const nextStep = computed(() => direct.value ? '核对摘要后可直接发布。' : '请由提交人以外的两名员工审批。')
 
 function expired() { emit('expired') }
-const health = collection<Health>(() => base + '/health', expired)
-const peers = collection<Peer>(() => base + '/peers', expired)
-const changes = collection<Change>(() => base + '/changes', expired)
-const authorizations = collection<Authorization>(() => base + '/authorizations', expired)
+const showHealth = computed(() => props.page === 'network')
+const showPlans = computed(() => props.page === 'bgp' || props.page === 'wireguard')
+const health = collection<Health>(() => showHealth.value ? base + '/health' : '', expired)
+const peers = collection<Peer>(() => showHealth.value ? base + '/peers' : '', expired)
+const changes = collection<Change>(() => showPlans.value ? base + '/changes' : '', expired)
+const authorizations = collection<Authorization>(() => props.page === 'prefixes' ? base + '/authorizations' : '', expired)
 const machines = collection<RouterMachine>(() => base + '/machines', expired)
 
 const topology = ref<Link[]>([])
@@ -180,7 +189,11 @@ async function loadAuxiliary() {
 }
 
 async function refreshAll() {
-  await Promise.all([health.refresh(), peers.refresh(), changes.refresh(), authorizations.refresh(), machines.refresh(), loadAuxiliary()])
+  await Promise.all([
+    machines.refresh(), loadAuxiliary(),
+    showHealth.value && health.refresh(), showHealth.value && peers.refresh(),
+    showPlans.value && changes.refresh(), props.page === 'prefixes' && authorizations.refresh()
+  ])
 }
 
 async function perform(action: () => Promise<string>) {
@@ -337,13 +350,12 @@ async function authorizePrefix() {
 
 <template>
   <div class="routing-admin">
-    <div class="eyebrow">运营网络</div>
-    <h1>BGP 与 WireGuard</h1>
-    <p class="muted">发布时校验计划摘要与前缀授权。WireGuard 关联的计划一起发布。ECMP 仅在等价路由间分摊流量，RPKI 拒绝来源无效的 ROA 路由。</p>
+    <h1>{{ sections[page].title }}</h1>
+    <p class="muted">{{ sections[page].description }}</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
-    <section class="panel form-panel approval-policy" aria-label="网络审批设置">
+    <section v-if="showHealth" class="panel form-panel approval-policy" aria-label="网络审批设置">
       <div class="row between">
         <h2>网络变更审批</h2>
         <button type="button" class="quiet" :disabled="busy" @click="refreshAll">刷新设置</button>
@@ -366,7 +378,7 @@ async function authorizePrefix() {
       <p v-else class="muted">审批设置尚未加载，发布暂不可用。</p>
     </section>
 
-    <section class="summary-grid" aria-label="网络概览">
+    <section v-if="showHealth" class="summary-grid" aria-label="网络概览">
       <div class="panel metric"><b>{{ peers.items.length }}</b><span>BGP 邻居配置</span></div>
       <div class="panel metric"><b>{{ readyNodes }}</b><span>已就绪路由节点</span></div>
       <div class="panel metric"><b>{{ multipathRoutes }}</b><span>内核多路径路由</span></div>
@@ -374,7 +386,7 @@ async function authorizePrefix() {
       <div class="panel metric"><b>{{ topology.length }}</b><span>WireGuard 链路</span></div>
     </section>
 
-    <RecordsPanel :list="health" title="节点与内核 FIB 对账" name="健康状态">
+    <RecordsPanel v-if="showHealth" :list="health" title="节点与内核 FIB 对账" name="健康状态">
       <table>
         <thead><tr><th>机器</th><th>工作进程</th><th>BIRD / Linux FIB</th><th>ECMP 路由</th><th>邻居状态</th></tr></thead>
         <tbody><tr v-for="item in health.items" :key="item.machine_id">
@@ -387,8 +399,8 @@ async function authorizePrefix() {
       </table>
     </RecordsPanel>
 
-    <section class="panel form-panel" aria-label="创建 BGP 计划">
-      <div class="row between wrap"><div><h2>创建 BGP 路由计划</h2><p class="muted">提交后生成完整候选配置。{{ nextStep }}</p></div><span class="tag">{{ plan.ecmp ? 'ECMP 已启用' : '单路径' }}</span></div>
+    <section v-if="page === 'bgp'" class="panel form-panel" aria-label="创建 BGP 计划">
+      <div class="row between"><div><h2>创建 BGP 路由计划</h2><p class="muted">提交后生成完整候选配置。{{ nextStep }}</p></div><span class="tag">{{ plan.ecmp ? 'ECMP 已启用' : '单路径' }}</span></div>
       <form class="plan-form" @submit.prevent="createPlan">
         <div class="form-grid four">
           <label>目标机器<select v-model="plan.machine_id" required :disabled="busy || !machines.items.length">
@@ -434,7 +446,7 @@ async function authorizePrefix() {
       </form>
     </section>
 
-    <RecordsPanel :list="changes" title="计划、审批与发布" name="路由计划">
+    <RecordsPanel v-if="page === 'bgp'" :list="changes" title="计划、审批与发布" name="路由计划">
       <template #notice><label v-if="policy?.required" class="inline-field">审批说明<input v-model.trim="approvalReason" maxlength="256" :disabled="busy"/></label></template>
       <table><thead><tr><th>计划</th><th>机器与配置</th><th>状态</th><th>摘要</th><th>操作</th></tr></thead>
         <tbody><tr v-for="change in changes.items" :key="change.id">
@@ -455,7 +467,7 @@ async function authorizePrefix() {
       </table>
     </RecordsPanel>
 
-    <section v-if="rollback" class="panel form-panel rollback" aria-label="创建回滚草案">
+    <section v-if="page === 'bgp' && rollback" class="panel form-panel rollback" aria-label="创建回滚草案">
       <div class="row between"><div><h2>创建回滚草案</h2><p class="muted">计划 <code>{{ rollback.primary.id }}</code> · 机器 {{ machineName(rollback.primary.machine_id) }}</p></div><button class="quiet" type="button" :disabled="busy" @click="rollback = undefined">取消</button></div>
       <div class="form-grid four">
         <label>回滚目标版本<input v-model.trim="rollback.primaryRevision" required pattern="[1-9][0-9]*" :disabled="busy"/></label>
@@ -466,11 +478,15 @@ async function authorizePrefix() {
       <div class="form-actions"><button type="button" :disabled="busy" @click="submitRollback">创建回滚草案</button></div>
     </section>
 
-    <BackbonePlanner :machines="machines.items" :csrf="props.csrf" @expired="expired" />
-    <AnycastPlanner :machines="machines.items" :csrf="props.csrf" @expired="expired" />
+    <KeepAlive>
+      <BackbonePlanner v-if="page === 'planner'" :machines="machines.items" :csrf @expired="expired"/>
+    </KeepAlive>
+    <KeepAlive>
+      <AnycastPlanner v-if="page === 'planner'" :machines="machines.items" :csrf @expired="expired"/>
+    </KeepAlive>
 
-    <section class="panel form-panel" aria-label="创建 WireGuard 链路">
-      <div class="row between wrap"><div><h2>创建 WireGuard 骨干链路</h2><p class="muted">选择两份尚未审批的计划。绑定后会同时更新两端的计划摘要。</p></div><span class="tag">{{ linkableChanges.length }} 份候选计划</span></div>
+    <section v-if="page === 'wireguard'" class="panel form-panel" aria-label="创建 WireGuard 链路">
+      <div class="row between"><div><h2>创建 WireGuard 骨干链路</h2><p class="muted">选择两份尚未审批的计划。绑定后会同时更新两端的计划摘要。</p></div><span class="tag">{{ linkableChanges.length }} 份候选计划</span></div>
       <form class="link-form" @submit.prevent="createLink">
         <div class="form-grid two">
           <label>左端计划<select v-model="link.left_plan" required :disabled="busy"><option value="" disabled>选择计划</option><option v-for="item in linkableChanges" :key="item.id" :value="item.plan_id">{{ machineName(item.machine_id) }} · v{{ item.revision }} · {{ item.id.slice(0, 8) }}</option></select></label>
@@ -489,7 +505,7 @@ async function authorizePrefix() {
       </form>
     </section>
 
-    <section class="records panel" aria-label="WireGuard 链路拓扑">
+    <section v-if="page === 'wireguard'" class="records panel" aria-label="WireGuard 链路拓扑">
       <div class="row between"><h2>WireGuard 链路拓扑</h2><button class="quiet" type="button" :disabled="busy" @click="loadAuxiliary">刷新拓扑</button></div>
       <table v-if="topology.length"><thead><tr><th>链路</th><th>端点与隧道</th><th>左端计划</th><th>右端计划</th><th>MTU</th></tr></thead><tbody>
         <tr v-for="item in topology" :key="item.id"><td data-label="链路"><code>{{ item.id.slice(0, 12) }}</code><small>代次 {{ item.generation }}</small></td><td data-label="端点与隧道"><span>{{ item.left.endpoint_ip }}:{{ item.left.endpoint_port }} ↔ {{ item.right.endpoint_ip }}:{{ item.right.endpoint_port }}</span><small>{{ item.left.tunnel_address }} ↔ {{ item.right.tunnel_address }}</small></td><td data-label="左端计划"><code>{{ item.left.change_id.slice(0, 10) }}</code><small>v{{ item.left.revision }} · {{ stateName(item.left.change_state) }}</small></td><td data-label="右端计划"><code>{{ item.right.change_id.slice(0, 10) }}</code><small>v{{ item.right.revision }} · {{ stateName(item.right.change_state) }}</small></td><td data-label="MTU">{{ item.mtu }}</td></tr>
@@ -497,7 +513,7 @@ async function authorizePrefix() {
       <p v-else class="empty">暂无 WireGuard 链路。</p>
     </section>
 
-    <section class="panel form-panel" aria-label="授权宣告前缀">
+    <section v-if="page === 'prefixes'" class="panel form-panel" aria-label="授权宣告前缀">
       <h2>前缀授权</h2><p class="muted">只有未过期且覆盖到具体长度的授权前缀才能进入路由计划。</p>
       <form class="form-grid" @submit.prevent="authorizePrefix">
         <label>前缀<input v-model.trim="authorization.prefix" required placeholder="2a0f:6284:8010::/48" :disabled="busy"/></label>
@@ -509,17 +525,17 @@ async function authorizePrefix() {
       </form>
     </section>
 
-    <RecordsPanel :list="authorizations" title="已授权前缀" name="前缀授权">
+    <RecordsPanel v-if="page === 'prefixes'" :list="authorizations" title="已授权前缀" name="前缀授权">
       <table><thead><tr><th>前缀</th><th>Origin ASN</th><th>允许最大长度</th><th>用途</th><th>到期时间</th></tr></thead><tbody><tr v-for="item in authorizations.items" :key="item.id"><td data-label="前缀"><code>{{ item.prefix }}</code></td><td data-label="Origin ASN">{{ item.origin_asn }}</td><td data-label="允许最大长度">/{{ item.max_len }}</td><td data-label="用途">{{ item.purpose }}</td><td data-label="到期时间">{{ localTime(item.expires_at) }}</td></tr></tbody></table>
     </RecordsPanel>
 
-    <section class="records panel" aria-label="已批准宣告">
+    <section v-if="page === 'prefixes'" class="records panel" aria-label="已批准宣告">
       <div class="row between"><h2>已批准宣告</h2><button class="quiet" type="button" :disabled="busy" @click="loadAuxiliary">刷新宣告</button></div>
       <table v-if="announcements.length"><thead><tr><th>机器</th><th>Origin ASN</th><th>状态</th><th>前缀</th></tr></thead><tbody><tr v-for="item in announcements" :key="item.change_id"><td data-label="机器">{{ machineName(item.machine_id) }}</td><td data-label="Origin ASN">{{ item.origin_asn }}</td><td data-label="状态">{{ stateName(item.state) }}</td><td data-label="前缀"><code v-for="prefix in item.prefixes" :key="prefix" class="prefix-chip">{{ prefix }}</code></td></tr></tbody></table>
       <p v-else class="empty">暂无已批准宣告。</p>
     </section>
 
-    <RecordsPanel :list="peers" title="BGP 邻居" name="邻居">
+    <RecordsPanel v-if="showHealth" :list="peers" title="BGP 邻居" name="邻居">
       <table><thead><tr><th>对端</th><th>本地地址</th><th>对端地址</th><th>多跳</th><th>策略</th><th>计划状态</th></tr></thead><tbody><tr v-for="item in peers.items" :key="item.id"><td data-label="对端"><b>AS {{ item.peer_asn }}</b><small>{{ machineName(item.machine_id) }}</small></td><td data-label="本地地址"><code>{{ item.local_ip }}</code></td><td data-label="对端地址"><code>{{ item.peer_ip }}</code></td><td data-label="多跳">{{ item.multihop }}</td><td data-label="策略"><span v-if="item.bfd" class="tag">BFD</span><span v-if="item.password_set" class="tag">MD5</span><span class="tag">{{ item.max_prefixes }} 条上限</span></td><td data-label="计划状态">{{ stateName(item.plan_state) }}</td></tr></tbody></table>
     </RecordsPanel>
   </div>
@@ -528,15 +544,15 @@ async function authorizePrefix() {
 <style scoped>
 .routing-admin > .panel, .routing-admin > .records { margin-top: 24px; }
 .summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; margin: 24px 0; }
-.metric { display: grid; gap: 5px; padding: 18px; }.metric b { font-size: 28px; line-height: 1; }.metric span { color: var(--muted); font-size: 13px; }.metric.alert b { color: #b42318; }
+.metric { display: grid; gap: 5px; padding: 18px; }.metric b { font-size: 28px; line-height: 1; }.metric span { color: var(--muted); font-size: 13px; }.metric.alert b { color: var(--danger); }
 .form-panel { padding: 20px; }.form-panel h2, .form-panel h3 { margin: 0; }.form-panel h3 { font-size: 15px; }.form-panel p { margin: 6px 0 0; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 13px; align-items: end; margin-top: 16px; }.form-grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }.form-grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .plan-form, .link-form { display: grid; gap: 6px; }.switch-row { display: flex; flex-wrap: wrap; gap: 12px 22px; margin-top: 14px; }.switch-row.compact { margin-top: 8px; }.check { display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 0; color: var(--ink); }.check input { width: auto; margin: 0; }
 .peer-editor { margin-top: 18px; border-top: 1px solid var(--rule); padding-top: 14px; }.peer-card { border-top: 1px solid var(--rule); margin-top: 14px; padding-top: 12px; }.peer-card:first-of-type { border-top: 0; margin-top: 10px; padding-top: 0; }
 .form-actions { display: flex; justify-content: flex-end; margin-top: 14px; }.inline-field { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; color: var(--muted); }.inline-field input { max-width: 360px; }
 .config-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }.peer-chip, .prefix-chip { display: inline-flex; margin: 2px 5px 2px 0; padding: 3px 7px; border-radius: 3px; background: var(--wash); color: var(--ink); font-size: 12px; overflow-wrap: anywhere; }.prefix-chip { font-family: ui-monospace, monospace; }
-.ready { color: #016152; background: #e5f7f1; }.failed, .rejected { color: #a62a20; background: #fdebe8; }.committed { color: #016152; background: #e5f7f1; }.released, .approved { color: #7a5200; background: #fff4d7; }
-.actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }.danger { color: #a62a20; }.digest { white-space: nowrap; }.rollback { border-left: 3px solid var(--accent); }
+.ready { color: var(--success); background: var(--success-bg); }.failed, .rejected { color: var(--danger); background: var(--danger-bg); }.committed { color: var(--success); background: var(--success-bg); }.released, .approved { color: var(--warning); background: var(--warning-bg); }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }.danger { color: var(--danger); }.digest { white-space: nowrap; }.rollback { border-left: 3px solid var(--accent); }
 td, td div { min-width: 0; overflow-wrap: anywhere; white-space: normal;} td small { display: block; color: var(--muted); margin-top: 3px; }.form-grid button { justify-self: start; }
 @media (max-width: 820px) { .form-grid.four { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 560px) { .form-grid.two, .form-grid.four { grid-template-columns: 1fr; }.form-actions button, .form-grid button { width: 100%; }.inline-field { align-items: stretch; flex-direction: column; }.inline-field input { max-width: none; } }

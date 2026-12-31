@@ -188,7 +188,7 @@ nav button { padding-inline: 14px; }
 .editor .row:last-child { margin-top: 18px; }
 fieldset { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; margin: 16px 0 0; padding: 0; border: 0; min-width: 0; }
 label, input { min-width: 0; }
-textarea { resize: vertical; width: 100%; min-width: 0; font: inherit; font-weight: normal; border: 1px solid #c4d1da; border-radius: 8px; padding: 10px 13px; }
+textarea { resize: vertical; width: 100%; min-width: 0; font: inherit; font-weight: normal; border: 1px solid var(--input); border-radius: 8px; padding: 10px 13px; }
 .wide { grid-column: 1/-1; }
 h3, strong { overflow-wrap: anywhere; }
 .body { white-space: pre-wrap; }

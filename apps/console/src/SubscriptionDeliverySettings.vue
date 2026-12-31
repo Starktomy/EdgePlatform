@@ -266,7 +266,7 @@ onMounted(load)
 </template>
 
 <style scoped>
-.sub-delivery, form { display: grid; gap: 20px; }
+.sub-delivery, form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 fieldset { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; padding: 0; border: 0; min-width: 0; }
 legend { padding: 0 0 12px; font-size: 18px; font-weight: 600; }
 .wide { grid-column: 1 / -1; }
@@ -279,7 +279,8 @@ legend { padding: 0 0 12px; font-size: 18px; font-weight: 600; }
 .preview code, pre { padding: 10px 12px; border-radius: 6px; background: var(--surface-2, rgba(127, 127, 127, 0.08)); overflow-x: auto; margin: 0; }
 p { margin: 0; }
 @media (max-width: 640px) {
-  fieldset { grid-template-columns: minmax(0, 1fr); }
+  fieldset, .domain-row { grid-template-columns: minmax(0, 1fr); }
+  .domain-row + .domain-row { border-top: 1px solid var(--rule); padding-top: 10px; }
   button[type=submit] { width: 100%; }
 }
 </style>

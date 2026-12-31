@@ -2,13 +2,13 @@ import { onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { message, pages, request, RequestError } from '../../../packages/ui/http'
 
 export const proxyBase = '/api/v1/admin/proxy'
-export type ProxyGroup = { id: string; name: string; region: string; endpoint_ids: string[] }
+export type ProxyGroup = { id: string; revision: string; name: string; region: string; endpoint_ids: string[] }
 export type ProxyService = {
-  id: string; name: string; protocol: string; min_ready: number; link_transport: string
+  id: string; revision: string; name: string; protocol: string; min_ready: number; link_transport: string
   security_mode: string; flow_key?: string; client_options: Record<string, unknown>
 }
 export type ProxyEndpoint = {
-  id: string; service_id: string; host: string; port: number; transport: string
+  id: string; revision: string; service_id: string; host: string; port: number; transport: string
   machine_id: string; listen_port: number; weight: number; published_revision?: string
 }
 export type ProxyMachine = {
@@ -47,7 +47,7 @@ export function proxyFeatures(options: Record<string, unknown>) {
 export function releaseState(machine: ProxyMachine) {
   if (machine.rejected) return '节点拒绝'
   if (machine.desired_revision === '0') return '待首次发布'
-  if (machine.ready) return '已生效'
+  if (machine.ready && machine.active_revision === machine.desired_revision) return '已生效'
   return machine.active_revision === machine.desired_revision ? '等待就绪' : '等待回执'
 }
 
@@ -95,7 +95,7 @@ export function proxyOptions<T>(path: () => string, expired: () => void, interva
   return { items, loading, error, reload: () => reload() }
 }
 
-type Mutation = { method: 'POST' | 'DELETE' | 'PUT'; path: string; body?: object; revision?: string }
+type Mutation = { method: 'PATCH' | 'POST' | 'DELETE' | 'PUT'; path: string; body?: object; revision?: string }
 export function proxyActions(csrf: () => string, expired: () => void) {
   const busy = ref(false)
   const error = ref('')
@@ -122,7 +122,7 @@ export function proxyActions(csrf: () => string, expired: () => void) {
       if (err instanceof RequestError && err.status < 500) retries.delete(signature)
       if (controller.signal.aborted) return
       if (err instanceof RequestError && err.status === 401) expired()
-      else if (err instanceof RequestError && err.status === 412) error.value = '出口选择已被其他人更改，请取消并刷新后重新确认。'
+      else if (err instanceof RequestError && err.status === 412) error.value = '代理配置已被其他人更改，请取消并刷新后重新确认。'
       else error.value = message(err)
     } finally { busy.value = false }
   }

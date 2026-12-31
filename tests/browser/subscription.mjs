@@ -1,7 +1,9 @@
+import { navigate } from './navigation.mjs'
 import assert from 'node:assert/strict'
 
 export async function exerciseSubscriptions(customer, click, capture) {
   await customer.bringToFront()
+  await navigate(customer, '订阅代理')
   const region = customer.getByRole('region', { name: 'sing-box 订阅', exact: true })
   const name = region.locator('[name=subscription_name]')
   await name.waitFor()

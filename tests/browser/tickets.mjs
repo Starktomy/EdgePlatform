@@ -1,3 +1,4 @@
+import { navigate } from './navigation.mjs'
 import assert from 'node:assert/strict'
 
 // This page shares only the test customer's session. No changes are submitted.
@@ -27,6 +28,7 @@ export async function exerciseTicketPaging(customer, portal, click) {
       await route.fulfill({ json: ticket(number) })
     })
     await page.goto(portal)
+    await navigate(page, '项目工单')
     const row = number => tickets.locator('button.ticket-row').filter({
       has: page.getByText('测试工单 ' + number, { exact: true })
     })

@@ -1,3 +1,4 @@
+import { navigate } from './navigation.mjs'
 import assert from 'node:assert/strict'
 
 export async function exerciseEgress({ browser, consoleURL, credentials, click, read, capture, code, enrollSubscription, customer }) {
@@ -148,6 +149,7 @@ export async function exerciseProxyProfiles(page) {
 
 async function exerciseLines({ page, customer, click, capture, port }) {
   await customer.bringToFront()
+  await navigate(customer, '订阅代理')
   const subscription = customer.getByRole('region', { name: 'sing-box 订阅', exact: true })
   await subscription.locator('[name=subscription_name]').fill('browser_lines')
   await click(subscription, '创建订阅')
@@ -187,6 +189,31 @@ async function exerciseLines({ page, customer, click, capture, port }) {
   await group.getByLabel('线路区域').fill('local-b')
   await click(group, '创建线路组')
   await group.getByText(/本机测试组 · local-b/).waitFor()
+  await click(page, '线路目录')
+  await page.getByLabel('搜索线路').fill('本机测试线路')
+  await click(page, '编辑服务')
+  await dialog.getByLabel('服务名称').fill('本机订阅线路')
+  await click(dialog, '保存更改')
+  await page.getByText(/已保存服务/).waitFor()
+  await page.getByLabel('搜索线路').fill('')
+  await page.locator('tbody').getByText('本机订阅线路', { exact: true }).waitFor()
+  await capture(page, 'EdgeProxyDirectory')
+  await click(page, '节点入口')
+  await page.locator('tbody').getByText('127.0.0.1:' + port, { exact: true }).waitFor()
+  for (const target of [port === 8443 ? 9443 : 8443, port]) {
+    await click(page, '编辑入口')
+    await dialog.getByLabel('客户访问端口').fill(String(target))
+    await click(dialog, '保存更改')
+    await page.locator('tbody').getByText('127.0.0.1:' + target, { exact: true }).waitFor()
+  }
+  await click(page, '线路分组')
+  await click(page, '编辑分组')
+  await dialog.getByLabel('线路区域').fill('local-c')
+  await click(dialog, '保存更改')
+  await page.locator('tbody').getByText('local-c', { exact: true }).waitFor()
+  await click(page, '复制分组')
+  await dialog.getByText(/未复制授权|只复制入口/).waitFor()
+  await click(dialog, '取消')
   await click(page, '线路授权')
   await click(page, '管理授权')
   const rights = page.getByRole('region', { name: '管理线路授权' })

@@ -212,10 +212,10 @@ small { display: block; color: var(--muted); font-weight: 400; }
 .add button { justify-self: end; }
 article { border-top: 1px solid var(--rule); padding-top: 18px; margin-top: 18px; }
 td { white-space: normal; }
-.rejected { color: #a61b2d; background: #fff0f1; }
+.rejected { color: var(--danger); background: var(--danger-bg); }
 input[type=search] { max-width: 300px; }
-dialog { border: none; padding: 24px; border-radius: 14px; width: min(440px, 94vw); color: var(--ink); }
-dialog::backdrop { background: #122b3b66; }
+dialog { border: none; padding: 24px; border-radius: var(--radius); width: min(440px, 94vw); color: var(--ink); }
+dialog::backdrop { background: var(--overlay); }
 dialog .row { margin-top: 22px; }
 @media (max-width: 780px) {
   .layout, .add { grid-template-columns: minmax(0, 1fr); }

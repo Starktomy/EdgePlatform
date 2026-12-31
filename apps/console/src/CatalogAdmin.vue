@@ -201,7 +201,7 @@ label.row { gap: 5px; }
 input[type=checkbox] { width: 17px; min-height: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
 article { padding-top: 16px; margin-top: 16px; border-top: 1px solid var(--rule); }
 .actions { margin-top: 14px; }
-.review { margin-top: 16px; background: var(--wash); padding: 14px; border-radius: 10px; }
+.review { margin-top: 16px; background: var(--wash); padding: 14px; border-radius: var(--radius); }
 h2, strong, td { overflow-wrap: anywhere; }
 @media (max-width: 780px) { .create, .edition { grid-template-columns: minmax(0, 1fr); gap: 12px; } }
 </style>

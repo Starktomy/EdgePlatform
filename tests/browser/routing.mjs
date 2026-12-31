@@ -1,3 +1,4 @@
+import { navigate } from './navigation.mjs'
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import assert from 'node:assert/strict'
@@ -11,6 +12,7 @@ export async function exerciseRouting({ employee, credentials, click, read, code
     await field.waitFor()
     await field.fill(code(email, 'staff_mfa'))
     await click(employee, '验证并登录')
+    if (role === 'superadmin') await navigate(employee, '网络管理')
   }
   const panel = employee.getByRole('region', { name: '网络审批设置' })
   const toggle = panel.getByRole('switch', { name: '要求双人审批' })
@@ -37,9 +39,27 @@ export async function exerciseRouting({ employee, credentials, click, read, code
     sql("INSERT INTO machines(id,org_id,name,fault_domain,lifecycle,auth_epoch,capabilities) VALUES(" +
       "UNHEX('" + randomBytes(16).toString('hex') + "'),UNHEX('" + org + "'),'" + name + "','pop-" + i + "','enrolled',1,'[]')")
   }
+  const forbidden = []
+  const track = req => {
+    const path = new URL(req.url()).pathname
+    if (['/api/v1/admin/security', '/api/v1/admin/orders', '/api/v1/admin/machines'].includes(path)) forbidden.push(path)
+  }
+  employee.on('request', track)
+  await employee.evaluate(() => { location.hash = 'overview' })
   await login('network')
   await panel.getByText('双人审批已关闭').waitFor()
   assert.equal(await toggle.count(), 0)
+  assert.equal(new URL(employee.url()).hash, '#network')
+  await employee.evaluate(() => { location.hash = 'finance' })
+  await employee.waitForURL('**/#network')
+  await click(employee, '搜索功能')
+  await employee.getByRole('combobox', { name: '搜索功能或页面' }).fill('财务')
+  await employee.getByText('没有找到匹配的功能').waitFor()
+  await employee.keyboard.press('Escape')
+  await employee.getByRole('dialog', { name: '搜索功能' }).waitFor({ state: 'hidden' })
+  assert.deepEqual(forbidden, [])
+  employee.off('request', track)
+  await click(employee, '拓扑规划')
   const planner = employee.getByRole('region', { name: '骨干网络规划' })
   await planner.getByLabel('本地 ASN').fill('64512')
   await planner.getByLabel('WireGuard 拓扑').selectOption('partial')
@@ -150,7 +170,7 @@ export async function exerciseRouting({ employee, credentials, click, read, code
     sql("INSERT INTO security_events VALUES(UNHEX('" + fixture + "'),RANDOM_BYTES(16),UNIX_TIMESTAMP()-" +
       i * 3600 + ",'port_probe','192.0.2.0/24'," + (i * 2 + 12) + ",'record',0,RANDOM_BYTES(32))")
   }
-  await click(employee, '安全中心')
+  await navigate(employee, '安全中心')
   await employee.getByLabel('来源 IP 或网段').fill('192.0.2.11')
   await employee.getByLabel(/security-demo/).check()
   await click(employee,'预览影响')

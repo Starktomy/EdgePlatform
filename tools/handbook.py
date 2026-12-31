@@ -126,9 +126,11 @@ if missing:
     raise ValueError(f'unknown handbook anchors: {sorted(missing)}')
 tpl=(root/'tools/handbook.html').read_text()
 doc=json.loads((root/'contracts/http/openapi.json').read_text())
+schema = (root/'db/schema.sql').read_text()
+field_count = len(re.findall(r'^  [a-z]\w* ', schema, re.M))
 counts = {
-    '>{{NUM_TABLES}}</strong>': f">{(root/'db/schema.sql').read_text().count('CREATE TABLE '):,}</strong>",
-    '>{{NUM_FIELDS}}</strong>': f">{len(re.findall(r'^  [a-z]\\w* ',(root/'db/schema.sql').read_text(),re.M)):,}</strong>",
+    '>{{NUM_TABLES}}</strong>': f">{schema.count('CREATE TABLE '):,}</strong>",
+    '>{{NUM_FIELDS}}</strong>': f">{field_count:,}</strong>",
     '>{{NUM_HTTP}}</strong>': f">{sum(len(v) for v in doc['paths'].values()):,}</strong>",
     '>{{NUM_STATES}}</strong>': f">{len(graph):,}</strong>",
 }

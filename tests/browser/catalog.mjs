@@ -1,3 +1,4 @@
+import { navigate } from './navigation.mjs'
 import assert from 'node:assert/strict'
 
 export async function exerciseCatalog({ employee, customer, credentials, click, read, code, capture }) {
@@ -34,6 +35,7 @@ export async function exerciseCatalog({ employee, customer, credentials, click, 
   }
   await publish(first, '上架')
   await customer.bringToFront()
+  await navigate(customer, '选购服务')
   await customer.reload()
   const plan = customer.getByRole('radio', { name: /团队组合套餐/ })
   await plan.check()

@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
+import CDNCertificateForm from './CDNCertificateForm.vue'
+import type { Certificate } from './cdn'
 import { localTime } from '../../../packages/ui/format'
 import { message, pages, request, RequestError } from '../../../packages/ui/http'
 
@@ -29,16 +31,6 @@ type Machine = {
   lifecycle: string
   inventory?: Inventory
   capacity?: Capacity
-}
-type Certificate = {
-  id: string
-  sha256: string
-  label?: string
-  not_before: string
-  not_after: string
-  expires_at: string
-  hosts: string[]
-  material_available?: boolean
 }
 type Placement = {
   site_id: string
@@ -105,10 +97,6 @@ const machineID = ref('')
 const certificateID = ref('')
 const ttl = ref(0)
 const deniedPaths = ref('')
-const certificateLabel = ref('')
-const certificateSHA = ref('')
-const certificateNotBefore = ref(localInput(new Date()))
-const certificateNotAfter = ref(localInput(new Date(Date.now() + 365 * 24 * 60 * 60 * 1000)))
 const releaseMachineID = ref('')
 const cacheEdit = ref(false)
 const memoryMiB = ref(32)
@@ -149,10 +137,6 @@ const replicaStates: Record<string, string> = {
   healthy: '已验证', pending: '等待回执', failed: '失败', expired: '已过期', not_released: '尚未发布'
 }
 
-function localInput(date: Date) {
-  const shifted = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
-  return shifted.toISOString().slice(0, 16)
-}
 function bytes(value?: number) {
   if (value === undefined) return '—'
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
@@ -365,39 +349,12 @@ async function publishReplicas() {
   }
 }
 
-async function createCertificate() {
-  if (busy.value) return
+function registered(cert: Certificate) {
   clearMessages()
-  const sha = certificateSHA.value.trim().toLowerCase()
-  const before = new Date(certificateNotBefore.value)
-  const after = new Date(certificateNotAfter.value)
-  if (!/^[a-f0-9]{64}$/.test(sha)) {
-    error.value = '证书指纹必须是 64 位小写十六进制 SHA-256。'
-    return
-  }
-  if (!Number.isFinite(before.getTime()) || !Number.isFinite(after.getTime()) || before >= after || after <= new Date()) {
-    error.value = '请填写正确的证书生效时间和晚于当前时间的失效时间。'
-    return
-  }
-  busy.value = true
-  try {
-    const created = await request<Certificate>(base + '/certificates', {
-      method: 'POST', csrf: props.csrf, signal, key: crypto.randomUUID(),
-      body: { sha256: sha, label: certificateLabel.value.trim(), not_before: before.toISOString(), not_after: after.toISOString() }
-    })
-    if (!signal.aborted) {
-      certificateSHA.value = certificateLabel.value = ''
-      notice.value = '已登记证书元数据，站点放置时可以选择该指纹。'
-      certificates.value = await pages<Certificate>(base + '/certificates', signal)
-      certificateID.value = created.sha256
-    }
-  } catch (err) {
-    error.value = handle(err)
-  } finally {
-    if (!signal.aborted) busy.value = false
-  }
+  certificates.value = [...certificates.value.filter(c => c.id !== cert.id), cert]
+  certificateID.value = cert.sha256
+  notice.value = '已登记证书元数据，站点放置时可以选择该指纹。'
 }
-
 async function savePlacement() {
   if (busy.value || !machineID.value || !certificateID.value) return
   clearMessages()
@@ -529,13 +486,7 @@ onScopeDispose(() => {
           <span class="muted">仅公开元数据</span>
         </div>
         <p class="muted">请先把 .crt 和 .key 放到目标节点私有证书目录，再在这里登记同一张证书的 SHA-256 指纹和有效期。</p>
-        <form class="form-grid" @submit.prevent="createCertificate">
-          <label>SHA-256 指纹<input v-model.trim="certificateSHA" name="certificate_sha256" required maxlength="64" pattern="[a-f0-9]{64}" placeholder="64 位小写十六进制" :disabled="busy"/></label>
-          <label>标签<input v-model.trim="certificateLabel" name="certificate_label" maxlength="256" placeholder="例如 主站证书" :disabled="busy"/></label>
-          <label>生效时间<input v-model="certificateNotBefore" name="certificate_not_before" type="datetime-local" required :disabled="busy"/></label>
-          <label>失效时间<input v-model="certificateNotAfter" name="certificate_not_after" type="datetime-local" required :disabled="busy"/></label>
-          <button type="submit" :disabled="busy || !certificateSHA">登记证书指纹</button>
-        </form>
+        <CDNCertificateForm :csrf :disabled="busy" @expired="emit('expired')" @created="registered"/>
         <p v-if="!certificates.length" class="muted">尚未登记证书元数据。</p>
         <table v-else>
           <thead><tr><th>证书</th><th>有效期</th><th>已关联域名</th></tr></thead>
@@ -703,15 +654,15 @@ textarea { min-height: 88px; resize: vertical; }
 .cache-budget { grid-column: 1 / -1; min-width: 0; margin: 0; padding: 12px 16px; border: 1px solid var(--rule); border-radius: 8px; }
 .cache-budget legend { padding: 0 6px; font-weight: 600; }
 .cache-budget .form-grid { margin-top: 12px; }
-.release-result { border: 1px solid var(--rule); background: #f8fafc; padding: 14px; margin-top: 16px; border-radius: 8px; overflow-wrap: anywhere; }
+.release-result { border: 1px solid var(--rule); background: var(--sidebar); padding: 14px; margin-top: 16px; border-radius: 8px; overflow-wrap: anywhere; }
 .release-result .error { margin-top: 8px; }
 .release-result p { margin: 8px 0 0; }
 .replica-publish { margin-top: 16px; }
-.tag.pending { color: #874808; background: #fff2d7; }
-.tag.healthy { color: #016152; background: #e5f7f1; }
-.tag.not_released { color: #874808; background: #fff2d7; }
-.tag.verified { color: #016152; background: #e5f7f1; }
-.tag.failed, .tag.expired { color: #a52938; background: #fff0f1; }
+.tag.pending { color: var(--warning); background: var(--warning-bg); }
+.tag.healthy { color: var(--success); background: var(--success-bg); }
+.tag.not_released { color: var(--warning); background: var(--warning-bg); }
+.tag.verified { color: var(--success); background: var(--success-bg); }
+.tag.failed, .tag.expired { color: var(--danger); background: var(--danger-bg); }
 td, td div, td code { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 td code { display: block; }
 @media (max-width: 560px) {

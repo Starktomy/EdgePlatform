@@ -151,7 +151,7 @@ async function apply() {
 .search, .actions, details, .confirm { margin-top: 20px; }
 .search { max-width: 660px; gap: 8px; }
 .actions { flex-wrap: wrap; }
-.confirm { display: grid; gap: 12px; background: var(--wash); border-radius: 10px; padding: 16px; grid-template-columns: minmax(0, 1fr); }
+.confirm { display: grid; gap: 12px; background: var(--wash); border-radius: var(--radius); padding: 16px; grid-template-columns: minmax(0, 1fr); }
 h2, strong, td { overflow-wrap: anywhere; }
 summary { cursor: pointer; font-weight: 600; }
 details p { font-size: 14px; color: var(--muted); }
